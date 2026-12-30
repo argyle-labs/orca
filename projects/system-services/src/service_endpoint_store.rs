@@ -4,6 +4,13 @@ use utils::json::ReplicaJson;
 use anyhow::{Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
+static MIGRATIONS: include_dir::Dir<'_> =
+    include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
+
+inventory::submit! {
+    db::MigrationSet { owner: "system-services", dir: &MIGRATIONS }
+}
+
 const TABLE: &str = "service_endpoints";
 const COLUMNS: &[&str] = &[
     "id",
@@ -264,8 +271,8 @@ mod tests {
     #[test]
     fn a_row_round_trips_updates_in_place_and_deletes() {
         let dir = tempfile::tempdir().unwrap();
-        crate::with_thread_db_path(&dir.path().join("t.db"), || {
-            let conn = crate::open_default().unwrap();
+        db::with_thread_db_path(&dir.path().join("t.db"), || {
+            let conn = db::open_default().unwrap();
             let a = row(&utils::id::new(), "inst-a");
             let b = row(&utils::id::new(), "inst-b");
             upsert(&conn, &a).unwrap();
@@ -290,8 +297,8 @@ mod tests {
 
     #[test]
     fn a_new_row_and_its_later_edit_replicate_to_a_peer() {
-        let here = crate::testing::test_conn().unwrap();
-        let peer = crate::testing::test_conn().unwrap();
+        let here = db::testing::test_conn().unwrap();
+        let peer = db::testing::test_conn().unwrap();
         let original = row(&utils::id::new(), "inst-a");
         upsert(&here, &original).unwrap();
         assert_eq!(merge_from(&peer, HERE, export(&here).unwrap()), 1);
@@ -311,8 +318,8 @@ mod tests {
 
     #[test]
     fn a_delete_replicates_and_a_stale_peer_copy_does_not_resurrect_it() {
-        let here = crate::testing::test_conn().unwrap();
-        let peer = crate::testing::test_conn().unwrap();
+        let here = db::testing::test_conn().unwrap();
+        let peer = db::testing::test_conn().unwrap();
         let r = row(&utils::id::new(), "inst-a");
         upsert(&here, &r).unwrap();
         merge_from(&peer, HERE, export(&here).unwrap());
@@ -329,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_foreign_peer_cannot_repoint_or_delete_a_row_it_did_not_create() {
-        let here = crate::testing::test_conn().unwrap();
+        let here = db::testing::test_conn().unwrap();
         let original = row(&utils::id::new(), "inst-a");
         upsert(&here, &original).unwrap();
         let mut forged = export(&here).unwrap();
@@ -344,8 +351,8 @@ mod tests {
 
     #[test]
     fn the_origin_peers_edit_lands() {
-        let origin = crate::testing::test_conn().unwrap();
-        let replica = crate::testing::test_conn().unwrap();
+        let origin = db::testing::test_conn().unwrap();
+        let replica = db::testing::test_conn().unwrap();
         let original = row(&utils::id::new(), "inst-a");
         upsert(&origin, &original).unwrap();
         merge_from(&replica, HERE, export(&origin).unwrap());
@@ -360,7 +367,7 @@ mod tests {
 
     #[test]
     fn an_update_does_not_revive_a_row_deleted_since_it_was_read() {
-        let conn = crate::testing::test_conn().unwrap();
+        let conn = db::testing::test_conn().unwrap();
         let r = row(&utils::id::new(), "inst-a");
         upsert(&conn, &r).unwrap();
         let read = get(&conn, &r.id).unwrap().unwrap();
@@ -375,7 +382,7 @@ mod tests {
 
     #[test]
     fn a_local_edit_beats_a_peer_clock_running_ahead_within_skew() {
-        let here = crate::testing::test_conn().unwrap();
+        let here = db::testing::test_conn().unwrap();
         let theirs = ServiceEndpointRow {
             origin_system_id: "sys-peer".into(),
             ..row(&utils::id::new(), "inst-a")
@@ -407,9 +414,9 @@ mod tests {
 
     #[test]
     fn a_peer_row_with_an_invalid_url_is_rejected() {
-        let here = crate::testing::test_conn().unwrap();
+        let here = db::testing::test_conn().unwrap();
         let mut bundle = export(&{
-            let c = crate::testing::test_conn().unwrap();
+            let c = db::testing::test_conn().unwrap();
             upsert(&c, &row(&utils::id::new(), "inst-a")).unwrap();
             c
         })
@@ -534,10 +541,24 @@ mod tests {
     }
 
     #[test]
+    fn service_endpoints_migration_adds_then_drops_the_table() {
+        let has_table = |c: &Connection| {
+            c.prepare("SELECT id, origin_system_id, deleted_at FROM service_endpoints")
+                .is_ok()
+        };
+        let conn = db::testing::test_conn().unwrap();
+        assert!(has_table(&conn));
+        db::testing::revert_through(&conn, "service_endpoints").unwrap();
+        assert!(!has_table(&conn));
+        db::migrate(&conn, db::MigrateDirection::Up, usize::MAX).unwrap();
+        assert!(has_table(&conn));
+    }
+
+    #[test]
     fn a_non_uuidv7_id_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        crate::with_thread_db_path(&dir.path().join("t.db"), || {
-            let conn = crate::open_default().unwrap();
+        db::with_thread_db_path(&dir.path().join("t.db"), || {
+            let conn = db::open_default().unwrap();
             assert!(upsert(&conn, &row("not-a-uuid", "i")).is_err());
         });
     }

@@ -1,8 +1,8 @@
 use std::collections::{BTreeSet, HashSet};
 
+pub use crate::service_endpoint_store::validate_url;
+use crate::service_endpoint_store::{self as store, ServiceEndpointRow};
 use anyhow::{Result, anyhow, bail};
-pub use db::service_endpoints::validate_url;
-use db::service_endpoints::{self as store, ServiceEndpointRow};
 use derive_tool::orca_tool;
 use rusqlite::Connection;
 use serde::Serialize;

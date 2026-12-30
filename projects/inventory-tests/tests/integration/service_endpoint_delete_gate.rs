@@ -37,9 +37,9 @@ impl RemoteExec for OriginsExec {
 
 fn foreign_endpoint(instance_id: &str, origin: &str) -> anyhow::Result<String> {
     let id = utils::id::new();
-    db::service_endpoints::upsert(
+    system_services::service_endpoint_store::upsert(
         &db::open_default()?,
-        &db::service_endpoints::ServiceEndpointRow {
+        &system_services::service_endpoint_store::ServiceEndpointRow {
             id: id.clone(),
             instance_id: instance_id.into(),
             url: format!("https://{origin}.example"),
@@ -109,7 +109,11 @@ async fn an_origin_that_refuses_the_delete_stops_it_before_anything_is_deleted()
             "a delete was applied before every origin allowed it: {calls:?}"
         );
         for id in &endpoints {
-            assert!(db::service_endpoints::get(&conn, id).unwrap().is_some());
+            assert!(
+                system_services::service_endpoint_store::get(&conn, id)
+                    .unwrap()
+                    .is_some()
+            );
         }
         assert!(endpoint_db::find_key("ollama/main").unwrap().is_some());
     })
@@ -140,7 +144,11 @@ async fn a_wire_preview_flag_is_rejected_rather_than_turning_the_delete_into_a_n
             format!("{err:#}").contains("unknown field(s) `preview`"),
             "{err:#}"
         );
-        assert!(db::service_endpoints::get(&conn, &id).unwrap().is_some());
+        assert!(
+            system_services::service_endpoint_store::get(&conn, &id)
+                .unwrap()
+                .is_some()
+        );
     })
     .await;
 }

@@ -28,6 +28,10 @@ notifications = { workspace = true, default-features = true }
 containers = { workspace = true }
 container-runtime = { workspace = true }
 rusqlite = { workspace = true }
+include_dir = { workspace = true }
+inventory = { workspace = true }
+replicate = { workspace = true }
+url = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }

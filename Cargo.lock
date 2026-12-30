@@ -3949,7 +3949,6 @@ dependencies = [
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
- "url",
  "wiremock",
 ]
 
@@ -5122,6 +5121,8 @@ dependencies = [
  "anyhow",
  "async-trait",
  "clap",
+ "include_dir",
+ "inventory",
  "orca-container-runtime",
  "orca-containers",
  "orca-contract",
@@ -5134,6 +5135,7 @@ dependencies = [
  "orca-net",
  "orca-notifications",
  "orca-plugin-toolkit",
+ "orca-replicate",
  "orca-scrub",
  "orca-system",
  "orca-utils",
@@ -5145,6 +5147,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
+ "url",
  "uuid",
 ]
 

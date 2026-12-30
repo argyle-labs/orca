@@ -28,7 +28,6 @@ pub mod replicate;
 pub mod replicate_engine;
 pub mod replication_ops;
 pub mod schema_fragments;
-pub mod service_endpoints;
 pub mod sync_guard;
 
 mod cron_dow;
@@ -1239,7 +1238,8 @@ pub fn fs_allow_unrestricted(conn: &Connection) -> bool {
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
     use super::{
-        Connection, Result, apply_registered_migrations, apply_schema, apply_tuning_pragmas,
+        Connection, MigrateDirection, Result, apply_registered_migrations, apply_schema,
+        apply_tuning_pragmas, discover_migrations, migrate,
     };
     #[cfg(test)]
     use super::{replicate, replication_ops};
@@ -1277,6 +1277,18 @@ pub mod testing {
             "bringing the pre-split fixture current changed its migration history"
         );
         Ok(conn)
+    }
+
+    pub fn revert_through(conn: &Connection, slug: &str) -> Result<()> {
+        let migrations = discover_migrations()?;
+        let target = migrations
+            .iter()
+            .find(|m| m.slug == slug)
+            .ok_or_else(|| anyhow::anyhow!("no migration named {slug}"))?
+            .version;
+        let steps = migrations.iter().filter(|m| m.version >= target).count();
+        migrate(conn, MigrateDirection::Down, steps)?;
+        Ok(())
     }
 
     pub fn migration_history(conn: &Connection) -> Result<Vec<(i64, String, i64)>> {
@@ -1409,7 +1421,7 @@ pub(crate) struct ReplicaFixture {
 #[cfg(test)]
 mod registry_tests {
     use super::*;
-    use crate::testing::{migration_history, test_conn};
+    use crate::testing::{migration_history, revert_through, test_conn};
 
     #[test]
     fn without_the_opt_in_a_db_outside_the_temp_dir_is_refused() {
@@ -2201,35 +2213,6 @@ mod registry_tests {
         assert_eq!(applied_count(&conn).unwrap(), applied_before);
     }
 
-    fn revert_through(conn: &Connection, slug: &str) {
-        let target = discover_migrations()
-            .unwrap()
-            .iter()
-            .find(|m| m.slug == slug)
-            .unwrap_or_else(|| panic!("no migration named {slug}"))
-            .version;
-        let steps = discover_migrations()
-            .unwrap()
-            .iter()
-            .filter(|m| m.version >= target)
-            .count();
-        migrate(conn, MigrateDirection::Down, steps).unwrap();
-    }
-
-    #[test]
-    fn service_endpoints_migration_adds_then_drops_the_table() {
-        let has_table = |c: &Connection| {
-            c.prepare("SELECT id, origin_system_id, deleted_at FROM service_endpoints")
-                .is_ok()
-        };
-        let conn = test_conn().unwrap();
-        assert!(has_table(&conn));
-        revert_through(&conn, "service_endpoints");
-        assert!(!has_table(&conn));
-        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
-        assert!(has_table(&conn));
-    }
-
     #[test]
     fn invites_migration_adds_then_drops_the_tables() {
         let has_tables = |c: &Connection| {
@@ -2240,7 +2223,7 @@ mod registry_tests {
         };
         let conn = test_conn().unwrap();
         assert!(has_tables(&conn));
-        revert_through(&conn, "invites");
+        revert_through(&conn, "invites").unwrap();
         assert!(!has_tables(&conn));
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert!(has_tables(&conn));
@@ -2283,7 +2266,7 @@ mod registry_tests {
     #[test]
     fn candidate_id_migration_carries_minted_ids_and_requires_one_on_every_row() {
         let conn = test_conn().unwrap();
-        revert_through(&conn, "mesh_discovery_candidate_id");
+        revert_through(&conn, "mesh_discovery_candidate_id").unwrap();
         let minted = utils::id::new();
         seed_pre_candidate_discovery(&conn, &minted);
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
@@ -2324,11 +2307,11 @@ mod registry_tests {
     #[test]
     fn candidate_id_migration_round_trips_every_candidate_id() {
         let conn = test_conn().unwrap();
-        revert_through(&conn, "mesh_discovery_candidate_id");
+        revert_through(&conn, "mesh_discovery_candidate_id").unwrap();
         seed_pre_candidate_discovery(&conn, &utils::id::new());
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         let ids = candidate_ids(&conn);
-        revert_through(&conn, "mesh_discovery_candidate_id");
+        revert_through(&conn, "mesh_discovery_candidate_id").unwrap();
         let restored = candidate_claims(&conn);
         let fps: Vec<&str> = restored.iter().map(|(fp, _)| fp.as_str()).collect();
         assert_eq!(fps, ["fp-a", "fp-b", "fp-c"]);
@@ -2504,7 +2487,7 @@ mod registry_tests {
         };
         let conn = test_conn().unwrap();
         assert!(has_tables(&conn));
-        revert_through(&conn, "accounts");
+        revert_through(&conn, "accounts").unwrap();
         assert!(!has_tables(&conn));
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert!(has_tables(&conn));
@@ -2548,7 +2531,7 @@ mod registry_tests {
         let has_tool_id = |c: &Connection| c.prepare("SELECT tool_id FROM plugin_tools").is_ok();
         let conn = test_conn().unwrap();
         assert!(has_tool_id(&conn));
-        revert_through(&conn, "plugin_tools_id");
+        revert_through(&conn, "plugin_tools_id").unwrap();
         assert!(!has_tool_id(&conn));
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert!(has_tool_id(&conn));
