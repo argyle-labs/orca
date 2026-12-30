@@ -29,9 +29,7 @@ pub(crate) fn build_view(conn: &rusqlite::Connection, peer_id: Option<String>) -
     let (scheduler_runs_per_job, session_events_days) = if peer_id.is_none() {
         (
             Some(db::scheduler_runs::retain_per_job(conn)),
-            Some(i64::from(db::maintenance::session_events_retention_days(
-                conn,
-            ))),
+            Some(i64::from(system_ops::session_events::retention_days(conn))),
         )
     } else {
         (None, None)
@@ -126,7 +124,7 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
             hosts::host_status::set_retention_max_rows(conn, &local_host, None)?;
             if args.peer.is_none() {
                 db::settings::delete(conn, db::scheduler_runs::RETAIN_SETTING)?;
-                db::settings::delete(conn, db::maintenance::SESSION_EVENTS_RETENTION_SETTING)?;
+                db::settings::delete(conn, system_ops::session_events::RETENTION_SETTING)?;
             }
         } else {
             if let Some(d) = args.days {
@@ -144,7 +142,7 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
             if let Some(d) = args.session_events_days {
                 db::settings::set(
                     conn,
-                    db::maintenance::SESSION_EVENTS_RETENTION_SETTING,
+                    system_ops::session_events::RETENTION_SETTING,
                     &d.to_string(),
                 )?;
             }

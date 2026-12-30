@@ -16,4 +16,5 @@ pub mod plan_tools;
 pub mod profile_tool;
 pub mod refusal_tools;
 pub mod security;
+pub mod session_events;
 pub mod telemetry_tools;

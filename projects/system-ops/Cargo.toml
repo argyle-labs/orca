@@ -29,6 +29,9 @@ secrets = { workspace = true }
 notifications = { workspace = true, default-features = true }
 url = { workspace = true }
 anyhow = { workspace = true }
+inventory = { workspace = true }
+macro-runtime = { workspace = true }
+rusqlite = { workspace = true }
 num-traits = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["rt", "fs"] }

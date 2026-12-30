@@ -163,8 +163,8 @@ async fn sweep_tick() -> anyhow::Result<()> {
     tokio::task::spawn_blocking(|| {
         system::update::prune_check_cache();
         let r = db::pool::with_pooled_or_open(|conn| {
-            let days = db::maintenance::session_events_retention_days(conn);
-            if let Err(e) = db::maintenance::sweep_session_events(conn, days) {
+            let days = system_ops::session_events::retention_days(conn);
+            if let Err(e) = system_ops::session_events::sweep(conn, days) {
                 tracing::debug!("[maintenance] sweep_session_events: {e:#}");
             }
             match db::maintenance::sweep_expired_mesh_offers(conn) {

@@ -4,37 +4,6 @@
             value TEXT NOT NULL
         );
 
-        CREATE TABLE IF NOT EXISTS session_events (
-            id          TEXT PRIMARY KEY,
-            session     TEXT NOT NULL,
-            project     TEXT,
-            timestamp   TEXT NOT NULL,
-            role        TEXT,
-            agent       TEXT,
-            content     TEXT,
-            important   INTEGER NOT NULL DEFAULT 0,
-            tags        TEXT
-        );
-        CREATE INDEX IF NOT EXISTS idx_se_session   ON session_events(session);
-        CREATE INDEX IF NOT EXISTS idx_se_project   ON session_events(project);
-        CREATE INDEX IF NOT EXISTS idx_se_important ON session_events(important);
-        CREATE INDEX IF NOT EXISTS idx_se_timestamp ON session_events(timestamp);
-
-        CREATE VIRTUAL TABLE IF NOT EXISTS session_events_fts
-            USING fts5(id UNINDEXED, content, content='session_events', content_rowid='rowid');
-
-        CREATE TRIGGER IF NOT EXISTS se_fts_insert
-            AFTER INSERT ON session_events BEGIN
-                INSERT INTO session_events_fts(rowid, id, content)
-                VALUES (new.rowid, new.id, new.content);
-            END;
-
-        CREATE TRIGGER IF NOT EXISTS se_fts_delete
-            AFTER DELETE ON session_events BEGIN
-                INSERT INTO session_events_fts(session_events_fts, rowid, id, content)
-                VALUES ('delete', old.rowid, old.id, old.content);
-            END;
-
         CREATE TABLE IF NOT EXISTS mcp_servers (
             name       TEXT PRIMARY KEY,
             command    TEXT NOT NULL,

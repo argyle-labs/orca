@@ -28,6 +28,7 @@ db = { workspace = true, default-features = true }
 hosts = { workspace = true }
 notifications = { workspace = true, default-features = true }
 rusqlite = { workspace = true }
+system-ops = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
 async-trait = { workspace = true }

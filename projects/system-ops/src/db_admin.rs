@@ -226,7 +226,7 @@ fn db_sweep(table: Option<&str>, days: u32) -> anyhow::Result<DbSweepReport> {
     let table = table.ok_or_else(|| anyhow::anyhow!("`table` is required for action=sweep"))?;
     let conn = db::open_default()?;
     let rows_removed = match table {
-        "session_events" => db::maintenance::sweep_session_events(&conn, days)?,
+        "session_events" => crate::session_events::sweep(&conn, days)?,
         other => anyhow::bail!("unknown sweep table '{other}' (supported: session_events)"),
     };
     Ok(DbSweepReport {
