@@ -3189,13 +3189,12 @@ mod tests {
                         noun: "backup",
                         name: "targets",
                     },
-                    db::config_store::MeshRowUpdate {
-                        payload_json: r#"{"targets":[{"kind":"smb","name":"saves"}]}"#,
-                        updated_at: "2026-01-01T00:00:00Z",
-                        updated_by: "brisk",
-                        is_replica: true,
-                        uuidv7: "",
-                    },
+                    db::testing::mesh_row_update(
+                        r#"{"targets":[{"kind":"smb","name":"saves"}]}"#,
+                        "2026-01-01T00:00:00Z",
+                        "brisk",
+                        "brisk",
+                    ),
                 )
             })
             .expect("seed replica");
