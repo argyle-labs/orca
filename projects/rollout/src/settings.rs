@@ -2,12 +2,12 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use config_source::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
-use contract::ToolCtx;
 use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
 use contract::channel::Channel;
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::resource::{Resource, ResourceDecl};
+use contract::resource::{NoStore, Resource, ResourceDecl};
 use contract::secrets_backend::SecretSource;
+use contract::{OrcaError, ToolCtx};
 use orca_inventory::workload::{InheritedSettings, InheritedSettingsSource};
 use rusqlite::Connection;
 use system::release_source::{self, ReleaseSource};
@@ -112,6 +112,7 @@ impl Resource for Settings {
     type Item = Self;
     type Filter = NoFilter;
     type SortKey = NoSortKey;
+    type Store = NoStore;
     type Key = Singleton;
     type Draft = Singleton;
     type Changes = SettingsChanges;
@@ -190,7 +191,7 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
         .as_deref()
         .filter(|tz| !is_iana_timezone(tz))
     {
-        return Err(invalid_field(
+        return Err(OrcaError::invalid_field(
             "timezone",
             format!("`{timezone}` is not an IANA timezone"),
         ));
@@ -203,30 +204,23 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
             secrets::allowed_refs::validate_backend_name(source)
                 .and_then(|()| secrets::allowed_refs::validate(entries))
                 .map_err(|problem| {
-                    invalid_field(format!("allowedRefs.{source}"), problem.to_string())
+                    OrcaError::invalid_field(format!("allowedRefs.{source}"), problem.to_string())
                 })
         })?;
     let Some(sources) = &changes.release_sources else {
         return Ok(());
     };
     if sources.is_empty() {
-        return Err(invalid_field(
+        return Err(OrcaError::invalid_field(
             "releaseSources",
             "give at least one release source",
         ));
     }
     sources.iter().enumerate().try_for_each(|(index, source)| {
-        source
-            .validate()
-            .map_err(|problem| invalid_field(format!("releaseSources[{index}]"), problem))
+        source.validate().map_err(|problem| {
+            OrcaError::invalid_field(format!("releaseSources[{index}]"), problem)
+        })
     })
-}
-
-fn invalid_field(field: impl Into<String>, problem: impl Into<String>) -> anyhow::Error {
-    contract::OrcaError::invalid(problem)
-        .with_code("args.invalid")
-        .with_field(field)
-        .into()
 }
 
 fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
@@ -234,7 +228,7 @@ fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
         .relay_caller()
         .is_some_and(|c| contract::roles::satisfies(&c.role, LOCAL_ONLY_ROLE));
     if !allowed || !ctx.local_transport() || ctx.relayed() || ctx.peer().is_some() {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
+        return Err(OrcaError::forbidden(contract::refusal::deny(
             Settings::TOOLS.patch.name,
             &format!("{what} needs `{LOCAL_ONLY_ROLE}` on this system"),
         ))
@@ -250,7 +244,7 @@ fn sees_secret_settings(ctx: &ToolCtx) -> bool {
 
 fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
     ConfigRepo::try_from(args).map_err(|problems| {
-        invalid_field(
+        OrcaError::invalid_field(
             "configRepo",
             format!("invalid config repo: {}", problems.join("; ")),
         )
@@ -389,7 +383,7 @@ mod tests {
 
     fn field_of(error: &anyhow::Error) -> Option<String> {
         error
-            .downcast_ref::<contract::OrcaError>()
+            .downcast_ref::<OrcaError>()
             .filter(|e| e.code.as_deref() == Some("args.invalid"))
             .and_then(|e| e.field.clone())
     }
