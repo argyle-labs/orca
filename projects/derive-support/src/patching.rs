@@ -194,14 +194,14 @@ fn take(item: &mut DeriveInput) -> syn::Result<Vec<SpecField>> {
     Ok(fields)
 }
 
-struct Target<'a> {
+struct PatchTarget<'a> {
     attr: &'a PluginStructAttr,
     spec: &'a Ident,
     vis: &'a Visibility,
     krate: TokenStream2,
 }
 
-impl Target<'_> {
+impl PatchTarget<'_> {
     fn declared(
         &self,
         kind: &ListType,
@@ -329,7 +329,7 @@ fn named(field: &str) -> Ident {
 }
 
 fn draft_items(
-    target: &Target<'_>,
+    target: &PatchTarget<'_>,
     kind: &DraftType,
     inner: &Ident,
     fields: &[SpecField],
@@ -400,7 +400,7 @@ pub fn generate(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
         unclaimed(attr, &item.ident, &fields)?;
         return Ok(TokenStream2::new());
     };
-    let target = Target {
+    let target = PatchTarget {
         attr,
         spec: &item.ident,
         vis: &item.vis,
