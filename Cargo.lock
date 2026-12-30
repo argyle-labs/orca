@@ -4402,6 +4402,8 @@ dependencies = [
  "colored",
  "futures-util",
  "glob",
+ "include_dir",
+ "inventory",
  "orca-contract",
  "orca-db",
  "orca-derive",

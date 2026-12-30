@@ -1,6 +1,31 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension};
 
+static MIGRATIONS: include_dir::Dir<'_> =
+    include_dir::include_dir!("$CARGO_MANIFEST_DIR/migrations");
+
+inventory::submit! {
+    db::MigrationSet { owner: "model", dir: &MIGRATIONS }
+}
+
+const MODELS_TABLE: &str = "models";
+
+const MODELS_SQL: &str = "CREATE TABLE IF NOT EXISTS models (
+    id         TEXT PRIMARY KEY,
+    provider   TEXT NOT NULL,
+    endpoint   TEXT,
+    model_name TEXT NOT NULL,
+    is_default INTEGER NOT NULL DEFAULT 0,
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+);
+CREATE UNIQUE INDEX IF NOT EXISTS models_one_default
+    ON models(is_default) WHERE is_default = 1";
+
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: MODELS_TABLE, sql: MODELS_SQL }
+}
+
 #[derive(Debug, Clone)]
 pub struct Model {
     pub id: String,
@@ -124,7 +149,7 @@ pub fn remove(conn: &Connection, id: &str) -> Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::test_conn;
+    use db::testing::test_conn;
 
     fn row(id: &str, is_default: bool) -> Model {
         Model {

@@ -8,7 +8,6 @@ pub mod host_addressing;
 pub mod maintenance;
 pub mod mesh;
 pub mod metrics;
-pub mod models;
 pub mod openapi_specs;
 #[cfg(feature = "http")]
 pub mod openapi_specs_registry;
@@ -1249,6 +1248,8 @@ pub mod testing {
         super::open_encrypted(path)
     }
 
+    pub const PRE_SPLIT_DUMP: &str = include_str!("../fixtures/pre_split_orca.sql");
+
     pub fn restore_dump(dump: &str) -> Result<Connection> {
         let conn = Connection::open_in_memory()?;
         conn.execute_batch(dump)?;
@@ -1259,6 +1260,23 @@ pub mod testing {
         apply_tuning_pragmas(conn)?;
         apply_schema(conn)?;
         apply_registered_migrations(conn)
+    }
+
+    pub fn pre_split_db_brought_current(owned_slugs: &[&str]) -> Result<Connection> {
+        let conn = restore_dump(PRE_SPLIT_DUMP)?;
+        let before = migration_history(&conn)?;
+        for slug in owned_slugs {
+            anyhow::ensure!(
+                before.iter().any(|(_, recorded, _)| recorded == slug),
+                "pre-split fixture does not record migration `{slug}`"
+            );
+        }
+        bring_schema_current(&conn)?;
+        anyhow::ensure!(
+            migration_history(&conn)? == before,
+            "bringing the pre-split fixture current changed its migration history"
+        );
+        Ok(conn)
     }
 
     pub fn migration_history(conn: &Connection) -> Result<Vec<(i64, String, i64)>> {

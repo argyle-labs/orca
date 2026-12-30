@@ -1,6 +1,20 @@
 use anyhow::Result;
 use rusqlite::Connection;
 
+const PROVIDERS_TABLE: &str = "llm_providers";
+
+const PROVIDERS_SQL: &str = "CREATE TABLE IF NOT EXISTS llm_providers (
+    name       TEXT PRIMARY KEY,
+    url        TEXT NOT NULL,
+    kind       TEXT NOT NULL DEFAULT 'lmstudio',
+    enabled    INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+)";
+
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: PROVIDERS_TABLE, sql: PROVIDERS_SQL }
+}
+
 #[derive(Debug, Clone)]
 pub struct Provider {
     pub name: String,

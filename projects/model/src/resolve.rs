@@ -31,14 +31,14 @@ pub fn get_agent_model(agent: &str) -> Result<Option<String>> {
     db::settings::get(&conn, &agent_pin_key(agent))
 }
 
-pub fn lookup_model_for_agent(agent: &str) -> Result<db::models::Model> {
+pub fn lookup_model_for_agent(agent: &str) -> Result<crate::model_store::Model> {
     let conn = db::open_default()?;
     if let Some(pin) = db::settings::get(&conn, &agent_pin_key(agent))? {
-        return db::models::get(&conn, &pin)?.with_context(|| {
+        return crate::model_store::get(&conn, &pin)?.with_context(|| {
             format!("agent '{agent}' pinned to model '{pin}' but that model does not exist")
         });
     }
-    db::models::default(&conn)?
+    crate::model_store::default(&conn)?
         .context("no default model installed — run `model.create --is-default ...` to install one")
 }
 
@@ -53,7 +53,7 @@ pub fn resolve(agent: &str, _config: &Config) -> Result<Resolution> {
     decide(&row)
 }
 
-pub fn decide(row: &db::models::Model) -> Result<Resolution> {
+pub fn decide(row: &crate::model_store::Model) -> Result<Resolution> {
     match row.provider.as_str() {
         "lmstudio" => {
             let url = row
@@ -112,7 +112,7 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
     }
 
     if let Ok(conn) = db::open_default()
-        && let Ok(Some(row)) = db::models::default(&conn)
+        && let Ok(Some(row)) = crate::model_store::default(&conn)
         && let Ok(res) = decide(&row)
         && let Resolution::Local(m) | Resolution::ServerClaude(m) = res
     {
@@ -144,8 +144,8 @@ pub fn estimate_context_window(model: &Model) -> usize {
 mod tests {
     use super::*;
 
-    fn row(provider: &str, endpoint: Option<&str>, name: &str) -> db::models::Model {
-        db::models::Model {
+    fn row(provider: &str, endpoint: Option<&str>, name: &str) -> crate::model_store::Model {
+        crate::model_store::Model {
             id: "test".into(),
             provider: provider.into(),
             endpoint: endpoint.map(str::to_owned),

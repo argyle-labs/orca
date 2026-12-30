@@ -22,7 +22,7 @@ fn key_name(id: &str) -> String {
     format!("model.{id}.api_key")
 }
 
-fn enrich(conn: &db::Conn, m: db::models::Model) -> anyhow::Result<ModelRow> {
+fn enrich(conn: &db::Conn, m: crate::model_store::Model) -> anyhow::Result<ModelRow> {
     let stored = db::settings::secret_get(conn, &key_name(&m.id))?;
     let api_key_masked = stored.as_deref().map(db::settings::mask_key);
     Ok(ModelRow {
@@ -100,7 +100,7 @@ pub struct ModelListOutput {
 )]
 fn model_list(args: ModelListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelListOutput> {
     let conn = db::open_default()?;
-    let rows = db::models::list(&conn)?;
+    let rows = crate::model_store::list(&conn)?;
     let mut out = Vec::with_capacity(rows.len());
     for row in rows {
         if let Some(p) = args.provider.as_deref()
@@ -140,8 +140,8 @@ pub struct ModelDetailArgs {
 fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
     let ModelDetailArgs { id } = args;
     let conn = db::open_default()?;
-    let row =
-        db::models::get(&conn, &id)?.ok_or_else(|| anyhow::anyhow!("model '{id}' not found"))?;
+    let row = crate::model_store::get(&conn, &id)?
+        .ok_or_else(|| anyhow::anyhow!("model '{id}' not found"))?;
     enrich(&conn, row)
 }
 
@@ -217,13 +217,13 @@ fn model_create(
 ) -> anyhow::Result<ModelCreateOutput> {
     validate_provider(&args.provider, args.endpoint.as_deref())?;
     let mut conn = db::open_default()?;
-    if db::models::exists(&conn, &args.id)? {
+    if crate::model_store::exists(&conn, &args.id)? {
         anyhow::bail!(
             "model '{}' already exists; use model.update to modify",
             args.id
         );
     }
-    let row = db::models::Model {
+    let row = crate::model_store::Model {
         id: args.id.clone(),
         provider: args.provider,
         endpoint: args.endpoint,
@@ -232,7 +232,7 @@ fn model_create(
         enabled: true,
         created_at: String::new(),
     };
-    db::models::insert(&mut conn, &row)?;
+    crate::model_store::insert(&mut conn, &row)?;
     if let Some(key) = args.api_key.as_deref() {
         if key.trim().is_empty() {
             anyhow::bail!("api_key must not be empty");
@@ -289,7 +289,7 @@ impl std::fmt::Debug for ModelUpdateArgs {
 )]
 fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
     let mut conn = db::open_default()?;
-    let mut row = db::models::get(&conn, &args.id)?.ok_or_else(|| {
+    let mut row = crate::model_store::get(&conn, &args.id)?.ok_or_else(|| {
         anyhow::anyhow!("model '{}' not found; use model.create to install", args.id)
     })?;
     if let Some(p) = args.provider {
@@ -308,7 +308,7 @@ fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Resu
         row.enabled = en;
     }
     validate_provider(&row.provider, row.endpoint.as_deref())?;
-    db::models::update(&mut conn, &row)?;
+    crate::model_store::update(&mut conn, &row)?;
 
     if args.clear_api_key {
         db::settings::secret_delete(&conn, &key_name(&args.id))?;
@@ -344,7 +344,7 @@ fn model_delete(
     _ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ModelDeleteOutput> {
     let conn = db::open_default()?;
-    let deleted = db::models::remove(&conn, &args.id)?;
+    let deleted = crate::model_store::remove(&conn, &args.id)?;
     if !deleted {
         anyhow::bail!("model '{}' not found", args.id);
     }

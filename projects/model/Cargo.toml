@@ -25,6 +25,8 @@ db = { workspace = true, default-features = true }
 
 anyhow = { workspace = true }
 rusqlite = { workspace = true }
+include_dir = { workspace = true }
+inventory = { workspace = true }
 colored = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }
@@ -42,4 +44,4 @@ tempfile = { workspace = true }
 workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["clap", "macro-runtime"]
+ignored = ["clap"]

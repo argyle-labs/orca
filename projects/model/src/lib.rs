@@ -3,6 +3,7 @@ pub mod discovery;
 pub mod engine;
 pub mod llm;
 pub mod local;
+pub mod model_store;
 pub mod models;
 pub mod resolve;
 pub mod search;
