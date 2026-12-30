@@ -10,7 +10,8 @@ use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Muta
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    BulkPlanRecord, Method, Query, Resource, RevealOutcome, SubResource, SubResourceAudit,
+    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubResource,
+    SubResourceAudit, Watchable,
 };
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -591,6 +592,17 @@ pub type RestCall = for<'a> fn(
     &'static ToolDispatcher,
 ) -> utils::BoxFuture<'a, Result<Vec<u8>>>;
 
+pub trait FrameSink: Send {
+    fn send(&mut self, frame: Vec<u8>) -> utils::BoxFuture<'_, bool>;
+}
+
+pub type RestWatch = for<'a> fn(
+    RestRequest,
+    &'a ToolCtx,
+    &'static ToolDispatcher,
+    &'a mut dyn FrameSink,
+) -> utils::BoxFuture<'a, Result<()>>;
+
 #[derive(Debug, Clone, Copy)]
 pub struct RestRoute {
     pub tool: &'static str,
@@ -605,6 +617,29 @@ pub struct RestRoute {
 }
 
 inventory::collect!(RestRoute);
+
+#[derive(Debug, Clone, Copy)]
+pub struct RestWatchRoute {
+    pub path: &'static str,
+    pub watch: RestWatch,
+}
+
+inventory::collect!(RestWatchRoute);
+
+#[must_use]
+pub fn watch_route(path: &str) -> Option<&'static RestWatchRoute> {
+    inventory::iter::<RestWatchRoute>
+        .into_iter()
+        .find(|route| route.path == path)
+}
+
+#[must_use]
+pub const fn rest_watch_route<R: Watchable>(path: &'static str) -> RestWatchRoute {
+    RestWatchRoute {
+        path,
+        watch: rest_watch::<R>,
+    }
+}
 
 pub fn rest_routes() -> impl Iterator<Item = &'static RestRoute> {
     inventory::iter::<RestRoute>.into_iter()
@@ -636,37 +671,69 @@ fn route_schemas<T: ResourceTool>(generator: &mut SchemaGenerator) -> (Schema, S
 
 const ID_FIELD: &str = "id";
 
+pub const WATCH_FIELD: &str = "watch";
+
+fn rest_args<T: ResourceTool>(request: RestRequest) -> Result<serde_json::Value> {
+    let mut args: serde_json::Map<String, _> = if request.body.is_empty() {
+        serde_json::Map::new()
+    } else {
+        serde_json::from_slice(&request.body).map_err(|e| {
+            OrcaError::invalid(format!("the request body is not a JSON object: {e}"))
+                .with_code("args.invalid")
+        })?
+    };
+    query::merge::<T::Args>(
+        &mut args,
+        request.query,
+        request.id.is_some().then_some(ID_FIELD),
+    )?;
+    if let Some(id) = request.id {
+        args.insert(ID_FIELD.to_owned(), id.into());
+    }
+    Ok(args.into())
+}
+
 fn rest_call<'a, T: ResourceTool>(
     request: RestRequest,
     ctx: &'a ToolCtx,
     dispatcher: &'static ToolDispatcher,
 ) -> utils::BoxFuture<'a, Result<Vec<u8>>> {
     Box::pin(async move {
-        let mut args: serde_json::Map<String, _> = if request.body.is_empty() {
-            serde_json::Map::new()
-        } else {
-            serde_json::from_slice(&request.body).map_err(|e| {
-                OrcaError::invalid(format!("the request body is not a JSON object: {e}"))
-                    .with_code("args.invalid")
-            })?
-        };
-        query::merge::<T::Args>(
-            &mut args,
-            request.query,
-            request.id.is_some().then_some(ID_FIELD),
-        )?;
-        if let Some(id) = request.id {
-            args.insert(ID_FIELD.to_owned(), id.into());
-        }
-        let mut out = (dispatcher.dispatch)(T::NAME, serde_json::to_value(args)?.into(), ctx)
-            .await?
-            .0;
+        let args = rest_args::<T>(request)?;
+        let mut out = (dispatcher.dispatch)(T::NAME, args.into(), ctx).await?.0;
         if let Some(obj) = out.as_object_mut() {
             obj.remove(contract::plan::DRY_RUN_FIELD);
         }
         let typed: T::Output = serde_json::from_value(out)
             .map_err(|e| anyhow::anyhow!("decode {} output: {e}", T::NAME))?;
         serde_json::to_vec(&typed).map_err(|e| anyhow::anyhow!("encode {} output: {e}", T::NAME))
+    })
+}
+
+struct EncodedFrames<'s>(&'s mut dyn FrameSink);
+
+impl<T: serde::Serialize + Send + 'static> ChangeSink<T> for EncodedFrames<'_> {
+    fn send(&mut self, change: Change<T>) -> utils::BoxFuture<'_, bool> {
+        Box::pin(async move {
+            match serde_json::to_vec(&change) {
+                Ok(frame) => self.0.send(frame).await,
+                Err(_) => false,
+            }
+        })
+    }
+}
+
+fn rest_watch<'a, R: Watchable>(
+    request: RestRequest,
+    ctx: &'a ToolCtx,
+    dispatcher: &'static ToolDispatcher,
+    frames: &'a mut dyn FrameSink,
+) -> utils::BoxFuture<'a, Result<()>> {
+    Box::pin(async move {
+        let args = rest_args::<ListTool<R>>(request)?;
+        (dispatcher.dispatch)(ListTool::<R>::NAME, args.clone().into(), ctx).await?;
+        let query: Query<R> = serde_json::from_value(args)?;
+        contract::resource::watch::<R>(query, ctx, &mut EncodedFrames(frames)).await
     })
 }
 
@@ -806,6 +873,14 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
         });
         None
     };
+    if matches!(route.method, Method::List) && watch_route(route.path).is_some() {
+        parameters.push(parameter(
+            WATCH_FIELD,
+            "query",
+            false,
+            schema_of::<bool>(generator),
+        ));
+    }
     if route.method.writes() {
         parameters.push(parameter(
             contract::plan::DRY_RUN_FIELD,
@@ -1084,6 +1159,15 @@ macro_rules! orca_resource {
                 };
         }
         $( $crate::orca_resource!(@register $kind $ty, $name, $method); )+
+    };
+}
+
+#[macro_export]
+macro_rules! orca_watch {
+    ($ty:ty = $name:literal) => {
+        $crate::inventory::submit! {
+            $crate::resource::rest_watch_route::<$ty>(concat!("/v1/", $name))
+        }
     };
 }
 

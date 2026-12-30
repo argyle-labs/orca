@@ -4,7 +4,7 @@ use contract::network::PeerKind;
 use contract::patch::Apply;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
-use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
+use contract::resource::{ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, Watchable};
 use contract::route::{self, RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError};
 use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
@@ -118,6 +118,13 @@ pub struct RouteKey {
 }
 
 tool_registry::orca_resource!(collection WorkloadRoute = "route", [list, get, create, patch, delete]);
+tool_registry::orca_watch!(WorkloadRoute = "route");
+
+impl Watchable for WorkloadRoute {
+    fn changes() -> Box<dyn ChangeFeed> {
+        db::replicate::changes(&["endpoints"])
+    }
+}
 
 impl Resource for WorkloadRoute {
     type Item = Self;

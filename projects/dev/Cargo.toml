@@ -14,6 +14,7 @@ fleet-config = { workspace = true }
 contract = { workspace = true }
 db = { workspace = true, default-features = true }
 derive = { workspace = true }
+dispatch = { workspace = true, features = ["server"] }
 derive-tool = { workspace = true }
 macro-runtime = { workspace = true }
 storage = { workspace = true }

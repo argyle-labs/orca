@@ -281,7 +281,7 @@ fn router_with_csp_config(env: &common::IsolatedEnv, json: &str) -> anyhow::Resu
         &path,
         std::sync::Arc::new(config),
         &env.specs_dir(),
-    ))
+    )?)
 }
 
 #[tokio::test]

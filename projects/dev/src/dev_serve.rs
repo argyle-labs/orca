@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
-use axum::{Router, extract::State, response::IntoResponse, routing::get};
+use axum::{extract::State, response::IntoResponse};
+use dispatch::routes::{RouteMount, RouteStates};
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -87,6 +88,7 @@ impl Srv {
     }
 }
 
+#[derive::orca_route(GET, "/version.json", auth = Public, mount = DevServe, state = Srv)]
 async fn version_handler(State(srv): State<Srv>) -> impl IntoResponse {
     if let Err(e) = srv.ensure_fresh().await {
         (
@@ -100,6 +102,7 @@ async fn version_handler(State(srv): State<Srv>) -> impl IntoResponse {
     }
 }
 
+#[derive::orca_route(GET, "/binary", auth = Public, mount = DevServe, state = Srv)]
 async fn binary_handler(State(srv): State<Srv>) -> impl IntoResponse {
     if let Err(e) = srv.ensure_fresh().await {
         (
@@ -146,10 +149,7 @@ pub async fn cmd_dev_serve(binary: Option<&Path>, port: u16) -> Result<()> {
         port,
     )?;
 
-    let app = Router::new()
-        .route("/version.json", get(version_handler))
-        .route("/binary", get(binary_handler))
-        .with_state(srv);
+    let app = dispatch::routes::router(RouteMount::DevServe, &RouteStates::default().with(srv))?;
 
     let addr = std::net::SocketAddr::from(([0, 0, 0, 0], port));
     let listener = tokio::net::TcpListener::bind(addr)

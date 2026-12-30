@@ -269,15 +269,12 @@ pub const fn session_ttl(insecure: bool) -> std::time::Duration {
 }
 
 const AUTH_OPEN_PATHS: &[&str] = &[
-    "/api/health",
-    "/api/auth/bootstrap",
     "/api/auth/web/signin",
     "/api/auth/web/signup",
     "/api/auth/web/signup_status",
     "/api/auth/web/signout",
     "/api/auth/native/token",
     "/api/discovery",
-    "/api/hooks/config-source",
 ];
 
 const OPTIONAL_AUTH_PATHS: &[&str] = &["/api/auth/web/signout", "/api/discovery", "/signin"];
@@ -286,16 +283,21 @@ const BOOTSTRAP_ALLOWED_TOOL: &str = "/api/v1/auth.token.create";
 
 const LOGIN_TOOL_PATH: &str = "/api/v1/auth.login";
 
-const AUTH_REQUIRED_PATHS: &[&str] = &["/docs.json"];
+fn declared_auth(path: &str) -> Option<RouteAuth> {
+    dispatch::routes::declared(path).map(|entry| entry.auth)
+}
 
 fn is_open_path(path: &str) -> bool {
-    AUTH_OPEN_PATHS.contains(&path)
+    AUTH_OPEN_PATHS.contains(&path) || declared_auth(path) == Some(RouteAuth::Public)
 }
 
 fn is_api_path(path: &str) -> bool {
-    path.starts_with("/api/") || path.starts_with("/v1/") || AUTH_REQUIRED_PATHS.contains(&path)
+    path.starts_with("/api/")
+        || path.starts_with("/v1/")
+        || declared_auth(path).is_some_and(|auth| auth != RouteAuth::Public)
 }
 
+use dispatch::routes::RouteAuth;
 use utils::hash::sha256_hex;
 
 fn extract_cookie<'a>(req: &'a Request, name: &str) -> Option<&'a str> {
@@ -864,8 +866,6 @@ pub(crate) enum ToolRoleCheck {
     },
 }
 
-const EXTRA_PATH_ROLES: &[(&str, &str)] = &[("/api/subscribe/fleet-update", "admin")];
-
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GrantedCaller<'a> {
     pub role: Option<&'a str>,
@@ -873,9 +873,10 @@ pub(crate) struct GrantedCaller<'a> {
 }
 
 pub(crate) fn extra_path_role(path: &str) -> Option<&'static str> {
-    EXTRA_PATH_ROLES
-        .iter()
-        .find_map(|&(p, role)| (p == path).then_some(role))
+    match declared_auth(path)? {
+        RouteAuth::Role(role) => Some(role.as_str()),
+        RouteAuth::Public | RouteAuth::Session => None,
+    }
 }
 
 pub(crate) fn check_tool_role(
@@ -887,8 +888,8 @@ pub(crate) fn check_tool_role(
         role: caller_role,
         can_mutate,
     } = caller;
-    if let Some(&(extra_path, required)) = EXTRA_PATH_ROLES.iter().find(|(p, _)| *p == path) {
-        return role_decision(extra_path, required, caller_role, can_mutate);
+    if let Some(required) = extra_path_role(path) {
+        return role_decision(path, required, caller_role, can_mutate);
     }
     let Some(raw) = tool_name_from_path(path) else {
         return ToolRoleCheck::Pass;
