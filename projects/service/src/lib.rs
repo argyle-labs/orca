@@ -745,7 +745,14 @@ impl BackupEnv {
         utils::cmd::run_checked_async(&mut self.command(program, args), format!("`{program}`"))
             .await
             .map(drop)
-            .map_err(|e| ServiceError::Transport(e.to_string()))
+            .map_err(|e| match e {
+                utils::cmd::CmdError::Spawn { source, .. } => {
+                    ServiceError::Transport(format!("spawn `{program}`: {source}"))
+                }
+                utils::cmd::CmdError::Failed { .. } => {
+                    ServiceError::Transport(format!("`{program}` failed: {e}"))
+                }
+            })
     }
 }
 

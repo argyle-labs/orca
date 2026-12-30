@@ -441,7 +441,9 @@ async fn apply_staged_in(
         .await??;
         run_staged(&stage, &input, caller_uid).await
     };
-    utils::time::bounded(timeout, "plugin run", run).await?
+    utils::time::bounded(timeout, "plugin run", run)
+        .await
+        .map_err(|_| anyhow::anyhow!("plugin did not finish within {}s", timeout.as_secs_f32()))?
 }
 
 async fn run_staged(stage: &Stage, input: &[u8], caller_uid: u32) -> Result<ApplyOutcome> {

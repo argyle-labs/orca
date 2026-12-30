@@ -191,9 +191,14 @@ async fn reserve_body_budget(
 ) -> Result<OwnedSemaphorePermit> {
     let total = u32::try_from(budget.available_permits()).unwrap_or(u32::MAX);
     let bytes = u32::try_from(bytes.min(BODY_BUDGET_BYTES)).unwrap_or(u32::MAX);
-    let what = format!("http.request: in-flight body budget for {bytes} bytes ({total} were free)");
-    utils::time::bounded(wait, what, budget.acquire_many_owned(bytes))
-        .await?
+    utils::time::bounded(wait, "http.request: in-flight body budget", budget.acquire_many_owned(bytes))
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "http.request: in-flight body budget exhausted; waited {}s for {bytes} bytes ({total} were free)",
+                wait.as_secs()
+            )
+        })?
         .map_err(|_| anyhow!("http.request: in-flight body budget closed"))
 }
 
@@ -991,7 +996,10 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("in-flight body budget for"), "got: {err}");
+            assert!(
+                err.contains("in-flight body budget exhausted"),
+                "got: {err}"
+            );
             let waiter = tokio::spawn(reserve_body_budget(
                 Arc::clone(&budget),
                 40,

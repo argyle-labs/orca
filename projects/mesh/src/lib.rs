@@ -3052,7 +3052,8 @@ pub(crate) fn bootstrap_client_tls(
 
 async fn connect_tcp(addr: &str, limit: Duration) -> Result<TcpStream> {
     utils::time::bounded(limit, format!("connect {addr}"), TcpStream::connect(addr))
-        .await?
+        .await
+        .map_err(|_| anyhow::anyhow!("connect {addr} timed out after {}s", limit.as_secs()))?
         .with_context(|| format!("connect {addr}"))
 }
 
