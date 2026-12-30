@@ -215,7 +215,7 @@ fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Co
     if is_csp_row(&args.noun, &args.name) {
         let caller = ctx.relay_caller();
         let admin = caller.is_some_and(|c| {
-            dispatch::tool_roles::satisfies(&c.role, contract::roles::Role::Admin.as_str())
+            dispatch::tool_roles::satisfies(&c.role, contract::roles::RoleName::Admin.as_str())
         });
         anyhow::ensure!(
             admin,

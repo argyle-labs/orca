@@ -275,7 +275,7 @@ fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOu
     let show_audit = ctx.owner_cli()
         || ctx
             .relay_caller()
-            .is_some_and(|c| c.satisfies(contract::roles::Role::Admin.as_str()));
+            .is_some_and(|c| c.satisfies(contract::roles::RoleName::Admin.as_str()));
 
     let LogsArgs {
         tail,

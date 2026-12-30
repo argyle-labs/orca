@@ -1,5 +1,5 @@
 #[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
-pub enum Role {
+pub enum RoleName {
     Any,
     Read,
     ReadOnly,
@@ -9,7 +9,7 @@ pub enum Role {
     SuperAdmin,
 }
 
-impl Role {
+impl RoleName {
     #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -58,7 +58,7 @@ pub enum Capability {
 #[must_use]
 pub fn grants(role: &str, capability: Capability) -> bool {
     match capability {
-        Capability::Reveal => satisfies(role, Role::SuperAdmin.as_str()),
+        Capability::Reveal => satisfies(role, RoleName::SuperAdmin.as_str()),
     }
 }
 

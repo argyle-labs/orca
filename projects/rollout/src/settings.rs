@@ -6,7 +6,7 @@ use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
 use contract::channel::Channel;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{NoStore, Resource, ResourceDecl};
-use contract::roles::Role;
+use contract::roles::RoleName;
 use contract::secrets_backend::SecretSource;
 use contract::tz::Tz;
 use contract::{OrcaError, ToolCtx};
@@ -18,8 +18,8 @@ use utils::BoxFuture;
 const TIMEZONE: &str = "settings.timezone";
 const CHANNEL: &str = "settings.channel";
 const AUTO_UPDATE: &str = "settings.auto_update";
-const LOCAL_ONLY_ROLE: Role = Role::SuperAdmin;
-const SECRET_SETTINGS_ROLE: Role = Role::Admin;
+const LOCAL_ONLY_ROLE: RoleName = RoleName::SuperAdmin;
+const SECRET_SETTINGS_ROLE: RoleName = RoleName::Admin;
 
 fn is_iana_timezone(name: &str) -> bool {
     Tz::parse(name).is_some()

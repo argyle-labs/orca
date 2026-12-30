@@ -81,7 +81,7 @@ pub struct Invocation {
     relay: Option<contract::mesh_relay::RelayState>,
 }
 
-const SYSTEM_ROLE: contract::roles::Role = contract::roles::Role::Read;
+const SYSTEM_ROLE: contract::roles::RoleName = contract::roles::RoleName::Read;
 
 impl Invocation {
     pub fn from_ctx(ctx: &ToolCtx) -> Result<Self> {
@@ -409,7 +409,10 @@ pub fn authorize_capability(cap: &str, inv: &Invocation) -> Result<()> {
         .into())
     };
     if inv.system
-        || !dispatch::tool_roles::satisfies(&inv.caller.role, contract::roles::Role::Admin.as_str())
+        || !dispatch::tool_roles::satisfies(
+            &inv.caller.role,
+            contract::roles::RoleName::Admin.as_str(),
+        )
     {
         return deny(&contract::refusal::reason(cap, "requires role `admin`"));
     }

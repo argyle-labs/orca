@@ -417,7 +417,10 @@ fn authorize_completer(item: &ActionItem, caller: Option<&CallerIdentity>) -> an
     };
     let originator = item.principal.as_deref() == Some(caller.username.as_str());
     if originator
-        || dispatch::tool_roles::satisfies(&caller.role, contract::roles::Role::SuperAdmin.as_str())
+        || dispatch::tool_roles::satisfies(
+            &caller.role,
+            contract::roles::RoleName::SuperAdmin.as_str(),
+        )
     {
         return Ok(());
     }

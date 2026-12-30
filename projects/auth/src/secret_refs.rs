@@ -288,8 +288,9 @@ async fn registered_schemes() -> Vec<String> {
 pub struct SecretRefs;
 
 fn is_admin(caller: Option<&contract::CallerIdentity>) -> bool {
-    caller
-        .is_some_and(|c| contract::roles::satisfies(&c.role, contract::roles::Role::Admin.as_str()))
+    caller.is_some_and(|c| {
+        contract::roles::satisfies(&c.role, contract::roles::RoleName::Admin.as_str())
+    })
 }
 
 fn may_resolve(ctx: &contract::ToolCtx) -> Result<(), contract::OrcaError> {

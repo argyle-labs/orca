@@ -864,8 +864,10 @@ pub(crate) enum ToolRoleCheck {
     },
 }
 
-const EXTRA_PATH_ROLES: &[(&str, contract::roles::Role)] =
-    &[("/api/subscribe/fleet-update", contract::roles::Role::Admin)];
+const EXTRA_PATH_ROLES: &[(&str, contract::roles::RoleName)] = &[(
+    "/api/subscribe/fleet-update",
+    contract::roles::RoleName::Admin,
+)];
 
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct GrantedCaller<'a> {

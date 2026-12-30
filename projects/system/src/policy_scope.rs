@@ -70,7 +70,7 @@ pub fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> bool {
             .ok()
             .flatten()
             .is_some_and(|u| {
-                dispatch::tool_roles::satisfies(&u.role, contract::roles::Role::Admin.as_str())
+                dispatch::tool_roles::satisfies(&u.role, contract::roles::RoleName::Admin.as_str())
             })
 }
 

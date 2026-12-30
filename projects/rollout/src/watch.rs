@@ -14,7 +14,7 @@ use crate::store::{self, PlanPage, ReleaseWatchRow, StoredPlan};
 
 const WATCH_INTERVAL: Duration = Duration::from_mins(10);
 const WATCH_DELAY: Duration = Duration::from_mins(3);
-const ADMIN: contract::roles::Role = contract::roles::Role::Admin;
+const ADMIN: contract::roles::RoleName = contract::roles::RoleName::Admin;
 const KEEP_FINISHED_PLANS: usize = 200;
 const AUTHORITY_NOTICE: &str = "authority";
 

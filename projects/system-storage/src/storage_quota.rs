@@ -2061,7 +2061,7 @@ async fn storage_quota_list(
     if ctx.owner_cli()
         || ctx
             .relay_caller()
-            .is_some_and(|c| c.satisfies(contract::roles::Role::Admin.as_str()))
+            .is_some_and(|c| c.satisfies(contract::roles::RoleName::Admin.as_str()))
     {
         Ok(out)
     } else {
