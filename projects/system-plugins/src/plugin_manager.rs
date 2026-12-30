@@ -198,7 +198,7 @@ async fn discover_into(
     let github_token = system::update::resolve_github_token(&config.env);
     let github_token = github_token.as_str();
     let previous_ref = &previous;
-    let discovered = system::release_source::Attempt::live(&hosts)
+    let discovered = system::release_source::SourceAttempt::live(&hosts)
         .first_success(|host| async move {
             crate::plugin_discovery::discover_from(
                 host.api(),

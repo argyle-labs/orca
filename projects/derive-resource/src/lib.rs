@@ -603,6 +603,7 @@ fn expand_replicated(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     merge: #ty::__replicate_merge,
                     keys: &[ #( #key_literals ),* ],
                     peer_delete: #peer_delete,
+                    unhashed: &[],
                 }
             }
         };

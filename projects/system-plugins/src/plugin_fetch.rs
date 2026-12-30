@@ -225,7 +225,7 @@ async fn resolve_release(source: PluginSource<'_>) -> Result<ResolvedRelease> {
     let sources = repo_sources(source.repo_url)?;
     let github_token = update::resolve_github_token(source.env);
     let github_token = github_token.as_str();
-    system::release_source::Attempt::live(&sources)
+    system::release_source::SourceAttempt::live(&sources)
         .first_success(|from| async move {
             let token = from.token(github_token);
             let release = resolve_release_from(source, from.api(), token).await?;
@@ -485,7 +485,7 @@ pub async fn fetch_file(
     let sources = repo_sources(repo_url)?;
     let github_token = update::resolve_github_token(env);
     let github_token = github_token.as_str();
-    system::release_source::Attempt::live(&sources)
+    system::release_source::SourceAttempt::live(&sources)
         .first_success(|from| async move {
             fetch_file_from(
                 net::http::shared(),

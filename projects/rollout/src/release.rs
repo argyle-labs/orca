@@ -132,7 +132,7 @@ pub fn toolkit_compatible(toolkit: &str, orca: &str) -> bool {
 }
 
 #[async_trait::async_trait]
-pub trait ReleaseSource: Send + Sync {
+pub trait ReleaseFeed: Send + Sync {
     async fn latest(&self, artifact: &Artifact, channel: Channel)
     -> anyhow::Result<Option<String>>;
     async fn verify(&self, artifact: &Artifact, version: &str)
@@ -312,7 +312,7 @@ impl RegistrySource {
         let sources = self.repo_sources(artifact).await?;
         let github_token = system::update::resolve_github_token(&self.ctx.config.env);
         let github_token = github_token.as_str();
-        system::release_source::Attempt::live(&sources)
+        system::release_source::SourceAttempt::live(&sources)
             .first_success(|from| async move {
                 let token = from.token(github_token);
                 let mut request = net::http::shared()
@@ -430,7 +430,7 @@ async fn list_orca_releases() -> anyhow::Result<Vec<FeedRelease>> {
 }
 
 #[async_trait::async_trait]
-impl ReleaseSource for RegistrySource {
+impl ReleaseFeed for RegistrySource {
     async fn latest(
         &self,
         artifact: &Artifact,

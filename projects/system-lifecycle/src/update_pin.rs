@@ -101,14 +101,14 @@ impl PinStore {
 
     fn record(self, name: &str, version: Option<String>) -> Result<()> {
         db::pool::Db::process()
-            .write(|c| db::config_store::set_stamped(c, self.noun, name, PinValue { version }))
+            .write(|c| db::config_store::set_local(c, self.noun, name, &PinValue { version }))
     }
 }
 
 #[derive(Debug)]
-pub struct Pins(Vec<UpdatePin>);
+pub struct PinTable(Vec<UpdatePin>);
 
-impl Pins {
+impl PinTable {
     pub fn load() -> Result<Self> {
         SYSTEM_PINS.held().map(Self)
     }
@@ -123,7 +123,7 @@ impl Pins {
 }
 
 pub fn pin_for(system_id: &str) -> Result<Option<String>> {
-    Ok(Pins::load()?.of(system_id).map(str::to_owned))
+    Ok(PinTable::load()?.of(system_id).map(str::to_owned))
 }
 
 fn require_known_system(id: Option<&SystemId>) -> Result<()> {
@@ -169,7 +169,7 @@ pub(crate) const fn list_query(
     }
 }
 
-fn listed(pins: Pins, args: UpdatePinListArgs) -> UpdatePins {
+fn listed(pins: PinTable, args: UpdatePinListArgs) -> UpdatePins {
     let query = list_query(args.search, args.limit, args.cursor);
     let page = query.apply(pins.0, |p| [p.scope.as_str(), p.version.as_str()]);
     UpdatePins {
@@ -191,7 +191,7 @@ pub(crate) fn update_pin_set(
 ) -> Result<UpdatePins> {
     let UpdatePinSetArgs { version, id } = args;
     SYSTEM_PINS.set(&scope_of(id.as_ref()), &version, id.as_ref())?;
-    Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
+    Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
 }
 
 #[orca_tool(
@@ -206,7 +206,7 @@ pub(crate) fn update_pin_clear(
 ) -> Result<UpdatePins> {
     let UpdatePinClearArgs { id } = args;
     SYSTEM_PINS.clear(&scope_of(id.as_ref()), id.as_ref())?;
-    Ok(listed(Pins::load()?, UpdatePinListArgs::default()))
+    Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
 }
 
 #[orca_tool(
@@ -219,7 +219,7 @@ pub(crate) fn update_pin_list(
     args: UpdatePinListArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
-    Ok(listed(Pins::load()?, args))
+    Ok(listed(PinTable::load()?, args))
 }
 
 #[cfg(test)]
@@ -273,20 +273,26 @@ mod tests {
         .await
     }
 
-    fn write_row(owner: &str, set_at_ms: i64, version: Option<&str>) {
-        let json = serde_json::json!({ "version": version, "set_at_ms": set_at_ms }).to_string();
+    fn write_row(owner: &str, tick: i64, version: Option<&str>) {
+        let json = serde_json::json!({ "version": version }).to_string();
+        let at = utils::time::now().to_rfc3339();
+        let base = db::testing::mesh_row_update(&json, &at, owner, owner);
         db::pool::Db::process()
             .write(|c| {
-                db::config_store::set(
+                db::config_store::upsert_mesh_row(
                     c,
-                    owner,
                     db::config_store::RowKey {
                         host_owner: owner,
                         noun: SYSTEM_PINS.noun,
                         name: FLEET_SCOPE,
                     },
-                    &json,
-                    owner,
+                    db::config_store::MeshRowUpdate {
+                        version: db::config_store::RowVersion {
+                            stamp: base.version.stamp + tick,
+                            origin: owner,
+                        },
+                        ..base
+                    },
                 )
             })
             .expect("write pin row");
@@ -357,7 +363,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owners_writing_the_same_ms_resolve_to_the_larger_owner() {
+    async fn owners_writing_the_same_version_resolve_to_the_larger_origin() {
         let b_first = in_scratch_db(async |_| {
             write_row("host-b", 100, Some("v2.0.0"));
             write_row("host-a", 100, Some("v1.0.0"));

@@ -150,7 +150,7 @@ pub fn set(sources: Vec<ReleaseSource>) -> Result<()> {
         bail!("at least one release source is required");
     }
     db::pool::Db::process().write(|c| {
-        db::config_store::set_stamped(c, SOURCES_NOUN, SOURCES_NAME, SourcesValue { sources })
+        db::config_store::set_local(c, SOURCES_NOUN, SOURCES_NAME, &SourcesValue { sources })
     })
 }
 
@@ -210,13 +210,13 @@ pub fn preferred() -> ReleaseSource {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Attempt<'a> {
+pub struct SourceAttempt<'a> {
     pub sources: &'a [ReleaseSource],
     pub failures: &'a FailureCache,
     pub now: Instant,
 }
 
-impl<'a> Attempt<'a> {
+impl<'a> SourceAttempt<'a> {
     #[must_use]
     pub fn live(sources: &'a [ReleaseSource]) -> Self {
         Self {
@@ -325,7 +325,7 @@ mod tests {
         let sources = vec![missing.clone(), broken.clone()];
         let failures = FailureCache::new(FAILURE_TTL);
         let now = Instant::now();
-        let attempt = Attempt {
+        let attempt = SourceAttempt {
             sources: &sources,
             failures: &failures,
             now,
@@ -345,7 +345,7 @@ mod tests {
         failures.record_failure(&first, now);
         failures.record_failure(&second, now);
         let tried = Mutex::new(Vec::new());
-        let found = Attempt {
+        let found = SourceAttempt {
             sources: &sources,
             failures: &failures,
             now,

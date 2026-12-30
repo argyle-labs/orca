@@ -205,7 +205,7 @@ async fn fetch_releases<T: for<'de> serde::Deserialize<'de>>(
 
 pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<UpdateInfo>> {
     let sources = crate::release_source::configured()?;
-    crate::release_source::Attempt::live(&sources)
+    crate::release_source::SourceAttempt::live(&sources)
         .first_success(
             |source| async move { check_for_update_from(source.api(), channel, token).await },
         )
@@ -359,7 +359,7 @@ pub async fn list_versions(
 ) -> Result<Vec<VersionEntry>> {
     let sources = crate::release_source::configured()?;
     list_versions_across(
-        crate::release_source::Attempt::live(&sources),
+        crate::release_source::SourceAttempt::live(&sources),
         home,
         channel,
         token,
@@ -368,7 +368,7 @@ pub async fn list_versions(
 }
 
 async fn list_versions_across(
-    attempt: crate::release_source::Attempt<'_>,
+    attempt: crate::release_source::SourceAttempt<'_>,
     home: Option<&std::path::Path>,
     channel: Channel,
     token: &str,
@@ -2266,7 +2266,7 @@ mod tests {
             failures: &FailureCache,
             now: std::time::Instant,
         ) -> String {
-            let attempt = crate::release_source::Attempt {
+            let attempt = crate::release_source::SourceAttempt {
                 sources,
                 failures,
                 now,
@@ -2278,28 +2278,31 @@ mod tests {
                 .tag
         }
 
-        #[tokio::test]
-        async fn the_gitea_source_is_used_first() {
-            let gitea = release_server(200, "v1.0.0").await;
+        async fn gitea_then_github(
+            gitea_status: u16,
+        ) -> (MockServer, MockServer, [ReleaseSource; 2]) {
+            let gitea = release_server(gitea_status, "v1.0.0").await;
             let github = release_server(200, "v2.0.0").await;
             let sources = [
                 ReleaseSource::Gitea(api_of(&gitea)),
                 ReleaseSource::Github(api_of(&github)),
             ];
+            (gitea, github, sources)
+        }
+
+        #[tokio::test]
+        async fn the_gitea_source_is_used_first() {
+            let (gitea, github, sources) = gitea_then_github(200).await;
             let failures = FailureCache::new(std::time::Duration::from_mins(1));
             let now = std::time::Instant::now();
             assert_eq!(newest(&sources, &failures, now).await, "v1.0.0");
+            assert_eq!(hits(&gitea).await, 1);
             assert_eq!(hits(&github).await, 0);
         }
 
         #[tokio::test]
         async fn a_failing_gitea_falls_through_to_github() {
-            let gitea = release_server(500, "v1.0.0").await;
-            let github = release_server(200, "v2.0.0").await;
-            let sources = [
-                ReleaseSource::Gitea(api_of(&gitea)),
-                ReleaseSource::Github(api_of(&github)),
-            ];
+            let (_gitea, _github, sources) = gitea_then_github(500).await;
             let failures = FailureCache::new(std::time::Duration::from_mins(1));
             let now = std::time::Instant::now();
             assert_eq!(newest(&sources, &failures, now).await, "v2.0.0");
@@ -2307,12 +2310,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_failed_source_is_skipped_within_the_window_and_retried_after() {
-            let gitea = release_server(500, "v1.0.0").await;
-            let github = release_server(200, "v2.0.0").await;
-            let sources = [
-                ReleaseSource::Gitea(api_of(&gitea)),
-                ReleaseSource::Github(api_of(&github)),
-            ];
+            let (gitea, _github, sources) = gitea_then_github(500).await;
             let failures = FailureCache::new(std::time::Duration::from_mins(1));
             let now = std::time::Instant::now();
             newest(&sources, &failures, now).await;
