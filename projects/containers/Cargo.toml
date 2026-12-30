@@ -16,6 +16,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
+inventory = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
@@ -31,6 +32,7 @@ notifications = { workspace = true }
 clap = { workspace = true }
 
 [dev-dependencies]
+contract = { workspace = true, features = ["in-process", "test-util"] }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 serial_test = { workspace = true }

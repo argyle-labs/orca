@@ -18,6 +18,7 @@ enum CallFlag {
     SecondFactor,
     OwnerCli,
     InPerson,
+    WaitsForFirstFill,
 }
 
 impl CallFlag {
@@ -29,6 +30,7 @@ impl CallFlag {
             Self::SecondFactor => 1 << 3,
             Self::OwnerCli => 1 << 4,
             Self::InPerson => 1 << 5,
+            Self::WaitsForFirstFill => 1 << 6,
         }
     }
 }
@@ -220,6 +222,16 @@ impl ToolCtx {
 
     pub const fn set_owner_cli(&mut self, owner: bool) {
         self.flags.set(CallFlag::OwnerCli, owner);
+        self.flags.set(CallFlag::WaitsForFirstFill, owner);
+    }
+
+    pub const fn set_waits_for_first_fill(&mut self, waits: bool) {
+        self.flags.set(CallFlag::WaitsForFirstFill, waits);
+    }
+
+    #[must_use]
+    pub const fn waits_for_first_fill(&self) -> bool {
+        self.flags.has(CallFlag::WaitsForFirstFill)
     }
 
     #[must_use]

@@ -233,6 +233,24 @@ pub(crate) async fn update_as_node(
     .await
 }
 
+fn warm_as_node(_: &contract::ToolCtx) {
+    let peers = match db::pool::with_pooled_or_open(db::mesh::list_peers) {
+        Ok(peers) => peers,
+        Err(e) => {
+            tracing::warn!("peer info warm: list peers: {e:#}");
+            return;
+        }
+    };
+    for peer in peers.iter().filter(|p| p.departed_at.is_none()) {
+        DETAIL_AS_NODE.prefill(&peer.peer_id, fetch_detail(&peer.peer_id, exec_as_node));
+        UPDATE_AS_NODE.prefill(&peer.peer_id, fetch_update(&peer.peer_id, exec_as_node));
+    }
+}
+
+inventory::submit! {
+    contract::swr::RosterWarmer(warm_as_node)
+}
+
 pub async fn revalidate_as_node(peer_id: &str) {
     tokio::join!(
         DETAIL_AS_NODE.revalidate(peer_id, fetch_detail(peer_id, exec_as_node)),
@@ -292,8 +310,9 @@ pub fn remove(peer_id: &str) {
 
 pub fn retain_only<S: std::hash::BuildHasher>(
     active_peer_ids: &std::collections::HashSet<String, S>,
+    refresh_ahead: Duration,
 ) {
-    contract::swr::maintain_all(Some(active_peer_ids));
+    contract::swr::maintain_all(Some(active_peer_ids), refresh_ahead);
     if let Ok(mut g) = PING_CACHE.write() {
         g.retain(|k, _| active_peer_ids.contains(k));
     }
@@ -348,7 +367,7 @@ mod tests {
         put_liveness(keep, PeerLiveness::default());
         put_liveness(drop_it, PeerLiveness::default());
         let active: std::collections::HashSet<String> = std::iter::once(keep.to_owned()).collect();
-        retain_only(&active);
+        retain_only(&active, Duration::ZERO);
         assert!(liveness_if_fresh(keep).is_some());
         assert!(liveness_if_fresh(drop_it).is_none());
     }
@@ -491,9 +510,12 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cold_peer_waits_for_its_first_refresh_and_reports_its_error() {
+    async fn a_cold_peer_is_warming_and_after_a_failed_first_refresh_is_that_error() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
         let no_route = || async { Err(anyhow::anyhow!("no route")) };
+        let cold = read_or_refresh(&CACHE, "p", false, no_route, "probe").await;
+        assert!(cold.unwrap_err().to_string().contains("probe: warming"));
+        CACHE.revalidate("p", no_route).await;
         let failed = read_or_refresh(&CACHE, "p", false, no_route, "probe").await;
         assert!(failed.unwrap_err().to_string().contains("probe: no route"));
     }

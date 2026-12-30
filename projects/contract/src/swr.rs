@@ -20,7 +20,7 @@ pub const MIN_RETRY_AFTER: Duration = Duration::from_millis(250);
 type InRoster<'a> = &'a dyn Fn(&str) -> bool;
 
 trait Maintained: Send + Sync {
-    fn maintain(&'static self, in_roster: Option<InRoster<'_>>);
+    fn maintain(&'static self, in_roster: Option<InRoster<'_>>, refresh_ahead: Duration);
     fn forget_system(&self, system: &str);
     fn forget_if_lists_containers(&self);
 }
@@ -34,11 +34,25 @@ fn registered_caches() -> Vec<&'static dyn Maintained> {
         .clone()
 }
 
-pub fn maintain_all<S: std::hash::BuildHasher>(live_systems: Option<&HashSet<String, S>>) {
+pub fn maintain_all<S: std::hash::BuildHasher>(
+    live_systems: Option<&HashSet<String, S>>,
+    refresh_ahead: Duration,
+) {
     let contains = live_systems.map(|live| move |system: &str| live.contains(system));
     let in_roster = contains.as_ref().map(|f| -> InRoster<'_> { f });
     for cache in registered_caches() {
-        cache.maintain(in_roster);
+        cache.maintain(in_roster, refresh_ahead);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct RosterWarmer(pub fn(&crate::ToolCtx));
+
+inventory::collect!(RosterWarmer);
+
+pub fn warm_roster(ctx: &crate::ToolCtx) {
+    for warmer in inventory::iter::<RosterWarmer> {
+        (warmer.0)(ctx);
     }
 }
 
@@ -65,6 +79,15 @@ pub fn caller_scoped_key(system: &str, ctx: &crate::ToolCtx, view: &str) -> Stri
         "{system}{KEY_SEPARATOR}{}{KEY_SEPARATOR}{view}",
         ctx.cache_scope()
     )
+}
+
+#[must_use]
+pub fn first_fill_budget(ctx: &crate::ToolCtx) -> Duration {
+    if ctx.waits_for_first_fill() {
+        crate::fanout::SYSTEM_DEADLINE
+    } else {
+        Duration::ZERO
+    }
 }
 
 fn system_of(key: &str) -> &str {
@@ -98,11 +121,11 @@ enum OnContainerChange {
 enum WhenIdle {
     Evict,
     Keep,
+    KeepWarm,
 }
 
 pub struct Swr<T> {
     ttl: Duration,
-    first_fill: Duration,
     keyed_by_system: bool,
     on_container_change: OnContainerChange,
     when_idle: WhenIdle,
@@ -317,10 +340,15 @@ impl<T: Send + Sync + 'static> Swr<T> {
         self
     }
 
+    #[must_use]
+    pub const fn kept_warm(mut self) -> Self {
+        self.when_idle = WhenIdle::KeepWarm;
+        self
+    }
+
     fn build(ttl: Duration, keyed_by_system: bool) -> Self {
         Self {
             ttl,
-            first_fill: crate::fanout::SYSTEM_DEADLINE,
             keyed_by_system,
             on_container_change: OnContainerChange::Ignore,
             when_idle: WhenIdle::Evict,
@@ -339,7 +367,7 @@ impl<T: Send + Sync + 'static> Swr<T> {
         F: Fn() -> Fut + Send + Sync + 'static,
         Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
     {
-        self.read_within(key, Some(self.first_fill), boxed(fetch))
+        self.read_within(key, Some(Duration::ZERO), boxed(fetch))
             .await
     }
 
@@ -362,6 +390,20 @@ impl<T: Send + Sync + 'static> Swr<T> {
         Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
     {
         self.read_within(key, Some(budget), boxed(fetch)).await
+    }
+
+    pub async fn read_for<F, Fut>(
+        &'static self,
+        ctx: &crate::ToolCtx,
+        key: &str,
+        fetch: F,
+    ) -> Cached<T>
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+    {
+        self.read_within(key, Some(first_fill_budget(ctx)), boxed(fetch))
+            .await
     }
 
     async fn read_within(
@@ -412,6 +454,20 @@ impl<T: Send + Sync + 'static> Swr<T> {
             refresh.start(fetch).await.ok();
         }
         self.peek(key).unwrap_or_else(Cached::empty)
+    }
+
+    pub fn prefill<F, Fut>(&'static self, key: &str, fetch: F)
+    where
+        F: Fn() -> Fut + Send + Sync + 'static,
+        Fut: Future<Output = anyhow::Result<T>> + Send + 'static,
+    {
+        if self.lock().by_key.contains_key(key) {
+            return;
+        }
+        let fetch = boxed(fetch);
+        if let (_, Some(refresh)) = self.claim(key, Claim::Warm, &fetch) {
+            refresh.start(fetch);
+        }
     }
 
     pub async fn revalidate<F, Fut>(&'static self, key: &str, fetch: F) -> Cached<T>
@@ -536,14 +592,20 @@ impl<T: Send + Sync + 'static> Swr<T> {
         }
     }
 
-    fn rewarm_stale(&'static self) {
+    fn rewarm_stale(&'static self, kept_warm: &dyn Fn(&str) -> bool, refresh_ahead: Duration) {
         let idle_after = self.idle_after();
         let mut slots = self.lock();
         let stale: Vec<(String, Fetch<T>)> = slots
             .by_key
             .iter()
-            .filter(|(_, slot)| slot.refreshes_in_flight == 0 && !self.is_fresh(slot))
-            .filter(|(_, slot)| slot.read_at.is_some_and(|t| t.elapsed() < idle_after))
+            .filter(|(_, slot)| slot.refreshes_in_flight == 0)
+            .filter(|(key, slot)| {
+                if kept_warm(key.as_str()) {
+                    !self.fresh_for(slot, refresh_ahead)
+                } else {
+                    !self.is_fresh(slot) && slot.read_at.is_some_and(|t| t.elapsed() < idle_after)
+                }
+            })
             .filter_map(|(key, slot)| slot.fetch.clone().map(|f| (key.clone(), f)))
             .collect();
         let mut due = Vec::with_capacity(stale.len());
@@ -565,7 +627,9 @@ impl<T: Send + Sync + 'static> Swr<T> {
     }
 
     fn remaining_fill(&self, slot: &Slot<T>) -> Duration {
-        let expected = slot.last_fill_took.unwrap_or(self.first_fill);
+        let expected = slot
+            .last_fill_took
+            .unwrap_or(crate::fanout::SYSTEM_DEADLINE);
         let in_flight_for = slot
             .refresh_started_at
             .map_or(Duration::ZERO, |t| t.elapsed());
@@ -573,7 +637,14 @@ impl<T: Send + Sync + 'static> Swr<T> {
     }
 
     fn is_fresh(&self, slot: &Slot<T>) -> bool {
-        !slot.marked_stale && slot.attempted_at.is_some_and(|t| t.elapsed() < self.ttl)
+        self.fresh_for(slot, Duration::ZERO)
+    }
+
+    fn fresh_for(&self, slot: &Slot<T>, ahead: Duration) -> bool {
+        !slot.marked_stale
+            && slot
+                .attempted_at
+                .is_some_and(|t| t.elapsed().saturating_add(ahead) < self.ttl)
     }
 
     fn store(&self, key: &str, ticket: u64, outcome: anyhow::Result<T>) {
@@ -649,16 +720,20 @@ impl<T: Send + Sync + 'static> Swr<T> {
 }
 
 impl<T: Send + Sync + 'static> Maintained for Swr<T> {
-    fn maintain(&'static self, in_roster: Option<InRoster<'_>>) {
+    fn maintain(&'static self, in_roster: Option<InRoster<'_>>, refresh_ahead: Duration) {
         let idle_after = self.idle_after();
+        let member =
+            |key: &str| self.keyed_by_system && in_roster.is_some_and(|f| f(system_of(key)));
+        let kept_warm = |key: &str| self.when_idle == WhenIdle::KeepWarm || member(key);
         self.lock().by_key.retain(|key, slot| {
-            let in_use = self.when_idle == WhenIdle::Keep
+            let in_use = self.when_idle != WhenIdle::Evict
+                || member(key.as_str())
                 || slot.refreshes_in_flight > 0
                 || slot.read_at.is_some_and(|t| t.elapsed() < idle_after);
             let listed = !self.keyed_by_system || in_roster.is_none_or(|f| f(system_of(key)));
             in_use && listed
         });
-        self.rewarm_stale();
+        self.rewarm_stale(&kept_warm, refresh_ahead);
     }
 
     fn forget_system(&self, system: &str) {
@@ -718,11 +793,29 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cold_read_waits_for_a_fill_that_lands_within_the_budget() {
+    async fn a_cold_read_answers_warming_without_waiting() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
         let started = Instant::now();
         let cold = CACHE
             .read("k", || async {
+                tokio::time::sleep(Duration::from_secs(3)).await;
+                Ok(8)
+            })
+            .await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert!(cold.value.is_none());
+        let err = cold.missing("probe");
+        let warming = typed(&err);
+        assert_eq!(warming.code.as_deref(), Some(WARMING_CODE));
+        assert_eq!(warming.retry_after_ms, Some(10_000));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_waiting_read_takes_a_fill_that_lands_within_its_budget() {
+        static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
+        let started = Instant::now();
+        let cold = CACHE
+            .read_waiting("k", crate::fanout::SYSTEM_DEADLINE, || async {
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 Ok(8)
             })
@@ -736,11 +829,11 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_cold_read_past_the_budget_is_warming_with_a_retry_hint() {
+    async fn a_waiting_read_past_its_budget_is_warming_with_a_retry_hint() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_mins(1)));
         let started = Instant::now();
         let cold = CACHE
-            .read("k", || async {
+            .read_waiting("k", crate::fanout::SYSTEM_DEADLINE, || async {
                 tokio::time::sleep(crate::fanout::SYSTEM_DEADLINE * 3).await;
                 Ok(8)
             })
@@ -778,14 +871,14 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_read_of_an_evicted_slot_waits_for_its_fill_again() {
+    async fn a_waiting_read_of_an_evicted_slot_waits_for_its_fill_again() {
         static CACHE: LazyLock<Swr<u32>> = LazyLock::new(|| Swr::new(Duration::from_secs(10)));
-        CACHE.read("k", || async { Ok(1) }).await;
+        CACHE.refresh("k", || async { Ok(1) }).await;
         tokio::time::advance(Duration::from_secs(45)).await;
-        CACHE.maintain(None);
+        CACHE.maintain(None, Duration::ZERO);
         assert!(CACHE.peek("k").is_none());
         let again = CACHE
-            .read("k", || async {
+            .read_waiting("k", crate::fanout::SYSTEM_DEADLINE, || async {
                 tokio::time::sleep(Duration::from_secs(2)).await;
                 Ok(2)
             })
@@ -1014,10 +1107,50 @@ mod tests {
         PLAIN.refresh("all", || async { Ok(1) }).await;
         let roster = HashSet::from(["live".to_owned()]);
         let in_roster = |system: &str| roster.contains(system);
-        PER_SYSTEM.maintain(Some(&in_roster));
-        PLAIN.maintain(Some(&in_roster));
+        PER_SYSTEM.maintain(Some(&in_roster), Duration::ZERO);
+        PLAIN.maintain(Some(&in_roster), Duration::ZERO);
         assert!(PER_SYSTEM.peek(&retired).is_none());
         assert!(PLAIN.peek("all").is_some());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_roster_member_slot_is_refreshed_ahead_of_going_stale_and_never_evicted() {
+        static CACHE: LazyLock<Swr<usize>> =
+            LazyLock::new(|| Swr::per_system(Duration::from_secs(15)));
+        static CALLS: AtomicUsize = AtomicUsize::new(0);
+        let member = format!("member{KEY_SEPARATOR}scope{KEY_SEPARATOR}v");
+        let departed = format!("departed{KEY_SEPARATOR}scope{KEY_SEPARATOR}v");
+        CACHE.prefill(&member, || async {
+            Ok(CALLS.fetch_add(1, Ordering::SeqCst))
+        });
+        CACHE.refresh(&departed, || async { Ok(9) }).await;
+        CACHE.until_settled(2).await;
+        let roster = HashSet::from(["member".to_owned()]);
+        let in_roster = |system: &str| roster.contains(system);
+        tokio::time::advance(Duration::from_secs(5)).await;
+        CACHE.maintain(Some(&in_roster), Duration::from_secs(15));
+        CACHE.until_settled(3).await;
+        assert!(CACHE.peek(&departed).is_none());
+        tokio::time::advance(Duration::from_mins(10)).await;
+        CACHE.maintain(Some(&in_roster), Duration::from_secs(15));
+        CACHE.until_settled(4).await;
+        let warm = CACHE.peek(&member).unwrap();
+        assert_eq!(warm.value.as_deref(), Some(&2));
+        assert!(!warm.stale);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_prefilled_slot_answers_the_first_read_from_cache() {
+        static CACHE: LazyLock<Swr<u32>> =
+            LazyLock::new(|| Swr::per_system(Duration::from_mins(1)));
+        CACHE.prefill("member", || async { Ok(4) });
+        CACHE.prefill("member", || async { Ok(5) });
+        CACHE.until_settled(1).await;
+        let started = Instant::now();
+        let first = CACHE.read("member", || async { Ok(6) }).await;
+        assert_eq!(started.elapsed(), Duration::ZERO);
+        assert_eq!(first.value.as_deref(), Some(&4));
+        assert!(!first.stale);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1027,7 +1160,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(30)).await;
         CACHE.refresh("recent", || async { Ok(2) }).await;
         tokio::time::advance(Duration::from_secs(15)).await;
-        CACHE.maintain(None);
+        CACHE.maintain(None, Duration::ZERO);
         assert!(CACHE.peek("idle").is_none());
         assert!(CACHE.peek("recent").is_some());
     }
@@ -1054,7 +1187,7 @@ mod tests {
             .refresh("k", || async { Ok(CALLS.fetch_add(1, Ordering::SeqCst)) })
             .await;
         tokio::time::advance(Duration::from_secs(11)).await;
-        CACHE.maintain(None);
+        CACHE.maintain(None, Duration::ZERO);
         CACHE.until_settled(2).await;
         let rewarmed = CACHE.peek("k").unwrap();
         assert_eq!(rewarmed.value.as_deref(), Some(&1));
@@ -1147,7 +1280,7 @@ mod tests {
             .refresh("k", || async { Ok(CALLS.fetch_add(1, Ordering::SeqCst)) })
             .await;
         tokio::time::advance(Duration::from_mins(10)).await;
-        CACHE.maintain(None);
+        CACHE.maintain(None, Duration::ZERO);
         tokio::task::yield_now().await;
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);
         let idle = CACHE.peek("k").unwrap();
@@ -1174,7 +1307,7 @@ mod tests {
             .warm("k", || async { Ok(CALLS.fetch_add(1, Ordering::SeqCst)) })
             .await;
         tokio::time::advance(Duration::from_secs(11)).await;
-        CACHE.maintain(None);
+        CACHE.maintain(None, Duration::ZERO);
         tokio::task::yield_now().await;
         assert!(CACHE.peek("k").is_none());
         assert_eq!(CALLS.load(Ordering::SeqCst), 1);

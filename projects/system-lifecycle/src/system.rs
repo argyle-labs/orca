@@ -244,14 +244,12 @@ async fn system_detail(
     if let Some(id) = args.id.as_deref()
         && !names_this_system(id, ctx)?
     {
-        let key = contract::swr::caller_scoped_key(id, ctx, &format!("{:?}", args.view));
-        let (id, ctx, view) = (id.to_owned(), ctx.for_shared_fetch(), args.view);
         let cached = REMOTE_DETAIL
-            .read(&key, move || {
-                let (id, ctx) = (id.clone(), ctx.clone());
-                let remote = SystemDetailArgs { view, id: None };
-                async move { dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await }
-            })
+            .read_for(
+                ctx,
+                &remote_detail_key(id, ctx, args.view),
+                remote_detail_fetch(id, ctx, args.view),
+            )
             .await;
         let mut out = cached
             .value
@@ -353,9 +351,10 @@ async fn system_health(
         Some(id) if is_self(&id, &local) => Ok(SystemHealthResult::One(Box::new(local))),
         Some(id) => {
             if let Some(down) = cached_row_for(&id, &id) {
-                return Err(
-                    contract::OrcaError::unavailable(down.error.unwrap_or_default()).into(),
-                );
+                let message = down.error.unwrap_or_else(|| format!("{id} unreachable"));
+                return Err(contract::OrcaError::unavailable(message)
+                    .with_code(UNREACHABLE_CODE)
+                    .into());
             }
             Ok(SystemHealthResult::One(Box::new(
                 remote_health(&id, ctx).await?,
@@ -453,6 +452,8 @@ fn peer_health(mut report: HealthReport, id: &SystemId) -> HealthReport {
     report
 }
 
+const UNREACHABLE_CODE: &str = "system.unreachable";
+
 fn unreachable_row(id: &SystemId, host: &str, error: String) -> MeshHealthRow {
     let remedy = if db::reachability::is_asleep(id.as_str()) {
         contract::Remedy::new("system.asleep", format!("{host} is asleep"))
@@ -462,7 +463,7 @@ fn unreachable_row(id: &SystemId, host: &str, error: String) -> MeshHealthRow {
                 args: serde_json::json!({ "id": id.as_str() }).into(),
             })
     } else {
-        contract::Remedy::new("system.unreachable", format!("{host} is not answering"))
+        contract::Remedy::new(UNREACHABLE_CODE, format!("{host} is not answering"))
             .cause(error.clone())
             .action(
                 contract::ManualSteps::new("orca cannot reach the system to repair it")
@@ -547,17 +548,72 @@ async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> Mes
     }
 }
 
+fn remote_detail_key(id: &str, ctx: &contract::ToolCtx, view: SystemDetailView) -> String {
+    contract::swr::caller_scoped_key(id, ctx, &format!("{view:?}"))
+}
+
+fn remote_detail_fetch(
+    id: &str,
+    ctx: &contract::ToolCtx,
+    view: SystemDetailView,
+) -> impl Fn() -> contract::BoxFuture<'static, anyhow::Result<SystemDetailOutput>> + Send + Sync + 'static
+{
+    let (id, shared) = (id.to_owned(), ctx.for_shared_fetch());
+    move || {
+        let (id, ctx) = (id.clone(), shared.clone());
+        let remote = SystemDetailArgs { view, id: None };
+        Box::pin(async move { dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await })
+    }
+}
+
+fn remote_health_fetch(
+    id: &SystemId,
+    ctx: &contract::ToolCtx,
+) -> impl Fn() -> contract::BoxFuture<'static, anyhow::Result<SystemHealthResult>> + Send + Sync + 'static
+{
+    let (target, shared) = (id.clone(), ctx.for_shared_fetch());
+    move || {
+        let (target, shared) = (target.clone(), shared.clone());
+        let args = SystemHealthArgs {
+            id: Some(target.clone()),
+        };
+        Box::pin(
+            async move { dispatch::cli::exec_remote::<SystemHealth>(&target, args, &shared).await },
+        )
+    }
+}
+
+fn warm_remote_status(ctx: &contract::ToolCtx) {
+    let targets = match mesh::fleet_targets::fleet_targets() {
+        Ok(targets) => targets,
+        Err(e) => {
+            tracing::warn!("system status warm: enumerate mesh systems: {e:#}");
+            return;
+        }
+    };
+    for member in targets.iter().filter(|t| !t.is_local).map(|t| &t.peer_id) {
+        let view = SystemDetailView::default();
+        REMOTE_DETAIL.prefill(
+            &remote_detail_key(member, ctx, view),
+            remote_detail_fetch(member, ctx, view),
+        );
+        if let Ok(id) = member.parse::<SystemId>() {
+            REMOTE_HEALTH.prefill(
+                &contract::swr::caller_scoped_key(&id, ctx, ""),
+                remote_health_fetch(&id, ctx),
+            );
+        }
+    }
+}
+
+inventory::submit! {
+    contract::swr::RosterWarmer(warm_remote_status)
+}
+
 async fn remote_health(id: &SystemId, ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
     let key = contract::swr::caller_scoped_key(id, ctx, "");
-    let (target, shared) = (id.clone(), ctx.for_shared_fetch());
     let cached = REMOTE_HEALTH
-        .read(&key, move || {
-            let (target, shared) = (target.clone(), shared.clone());
-            let args = SystemHealthArgs {
-                id: Some(target.clone()),
-            };
-            async move { dispatch::cli::exec_remote::<SystemHealth>(&target, args, &shared).await }
-        })
+        .read_for(ctx, &key, remote_health_fetch(id, ctx))
         .await;
     match cached
         .value
@@ -1363,29 +1419,18 @@ mod tests {
         }
     }
 
-    struct Silent;
-
-    #[async_trait::async_trait]
-    impl contract::RemoteExec for Silent {
-        async fn exec(
-            &self,
-            _peer: &str,
-            _tool: &str,
-            _args: utils::json::JsonRpcValue,
-            _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<utils::json::JsonRpcValue> {
-            std::future::pending().await
-        }
-    }
-
     #[tokio::test(start_paused = true)]
-    async fn a_remote_health_still_warming_is_unavailable_with_a_retry_hint() {
+    async fn a_cold_remote_health_answers_warming_at_once_with_a_retry_hint() {
         let mut ctx = empty_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(Silent));
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(
+            contract::test_util::Silent,
+        ));
         let args = SystemHealthArgs {
             id: Some(utils::id::new().parse().expect("minted id is a system id")),
         };
+        let started = tokio::time::Instant::now();
         let out = db::with_db_path(ctx.config.db_path.clone(), system_health(args, &ctx)).await;
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
         let err = out.err().expect("a silent peer has no health yet");
         let warming = err
             .downcast_ref::<contract::OrcaError>()

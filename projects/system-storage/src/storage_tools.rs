@@ -2032,6 +2032,7 @@ async fn authoritative_foreign_views(
     let mut set = tokio::task::JoinSet::new();
     for host in foreign_hosts {
         let key = contract::swr::caller_scoped_key(&host, ctx, "storage.mount.list");
+        let budget = contract::swr::first_fill_budget(ctx);
         let svc = Arc::clone(&svc);
         let origin = contract::RemoteCallOrigin {
             caller: ctx.relay_caller(),
@@ -2039,7 +2040,7 @@ async fn authoritative_foreign_views(
         };
         set.spawn(async move {
             FOREIGN_MOUNTS
-                .read(&key, move || {
+                .read_waiting(&key, budget, move || {
                     let (svc, host, origin) = (Arc::clone(&svc), host.clone(), origin.clone());
                     async move {
                         let answer = tokio::time::timeout(

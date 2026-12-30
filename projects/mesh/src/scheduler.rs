@@ -17,7 +17,7 @@ const TICK_INTERVAL: Duration = Duration::from_secs(15);
 pub const OFFER_TTL_SECS: i64 = 600;
 const PAIRING_CODE_LEN: usize = 6;
 
-pub fn spawn() -> tokio::task::JoinHandle<()> {
+pub fn spawn(ctx: Arc<contract::ToolCtx>) -> tokio::task::JoinHandle<()> {
     tokio::spawn(warm_local_summary());
     periodic::spawn(
         periodic::PeriodicSpec {
@@ -25,11 +25,14 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
             initial_delay: Duration::ZERO,
             interval: TICK_INTERVAL,
         },
-        periodic::boxed(tick),
+        periodic::boxed(move || {
+            let ctx = Arc::clone(&ctx);
+            async move { tick(&ctx).await }
+        }),
     )
 }
 
-async fn tick() -> Result<()> {
+async fn tick(ctx: &contract::ToolCtx) -> Result<()> {
     let active_ids: std::collections::HashSet<String> = db::pool::with_pooled_or_open(|conn| {
         Ok(pdb::list_peers(conn)?
             .into_iter()
@@ -39,7 +42,8 @@ async fn tick() -> Result<()> {
     if let Err(e) = crate::refresh_roster() {
         tracing::warn!("mesh.scheduler roster refresh failed: {e:#}");
     }
-    crate::peer_info::retain_only(&active_ids);
+    crate::peer_info::retain_only(&active_ids, TICK_INTERVAL);
+    contract::swr::warm_roster(ctx);
     Ok(())
 }
 

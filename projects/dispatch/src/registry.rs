@@ -769,7 +769,10 @@ struct ToolHttpState {
 }
 
 #[cfg(feature = "server")]
-type HttpReply = std::result::Result<axum::response::Response, (StatusCode, Json<Value>)>;
+type ErrorReply = (StatusCode, HeaderMap, Json<Value>);
+
+#[cfg(feature = "server")]
+type HttpReply = std::result::Result<axum::response::Response, ErrorReply>;
 
 #[cfg(feature = "server")]
 type QueryPairs = std::result::Result<Query<Vec<(String, String)>>, QueryRejection>;
@@ -853,17 +856,10 @@ async fn http_dispatch(
             reply
         })
         .map_err(|e| {
-            if let Some(oe) = find_orca_error(&e) {
-                let kind = oe.kind;
-                let body = serde_json::to_value(oe).unwrap_or_else(
-                    |_| json!({ "kind": "internal", "message": "serialize failure" }),
-                );
-                let status = StatusCode::from_u16(kind.http_status())
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                return (status, Json(body));
-            }
-            let oe = contract::OrcaError::internal(e.to_string());
-            orca_error_response(&oe)
+            find_orca_error(&e).map_or_else(
+                || orca_error_response(&contract::OrcaError::internal(e.to_string())),
+                orca_error_response,
+            )
         })
 }
 
@@ -941,12 +937,19 @@ fn find_orca_error(e: &anyhow::Error) -> Option<&contract::OrcaError> {
 }
 
 #[cfg(feature = "server")]
-fn orca_error_response(oe: &contract::OrcaError) -> (StatusCode, Json<Value>) {
+fn orca_error_response(oe: &contract::OrcaError) -> ErrorReply {
     let status =
         StatusCode::from_u16(oe.kind.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let body = serde_json::to_value(oe)
         .unwrap_or_else(|_| json!({ "kind": "internal", "message": oe.message }));
-    (status, Json(body))
+    let mut headers = HeaderMap::new();
+    if let Some(ms) = oe.retry_after_ms {
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            axum::http::HeaderValue::from(ms.div_ceil(1000)),
+        );
+    }
+    (status, headers, Json(body))
 }
 
 #[must_use]
@@ -1935,11 +1938,25 @@ mod tests {
                 .step("Enable", "in the UI")
                 .verify("x status"),
         );
-        let (status, Json(body)) = orca_error_response(&oe);
+        let (status, headers, Json(body)) = orca_error_response(&oe);
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert!(headers.get(axum::http::header::RETRY_AFTER).is_none());
         assert_eq!(body["code"], "x.off");
         assert_eq!(body["remediation"]["type"], "manual");
         assert_eq!(body["remediation"]["steps"][0]["verify"], "x status");
+    }
+
+    #[cfg(feature = "server")]
+    #[test]
+    fn a_warming_error_tells_the_client_when_to_retry() {
+        let oe = contract::OrcaError {
+            retry_after_ms: Some(1_200),
+            ..contract::OrcaError::unavailable("system.detail: warming")
+                .with_code(contract::swr::WARMING_CODE)
+        };
+        let (status, headers, _) = orca_error_response(&oe);
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(headers[axum::http::header::RETRY_AFTER], "2");
     }
 
     #[test]

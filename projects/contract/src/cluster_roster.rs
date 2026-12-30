@@ -138,7 +138,17 @@ impl ClusterRoster for AggregateClusterRoster {
 
 #[cfg(feature = "in-process")]
 static CLUSTERS: LazyLock<crate::swr::Swr<Vec<ClusterEntry>>> =
-    LazyLock::new(|| crate::swr::Swr::new(std::time::Duration::from_secs(30)));
+    LazyLock::new(|| crate::swr::Swr::new(std::time::Duration::from_secs(30)).kept_warm());
+
+#[cfg(feature = "in-process")]
+fn warm_clusters(_: &crate::ToolCtx) {
+    CLUSTERS.prefill("all", list_clusters_live);
+}
+
+#[cfg(feature = "in-process")]
+inventory::submit! {
+    crate::swr::RosterWarmer(warm_clusters)
+}
 
 async fn list_clusters_live() -> Result<Vec<ClusterEntry>> {
     let mut out = Vec::new();
@@ -153,4 +163,20 @@ async fn list_clusters_live() -> Result<Vec<ClusterEntry>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(all(test, feature = "in-process"))]
+mod tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_startup_warm_pass_fills_the_roster_before_anyone_reads_it() {
+        let config = crate::config::Config::under(&std::path::PathBuf::from("/tmp"));
+        crate::swr::warm_roster(&crate::ToolCtx::new(Arc::new(config)));
+        CLUSTERS.until_settled(1).await;
+        let started = tokio::time::Instant::now();
+        let clusters = CLUSTERS.read("all", list_clusters_live).await;
+        assert_eq!(started.elapsed(), std::time::Duration::ZERO);
+        assert!(clusters.value.is_some());
+    }
 }

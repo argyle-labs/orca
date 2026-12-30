@@ -445,7 +445,7 @@ async fn list_locally(args: &BackupListArgs, ctx: &ToolCtx) -> Result<Vec<Backup
     let key = contract::swr::caller_scoped_key("", ctx, &format!("{kind:?}|{instance:?}"));
     let shared = ctx.for_shared_fetch();
     let cached = LOCAL_BACKUPS
-        .read(&key, move || {
+        .read_for(ctx, &key, move || {
             let (kind, instance, shared) = (kind.clone(), instance.clone(), shared.clone());
             async move { Ok(list_locally_live(kind.as_deref(), instance.as_deref(), &shared).await) }
         })

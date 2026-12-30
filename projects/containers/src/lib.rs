@@ -263,7 +263,7 @@ async fn containers_list(
         };
         return exec_list_at(&peer, remote, ctx).await;
     }
-    list_locally(args).await
+    list_locally(args, ctx).await
 }
 
 async fn exec_list_at(
@@ -369,13 +369,39 @@ fn fetch_system(
     }
 }
 
+fn warm_fleet_listing(ctx: &contract::ToolCtx) {
+    let ctx = ctx.clone();
+    tokio::spawn(async move {
+        let permits = Arc::new(tokio::sync::Semaphore::new(FAN_OUT_CONCURRENCY));
+        let mut roster_errors = Vec::new();
+        for (id, name) in contract::fanout::remote_systems(&ctx, &mut roster_errors).await {
+            let key = contract::swr::caller_scoped_key(&id, &ctx, "");
+            let fetch = fetch_system(
+                id,
+                name,
+                ctx.for_shared_fetch(),
+                Arc::clone(&permits),
+                SYSTEM_DEADLINE,
+            );
+            FLEET.prefill(&key, fetch);
+        }
+        for e in roster_errors {
+            tracing::warn!("containers fleet warm: {e}");
+        }
+    });
+}
+
+inventory::submit! {
+    contract::swr::RosterWarmer(warm_fleet_listing)
+}
+
 async fn gather_within(
     args: &ContainersListArgs,
     ctx: &contract::ToolCtx,
     deadline: std::time::Duration,
     cache: &'static contract::swr::Swr<SystemAnswer>,
 ) -> anyhow::Result<Fleet> {
-    let (runtimes, local_rows, adapter_errors) = collect_locally(args).await?;
+    let (runtimes, local_rows, adapter_errors) = collect_locally(args, ctx).await?;
     let mut host_addresses = std::collections::HashMap::new();
     host_addresses.insert(String::new(), cached_addresses(ctx, None).await);
     let mut tagged: Vec<(String, Container)> = local_rows
@@ -386,6 +412,7 @@ async fn gather_within(
     let mut set = tokio::task::JoinSet::new();
     let mut system_errors = Vec::new();
     let remotes = contract::fanout::remote_systems(ctx, &mut system_errors).await;
+    let budget = contract::swr::first_fill_budget(ctx);
     for (id, name) in remotes {
         let key = contract::swr::caller_scoped_key(&id, ctx, "");
         let system = id.clone();
@@ -398,16 +425,14 @@ async fn gather_within(
             deadline,
         );
         set.spawn(async move {
-            let cached = cache.read(&key, fetch).await;
+            let cached = cache.read_waiting(&key, budget, fetch).await;
             cached
                 .value
                 .clone()
                 .map(|answer| (system, answer))
-                .ok_or_else(|| {
-                    cached
-                        .error
-                        .clone()
-                        .unwrap_or_else(|| format!("{display_name}: {}", contract::swr::WARMING))
+                .ok_or_else(|| match cached.error {
+                    Some(_) => cached.missing_reason(),
+                    None => format!("{display_name}: {}", cached.missing_reason()),
                 })
         });
     }
@@ -602,8 +627,11 @@ async fn container_publish_audit(
     })
 }
 
-async fn list_locally(args: ContainersListArgs) -> anyhow::Result<ContainersListOutput> {
-    let (runtimes, rows, errors) = collect_locally(&args).await?;
+async fn list_locally(
+    args: ContainersListArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<ContainersListOutput> {
+    let (runtimes, rows, errors) = collect_locally(&args, ctx).await?;
     let params = contract::paging::PageParams {
         limit: args.limit,
         cursor: args.cursor,
@@ -620,12 +648,15 @@ async fn list_locally(args: ContainersListArgs) -> anyhow::Result<ContainersList
     })
 }
 
-async fn collect_locally(args: &ContainersListArgs) -> anyhow::Result<LocalListing> {
+async fn collect_locally(
+    args: &ContainersListArgs,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<LocalListing> {
     let runtime = args.runtime.as_deref().map(str::to_ascii_lowercase);
     let all = args.all;
     let key = format!("{runtime:?}|{all:?}");
     let cached = LOCAL_LISTING
-        .read(&key, move || {
+        .read_for(ctx, &key, move || {
             let args = ContainersListArgs {
                 runtime: runtime.clone(),
                 all,
@@ -1006,35 +1037,14 @@ pub(crate) mod tests {
         assert_eq!(flagged, vec![2]);
     }
 
-    struct Silent;
-
-    #[async_trait::async_trait]
-    impl contract::RemoteExec for Silent {
-        async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
-            Ok(vec![contract::PeerRef {
-                id: "peer-a".into(),
-                name: "alpha".into(),
-                is_local: false,
-            }])
-        }
-
-        async fn exec(
-            &self,
-            _peer: &str,
-            _tool: &str,
-            _args: JsonRpcValue,
-            _origin: contract::RemoteCallOrigin,
-        ) -> anyhow::Result<JsonRpcValue> {
-            std::future::pending().await
-        }
-    }
-
     #[tokio::test]
     async fn a_system_that_misses_the_deadline_is_reported_as_a_timeout() {
         static CACHE: LazyLock<contract::swr::Swr<SystemAnswer>> =
             LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
         let mut ctx = tool_ctx();
-        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(Silent));
+        ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(
+            contract::test_util::Silent,
+        ));
         let args = ContainersListArgs::default();
         let fleet = gather_within(&args, &ctx, std::time::Duration::ZERO, &CACHE)
             .await
@@ -1505,7 +1515,7 @@ pub(crate) mod tests {
 
     fn tool_ctx() -> contract::ToolCtx {
         use contract::config::{Config, Model};
-        contract::ToolCtx::new(Arc::new(Config {
+        let mut ctx = contract::ToolCtx::new(Arc::new(Config {
             anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
@@ -1519,7 +1529,9 @@ pub(crate) mod tests {
             ports: Ports::default(),
             env: contract::config::OrcaEnv::default(),
             dev_mode: DevMode::Off,
-        }))
+        }));
+        ctx.set_waits_for_first_fill(true);
+        ctx
     }
 
     #[derive(Default)]

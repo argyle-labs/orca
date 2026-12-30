@@ -213,7 +213,7 @@ async fn checkout_state(repo: &ConfigRepo, ctx: &contract::ToolCtx) -> CheckoutS
     let repo = repo.clone();
     let env = sync::child_env(&ctx.config.env);
     let cached = CHECKOUTS
-        .read(&key, move || {
+        .read_for(ctx, &key, move || {
             let (repo, env) = (repo.clone(), env.clone());
             async move {
                 tokio::task::spawn_blocking(move || {

@@ -13,7 +13,8 @@ path = "src/lib.rs"
 [features]
 default = ["full"]
 full = ["in-process"]
-in-process = ["dep:tokio", "utils/reactor"]
+in-process = ["dep:tokio", "dep:inventory", "utils/reactor"]
+test-util = []
 
 [dependencies]
 utils = { workspace = true }
@@ -30,6 +31,7 @@ async-trait = { workspace = true }
 arc-swap = { workspace = true }
 getrandom = { workspace = true }
 include_dir = { workspace = true }
+inventory = { workspace = true, optional = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
 
 [dev-dependencies]

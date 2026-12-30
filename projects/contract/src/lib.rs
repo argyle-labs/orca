@@ -179,6 +179,8 @@ pub mod fanout;
 pub mod mesh_relay;
 #[cfg(feature = "in-process")]
 pub mod swr;
+#[cfg(any(test, feature = "test-util"))]
+pub mod test_util;
 pub use utils::invocation_scope;
 pub mod grants;
 pub mod identity_provision;

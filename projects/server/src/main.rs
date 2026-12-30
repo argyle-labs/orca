@@ -386,7 +386,8 @@ fn prompt(text: &str) -> Result<()> {
 fn main() -> Result<std::process::ExitCode> {
     tls::ensure_crypto_provider();
     utils::capabilities::clear_inherited_ambient();
-    match run_to_completion(run()) {
+    let argv: Vec<String> = std::env::args().collect();
+    match run_to_completion(entry_point(&argv), run()) {
         Ok(()) => Ok(std::process::ExitCode::SUCCESS),
         Err(e) => {
             if let Some(message) = hook_cmd::blocked_message(&e) {
@@ -484,14 +485,21 @@ fn serves_dev(argv: &[String]) -> bool {
     argv.get(1).is_some_and(|command| command == "serve") && argv.iter().any(|a| a == "--dev")
 }
 
-const RUNTIME_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
+const CLI_SHUTDOWN_GRACE: std::time::Duration = std::time::Duration::from_secs(1);
 
-fn run_to_completion(command: impl std::future::Future<Output = Result<()>>) -> Result<()> {
+fn run_to_completion(
+    entry: EntryPoint,
+    command: impl std::future::Future<Output = Result<()>>,
+) -> Result<()> {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
     let outcome = runtime.block_on(command);
-    runtime.shutdown_timeout(RUNTIME_SHUTDOWN_GRACE);
+    if entry == EntryPoint::Daemon {
+        drop(runtime);
+    } else {
+        runtime.shutdown_timeout(CLI_SHUTDOWN_GRACE);
+    }
     outcome
 }
 
@@ -1473,7 +1481,7 @@ mod tests {
     #[test]
     fn a_command_returns_without_waiting_on_blocking_work_it_left_running() {
         let started = std::time::Instant::now();
-        let out = run_to_completion(async {
+        let out = run_to_completion(EntryPoint::Cli, async {
             drop(tokio::task::spawn_blocking(|| {
                 std::thread::sleep(std::time::Duration::from_mins(1));
             }));
@@ -1481,6 +1489,21 @@ mod tests {
         });
         assert!(out.is_ok());
         assert!(started.elapsed() < std::time::Duration::from_secs(10));
+    }
+
+    #[test]
+    fn daemon_shutdown_drains_a_blocking_write_it_left_running() {
+        let written = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let writer = std::sync::Arc::clone(&written);
+        let out = run_to_completion(EntryPoint::Daemon, async move {
+            drop(tokio::task::spawn_blocking(move || {
+                std::thread::sleep(std::time::Duration::from_secs(2));
+                writer.store(true, std::sync::atomic::Ordering::SeqCst);
+            }));
+            Ok(())
+        });
+        assert!(out.is_ok());
+        assert!(written.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[tokio::test]

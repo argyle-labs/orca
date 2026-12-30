@@ -1107,8 +1107,15 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
         Err(e) => tracing::warn!("[mesh] cannot build mDNS advertisement: {e:#}"),
     }
 
-    drop(mesh::scheduler::spawn());
-    info!("[mesh] scheduler armed");
+    match db::startup::shared_config() {
+        Ok(cfg) => {
+            drop(mesh::scheduler::spawn(Arc::new(
+                crate::mcp::build_tool_ctx(cfg),
+            )));
+            info!("[mesh] scheduler armed");
+        }
+        Err(e) => tracing::warn!("[mesh] scheduler not armed: config unavailable: {e:#}"),
+    }
 
     drop(mesh::exec::spawn_liveness_refresher());
     info!("[mesh] liveness refresher armed");
