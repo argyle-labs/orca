@@ -66,6 +66,7 @@ plugin_toolkit::inventory::submit! {
         ),
         keys: &["id"],
         peer_delete: None,
+        unhashed: &[],
     }
 }
 
