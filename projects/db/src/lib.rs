@@ -92,6 +92,7 @@ fn open_with_schema(
         run_pending_migrations(&conn)?;
         *migrated = true;
     }
+    drop(migrated);
     Ok(conn)
 }
 
