@@ -484,8 +484,16 @@ fn serves_dev(argv: &[String]) -> bool {
     argv.get(1).is_some_and(|command| command == "serve") && argv.iter().any(|a| a == "--dev")
 }
 
-#[tokio::main]
-async fn run() -> Result<()> {
+fn run() -> Result<()> {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .max_blocking_threads(8)
+        .enable_all()
+        .build()?
+        .block_on(serve_command())
+}
+
+async fn serve_command() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
     db::allow_live_db();
     let env = load_env()?;
