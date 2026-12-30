@@ -2514,6 +2514,7 @@ pub mod discovery;
 pub mod dispatcher;
 #[cfg(test)]
 mod fresh_home;
+mod keep_alive;
 pub(crate) mod listener;
 pub mod mdns;
 pub mod mesh_listener;
@@ -2532,7 +2533,7 @@ pub(crate) mod trust_registry;
 pub mod wire_compat;
 
 pub use bootstrap::handle_mesh_bootstrap_connection;
-pub use listener::handle_mesh_connection;
+pub(crate) use listener::handle_mesh_connection;
 
 use ::db::ports::mesh_port;
 use anyhow::{Context, Result};
@@ -2570,9 +2571,9 @@ mod replicate_wire {
 
 pub use replicate_wire::ReplicateBundle;
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive::orca_struct(no_schema, copy, eq, verbatim)]
 #[serde(transparent)]
-pub struct Capability(pub bool);
+pub struct PeerCapability(pub bool);
 
 #[derive::camel_aliases]
 #[derive::orca_struct(no_schema, verbatim)]
@@ -2585,7 +2586,7 @@ pub struct MeshPingResult {
     #[serde(default)]
     pub bound_envelopes: bool,
     #[serde(default)]
-    pub keep_alive: Capability,
+    pub keep_alive: PeerCapability,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub addressing: Option<HostAddressingSnapshot>,
 }
@@ -2798,7 +2799,7 @@ pub async fn ping(host: &str) -> Result<MeshPingResult> {
         tracing::warn!("record bound-envelope support: {e:#}");
     }
     if let Ok(peer) = DIAL_PEER.try_with(Clone::clone) {
-        pki::mesh_compat::record_keep_alive(&peer, pong.keep_alive.0);
+        keep_alive::record(&peer, pong.keep_alive.0);
     }
     Ok(pong)
 }
@@ -3474,7 +3475,7 @@ mod mesh_tests {
             hostname: "abc123".into(),
             camel_wire: false,
             bound_envelopes: false,
-            keep_alive: Capability(false),
+            keep_alive: PeerCapability(false),
             addressing: None,
         };
         let v = serde_json::to_value(&r).unwrap();
@@ -3580,7 +3581,7 @@ mod mesh_tests {
             hostname: "h".into(),
             camel_wire: false,
             bound_envelopes: false,
-            keep_alive: Capability(false),
+            keep_alive: PeerCapability(false),
             addressing: Some(HostAddressingSnapshot {
                 display_name: "host-g".into(),
                 channels: vec![AddressChannel {

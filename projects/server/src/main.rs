@@ -489,7 +489,8 @@ fn run() -> Result<()> {
         .worker_threads(2)
         .max_blocking_threads(8)
         .enable_all()
-        .build()?
+        .build()
+        .context("build daemon runtime")?
         .block_on(serve_command())
 }
 

@@ -307,10 +307,7 @@ impl Db {
         F: FnOnce(&Connection) -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        let path = crate::db_path_override_snapshot();
-        tokio::task::spawn_blocking(move || run_with_path_override(path, || self.read(f)))
-            .await
-            .map_err(|e| anyhow::anyhow!("db read task join error: {e}"))?
+        off_reactor(move || self.read(f)).await
     }
 
     pub fn write<F, R>(self, f: F) -> Result<R>
@@ -325,10 +322,7 @@ impl Db {
         F: FnOnce(&Connection) -> Result<R> + Send + 'static,
         R: Send + 'static,
     {
-        let path = crate::db_path_override_snapshot();
-        tokio::task::spawn_blocking(move || run_with_path_override(path, || self.write(f)))
-            .await
-            .map_err(|e| anyhow::anyhow!("db write task join error: {e}"))?
+        off_reactor(move || self.write(f)).await
     }
 
     pub fn tx<F, R>(self, f: F) -> Result<R>
@@ -346,6 +340,17 @@ impl Db {
 
 fn checkout_default() -> Result<PooledConnection> {
     checkout(&crate::default_target(utils::env::var("ORCA_DB_PATH"))?)
+}
+
+pub async fn off_reactor<F, R>(f: F) -> Result<R>
+where
+    F: FnOnce() -> Result<R> + Send + 'static,
+    R: Send + 'static,
+{
+    let path = crate::db_path_override_snapshot();
+    tokio::task::spawn_blocking(move || run_with_path_override(path, f))
+        .await
+        .map_err(|e| anyhow::anyhow!("db task join error: {e}"))?
 }
 
 fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {

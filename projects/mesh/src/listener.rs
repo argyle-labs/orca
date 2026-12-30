@@ -9,7 +9,7 @@ use dev::mode::{cmd_dev_disable, cmd_dev_enable, cmd_dev_sync};
 use pki::PeerRole;
 use serde::Serialize;
 use serde_json::Value;
-use std::time::Duration;
+use tokio::time::Instant;
 use tokio_rustls::server::TlsStream;
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
@@ -17,7 +17,7 @@ use wire::framing::read_frame;
 use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 use zeroize::Zeroizing;
 
-use super::mesh_listener::{close_tls, respond_and_close, write_response};
+use super::mesh_listener::{SessionLimits, close_tls, write_response};
 use super::{
     AddressChannel, HostAddressingSnapshot, MESH_DEV_DISABLE_METHOD, MESH_DEV_ENABLE_METHOD,
     MESH_DEV_SYNC_METHOD, MESH_EXEC_METHOD, MESH_PING_METHOD, MESH_REPLICATE_EXPORT_METHOD,
@@ -215,17 +215,60 @@ fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<RpcResponse> {
     })
 }
 
-pub async fn handle_mesh_connection(
+enum Ended {
+    Close,
+    ClientClosed,
+    Subscribe(Request),
+}
+
+pub(crate) async fn handle_mesh_connection(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer_cn: String,
-    idle: Duration,
+    limits: SessionLimits,
     shutdown: CancellationToken,
 ) -> Result<()> {
-    let mut frame_bytes = Zeroizing::new(read_frame(&mut tls).await.context("read mesh frame")?);
+    match serve_requests(&mut tls, &peer_cn, limits, &shutdown).await {
+        Ok(Ended::Subscribe(request)) => {
+            let own_peer_id = system::host_identity::machine_id().to_owned();
+            crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id).await
+        }
+        Ok(Ended::ClientClosed) => Ok(()),
+        Ok(Ended::Close) => {
+            close_tls(&mut tls, &peer_cn).await;
+            Ok(())
+        }
+        Err(e) => {
+            close_tls(&mut tls, &peer_cn).await;
+            Err(e)
+        }
+    }
+}
+
+async fn serve_requests(
+    tls: &mut TlsStream<tokio::net::TcpStream>,
+    peer_cn: &str,
+    limits: SessionLimits,
+    shutdown: &CancellationToken,
+) -> Result<Ended> {
+    let closes_at = Instant::now() + limits.lifetime;
+    let mut wait = limits.first_frame;
     loop {
-        if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
+        let deadline = (Instant::now() + wait).min(closes_at);
+        let next = tokio::select! {
+            () = shutdown.cancelled() => None,
+            read = tokio::time::timeout_at(deadline, read_frame(&mut *tls)) => read.ok(),
+        };
+        let frame_bytes = match next {
+            Some(Ok(bytes)) => Zeroizing::new(bytes),
+            Some(Err(e)) if is_client_close(&e) => return Ok(Ended::ClientClosed),
+            Some(Err(e)) => return Err(e.context("read mesh frame")),
+            None => return Ok(Ended::Close),
+        };
+        wait = limits.idle;
+        if let Some(response) = ca_push_response(&frame_bytes, peer_cn) {
             drop(frame_bytes);
-            return respond_and_close(&mut tls, &response, &peer_cn).await;
+            write_response(tls, &response).await?;
+            return Ok(Ended::Close);
         }
         let msg: Message =
             serde_json::from_slice(&frame_bytes).context("parse mesh frame as JSON-RPC")?;
@@ -234,32 +277,17 @@ pub async fn handle_mesh_connection(
             Message::Request(r) => r,
             Message::Response(_) | Message::Notification(_) => {
                 warn!("[mesh] {peer_cn} sent non-request frame; closing");
-                close_tls(&mut tls, &peer_cn).await;
-                return Ok(());
+                return Ok(Ended::Close);
             }
         };
-
         if request.method == crate::subscribe_wire::METHOD {
-            let own_peer_id = system::host_identity::machine_id().to_owned();
-            return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id)
-                .await;
+            return Ok(Ended::Subscribe(request));
         }
-
-        let response = dispatch(request, &peer_cn).await;
-        write_response(&mut tls, &response).await?;
-        let next = tokio::select! {
-            () = shutdown.cancelled() => None,
-            read = tokio::time::timeout(idle, read_frame(&mut tls)) => read.ok(),
-        };
-        frame_bytes = match next {
-            Some(Ok(bytes)) => Zeroizing::new(bytes),
-            Some(Err(e)) if is_client_close(&e) => return Ok(()),
-            Some(Err(e)) => return Err(e.context("read mesh frame")),
-            None => {
-                close_tls(&mut tls, &peer_cn).await;
-                return Ok(());
-            }
-        };
+        let response = dispatch(request, peer_cn).await;
+        write_response(tls, &response).await?;
+        if Instant::now() >= closes_at {
+            return Ok(Ended::Close);
+        }
     }
 }
 
@@ -323,7 +351,7 @@ fn ping_result(peer_cn: &str) -> MeshPingResult {
         hostname: system::host_identity::hostname().to_owned(),
         camel_wire: true,
         bound_envelopes: true,
-        keep_alive: crate::Capability(true),
+        keep_alive: crate::PeerCapability(true),
         addressing: build_addressing_snapshot(),
     }
 }
@@ -359,17 +387,38 @@ async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
             Ok(r) => value_response(id, &r),
             Err(e) => RpcResponse::err(id, exec_error_object(&e)),
         },
-        MESH_REPLICATE_EXPORT_METHOD => respond(id, m, handle_replicate_export(peer_cn, request)),
-        MESH_REPLICATE_PUSH_METHOD => respond(id, m, handle_replicate_push(peer_cn, request)),
-        MESH_REPLICATE_ROOTS_METHOD => respond(id, m, handle_replicate_roots()),
+        MESH_REPLICATE_EXPORT_METHOD => respond(
+            id,
+            m,
+            off_reactor(peer_cn, request, handle_replicate_export).await,
+        ),
+        MESH_REPLICATE_PUSH_METHOD => respond(
+            id,
+            m,
+            off_reactor(peer_cn, request, handle_replicate_push).await,
+        ),
+        MESH_REPLICATE_ROOTS_METHOD => {
+            respond(id, m, db::pool::off_reactor(handle_replicate_roots).await)
+        }
         MESH_HAS_CA_KEY_METHOD => has_ca_key_response(id, m, &request),
-        crate::power_state::MESH_POWER_STATE_METHOD => {
-            respond(id, m, handle_power_state(peer_cn, request))
+        crate::power_state::MESH_POWER_STATE_METHOD => respond(
+            id,
+            m,
+            off_reactor(peer_cn, request, handle_power_state).await,
+        ),
+        crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD => respond(
+            id,
+            m,
+            off_reactor(peer_cn, request, handle_keep_awake).await,
+        ),
+        MESH_PEER_LEAVING_METHOD => {
+            let peer = peer_cn.to_owned();
+            respond(
+                id,
+                m,
+                db::pool::off_reactor(move || handle_peer_leaving(&peer)).await,
+            )
         }
-        crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD => {
-            respond(id, m, handle_keep_awake(peer_cn, request))
-        }
-        MESH_PEER_LEAVING_METHOD => respond(id, m, handle_peer_leaving(peer_cn)),
         MESH_PEER_REMOVED_METHOD => {
             tracing::info!("[mesh] peer {peer_cn} removed us from their mesh");
             RpcResponse::ok(id, Value::Null)
@@ -377,15 +426,29 @@ async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
         MESH_PEER_FORGET_METHOD => respond(
             id,
             m,
-            handle_peer_forget(peer_cn, request)
+            off_reactor(peer_cn, request, handle_peer_forget)
+                .await
                 .map(|removed| serde_json::json!({ "rows_removed": removed })),
         ),
-        MESH_REFRESH_CERT_METHOD => respond(id, m, handle_refresh_cert(peer_cn, request)),
+        MESH_REFRESH_CERT_METHOD => respond(
+            id,
+            m,
+            off_reactor(peer_cn, request, handle_refresh_cert).await,
+        ),
         other => RpcResponse::err(
             id,
             ErrorObject::method_not_found(&format!("mesh method '{other}' not supported")),
         ),
     }
+}
+
+async fn off_reactor<R: Send + 'static>(
+    peer_cn: &str,
+    request: Request,
+    handler: fn(&str, Request) -> Result<R>,
+) -> Result<R> {
+    let peer_cn = peer_cn.to_owned();
+    db::pool::off_reactor(move || handler(&peer_cn, request)).await
 }
 
 fn handle_push_ca_key(peer_cn: &str, frame: &[u8]) -> Result<()> {
@@ -1510,9 +1573,9 @@ mod tests {
                 rt.block_on(dispatch(r, &peer));
             }
             assert_eq!(crate::power::keep_awake::last_activity_unix(), 0);
-            let idle_since = std::time::SystemTime::now() - Duration::from_hours(1);
+            let idle_since = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
             let decision = crate::power::idle::decide(&crate::power::idle::Inputs {
-                sleep_after_idle: Some(Duration::from_mins(30)),
+                sleep_after_idle: Some(std::time::Duration::from_mins(30)),
                 work: &[],
                 user_idle_since: Some(idle_since),
                 orca_active_unix: crate::power::keep_awake::last_activity_unix(),

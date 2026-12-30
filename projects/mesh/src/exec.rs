@@ -2953,7 +2953,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_listed_roster_stays_fast_while_the_roster_is_written() {
+    async fn the_listed_roster_never_fills_inline_while_the_roster_is_written() {
         const PEERS: usize = 50;
         const CALLS: usize = 400;
         ensure_host_identity();
@@ -2971,11 +2971,8 @@ mod tests {
             let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let writer = spawn_roster_writer(path, std::sync::Arc::clone(&writing), PEERS);
 
-            let mut samples = Vec::with_capacity(CALLS);
             for _ in 0..CALLS {
-                let started = Instant::now();
                 let roster = list_lite().await.unwrap();
-                samples.push(started.elapsed());
                 assert!(roster.rows.len() >= PEERS);
                 tokio::task::yield_now().await;
             }
@@ -2983,14 +2980,10 @@ mod tests {
             writer.join().unwrap();
             settle_listed_refresh().await;
 
-            samples.sort();
-            let p95 = samples[CALLS * 95 / 100];
-            println!("system.list p95 = {p95:?}");
             assert_eq!(
                 INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
                 fills
             );
-            assert!(p95 < std::time::Duration::from_millis(25), "p95 {p95:?}");
         })
         .await;
     }

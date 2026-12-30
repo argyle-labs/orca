@@ -1,18 +1,97 @@
 use anyhow::{Context, Result};
 use serde::Serialize;
+use std::collections::HashMap;
 use std::fmt::Display;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_rustls::TlsAcceptor;
 use tracing::{debug, warn};
-use wire::framing::write_frame;
+use wire::framing::{read_frame, write_frame};
+use wire::jsonrpc::{ErrorObject, Message, RpcResponse};
 
 const TLS_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionLimits {
+    pub(crate) first_frame: Duration,
+    pub(crate) idle: Duration,
+    pub(crate) lifetime: Duration,
+    pub(crate) per_peer: usize,
+    pub(crate) global: usize,
+}
+
 pub(crate) const SESSION_IDLE: Duration = Duration::from_secs(90);
+
+pub(crate) const SESSION_LIMITS: SessionLimits = SessionLimits {
+    first_frame: Duration::from_secs(10),
+    idle: SESSION_IDLE,
+    lifetime: Duration::from_mins(10),
+    per_peer: 8,
+    global: 256,
+};
+
+pub(crate) const MESH_BUSY_CODE: i64 = -32001;
+
+#[derive(Debug, Default)]
+struct HeldSlots {
+    total: usize,
+    per_peer: HashMap<String, usize>,
+}
+
+#[derive(Debug)]
+struct ConnectionSlots {
+    limits: SessionLimits,
+    held: Mutex<HeldSlots>,
+}
+
+struct ConnectionSlot {
+    slots: Arc<ConnectionSlots>,
+    peer_cn: String,
+}
+
+impl ConnectionSlots {
+    fn new(limits: SessionLimits) -> Arc<Self> {
+        Arc::new(Self {
+            limits,
+            held: Mutex::new(HeldSlots::default()),
+        })
+    }
+
+    fn held(&self) -> MutexGuard<'_, HeldSlots> {
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn admit(self: &Arc<Self>, peer_cn: &str) -> Option<ConnectionSlot> {
+        let mut held = self.held();
+        let peer_held = held.per_peer.get(peer_cn).copied().unwrap_or(0);
+        if held.total >= self.limits.global || peer_held >= self.limits.per_peer {
+            return None;
+        }
+        held.total += 1;
+        held.per_peer.insert(peer_cn.to_owned(), peer_held + 1);
+        drop(held);
+        Some(ConnectionSlot {
+            slots: Arc::clone(self),
+            peer_cn: peer_cn.to_owned(),
+        })
+    }
+}
+
+impl Drop for ConnectionSlot {
+    fn drop(&mut self) {
+        let mut held = self.slots.held();
+        held.total = held.total.saturating_sub(1);
+        if let Some(count) = held.per_peer.get_mut(&self.peer_cn) {
+            *count = count.saturating_sub(1);
+            if *count == 0 {
+                held.per_peer.remove(&self.peer_cn);
+            }
+        }
+    }
+}
 
 pub async fn spawn(pki_dir: &Path) -> Result<tokio::task::JoinHandle<()>> {
     let acceptor = build_acceptor(pki_dir).context("build mesh TLS acceptor")?;
@@ -27,7 +106,7 @@ pub async fn spawn(pki_dir: &Path) -> Result<tokio::task::JoinHandle<()>> {
         acceptor,
         utils::shutdown::token().clone(),
         utils::shutdown::tracker().clone(),
-        SESSION_IDLE,
+        SESSION_LIMITS,
     ));
     Ok(handle)
 }
@@ -37,8 +116,9 @@ pub(crate) async fn serve(
     acceptor: TlsAcceptor,
     shutdown: tokio_util::sync::CancellationToken,
     tracker: tokio_util::task::TaskTracker,
-    idle: Duration,
+    limits: SessionLimits,
 ) {
+    let slots = ConnectionSlots::new(limits);
     loop {
         let (tcp, peer) = tokio::select! {
             () = shutdown.cancelled() => return,
@@ -56,6 +136,7 @@ pub(crate) async fn serve(
         };
         let acceptor = acceptor.clone();
         let shutdown = shutdown.clone();
+        let slots = Arc::clone(&slots);
         let conn_id = utils::id::new();
         tracker.spawn(async move {
             let tls = match acceptor.accept(tcp).await {
@@ -87,14 +168,42 @@ pub(crate) async fn serve(
                         return;
                     }
                 };
-                if let Err(e) = crate::handle_mesh_connection(tls, peer_cn, idle, shutdown).await {
+                let Some(slot) = slots.admit(&peer_cn) else {
+                    refuse_busy(tls, &peer_cn, limits.first_frame).await;
+                    return;
+                };
+                if let Err(e) = crate::handle_mesh_connection(tls, peer_cn, limits, shutdown).await
+                {
                     warn!("[mesh] {peer} connection error: {e:#}");
                 }
+                drop(slot);
                 return;
             }
 
             warn!("[mesh] {peer} closed connection with unknown SNI: {sni:?}");
         });
+    }
+}
+
+async fn refuse_busy(
+    mut tls: tokio_rustls::server::TlsStream<tokio::net::TcpStream>,
+    peer_cn: &str,
+    first_frame: Duration,
+) {
+    let id = match tokio::time::timeout(first_frame, read_frame(&mut tls)).await {
+        Ok(Ok(frame)) => match serde_json::from_slice(&frame) {
+            Ok(Message::Request(request)) => request.id,
+            _ => serde_json::Value::Null,
+        },
+        _ => serde_json::Value::Null,
+    };
+    let busy = ErrorObject {
+        code: MESH_BUSY_CODE,
+        message: format!("mesh connection limit reached for {peer_cn}; retry shortly"),
+        data: None,
+    };
+    if let Err(e) = respond_and_close(&mut tls, &RpcResponse::err(id, busy), peer_cn).await {
+        debug!("[mesh] {peer_cn} busy refusal: {e:#}");
     }
 }
 
@@ -220,7 +329,7 @@ mod tests {
             acceptor,
             shutdown.clone(),
             tracker.clone(),
-            SESSION_IDLE,
+            SESSION_LIMITS,
         ));
 
         let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
@@ -337,9 +446,7 @@ mod tests {
                 .expect("respond and close");
         });
 
-        let frame = wire::framing::read_frame(&mut client)
-            .await
-            .expect("read frame");
+        let frame = read_frame(&mut client).await.expect("read frame");
         let received: String = serde_json::from_slice(&frame).expect("decode body");
         let mut trailing = [0_u8; 1];
         let after_frame = client.read(&mut trailing).await.expect("close_notify");
