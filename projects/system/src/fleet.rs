@@ -98,9 +98,10 @@ pub enum FleetUpdateScope {
     DaemonsOnly,
 }
 
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct FleetUpdateRequest {
     pub execute: bool,
+    pub version: Option<String>,
     pub prerelease: bool,
     pub lock: FleetLockPolicy,
     pub scope: FleetUpdateScope,

@@ -60,6 +60,7 @@ utils = { workspace = true, features = ["test-scope"] }
 tempfile = { workspace = true }
 serial_test = { workspace = true }
 db = { workspace = true, features = ["test-util"] }
+wiremock = { workspace = true }
 
 [lints]
 workspace = true

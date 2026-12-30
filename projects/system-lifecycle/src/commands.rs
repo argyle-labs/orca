@@ -344,7 +344,7 @@ pub struct SystemUpdateArgs {
     #[orca(optional)]
     #[arg(long)]
     #[orca(
-        description = "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin."
+        description = "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `system.update` to roll."
     )]
     pub release_source: Option<String>,
 
@@ -643,6 +643,15 @@ async fn system_update(
     };
 
     if !this_system && fleet_incompatible_arg(&args).is_none() {
+        if ctx.relayed() {
+            return Err(contract::OrcaError::invalid(
+                "system.update reached this system over the mesh without `--id`, which would \
+                 roll the whole fleet from here; pass `--id <system id>` to update one system, or \
+                 omit `--peer` to roll every system",
+            )
+            .with_code("args.invalid")
+            .into());
+        }
         return update_every_system(&args, ctx).await;
     }
     if let Some(action) = args.action {
@@ -678,6 +687,7 @@ async fn update_every_system(
     };
     let request = system::fleet::FleetUpdateRequest {
         execute: !ctx.dry_run(),
+        version: non_blank(args.version.as_deref()).map(str::to_owned),
         prerelease: args.has_fleet_option(FleetOption::Prerelease),
         lock,
         scope,
@@ -766,8 +776,9 @@ async fn run_system_update(
     refresh_host_addressing(&args, ctx, &mut log);
     let os_package_result = apply_os_packages(&args, &mut log).await;
 
-    let binary_intent =
-        !ctx.dry_run() && (!args.self_only || args.dry_run_leg || args.version.is_some());
+    let binary_intent = !ctx.dry_run()
+        && args.release_source.is_none()
+        && (!args.self_only || args.dry_run_leg || args.version.is_some());
     let ch_marker = effective_channel();
     let token = resolve_github_token(&ctx.config.env);
     let dev_gate_skip = ctx.config.dev_mode.is_on() && args.version.is_none();
@@ -2643,6 +2654,76 @@ mod tests {
             !attempted_apply(&out) && out.applied.is_none(),
             "an old controller's probe leg must not apply: {out:?}"
         );
+    }
+
+    const UNREACHABLE_GITEA: &str = "http://127.0.0.1:1/api/v1/repos/argyle-labs/orca";
+
+    #[tokio::test]
+    async fn a_fleet_leg_lists_versions_from_the_systems_own_gitea_source() {
+        let mut ctx = serve_ctx();
+        ctx.set_dry_run(true);
+        let out = db::with_db_path(scratch_db_path("gitea-leg"), async {
+            db::pool::Db::process()
+                .write(|c| {
+                    db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, UNREACHABLE_GITEA)
+                })
+                .expect("set release source");
+            let leg = forwarded_leg(SystemUpdateArgs::default());
+            let SystemUpdateResult::Update(out) = system_update(leg, &ctx).await.unwrap() else {
+                panic!("a fleet leg returns the update shape");
+            };
+            out
+        })
+        .await;
+        let listing = out
+            .errors
+            .iter()
+            .find(|e| e.starts_with("list versions failed"))
+            .expect("the unreachable source is reported");
+        assert!(listing.contains(UNREACHABLE_GITEA), "{listing}");
+        assert!(
+            out.errors.iter().all(|e| !e.contains("api.github.com")),
+            "a gitea-sourced system must never list from GitHub: {:?}",
+            out.errors
+        );
+    }
+
+    #[tokio::test]
+    async fn setting_the_release_source_never_applies_an_update() {
+        let ctx = unreachable_dev_source_ctx();
+        let out = db::with_db_path(scratch_db_path("set-source"), async {
+            let args = SystemUpdateArgs {
+                release_source: Some(UNREACHABLE_GITEA.to_owned()),
+                view: Some(UpdateView::Channels),
+                ..Default::default()
+            };
+            let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
+                panic!("setting the source returns the update shape");
+            };
+            assert_eq!(system::update::release_api_base(), UNREACHABLE_GITEA);
+            out
+        })
+        .await;
+        assert!(
+            !attempted_apply(&out) && out.applied.is_none(),
+            "setting the release source must not apply: {out:?}"
+        );
+        assert!(
+            out.notes
+                .iter()
+                .any(|n| n == &format!("release source set to {UNREACHABLE_GITEA}")),
+            "{out:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_peer_dispatched_update_without_an_id_is_refused_not_rolled() {
+        let mut ctx = serve_ctx();
+        ctx.register_service(contract::mesh_relay::RelayingPeer("caller".into()));
+        let Err(err) = system_update(SystemUpdateArgs::default(), &ctx).await else {
+            panic!("an id-less update over the mesh must not roll the fleet");
+        };
+        assert!(err.to_string().contains("pass `--id <system id>`"), "{err}");
     }
 
     #[tokio::test]

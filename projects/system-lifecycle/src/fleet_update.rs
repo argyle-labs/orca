@@ -307,7 +307,8 @@ fn leg_ctx(ctx: &contract::ToolCtx, execute: bool) -> contract::ToolCtx {
     leg
 }
 
-async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> FleetSystemResult {
+async fn run_system(t: &Target, leg: Leg<'_>, ctx: &contract::ToolCtx) -> FleetSystemResult {
+    let execute = leg.execute;
     let mut row = FleetSystemResult {
         host: t.host.clone(),
         id: t.peer_id.clone(),
@@ -321,6 +322,7 @@ async fn run_system(t: &Target, execute: bool, ctx: &contract::ToolCtx) -> Fleet
     let args = SystemUpdateArgs {
         self_only: true,
         dry_run_leg: true,
+        version: leg.version.map(str::to_owned),
         ..Default::default()
     };
     match dispatch_at::<crate::commands::SystemUpdate>(t, args, &leg_ctx(ctx, execute)).await {
@@ -547,14 +549,21 @@ pub async fn fleet_update(
         prerelease: system::update_state::prerelease_for_this_host(req.prerelease),
         daemons_only: req.scope == system::fleet::FleetUpdateScope::DaemonsOnly,
     };
+    let version = req.version.as_deref();
     if !execute {
-        probe_fleet(&targets, plan, ctx, &mut run).await;
+        probe_fleet(&targets, plan, version, ctx, &mut run).await;
         return Ok(run.out);
     }
-    roll_remote_daemons(&targets, ctx, &mut run).await;
+    roll_remote_daemons(&targets, version, ctx, &mut run).await;
     roll_plugins(&targets, plan, ctx, &mut run).await;
-    roll_local_daemon(&targets, ctx, &mut run).await;
+    roll_local_daemon(&targets, version, ctx, &mut run).await;
     Ok(run.out)
+}
+
+#[derive(Clone, Copy)]
+struct Leg<'a> {
+    execute: bool,
+    version: Option<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -618,11 +627,16 @@ fn dialable_targets() -> Result<Vec<Target>, String> {
 async fn probe_fleet(
     targets: &[Target],
     plan: FleetPlan,
+    version: Option<&str>,
     ctx: &contract::ToolCtx,
     run: &mut FleetRun,
 ) {
+    let leg = Leg {
+        execute: false,
+        version,
+    };
     let probes = targets.iter().map(|t| async move {
-        let row = run_system(t, false, ctx).await;
+        let row = run_system(t, leg, ctx).await;
         let mut plugins = FleetUpdateOutput::default();
         if !plan.daemons_only {
             let mode = RollMode {
@@ -642,9 +656,18 @@ async fn probe_fleet(
     run.checkpoint();
 }
 
-async fn roll_remote_daemons(targets: &[Target], ctx: &contract::ToolCtx, run: &mut FleetRun) {
+async fn roll_remote_daemons(
+    targets: &[Target],
+    version: Option<&str>,
+    ctx: &contract::ToolCtx,
+    run: &mut FleetRun,
+) {
+    let leg = Leg {
+        execute: true,
+        version,
+    };
     for t in targets.iter().filter(|t| !t.is_local) {
-        let mut row = run_system(t, true, ctx).await;
+        let mut row = run_system(t, leg, ctx).await;
         if row.status == UpdateRowStatus::Updated
             && let Some(applied) = row.applied.clone()
         {
@@ -710,7 +733,16 @@ async fn roll_plugins(
     }
 }
 
-async fn roll_local_daemon(targets: &[Target], ctx: &contract::ToolCtx, run: &mut FleetRun) {
+async fn roll_local_daemon(
+    targets: &[Target],
+    version: Option<&str>,
+    ctx: &contract::ToolCtx,
+    run: &mut FleetRun,
+) {
+    let leg = Leg {
+        execute: true,
+        version,
+    };
     for t in targets.iter().filter(|t| t.is_local) {
         run.note(format!(
             "{}: applying LOCALLY last — this daemon restarts, so the caller's \
@@ -718,7 +750,7 @@ async fn roll_local_daemon(targets: &[Target], ctx: &contract::ToolCtx, run: &mu
             t.host
         ));
         run.checkpoint();
-        let row = run_system(t, true, ctx).await;
+        let row = run_system(t, leg, ctx).await;
         note_system_progress(&row);
         run.out.systems.push(row);
         run.checkpoint();
@@ -1048,7 +1080,7 @@ mod tests {
         );
         let local_body = fn_body(src, "async fn roll_local_daemon(");
         let apply = local_body
-            .find("let row = run_system(t, true, ctx).await")
+            .find("let row = run_system(t, leg, ctx).await")
             .expect("local apply call present");
         assert!(
             local_body
@@ -1198,7 +1230,15 @@ mod tests {
         };
         let ctx =
             contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
-        let row = run_system(&target, true, &ctx).await;
+        let row = run_system(
+            &target,
+            Leg {
+                execute: true,
+                version: None,
+            },
+            &ctx,
+        )
+        .await;
         assert_eq!(row.status, UpdateRowStatus::Asleep);
         assert_eq!(row.reason.as_deref(), Some("asleep, skipped"));
         let mut plugins = FleetUpdateOutput::default();
@@ -1214,6 +1254,53 @@ mod tests {
         .await;
         assert!(plugins.errors.is_empty());
         db::reachability::remove(&peer_id);
+    }
+
+    #[tokio::test]
+    async fn a_fleet_roll_resolves_from_the_systems_gitea_source_without_github() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/argyle-labs/orca/releases"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"tag_name": "v999.0.0", "assets": [{}]},
+            ])))
+            .mount(&server)
+            .await;
+        let api = format!("{}/api/v1/repos/argyle-labs/orca", server.uri());
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let target = Target {
+            host: "gitea-sourced".into(),
+            peer_id: "local-id".into(),
+            peer_ref: LOCAL_PEER.into(),
+            is_local: true,
+        };
+        let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()));
+        let row = db::with_db_path(tmp.path().join("orca.db"), async {
+            db::pool::Db::process()
+                .write(|c| db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, &api))
+                .expect("set release source");
+            run_system(
+                &target,
+                Leg {
+                    execute: false,
+                    version: None,
+                },
+                &ctx,
+            )
+            .await
+        })
+        .await;
+        assert_ne!(row.status, UpdateRowStatus::Failed, "{row:?}");
+        assert_eq!(row.target.as_deref(), Some("v999.0.0"), "{row:?}");
+        assert!(
+            row.reason
+                .as_deref()
+                .is_none_or(|r| !r.contains("api.github.com")),
+            "{row:?}"
+        );
     }
 
     #[tokio::test]
