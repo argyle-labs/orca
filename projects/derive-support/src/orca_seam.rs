@@ -130,13 +130,15 @@ impl SeamAttr {
                     .map_or_else(|| quote!(|_| {}), |f| quote!(#f));
                 Ok(quote!(#path::WireHooks { before: #before, reply: #reply, failed: #failed }))
             }
-            (None, None) => match &self.failed {
-                Some(failed) => Err(syn::Error::new_spanned(
-                    failed,
-                    "#[orca_seam] takes failed only with before and reply",
-                )),
-                None => Ok(quote!(#path::WireHooks::NONE)),
-            },
+            (None, None) => self.failed.as_ref().map_or_else(
+                || Ok(quote!(#path::WireHooks::NONE)),
+                |failed| {
+                    Err(syn::Error::new_spanned(
+                        failed,
+                        "#[orca_seam] takes failed only with before and reply",
+                    ))
+                },
+            ),
             (Some(hook), None) | (None, Some(hook)) => Err(syn::Error::new_spanned(
                 hook,
                 "#[orca_seam] takes before and reply together",

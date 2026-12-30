@@ -37,10 +37,9 @@ impl<'de> serde::de::Visitor<'de> for EmptyReplyVisitor {
     }
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<EmptyReply, A::Error> {
-        match map.next_key::<String>()? {
-            None => Ok(EmptyReply),
-            Some(key) => Err(serde::de::Error::unknown_field(&key, &[])),
-        }
+        map.next_key::<String>()?.map_or(Ok(EmptyReply), |key| {
+            Err(serde::de::Error::unknown_field(&key, &[]))
+        })
     }
 }
 
