@@ -8,6 +8,7 @@ use contract::paging::Page;
 use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Query, Resource};
 use utils::BoxFuture;
+use utils::id::Id;
 
 use crate::provided::{self, Provided, ProvidedCache, invalid_field, json, set};
 use crate::rules;
@@ -18,8 +19,7 @@ static CACHE: ProvidedCache<NetworkSegment> = ProvidedCache::empty();
     description = "A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through every registered network provider, and each provider decides where it lands."
 )]
 pub struct NetworkItem {
-    #[orca(description = "The network's name.")]
-    pub id: String,
+    pub id: Id,
     #[orca(flatten)]
     pub network: NetworkSegment,
     pub health: Health,
@@ -27,6 +27,9 @@ pub struct NetworkItem {
 
 #[derive::orca_struct(args, default, description = "Which networks a list returns.")]
 pub struct NetworkFilter {
+    #[arg(long)]
+    #[orca(optional)]
+    pub name: Option<String>,
     #[arg(long)]
     #[orca(optional, description = "Networks tagged with this VLAN.")]
     pub vlan: Option<u16>,
@@ -40,7 +43,7 @@ pub struct NetworkFilter {
 
 impl IsEmpty for NetworkFilter {
     fn is_empty(&self) -> bool {
-        self.vlan.is_none() && self.ssid.is_none() && self.health.is_none()
+        self.name.is_none() && self.vlan.is_none() && self.ssid.is_none() && self.health.is_none()
     }
 }
 
@@ -50,10 +53,10 @@ pub enum NetworkSortKey {
     Vlan,
 }
 
-#[derive::orca_struct(args, description = "Address a network by its name.")]
+#[derive::orca_struct(args, description = "Address a network by its id.")]
 pub struct NetworkKey {
     #[arg(long)]
-    pub id: String,
+    pub id: Id,
 }
 
 #[derive::orca_struct(args, description = "A new network: its name, VLAN, subnet and Wi-Fi.")]
@@ -63,7 +66,7 @@ pub struct NetworkDraft {
     pub name: String,
     #[command(flatten)]
     #[orca(flatten)]
-    pub fields: NetworkChanges,
+    pub fields: NetworkSettings,
 }
 
 #[derive::orca_struct(
@@ -72,6 +75,19 @@ pub struct NetworkDraft {
     description = "The network fields to set; an omitted field is left as it is."
 )]
 pub struct NetworkChanges {
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "A new name; rules that use the network follow it."
+    )]
+    pub name: Option<String>,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub settings: NetworkSettings,
+}
+
+#[derive::orca_struct(args, default, description = "A network's VLAN, subnet and Wi-Fi.")]
+pub struct NetworkSettings {
     #[arg(long)]
     #[orca(optional, description = "The VLAN tag, 1 to 4094; 0 removes the tag.")]
     pub vlan: Option<u16>,
@@ -107,7 +123,7 @@ impl Resource for NetworkItem {
                 Self::order,
                 |n| {
                     [
-                        n.id.as_str(),
+                        n.network.name.as_str(),
                         n.network.subnet.as_deref().unwrap_or_default(),
                         n.network.wifi.as_ref().map_or("", |w| w.ssid.as_str()),
                     ]
@@ -140,14 +156,14 @@ impl Resource for NetworkItem {
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&changes);
-            let before = provided::item::<Self>(&key.id)?.network.subnet;
+            let before = provided::item::<Self>(&key.id)?.network;
             let mutation =
                 provided::patch::<Self>(&key.id, args, ctx, |network| changes.applied(network))
                     .await?;
             if let Mutation::Applied { value } = &mutation
-                && value.network.subnet != before
+                && (value.network.subnet != before.subnet || value.network.name != before.name)
             {
-                rules::repoint(PeerKind::Network, &[key.id.as_str()], ctx).await;
+                rules::repoint(PeerKind::Network, &key.id, &before.name, ctx).await;
             }
             Ok(mutation)
         })
@@ -155,14 +171,15 @@ impl Resource for NetworkItem {
 
     fn delete(key: NetworkKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            let using = rules::referencing(PeerKind::Network, &[key.id.as_str()])?;
+            let name = provided::name_of::<Self>(&key.id)?;
+            let using = rules::referencing(PeerKind::Network, &key.id, &name)?;
             if !using.is_empty() {
+                let names: Vec<&str> = using.iter().map(|r| r.rule.name.as_str()).collect();
                 return Err(invalid_field(
                     "id",
                     format!(
-                        "network `{}` is used by rule(s) {}; delete or change them first",
-                        key.id,
-                        using.join(", ")
+                        "network `{name}` is used by rule(s) {}; delete or change them first",
+                        names.join(", ")
                     ),
                 ));
             }
@@ -175,7 +192,7 @@ impl Resource for NetworkItem {
             Ok(provided::items::<Self>()?
                 .into_iter()
                 .filter(|n| n.matches(&filter))
-                .map(|n| n.id)
+                .map(|n| n.id.into_string())
                 .collect())
         })
     }
@@ -199,13 +216,10 @@ impl Provided for NetworkItem {
         &spec.name
     }
 
-    fn build(spec: NetworkSegment, health: Health) -> Self {
+    fn build(id: Id, network: NetworkSegment, health: Health) -> Self {
         Self {
-            id: spec.name.clone(),
-            network: NetworkSegment {
-                name: String::new(),
-                ..spec
-            },
+            id,
+            network,
             health,
         }
     }
@@ -243,7 +257,11 @@ impl Provided for NetworkItem {
 
 impl NetworkItem {
     fn matches(&self, filter: &NetworkFilter) -> bool {
-        filter.vlan.is_none_or(|v| self.network.vlan == Some(v))
+        filter
+            .name
+            .as_deref()
+            .is_none_or(|n| self.network.name == n)
+            && filter.vlan.is_none_or(|v| self.network.vlan == Some(v))
             && filter
                 .ssid
                 .as_deref()
@@ -253,13 +271,25 @@ impl NetworkItem {
 
     fn order(&self, other: &Self, key: NetworkSortKey) -> Ordering {
         match key {
-            NetworkSortKey::Name => self.id.cmp(&other.id),
+            NetworkSortKey::Name => self.network.name.cmp(&other.network.name),
             NetworkSortKey::Vlan => self.network.vlan.cmp(&other.network.vlan),
         }
     }
 }
 
 impl NetworkChanges {
+    fn applied(self, network: NetworkSegment) -> NetworkSegment {
+        let network = NetworkSegment {
+            name: self
+                .name
+                .map_or(network.name, |name| name.trim().to_owned()),
+            ..network
+        };
+        self.settings.applied(network)
+    }
+}
+
+impl NetworkSettings {
     fn applied(self, network: NetworkSegment) -> NetworkSegment {
         NetworkSegment {
             vlan: match self.vlan {
@@ -381,10 +411,10 @@ pub(crate) mod tests {
     fn draft(name: &str, vlan: u16) -> NetworkDraft {
         NetworkDraft {
             name: name.to_owned(),
-            fields: NetworkChanges {
+            fields: NetworkSettings {
                 vlan: Some(vlan),
                 subnet: Some(format!("10.0.{vlan}.0/24")),
-                ..NetworkChanges::default()
+                ..NetworkSettings::default()
             },
         }
     }
@@ -407,6 +437,34 @@ pub(crate) mod tests {
 
     async fn listed() -> Vec<NetworkItem> {
         listing().await.items
+    }
+
+    pub(crate) async fn named(name: &str) -> Option<NetworkItem> {
+        let filter = NetworkFilter {
+            name: Some(name.to_owned()),
+            ..NetworkFilter::default()
+        };
+        NetworkItem::list(query(filter), &ctx(false))
+            .await
+            .unwrap()
+            .items
+            .pop()
+    }
+
+    pub(crate) async fn key(name: &str) -> NetworkKey {
+        NetworkKey {
+            id: named(name).await.unwrap().id,
+        }
+    }
+
+    fn vlan_changes(vlan: u16) -> NetworkChanges {
+        NetworkChanges {
+            settings: NetworkSettings {
+                vlan: Some(vlan),
+                ..NetworkSettings::default()
+            },
+            ..NetworkChanges::default()
+        }
     }
 
     fn page_ids(page: &Page<NetworkItem>) -> Vec<&str> {
@@ -462,26 +520,23 @@ pub(crate) mod tests {
             let all = listed().await;
             assert_eq!(all.len(), 1);
             assert_eq!(all[0].health.state, HealthState::Ok);
-            let changes = NetworkChanges {
-                vlan: Some(0),
-                ..NetworkChanges::default()
-            };
+            let changes = vlan_changes(0);
             let patched = applied(
-                NetworkItem::patch(NetworkKey { id: "iot".into() }, changes, &ctx(false))
+                NetworkItem::patch(key("iot").await, changes, &ctx(false))
                     .await
                     .unwrap(),
             );
             assert_eq!(patched.network.vlan, None);
             assert_eq!(patched.network.subnet, iot().subnet);
             assert_eq!(patched.health.state, HealthState::Ok);
-            NetworkItem::delete(NetworkKey { id: "iot".into() }, &ctx(false))
+            NetworkItem::delete(key("iot").await, &ctx(false))
                 .await
                 .unwrap();
             for fake in [&router, &ap] {
                 assert_eq!(fake.calls(), vec!["upsert iot", "remove iot"]);
             }
             assert!(
-                NetworkItem::get(NetworkKey { id: "iot".into() }, &ctx(false))
+                NetworkItem::get(NetworkKey { id: patched.id }, &ctx(false))
                     .await
                     .is_err()
             );
@@ -497,14 +552,11 @@ pub(crate) mod tests {
             let router = holding("router", vec![iot()]);
             let ap = holding("ap", Vec::new());
             refresh::<NetworkItem>().await;
-            let changes = NetworkChanges {
-                vlan: Some(0),
-                ..NetworkChanges::default()
-            };
-            NetworkItem::patch(NetworkKey { id: "iot".into() }, changes, &ctx(false))
+            let changes = vlan_changes(0);
+            NetworkItem::patch(key("iot").await, changes, &ctx(false))
                 .await
                 .unwrap();
-            NetworkItem::delete(NetworkKey { id: "iot".into() }, &ctx(false))
+            NetworkItem::delete(key("iot").await, &ctx(false))
                 .await
                 .unwrap();
             NetworkItem::create(draft("lab", 30), &ctx(false))
@@ -530,12 +582,9 @@ pub(crate) mod tests {
             let router = holding("router", Vec::new());
             let ap = holding("ap", Vec::new());
             refresh::<NetworkItem>().await;
-            let changes = NetworkChanges {
-                vlan: Some(31),
-                ..NetworkChanges::default()
-            };
+            let changes = vlan_changes(31);
             let patched = applied(
-                NetworkItem::patch(NetworkKey { id: "lab".into() }, changes, &ctx(false))
+                NetworkItem::patch(key("lab").await, changes, &ctx(false))
                     .await
                     .unwrap(),
             );
@@ -549,7 +598,7 @@ pub(crate) mod tests {
 
     #[test]
     #[serial_test::serial(network_providers)]
-    fn an_item_drops_its_name_and_a_padded_ssid_is_trimmed() {
+    fn an_item_carries_a_uuid_id_and_its_name_and_a_padded_ssid_is_trimmed() {
         in_db(async || {
             reset();
             let mut lab = draft("lab", 30);
@@ -558,12 +607,22 @@ pub(crate) mod tests {
             });
             let created = applied(NetworkItem::create(lab, &ctx(false)).await.unwrap());
             assert_eq!(
-                created.network.wifi.map(|w| w.ssid).as_deref(),
+                created.network.wifi.as_ref().map(|w| w.ssid.as_str()),
                 Some("things")
             );
+            assert!(utils::id::is_uuidv7(&created.id));
+            let got = NetworkItem::get(
+                NetworkKey {
+                    id: created.id.clone(),
+                },
+                &ctx(false),
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.network.name, "lab");
             let shown = serde_json::to_value(listed().await.remove(0)).unwrap();
-            assert_eq!(shown["id"], "lab");
-            assert!(shown.get("name").is_none());
+            assert_eq!(shown["id"], created.id.as_str());
+            assert_eq!(shown["name"], "lab");
             reset();
         });
     }
@@ -607,11 +666,7 @@ pub(crate) mod tests {
             assert_eq!(network.health.state, HealthState::Degraded);
             assert_eq!(ids(&network), vec!["network.refused"]);
             assert!(!network.health.findings[0].cause.contains("switch"));
-            assert!(
-                NetworkItem::get(NetworkKey { id: "lab".into() }, &ctx(false))
-                    .await
-                    .is_err()
-            );
+            assert!(named("lab").await.is_none());
             CACHE.forget();
             refresh::<NetworkItem>().await;
             assert!(listed().await.is_empty());
@@ -634,7 +689,7 @@ pub(crate) mod tests {
             stubborn(vec![iot()], false);
             refresh::<NetworkItem>().await;
             let kept = applied(
-                NetworkItem::delete(NetworkKey { id: "iot".into() }, &ctx(false))
+                NetworkItem::delete(key("iot").await, &ctx(false))
                     .await
                     .unwrap(),
             );
@@ -643,9 +698,14 @@ pub(crate) mod tests {
             assert!(remedy.contains("Retry the delete"));
             assert!(!remedy.contains("stubborn"));
             assert!(
-                NetworkItem::get(NetworkKey { id: "iot".into() }, &ctx(false))
-                    .await
-                    .is_ok()
+                NetworkItem::get(
+                    NetworkKey {
+                        id: kept.id.clone()
+                    },
+                    &ctx(false)
+                )
+                .await
+                .is_ok()
             );
             reset();
         });
@@ -688,13 +748,13 @@ pub(crate) mod tests {
             assert!(cold.items.iter().all(|n| ids(n).is_empty()));
             refresh::<NetworkItem>().await;
             let warm = listed().await;
-            let lab = warm.iter().find(|n| n.id == "lab").unwrap();
+            let lab = warm.iter().find(|n| n.network.name == "lab").unwrap();
             assert_eq!(ids(lab), vec!["network.unrealized"]);
             let remedy = serde_json::to_string(&lab.health.findings[0].remediation).unwrap();
             assert!(remedy.contains("Patch or retry"));
-            let guest = warm.iter().find(|n| n.id == "guest").unwrap();
+            let guest = warm.iter().find(|n| n.network.name == "guest").unwrap();
             assert_eq!(guest.health.state, HealthState::Ok);
-            assert!(warm.iter().any(|n| n.id == "iot"));
+            assert!(warm.iter().any(|n| n.network.name == "iot"));
             reset();
         });
     }
@@ -734,11 +794,43 @@ pub(crate) mod tests {
             refresh::<NetworkItem>().await;
             let page = listing().await;
             assert_eq!(page.items.len(), 1);
-            assert_eq!(page.items[0].id, "iot");
+            assert_eq!(page.items[0].network.name, "iot");
             assert!(ids(&page.items[0]).is_empty());
             assert_eq!(page_ids(&page), vec!["network.invalid"]);
             let shown = serde_json::to_string(&page).unwrap();
             assert!(!shown.contains("rm -rf"));
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_provider_listed_network_keeps_one_id_across_reads_and_renames() {
+        in_db(async || {
+            reset();
+            let router = holding("router", vec![iot()]);
+            refresh::<NetworkItem>().await;
+            let first = named("iot").await.unwrap().id;
+            CACHE.forget();
+            refresh::<NetworkItem>().await;
+            assert_eq!(named("iot").await.unwrap().id, first);
+            let renamed = applied(
+                NetworkItem::patch(
+                    NetworkKey { id: first.clone() },
+                    NetworkChanges {
+                        name: Some("things".into()),
+                        ..NetworkChanges::default()
+                    },
+                    &ctx(false),
+                )
+                .await
+                .unwrap(),
+            );
+            assert_eq!(renamed.id, first);
+            assert_eq!(renamed.network.name, "things");
+            assert_eq!(router.calls(), vec!["upsert things", "remove iot"]);
+            assert_eq!(named("things").await.unwrap().id, first);
+            assert!(named("iot").await.is_none());
             reset();
         });
     }

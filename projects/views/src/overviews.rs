@@ -382,8 +382,8 @@ pub(crate) fn secrets(list: &[auth::secrets::OrcaSecret]) -> SeamPage {
             list.iter()
                 .map(|x| {
                     row(
-                        ItemKey::of(&["secret", &x.id]),
-                        txt(&x.id),
+                        ItemKey::of(&["secret", x.id.as_str()]),
+                        txt(&x.name),
                         txt(&x.source),
                         RowParts {
                             status: Some(status(

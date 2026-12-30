@@ -634,7 +634,9 @@ async fn read_role_token_forbidden_on_secret_reveals() -> anyhow::Result<()> {
         "POST",
         "/api/v1/secrets.reveals.create",
         Some(&token),
-        Some(serde_json::json!({ "id": "s", "reason": "probe" })),
+        Some(
+            serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001", "reason": "probe" }),
+        ),
     )
     .await
     .unwrap();
@@ -661,7 +663,7 @@ async fn read_role_cannot_tell_unknown_from_forbidden() -> anyhow::Result<()> {
             "POST",
             &format!("/api/v1/{tool}"),
             Some(&token),
-            Some(serde_json::json!({ "id": "s", "reason": "probe" })),
+            Some(serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001", "reason": "probe" })),
         )
         .await
         .unwrap();
@@ -689,7 +691,7 @@ async fn can_mutate_read_token_forbidden_on_secrets_create() -> anyhow::Result<(
         "POST",
         "/api/v1/secrets.create",
         Some(&token),
-        Some(serde_json::json!({ "id": "s", "value": "v" })),
+        Some(serde_json::json!({ "name": "s", "value": "v" })),
     )
     .await
     .unwrap();
@@ -710,7 +712,7 @@ async fn mcp_tools_call_secret_reveals_refuses_read_token() -> anyhow::Result<()
         Some(&token),
         Some(serde_json::json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": { "name": "secrets_reveals_create", "arguments": { "id": "s", "reason": "probe" } }
+            "params": { "name": "secrets_reveals_create", "arguments": { "id": "0190c5a8-0000-7000-8000-000000000001", "reason": "probe" } }
         })),
     )
     .await
@@ -732,7 +734,7 @@ async fn mcp_tools_call_secrets_patch_refuses_admin_token() -> anyhow::Result<()
         Some(&token),
         Some(serde_json::json!({
             "jsonrpc": "2.0", "id": 8, "method": "tools/call",
-            "params": { "name": "secrets_patch", "arguments": { "id": "s", "value": "v" } }
+            "params": { "name": "secrets_patch", "arguments": { "id": "0190c5a8-0000-7000-8000-000000000001", "value": "v" } }
         })),
     )
     .await
@@ -750,13 +752,16 @@ async fn admin_token_cannot_write_secrets() -> anyhow::Result<()> {
     for (tool, args) in [
         (
             "secrets.create",
-            serde_json::json!({ "id": "s", "value": "v" }),
+            serde_json::json!({ "name": "s", "value": "v" }),
         ),
         (
             "secrets.patch",
-            serde_json::json!({ "id": "s", "value": "v" }),
+            serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001", "value": "v" }),
         ),
-        ("secrets.delete", serde_json::json!({ "id": "s" })),
+        (
+            "secrets.delete",
+            serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001" }),
+        ),
     ] {
         let (status, bytes) = oneshot_raw(
             env.router().unwrap(),
@@ -779,8 +784,8 @@ async fn only_a_super_admin_token_reveals_secret_value() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let conn = db::with_thread_db_path(&env.db_path, db::open_default).unwrap();
     conn.execute(
-        "INSERT INTO secrets (name, backend, ref_path, created_at, updated_at)
-         VALUES ('s', 'inline', '', '', '')",
+        "INSERT INTO secrets (id, name, backend, ref_path, created_at, updated_at)
+         VALUES ('0190c5a8-0000-7000-8000-000000000001', 's', 'inline', '', '', '')",
         [],
     )
     .unwrap();
@@ -794,7 +799,7 @@ async fn only_a_super_admin_token_reveals_secret_value() -> anyhow::Result<()> {
             "POST",
             "/api/v1/secrets.reveals.create",
             Some(&token),
-            Some(serde_json::json!({ "id": "s", "reason": "probe" })),
+            Some(serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001", "reason": "probe" })),
         )
         .await
         .unwrap();

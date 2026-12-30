@@ -10,6 +10,7 @@ use contract::remediation::ManualSteps;
 use contract::resource::{Query, Resource, ResourceDecl};
 use contract::route::{self, RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError};
 use utils::BoxFuture;
+use utils::id::Id;
 use utils::json::JsonRpcValue;
 use utils::route::{Route, RouteKind, Routes};
 
@@ -39,9 +40,9 @@ pub struct RouteProxy {
 )]
 pub struct WorkloadRoute {
     #[orca(description = "The id of the workload this route publishes.")]
-    pub id: String,
+    pub id: Id,
     #[orca(description = "The workload this route publishes; the same as `id`.")]
-    pub target: String,
+    pub target: Id,
     #[orca(
         optional,
         description = "The internal DNS name, e.g. `plex.home.example`."
@@ -68,7 +69,7 @@ pub struct WorkloadRoute {
 pub struct RouteFilter {
     #[arg(long)]
     #[orca(optional, description = "The id of the workload the route publishes.")]
-    pub target: Option<String>,
+    pub target: Option<Id>,
     #[arg(long)]
     #[orca(
         optional,
@@ -107,7 +108,7 @@ pub enum RouteSortKey {
 )]
 pub struct RouteKey {
     #[arg(long)]
-    pub id: String,
+    pub id: Id,
 }
 
 #[derive::orca_struct(
@@ -117,7 +118,7 @@ pub struct RouteKey {
 pub struct RouteDraft {
     #[arg(long)]
     #[orca(description = "The id of the workload to publish.")]
-    pub target: String,
+    pub target: Id,
     #[command(flatten)]
     #[orca(flatten)]
     pub fields: RouteChanges,
@@ -255,14 +256,14 @@ impl Resource for WorkloadRoute {
             Ok(published(&route::capabilities())?
                 .into_iter()
                 .filter(|r| r.matches(&filter))
-                .map(|r| r.id)
+                .map(|r| r.id.into_string())
                 .collect())
         })
     }
 }
 
 async fn write(
-    id: &str,
+    id: &Id,
     tool: &'static str,
     args: JsonRpcValue,
     ctx: &ToolCtx,
@@ -287,7 +288,7 @@ async fn write(
     endpoint_db::update(&row)?;
     let outcomes = delta.realize(&next).await;
     if delta.upstream.is_some() {
-        rules::repoint(PeerKind::Workload, &[id, row.name.as_str()], ctx).await;
+        rules::repoint(PeerKind::Workload, id, &row.name, ctx).await;
     }
     Ok(Mutation::Applied {
         value: read(id, &row.routes, &realizers).with_failures(&outcomes),
@@ -295,11 +296,14 @@ async fn write(
 }
 
 fn published(realizers: &RouteCapabilities) -> Result<Vec<WorkloadRoute>> {
-    Ok(endpoint_db::list_with_ids()?
-        .into_iter()
-        .map(|(id, row)| read(&id, &row.routes, realizers))
-        .filter(WorkloadRoute::publishes)
-        .collect())
+    let mut routes = Vec::new();
+    for (id, row) in endpoint_db::list_with_ids()? {
+        let route = read(&id.parse()?, &row.routes, realizers);
+        if route.publishes() {
+            routes.push(route);
+        }
+    }
+    Ok(routes)
 }
 
 fn stored(id: &str) -> Result<Routes> {
@@ -308,12 +312,12 @@ fn stored(id: &str) -> Result<Routes> {
         .routes)
 }
 
-fn read(id: &str, routes: &Routes, realizers: &RouteCapabilities) -> WorkloadRoute {
+fn read(id: &Id, routes: &Routes, realizers: &RouteCapabilities) -> WorkloadRoute {
     let name = |kind: RouteKind| routes.find_kind(kind.as_str()).map(|r| r.value.clone());
     let upstream = routes.find_kind(UPSTREAM.as_str());
     WorkloadRoute {
-        id: id.to_owned(),
-        target: id.to_owned(),
+        id: id.clone(),
+        target: id.clone(),
         fqdn: name(RouteKind::Fqdn),
         lan: upstream.map(|r| r.value.clone()),
         tailnet: name(RouteKind::TailscaleFqdn),
@@ -687,7 +691,7 @@ mod tests {
         realizer
     }
 
-    fn workload(name: &str, lan: &str) -> String {
+    fn workload(name: &str, lan: &str) -> Id {
         endpoint_db::insert(&EndpointRow {
             name: name.into(),
             host: "node-a".into(),
@@ -701,13 +705,13 @@ mod tests {
             .unwrap()
             .into_iter()
             .find(|(_, row)| row.name == name)
-            .map(|(id, _)| id)
+            .map(|(id, _)| id.parse().unwrap())
             .unwrap()
     }
 
-    fn draft(target: &str, fqdn: &str) -> RouteDraft {
+    fn draft(target: &Id, fqdn: &str) -> RouteDraft {
         RouteDraft {
-            target: target.to_owned(),
+            target: target.clone(),
             fields: RouteChanges {
                 fqdn: Some(fqdn.to_owned()),
                 ..RouteChanges::default()

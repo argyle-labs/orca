@@ -29,7 +29,7 @@ pub struct NetworkSegment {
     #[orca(
         default,
         skip_if = "String::is_empty",
-        description = "The network's name; rules address it by this name. Omitted on a network item, whose `id` carries it."
+        description = "The network's name; rules address it by this name."
     )]
     pub name: String,
     #[orca(optional, description = "The 802.1Q VLAN tag, 1 to 4094.")]
@@ -91,6 +91,11 @@ pub struct TrafficRulePeer {
         description = "The name of the workload or network; unset for the internet."
     )]
     pub name: Option<String>,
+    #[orca(
+        optional,
+        description = "The id of the workload or network; core records it on write and follows it across renames."
+    )]
+    pub id: Option<utils::id::Id>,
 }
 
 #[derive::orca_struct(
@@ -102,7 +107,7 @@ pub struct TrafficRule {
     #[orca(
         default,
         skip_if = "String::is_empty",
-        description = "The rule's name. Omitted on a rule item, whose `id` carries it."
+        description = "The rule's name."
     )]
     pub name: String,
     pub kind: TrafficRuleKind,

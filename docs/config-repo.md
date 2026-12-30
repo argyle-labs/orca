@@ -121,7 +121,7 @@ Every step is recorded with its commit and actor: webhook, pull, plan, reject, h
 
 ## Operator setup
 
-1. Create the webhook key secret: `orca secrets create --id config-repo.webhook --value-stdin` with the key piped in (preferred: `--value` puts it in argv, where any local process can read it). For an `https://` repo, also create a token secret, for example `config-repo.token`.
+1. Create the webhook key secret: `orca secrets create --name config-repo.webhook --value-stdin` with the key piped in (preferred: `--value` puts it in argv, where any local process can read it). For an `https://` repo, also create a token secret, for example `config-repo.token`.
 2. Write the allowed-signers file outside the checkout, with one `<principal> namespaces="git" <ssh-public-key>` line per approver.
 3. Set the repo: `orca settings patch --config-repo '{"url": "<clone-url>", "checkout": "<abs-path>", "allowedSigners": "<abs-path>", "webhookSecret": "config-repo.webhook", "credential": "config-repo.token", "knownHosts": "<abs-path>"}'` (`knownHosts` is required for ssh URLs; `credential` is optional).
 4. Bind each approver: `orca config source signer upsert --principal <principal> --user-id <orca-user-id>`.

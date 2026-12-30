@@ -1308,7 +1308,7 @@ mod tests {
         let mut reg = FederatedTools::default();
         let req = json!({
             "jsonrpc": "2.0", "id": 9, "method": "tools/call",
-            "params": { "name": "secrets.create", "arguments": { "id": "s", "value": "v", "dryRun": true } }
+            "params": { "name": "secrets.create", "arguments": { "name": "s", "value": "v", "dryRun": true } }
         });
         let resp = handle_jsonrpc(
             &req,

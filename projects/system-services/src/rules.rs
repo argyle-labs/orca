@@ -11,6 +11,7 @@ use contract::paging::Page;
 use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Query, Resource};
 use utils::BoxFuture;
+use utils::id::Id;
 use utils::route::RouteKind;
 
 use crate::networks::{NetworkItem, is_name};
@@ -23,8 +24,7 @@ static CACHE: ProvidedCache<TrafficRule> = ProvidedCache::empty();
     description = "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides."
 )]
 pub struct RuleItem {
-    #[orca(description = "The rule's name.")]
-    pub id: String,
+    pub id: Id,
     #[orca(flatten)]
     pub rule: TrafficRule,
     pub health: Health,
@@ -32,6 +32,9 @@ pub struct RuleItem {
 
 #[derive::orca_struct(args, default, description = "Which rules a list returns.")]
 pub struct RuleFilter {
+    #[arg(long)]
+    #[orca(optional)]
+    pub name: Option<String>,
     #[arg(long)]
     #[orca(optional)]
     pub kind: Option<TrafficRuleKind>,
@@ -48,7 +51,7 @@ pub struct RuleFilter {
 
 impl IsEmpty for RuleFilter {
     fn is_empty(&self) -> bool {
-        self.kind.is_none() && self.peer.is_none() && self.health.is_none()
+        self.name.is_none() && self.kind.is_none() && self.peer.is_none() && self.health.is_none()
     }
 }
 
@@ -58,10 +61,10 @@ pub enum RuleSortKey {
     Kind,
 }
 
-#[derive::orca_struct(args, description = "Address a rule by its name.")]
+#[derive::orca_struct(args, description = "Address a rule by its id.")]
 pub struct RuleKey {
     #[arg(long)]
-    pub id: String,
+    pub id: Id,
 }
 
 #[derive::orca_struct(
@@ -124,7 +127,7 @@ impl Resource for RuleItem {
                 Self::order,
                 |r| {
                     [
-                        r.id.as_str(),
+                        r.rule.name.as_str(),
                         r.rule.from.name.as_deref().unwrap_or_default(),
                         r.rule.to.name.as_deref().unwrap_or_default(),
                     ]
@@ -140,10 +143,10 @@ impl Resource for RuleItem {
     fn create(draft: RuleDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&draft);
-            let rule = draft.fields.applied(TrafficRule {
+            let rule = pinned(draft.fields.applied(TrafficRule {
                 name: draft.name.trim().to_owned(),
                 ..TrafficRule::default()
-            });
+            }))?;
             provided::create::<Self>(rule, args, ctx).await
         })
     }
@@ -155,7 +158,12 @@ impl Resource for RuleItem {
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             let args = json(&changes);
-            provided::patch::<Self>(&key.id, args, ctx, |rule| changes.applied(rule)).await
+            let pins = RulePins {
+                from: changes.from.clone().map(pinned_peer).transpose()?,
+                to: changes.to.clone().map(pinned_peer).transpose()?,
+            };
+            provided::patch::<Self>(&key.id, args, ctx, |rule| pins.over(changes.applied(rule)))
+                .await
         })
     }
 
@@ -168,7 +176,7 @@ impl Resource for RuleItem {
             Ok(provided::items::<Self>()?
                 .into_iter()
                 .filter(|r| r.matches(&filter))
-                .map(|r| r.id)
+                .map(|r| r.id.into_string())
                 .collect())
         })
     }
@@ -192,15 +200,8 @@ impl Provided for RuleItem {
         &spec.name
     }
 
-    fn build(spec: TrafficRule, health: Health) -> Self {
-        Self {
-            id: spec.name.clone(),
-            rule: TrafficRule {
-                name: String::new(),
-                ..spec
-            },
-            health,
-        }
+    fn build(id: Id, rule: TrafficRule, health: Health) -> Self {
+        Self { id, rule, health }
     }
 
     fn validate(spec: &TrafficRule) -> Result<()> {
@@ -229,35 +230,122 @@ impl Provided for RuleItem {
             Ok(ResolvedTrafficRule {
                 from_addresses: addresses("from", &spec.from)?,
                 to_addresses: addresses("to", &spec.to)?,
-                rule: spec.clone(),
+                rule: renamed(spec.clone()),
             })
         })
     }
 }
 
-pub(crate) fn referencing(kind: PeerKind, names: &[&str]) -> Result<Vec<String>> {
-    let names_one = |peer: &TrafficRulePeer| {
-        peer.kind == kind && peer.name.as_deref().is_some_and(|n| names.contains(&n))
+pub(crate) fn referencing(kind: PeerKind, id: &str, name: &str) -> Result<Vec<RuleItem>> {
+    let targets = |peer: &TrafficRulePeer| {
+        peer.kind == kind
+            && match peer.id.as_deref() {
+                Some(pinned) => pinned == id,
+                None => peer.name.as_deref().is_some_and(|n| n == id || n == name),
+            }
     };
-    Ok(provided::specs::<RuleItem>()?
+    Ok(provided::items::<RuleItem>()?
         .into_iter()
-        .filter(|rule| names_one(&rule.from) || names_one(&rule.to))
-        .map(|rule| rule.name)
+        .filter(|item| targets(&item.rule.from) || targets(&item.rule.to))
         .collect())
 }
 
-pub(crate) async fn repoint(kind: PeerKind, names: &[&str], ctx: &ToolCtx) {
-    let rules = match referencing(kind, names) {
+pub(crate) async fn repoint(kind: PeerKind, id: &str, name: &str, ctx: &ToolCtx) {
+    let rules = match referencing(kind, id, name) {
         Ok(rules) => rules,
         Err(error) => {
             tracing::warn!(%error, "the rules naming a changed peer could not be read");
             return;
         }
     };
-    for id in rules {
-        let key = json(&RuleKey { id: id.clone() });
-        if let Err(error) = provided::patch::<RuleItem>(&id, key, ctx, |rule| rule).await {
-            tracing::warn!(rule = %id, %error, "a rule could not be re-resolved");
+    for item in rules {
+        let key = json(&RuleKey {
+            id: item.id.clone(),
+        });
+        if let Err(error) = provided::patch::<RuleItem>(&item.id, key, ctx, renamed).await {
+            tracing::warn!(rule = %item.rule.name, %error, "a rule could not be re-resolved");
+        }
+    }
+}
+
+struct RulePins {
+    from: Option<TrafficRulePeer>,
+    to: Option<TrafficRulePeer>,
+}
+
+impl RulePins {
+    fn over(self, rule: TrafficRule) -> TrafficRule {
+        TrafficRule {
+            from: self.from.unwrap_or(rule.from),
+            to: self.to.unwrap_or(rule.to),
+            ..rule
+        }
+    }
+}
+
+fn pinned(rule: TrafficRule) -> Result<TrafficRule> {
+    Ok(TrafficRule {
+        from: pinned_peer(rule.from)?,
+        to: pinned_peer(rule.to)?,
+        ..rule
+    })
+}
+
+fn pinned_peer(peer: TrafficRulePeer) -> Result<TrafficRulePeer> {
+    let target = match (peer.kind, &peer.id, peer.name.as_deref()) {
+        (PeerKind::Network, Some(id), _) => network_by_id(id)?,
+        (PeerKind::Network, None, Some(name)) => network_named(name)?,
+        (PeerKind::Workload, Some(id), _) => endpoint_db::find_key(id)?,
+        (PeerKind::Workload, None, Some(name)) => endpoint_db::find_key(name)?,
+        _ => return Ok(peer),
+    };
+    let Some((id, name)) = target else {
+        return Ok(peer);
+    };
+    Ok(TrafficRulePeer {
+        id: Some(id.parse()?),
+        name: Some(name),
+        ..peer
+    })
+}
+
+fn network_by_id(id: &Id) -> Result<Option<(String, String)>> {
+    Ok(provided::items::<NetworkItem>()?
+        .into_iter()
+        .find(|n| n.id == *id)
+        .map(|n| (n.id.into_string(), n.network.name)))
+}
+
+fn network_named(name: &str) -> Result<Option<(String, String)>> {
+    Ok(provided::items::<NetworkItem>()?
+        .into_iter()
+        .find(|n| n.network.name == name)
+        .map(|n| (n.id.into_string(), n.network.name)))
+}
+
+fn renamed(rule: TrafficRule) -> TrafficRule {
+    TrafficRule {
+        from: renamed_peer(rule.from),
+        to: renamed_peer(rule.to),
+        ..rule
+    }
+}
+
+fn renamed_peer(peer: TrafficRulePeer) -> TrafficRulePeer {
+    let current = match (peer.kind, &peer.id) {
+        (PeerKind::Network, Some(id)) => network_by_id(id),
+        (PeerKind::Workload, Some(id)) => endpoint_db::find_key(id),
+        _ => return peer,
+    };
+    match current {
+        Ok(Some((_, name))) => TrafficRulePeer {
+            name: Some(name),
+            ..peer
+        },
+        Ok(None) => peer,
+        Err(error) => {
+            tracing::warn!(%error, "a rule peer's current name could not be read");
+            peer
         }
     }
 }
@@ -277,12 +365,16 @@ fn validate_peer(field: &str, peer: &TrafficRulePeer) -> Result<()> {
 
 fn addresses(field: &str, peer: &TrafficRulePeer) -> Result<Vec<String>> {
     let name = peer.name.as_deref().unwrap_or_default();
+    let key = peer.id.as_deref().unwrap_or(name);
     let resolved = match peer.kind {
-        PeerKind::Workload => workload_address(name)?,
-        PeerKind::Network => provided::specs::<NetworkItem>()?
+        PeerKind::Workload => workload_address(key)?,
+        PeerKind::Network => provided::items::<NetworkItem>()?
             .into_iter()
-            .find(|n| n.name == name)
-            .and_then(|n| n.subnet),
+            .find(|n| match &peer.id {
+                Some(id) => n.id == *id,
+                None => n.network.name == name,
+            })
+            .and_then(|n| n.network.subnet),
         PeerKind::Internet => return Ok(Vec::new()),
         PeerKind::Unknown => None,
     };
@@ -305,7 +397,8 @@ fn workload_address(name: &str) -> Result<Option<String>> {
 impl RuleItem {
     fn matches(&self, filter: &RuleFilter) -> bool {
         let named = |peer: &TrafficRulePeer, name: &str| peer.name.as_deref() == Some(name);
-        filter.kind.is_none_or(|k| k == self.rule.kind)
+        filter.name.as_deref().is_none_or(|n| self.rule.name == n)
+            && filter.kind.is_none_or(|k| k == self.rule.kind)
             && filter
                 .peer
                 .as_deref()
@@ -315,8 +408,10 @@ impl RuleItem {
 
     fn order(&self, other: &Self, key: RuleSortKey) -> Ordering {
         match key {
-            RuleSortKey::Name => self.id.cmp(&other.id),
-            RuleSortKey::Kind => (self.rule.kind, &self.id).cmp(&(other.rule.kind, &other.id)),
+            RuleSortKey::Name => self.rule.name.cmp(&other.rule.name),
+            RuleSortKey::Kind => {
+                (self.rule.kind, &self.rule.name).cmp(&(other.rule.kind, &other.rule.name))
+            }
         }
     }
 }
@@ -340,8 +435,8 @@ mod tests {
     use utils::route::{Route, Routes};
 
     use super::*;
-    use crate::networks::tests::registered;
-    use crate::networks::{NetworkChanges, NetworkKey};
+    use crate::networks::tests::{key, registered};
+    use crate::networks::{NetworkChanges, NetworkSettings};
     use crate::provided::refresh;
     use crate::provided::test_support::{ctx, in_db};
     use crate::routes::{RouteChanges, RouteDraft, RouteKey, WorkloadRoute};
@@ -402,6 +497,7 @@ mod tests {
         TrafficRulePeer {
             kind,
             name: name.map(ToOwned::to_owned),
+            id: None,
         }
     }
 
@@ -505,10 +601,14 @@ mod tests {
         in_db(async || {
             let firewall = iot_rule_to_plex().await;
             let changes = NetworkChanges {
-                subnet: Some("10.0.21.0/24".into()),
+                settings: NetworkSettings {
+                    subnet: Some("10.0.21.0/24".into()),
+                    ..NetworkSettings::default()
+                },
                 ..NetworkChanges::default()
             };
-            NetworkItem::patch(NetworkKey { id: "iot".into() }, changes, &ctx(false))
+            let iot = key("iot").await;
+            NetworkItem::patch(iot.clone(), changes, &ctx(false))
                 .await
                 .unwrap();
             let to = vec!["10.0.0.5".to_owned()];
@@ -519,19 +619,69 @@ mod tests {
                     (vec!["10.0.21.0/24".to_owned()], to),
                 ]
             );
-            let error = NetworkItem::delete(NetworkKey { id: "iot".into() }, &ctx(false))
+            let error = NetworkItem::delete(iot.clone(), &ctx(false))
                 .await
                 .unwrap_err();
             let refused = error.downcast_ref::<contract::OrcaError>().unwrap();
             assert_eq!(refused.field.as_deref(), Some("id"));
+            assert!(error.to_string().contains("network `iot`"));
             assert!(error.to_string().contains("iot-to-plex"));
-            assert!(
-                NetworkItem::get(NetworkKey { id: "iot".into() }, &ctx(false))
-                    .await
-                    .is_ok()
-            );
+            assert!(NetworkItem::get(iot, &ctx(false)).await.is_ok());
             reset();
         });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_rule_peer_follows_its_network_across_a_rename() {
+        in_db(async || {
+            let firewall = iot_rule_to_plex().await;
+            let iot = key("iot").await;
+            let changes = NetworkChanges {
+                name: Some("things".into()),
+                ..NetworkChanges::default()
+            };
+            NetworkItem::patch(iot.clone(), changes, &ctx(false))
+                .await
+                .unwrap();
+            let rule = RuleItem::list(by_name("iot-to-plex"), &ctx(false))
+                .await
+                .unwrap()
+                .items
+                .remove(0);
+            assert_eq!(rule.rule.from.id.as_ref(), Some(&iot.id));
+            assert_eq!(rule.rule.from.name.as_deref(), Some("things"));
+            let written = firewall.written.lock().unwrap().clone();
+            let last = written.last().unwrap();
+            assert_eq!(last.rule.from.name.as_deref(), Some("things"));
+            assert_eq!(last.from_addresses, vec!["10.0.20.0/24".to_owned()]);
+            let got = RuleItem::get(
+                RuleKey {
+                    id: rule.id.clone(),
+                },
+                &ctx(false),
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.rule.name, "iot-to-plex");
+            let error = NetworkItem::delete(iot, &ctx(false)).await.unwrap_err();
+            assert!(error.to_string().contains("network `things`"));
+            assert!(error.to_string().contains("iot-to-plex"));
+            reset();
+        });
+    }
+
+    fn by_name(name: &str) -> Query<RuleItem> {
+        Query::<RuleItem> {
+            cursor: None,
+            limit: None,
+            q: None,
+            filter: RuleFilter {
+                name: Some(name.to_owned()),
+                ..RuleFilter::default()
+            },
+            sort: None,
+        }
     }
 
     #[test]
@@ -540,6 +690,7 @@ mod tests {
         in_db(async || {
             let firewall = iot_rule_to_plex().await;
             let (id, _) = endpoint_db::find_key("plex/main").unwrap().unwrap();
+            let id: Id = id.parse().unwrap();
             WorkloadRoute::create(
                 RouteDraft {
                     target: id.clone(),

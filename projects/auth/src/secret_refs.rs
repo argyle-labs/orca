@@ -581,7 +581,9 @@ async fn reveal(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Secret<String>> {
     let args = tool_registry::resource::PostArgs {
-        key: crate::secrets::SecretKey { id: id.to_owned() },
+        key: crate::secrets::SecretKey {
+            id: crate::secrets::id_named(id)?,
+        },
         body: crate::secrets::SecretRevealBody {
             reason: reason.to_owned(),
         },

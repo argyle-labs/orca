@@ -2038,6 +2038,38 @@ mod registry_tests {
     }
 
     #[test]
+    fn secrets_id_migration_gives_every_row_an_id_and_keeps_names() {
+        let conn = test_conn().unwrap();
+        revert_through(&conn, "secrets_id");
+        for name in ["gitea.api.token", "orca.github_token"] {
+            conn.execute(
+                "INSERT INTO secrets (name, backend) VALUES (?1, 'inline')",
+                rusqlite::params![name],
+            )
+            .unwrap();
+        }
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        let rows: Vec<(String, String)> = conn
+            .prepare("SELECT name, id FROM secrets ORDER BY name")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|(_, id)| utils::id::is_uuidv7(id)));
+        assert_ne!(rows[0].1, rows[1].1);
+        let found: String = conn
+            .query_row(
+                "SELECT id FROM secrets WHERE name = 'gitea.api.token'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(found, rows[0].1);
+    }
+
+    #[test]
     fn service_endpoints_migration_adds_then_drops_the_table() {
         let has_table = |c: &Connection| {
             c.prepare("SELECT id, origin_system_id, deleted_at FROM service_endpoints")
@@ -2792,7 +2824,7 @@ mod api_tokens_super_admin_tests {
     const MIGRATION: &str =
         include_str!("../migrations/20261230000000__api_tokens_super_admin.up.sql");
 
-    fn role_of(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<String> {
+    fn role_of(conn: &Connection, id: &str) -> rusqlite::Result<String> {
         conn.query_row("SELECT role FROM users WHERE id = ?1", [id], |r| r.get(0))
     }
 

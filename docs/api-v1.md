@@ -108,7 +108,7 @@ Collection `route`, keyed by the workload id: `/v1/route`, `route_<verb>`,
 
 | Field | Meaning |
 |---|---|
-| `id`, `target` | the workload this route publishes |
+| `id`, `target` | the UUID of the workload this route publishes |
 | `fqdn` | the internal DNS name |
 | `lan` | the LAN host or IP the names resolve to and the proxy forwards to |
 | `tailnet` | the name on the tailnet |
@@ -128,14 +128,16 @@ list, get, create, patch, bulk patch, delete.
 
 | Field | Meaning |
 |---|---|
-| `id` | the network's name; rules address it by this name |
+| `id` | the network's UUID, assigned on create or when orca first sees a provider's network |
+| `name` | the network's unique name; providers hold it by this name, and patching it renames the network |
 | `vlan` | 802.1Q tag 1 to 4094; patching `0` removes it |
 | `subnet` | CIDR; an empty value removes it |
 | `wifi.ssid` | the SSID, trimmed, 1 to 32 bytes; an empty SSID removes the Wi-Fi |
 
-Filters: `vlan`, `ssid`, `health`. Changing a network's `subnet` re-resolves and
-re-pushes every rule that names it. Deleting a network that a rule still names
-is refused with a field error on `id` that lists those rules.
+Filters: `name`, `vlan`, `ssid`, `health`. Changing a network's `subnet` or
+`name` re-resolves and re-pushes every rule that uses it. Deleting a network
+that a rule still uses is refused with a field error on `id` that names those
+rules.
 
 ## Rule
 
@@ -144,20 +146,25 @@ create, patch, bulk patch, delete.
 
 | Field | Meaning |
 |---|---|
-| `id` | the rule's name |
+| `id` | the rule's UUID |
+| `name` | the rule's unique name |
 | `kind` | `allow`, `deny`, `nat-in` or `nat-out` |
-| `from`, `to` | a peer: `{"kind":"workload"|"network","name":...}` or `{"kind":"internet"}` |
+| `from`, `to` | a peer: `{"kind":"workload"|"network","name":...}` or `{"kind":"internet"}`; core records the target's `id` |
 | `ports` | destination ports; empty means every port |
 
-Rules name their peers; core resolves each name to addresses on every write: a
-workload to its LAN address, a network to its subnet, the internet to any
-address. A name that does not resolve is refused with a field error on `from`
-or `to`. Filters: `kind`, `peer` (either side), `health`.
+Rules name their peers by name or `id`; on write core records the target's
+`id`, so a peer follows its network or workload across renames. Core resolves
+each peer to addresses on every write: a workload to its LAN address, a
+network to its subnet, the internet to any address. A peer that does not
+resolve is refused with a field error on `from` or `to`. Filters: `name`,
+`kind`, `peer` (either side), `health`.
 
 ### How networks and rules are served
 
 Network and rule items are served from a cache of what the providers list,
-merged with the desired state orca has recorded. Reads never wait on a
+merged with the desired state orca has recorded. Providers hold items by name;
+orca keeps each item's `id`, giving one to a provider-listed item the first
+time it is seen and keeping it across reads. Reads never wait on a
 provider; the cache refreshes in the background every 60 seconds and whenever a
 provider registers or goes away. Writes to one kind run one at a time.
 
@@ -184,7 +191,8 @@ list, get, create, patch, bulk patch, delete. Reads need `admin`, writes need
 
 | Field | Meaning |
 |---|---|
-| `id` | the secret's id |
+| `id` | the secret's UUID |
+| `name` | the secret's unique name; plugins and `orca secrets run` resolve it by this name |
 | `source` | `inline` (orca's encrypted store) or a registered secrets backend |
 | `path` | the value's path in its source; empty for `inline` |
 | `description` | free text |
@@ -192,7 +200,8 @@ list, get, create, patch, bulk patch, delete. Reads need `admin`, writes need
 | `grants` | who may read the value besides the plugin whose namespace holds it |
 
 `value` is write-only: it is accepted by create and by a patch of one secret
-and never returned. Filter: `source`.
+and never returned. Filters: `name`, `source`. Find a secret's `id` by name with
+`orca secrets list --name <name>`.
 
 ### Reveals
 

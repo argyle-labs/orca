@@ -1,4 +1,5 @@
 use std::cmp::Ordering;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as Atomic};
 use std::sync::{Once, PoisonError, RwLock};
 use std::time::Duration;
@@ -15,6 +16,7 @@ use contract::resource::{Method, Query, Resource};
 use rusqlite::params;
 use tokio::sync::MutexGuard;
 use utils::BoxFuture;
+use utils::id::Id;
 use utils::json::JsonRpcValue;
 
 const REFRESH_EVERY: Duration = Duration::from_mins(1);
@@ -27,8 +29,20 @@ const DESIRED_SQL: &str = "CREATE TABLE IF NOT EXISTS provided_desired (
     PRIMARY KEY (kind, name)
 )";
 
+const IDS_SQL: &str = "CREATE TABLE IF NOT EXISTS provided_ids (
+    kind TEXT NOT NULL,
+    id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    PRIMARY KEY (kind, id),
+    UNIQUE (kind, name)
+)";
+
 inventory::submit! {
     macro_runtime::SchemaFragment { name: "provided_desired", sql: DESIRED_SQL }
+}
+
+inventory::submit! {
+    macro_runtime::SchemaFragment { name: "provided_ids", sql: IDS_SQL }
 }
 
 pub(crate) struct ProvidedCache<T> {
@@ -135,7 +149,7 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
 
     fn name(spec: &Self::Spec) -> &str;
 
-    fn build(spec: Self::Spec, health: Health) -> Self;
+    fn build(id: Id, spec: Self::Spec, health: Health) -> Self;
 
     fn validate(spec: &Self::Spec) -> Result<()>;
 
@@ -284,6 +298,81 @@ fn record<P: Provided>(name: &str, next: Option<&P::Spec>) -> Result<()> {
     })
 }
 
+fn known_ids<P: Provided>() -> Result<HashMap<String, Id>> {
+    db::pool::Db::process().read(|conn| {
+        let mut stmt = conn.prepare("SELECT name, id FROM provided_ids WHERE kind = ?1")?;
+        let rows = stmt
+            .query_map([P::NAME], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(name, id)| Ok((name, id.parse()?)))
+            .collect()
+    })
+}
+
+fn identified<'a, P: Provided>(
+    names: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, Id>> {
+    let known = known_ids::<P>()?;
+    let unseen: Vec<&str> = names
+        .into_iter()
+        .filter(|name| !known.contains_key(*name))
+        .collect();
+    if unseen.is_empty() {
+        return Ok(known);
+    }
+    db::pool::Db::process().write(|conn| {
+        for name in &unseen {
+            conn.execute(
+                "INSERT INTO provided_ids (kind, id, name) VALUES (?1, ?2, ?3) \
+                 ON CONFLICT(kind, name) DO NOTHING",
+                params![P::NAME, Id::mint().as_str(), name],
+            )?;
+        }
+        Ok(())
+    })?;
+    known_ids::<P>()
+}
+
+fn id_for<P: Provided>(name: &str) -> Result<Id> {
+    identified::<P>([name])?
+        .remove(name)
+        .ok_or_else(|| not_found::<P>(name))
+}
+
+pub(crate) fn name_of<P: Provided>(id: &Id) -> Result<String> {
+    known_ids::<P>()?
+        .into_iter()
+        .find_map(|(name, known)| (known == *id).then_some(name))
+        .ok_or_else(|| not_found::<P>(id))
+}
+
+fn renamed<P: Provided>(from: &str, to: &str) -> Result<()> {
+    db::pool::Db::process().write(|conn| {
+        conn.execute(
+            "DELETE FROM provided_ids WHERE kind = ?1 AND name = ?2",
+            params![P::NAME, to],
+        )?;
+        conn.execute(
+            "UPDATE provided_ids SET name = ?3 WHERE kind = ?1 AND name = ?2",
+            params![P::NAME, from, to],
+        )?;
+        Ok(())
+    })
+}
+
+fn forgotten<P: Provided>(name: &str) -> Result<()> {
+    db::pool::Db::process().write(|conn| {
+        conn.execute(
+            "DELETE FROM provided_ids WHERE kind = ?1 AND name = ?2",
+            params![P::NAME, name],
+        )?;
+        Ok(())
+    })
+}
+
 fn served<P: Provided>(
     observed: Option<&ProviderSnapshot<P::Spec>>,
     desired: Vec<P::Spec>,
@@ -340,16 +429,21 @@ fn current<P: Provided>() -> Result<Current<P::Spec>> {
     Ok((served::<P>(observed.as_ref(), desired::<P>()?), findings))
 }
 
-fn built<P: Provided>(served: ServedSpec<P::Spec>) -> P {
-    P::build(served.spec, health_of(served.findings))
-}
-
-pub(crate) fn specs<P: Provided>() -> Result<Vec<P::Spec>> {
-    Ok(current::<P>()?.0.into_iter().map(|s| s.spec).collect())
+fn built<P: Provided>(served: Vec<ServedSpec<P::Spec>>) -> Result<Vec<P>> {
+    let mut ids = identified::<P>(served.iter().map(|s| P::name(&s.spec)))?;
+    served
+        .into_iter()
+        .map(|s| {
+            let id = ids
+                .remove(P::name(&s.spec))
+                .ok_or_else(|| not_found::<P>(P::name(&s.spec)))?;
+            Ok(P::build(id, s.spec, health_of(s.findings)))
+        })
+        .collect()
 }
 
 pub(crate) fn items<P: Provided>() -> Result<Vec<P>> {
-    Ok(current::<P>()?.0.into_iter().map(built::<P>).collect())
+    built::<P>(current::<P>()?.0)
 }
 
 pub(crate) fn page<P, const N: usize>(
@@ -363,17 +457,18 @@ where
     P::SortKey: Copy,
 {
     let (served, findings) = current::<P>()?;
-    let items = served.into_iter().map(built::<P>).filter(keep).collect();
+    let items = built::<P>(served)?.into_iter().filter(keep).collect();
     Ok(paged(items, query, order, fields).with_findings(findings))
 }
 
-pub(crate) fn item<P: Provided>(name: &str) -> Result<P> {
+pub(crate) fn item<P: Provided>(id: &Id) -> Result<P> {
+    let name = name_of::<P>(id)?;
     current::<P>()?
         .0
         .into_iter()
         .find(|s| P::name(&s.spec) == name)
-        .map(built::<P>)
-        .ok_or_else(|| not_found::<P>(name))
+        .map(|s| P::build(id.clone(), s.spec, health_of(s.findings)))
+        .ok_or_else(|| not_found::<P>(id))
 }
 
 pub(crate) async fn create<P: Provided>(
@@ -396,26 +491,28 @@ pub(crate) async fn create<P: Provided>(
 }
 
 pub(crate) async fn patch<P: Provided>(
-    name: &str,
+    id: &Id,
     args: JsonRpcValue,
     ctx: &ToolCtx,
     change: impl FnOnce(P::Spec) -> P::Spec,
 ) -> Result<Mutation<P>> {
-    write::<P>(name, Method::Patch, args, ctx, |current| {
+    let name = name_of::<P>(id)?;
+    write::<P>(&name, Method::Patch, args, ctx, |current| {
         current
             .map(|spec| Some(change(spec)))
-            .ok_or_else(|| not_found::<P>(name))
+            .ok_or_else(|| not_found::<P>(id))
     })
     .await
 }
 
 pub(crate) async fn delete<P: Provided>(
-    name: &str,
+    id: &Id,
     args: JsonRpcValue,
     ctx: &ToolCtx,
 ) -> Result<Mutation<P>> {
-    write::<P>(name, Method::Delete, args, ctx, |current| {
-        current.map(|_| None).ok_or_else(|| not_found::<P>(name))
+    let name = name_of::<P>(id)?;
+    write::<P>(&name, Method::Delete, args, ctx, |current| {
+        current.map(|_| None).ok_or_else(|| not_found::<P>(id))
     })
     .await
 }
@@ -434,10 +531,22 @@ async fn write<P: Provided>(
         Some(observed) => observed,
         None => observe::<P>().await,
     };
-    let current = served::<P>(Some(&observed), desired::<P>()?)
-        .into_iter()
-        .find(|s| P::name(&s.spec) == name);
+    let all = served::<P>(Some(&observed), desired::<P>()?);
+    let current = all
+        .iter()
+        .find(|s| P::name(&s.spec) == name)
+        .map(|s| ServedSpec {
+            spec: s.spec.clone(),
+            listed_by: s.listed_by.clone(),
+            findings: Vec::new(),
+        });
     let next = change(current.as_ref().map(|s| s.spec.clone()))?;
+    let after = next.as_ref().map_or(name, P::name).to_owned();
+    if after != name && all.iter().any(|s| P::name(&s.spec) == after) {
+        return Err(
+            contract::OrcaError::conflict(format!("{} `{after}` already exists", P::NAME)).into(),
+        );
+    }
     let write = match &next {
         Some(spec) => {
             P::validate(spec)?;
@@ -455,9 +564,14 @@ async fn write<P: Provided>(
             plan: Box::new(plan),
         });
     }
+    let id = id_for::<P>(name)?;
     let mut accepted = Vec::new();
     for seam in &seams {
         let result = match &write {
+            Some(write) if after != name => match seam.upsert(write).await {
+                Ok(()) => seam.remove(name).await,
+                refused @ Err(_) => refused,
+            },
             Some(write) => seam.upsert(write).await,
             None => seam.remove(name).await,
         };
@@ -478,19 +592,30 @@ async fn write<P: Provided>(
         .or_else(|| current.map(|s| s.spec))
         .ok_or_else(|| not_found::<P>(name))?;
     if !seams.is_empty() && accepted.is_empty() {
+        if method == Method::Create {
+            forgotten::<P>(name)?;
+        }
         return Ok(Mutation::Applied {
-            value: P::build(attempted, health_of(refused.into_iter().collect())),
+            value: P::build(id, attempted, health_of(refused.into_iter().collect())),
         });
     }
-    record::<P>(name, next.as_ref())?;
+    if after != name {
+        record::<P>(name, None)?;
+        renamed::<P>(name, &after)?;
+    }
+    record::<P>(&after, next.as_ref())?;
+    if next.is_none() {
+        forgotten::<P>(name)?;
+    }
     cache.update(|observed| realized::<P>(observed, name, next, &accepted));
     let findings = served::<P>(cache.get().as_ref(), desired::<P>()?)
         .into_iter()
-        .find(|s| P::name(&s.spec) == name)
+        .find(|s| P::name(&s.spec) == after)
         .map(|s| s.findings)
         .unwrap_or_default();
     Ok(Mutation::Applied {
         value: P::build(
+            id,
             attempted,
             health_of(findings.into_iter().chain(refused).collect()),
         ),
@@ -720,8 +845,8 @@ impl Directed for SortDir {
     }
 }
 
-fn not_found<P: Provided>(name: &str) -> anyhow::Error {
-    contract::OrcaError::not_found(format!("no {} named `{name}`", P::NAME))
+fn not_found<P: Provided>(key: &str) -> anyhow::Error {
+    contract::OrcaError::not_found(format!("no {} `{key}`", P::NAME))
         .with_code(format!("{}.not_found", P::NAME))
         .into()
 }

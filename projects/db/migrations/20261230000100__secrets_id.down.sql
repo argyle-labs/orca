@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS secrets_id;
+ALTER TABLE secrets DROP COLUMN id;

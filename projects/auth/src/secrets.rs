@@ -8,6 +8,7 @@ use contract::resource::{
 };
 use tool_registry::resource::SubResourceAuditStore;
 use utils::BoxFuture;
+use utils::id::Id;
 
 const INLINE: &str = "inline";
 
@@ -40,7 +41,8 @@ pub struct SecretAccessGrant {
     description = "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal."
 )]
 pub struct OrcaSecret {
-    pub id: String,
+    pub id: Id,
+    pub name: String,
     #[orca(
         description = "The source holding the value: `inline` (orca's encrypted store) or a registered secrets backend such as `onepassword`."
     )]
@@ -62,32 +64,35 @@ pub struct OrcaSecret {
 #[derive::orca_struct(args, default, description = "Filter secrets.")]
 pub struct SecretFilter {
     #[arg(long)]
+    #[orca(optional)]
+    pub name: Option<String>,
+    #[arg(long)]
     #[orca(optional, description = "Only secrets held by this source.")]
     pub source: Option<String>,
 }
 
 impl IsEmpty for SecretFilter {
     fn is_empty(&self) -> bool {
-        self.source.is_none()
+        self.name.is_none() && self.source.is_none()
     }
 }
 
 #[derive::orca_struct(args, copy, eq, description = "What a list of secrets is ordered by.")]
 pub enum SecretSortKey {
-    Id,
+    Name,
     UpdatedAt,
 }
 
 #[derive::orca_struct(args, description = "Address a secret by id.")]
 pub struct SecretKey {
     #[arg(long)]
-    pub id: String,
+    pub id: Id,
 }
 
 #[derive::orca_struct(args, no_debug, description = "A new secret reference.")]
 pub struct SecretDraft {
     #[arg(long)]
-    pub id: String,
+    pub name: String,
     #[arg(long, default_value = INLINE)]
     #[orca(
         default = "inline_source",
@@ -157,7 +162,7 @@ fn redacted(value: Option<&String>) -> Option<&'static str> {
 impl std::fmt::Debug for SecretDraft {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SecretDraft")
-            .field("id", &self.id)
+            .field("name", &self.name)
             .field("source", &self.source)
             .field("path", &self.path)
             .field("value", &redacted(self.value.as_ref()))
@@ -193,7 +198,8 @@ pub struct SecretRevealBody {
     description = "A secret's value, read for the stated reason."
 )]
 pub struct SecretReveal {
-    pub id: String,
+    pub id: Id,
+    pub name: String,
     pub source: String,
     #[schemars(extend("x-orca-secret" = true))]
     pub value: String,
@@ -203,6 +209,7 @@ impl std::fmt::Debug for SecretReveal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SecretReveal")
             .field("id", &self.id)
+            .field("name", &self.name)
             .field("source", &self.source)
             .field("value", &"<redacted>")
             .finish()
@@ -430,8 +437,8 @@ fn invalid_field(field: &str, problem: impl Into<String>) -> anyhow::Error {
         .into()
 }
 
-fn not_found(id: &str) -> anyhow::Error {
-    contract::OrcaError::not_found(format!("no secret named '{id}'")).into()
+fn not_found(key: &str) -> anyhow::Error {
+    contract::OrcaError::not_found(format!("no secret '{key}'")).into()
 }
 
 fn holder_of(grant: &SecretAccessGrant) -> anyhow::Result<&str> {
@@ -492,37 +499,59 @@ fn set_grants(id: &str, wanted: &[String], by: &str) -> anyhow::Result<()> {
 }
 
 fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
-    db::pool::Db::process().read(|conn| {
-        let grants = secrets::list_grants(conn)?;
-        Ok(secrets::list(conn)?
-            .into_iter()
-            .map(|row| OrcaSecret {
+    let store = db::pool::Db::process();
+    let (rows, mut ids) = store.read(|conn| Ok((secrets::list(conn)?, secrets::ids(conn)?)))?;
+    if rows.iter().any(|row| !ids.contains_key(&row.name)) {
+        ids = store.write(|conn| {
+            secrets::assign_missing_ids(conn)?;
+            secrets::ids(conn)
+        })?;
+    }
+    let grants = store.read(secrets::list_grants)?;
+    rows.into_iter()
+        .map(|row| {
+            Ok(OrcaSecret {
+                id: ids.remove(&row.name).ok_or_else(|| not_found(&row.name))?,
                 grants: grants
                     .iter()
                     .filter(|g| g.secret_name == row.name)
                     .map(|g| workload_read(g.holder.clone()))
                     .collect(),
-                id: row.name,
+                name: row.name,
                 source: row.backend,
                 path: row.ref_path,
                 description: row.description,
                 updated_at: row.updated_at,
             })
-            .collect())
-    })
+        })
+        .collect()
 }
 
-fn load(id: &str) -> anyhow::Result<OrcaSecret> {
+fn load(id: &Id) -> anyhow::Result<OrcaSecret> {
     load_all()?
         .into_iter()
-        .find(|secret| secret.id == id)
+        .find(|secret| secret.id == *id)
         .ok_or_else(|| not_found(id))
+}
+
+fn load_named(name: &str) -> anyhow::Result<OrcaSecret> {
+    load_all()?
+        .into_iter()
+        .find(|secret| secret.name == name)
+        .ok_or_else(|| not_found(name))
+}
+
+pub fn id_named(name: &str) -> anyhow::Result<Id> {
+    db::pool::Db::process()
+        .read(|c| secrets::id_of(c, name))?
+        .ok_or_else(|| not_found(name))
 }
 
 fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Vec<OrcaSecret>> {
     let q = q.map(str::to_lowercase);
     Ok(load_all()?
         .into_iter()
+        .filter(|s| filter.name.as_ref().is_none_or(|name| *name == s.name))
         .filter(|s| {
             filter
                 .source
@@ -532,7 +561,7 @@ fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Vec<OrcaSe
         .filter(|s| {
             q.as_deref().is_none_or(|q| {
                 [
-                    s.id.as_str(),
+                    s.name.as_str(),
                     s.path.as_str(),
                     s.description.as_deref().unwrap_or(""),
                 ]
@@ -543,8 +572,14 @@ fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Vec<OrcaSe
         .collect())
 }
 
-fn plan<T>(tool: &str, id: &str, summary: String, changes: Vec<PlannedChange>) -> Mutation<T> {
-    let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": id }).into())
+fn plan<T>(
+    tool: &str,
+    field: &str,
+    key: &str,
+    summary: String,
+    changes: Vec<PlannedChange>,
+) -> Mutation<T> {
+    let plan = ExecutionPlan::generic(tool, serde_json::json!({ field: key }).into())
         .detailed(summary, changes);
     Mutation::Plan {
         plan: Box::new(plan),
@@ -651,7 +686,7 @@ async fn apply(
     if let Some(wanted) = wanted {
         set_grants(id, &wanted, &caller_name(ctx)?)?;
     }
-    load(id)
+    load_named(id)
 }
 
 tool_registry::orca_resource!(collection OrcaSecret = "secrets", [list, get, create, patch, delete]);
@@ -685,7 +720,7 @@ impl Resource for OrcaSecret {
             let mut rows = matching(&query.filter, query.q.as_deref())?;
             if let Some(sort) = &query.sort {
                 match sort.key {
-                    SecretSortKey::Id => rows.sort_by(|a, b| a.id.cmp(&b.id)),
+                    SecretSortKey::Name => rows.sort_by(|a, b| a.name.cmp(&b.name)),
                     SecretSortKey::UpdatedAt => {
                         rows.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
                     }
@@ -704,16 +739,16 @@ impl Resource for OrcaSecret {
 
     fn create(draft: SecretDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
-            secrets::ensure_valid_name(&draft.id)
-                .map_err(|e| invalid_field("id", e.to_string()))?;
-            if load(&draft.id).is_ok() {
+            secrets::ensure_valid_name(&draft.name)
+                .map_err(|e| invalid_field("name", e.to_string()))?;
+            if load_named(&draft.name).is_ok() {
                 return Err(contract::OrcaError::conflict(format!(
                     "a secret named '{}' already exists; patch it instead",
-                    draft.id
+                    draft.name
                 ))
                 .into());
             }
-            let id = draft.id.clone();
+            let id = draft.name.clone();
             let changes = SecretChanges::from(draft);
             if let Some(grants) = &changes.grants {
                 holders(grants)?;
@@ -722,6 +757,7 @@ impl Resource for OrcaSecret {
                 let planned = planned_changes(&id, None, &changes);
                 return Ok(plan(
                     Self::TOOLS.create.name,
+                    "name",
                     &id,
                     format!("secret `{id}` would be created"),
                     planned,
@@ -740,20 +776,22 @@ impl Resource for OrcaSecret {
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let current = load(&key.id)?;
+            let name = current.name.clone();
             if let Some(grants) = &changes.grants {
                 holders(grants)?;
             }
             if ctx.dry_run() {
-                let planned = planned_changes(&key.id, Some(&current), &changes);
+                let planned = planned_changes(&name, Some(&current), &changes);
                 return Ok(plan(
                     Self::TOOLS.patch.name,
+                    "id",
                     &key.id,
-                    format!("secret `{}` would change as listed", key.id),
+                    format!("secret `{name}` would change as listed"),
                     planned,
                 ));
             }
             Ok(Mutation::Applied {
-                value: apply(&key.id, Some(current), changes, ctx).await?,
+                value: apply(&name, Some(current), changes, ctx).await?,
             })
         })
     }
@@ -761,26 +799,30 @@ impl Resource for OrcaSecret {
     fn delete(key: SecretKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let current = load(&key.id)?;
+            let name = current.name.clone();
             if ctx.dry_run() {
-                let removed = PlannedChange::new(format!("secrets/{}", key.id), "delete");
+                let removed = PlannedChange::new(format!("secrets/{name}"), "delete");
                 return Ok(plan(
                     Self::TOOLS.delete.name,
+                    "id",
                     &key.id,
-                    format!(
-                        "secret `{}` would be deleted; an external source keeps its value",
-                        key.id
-                    ),
+                    format!("secret `{name}` would be deleted; an external source keeps its value"),
                     vec![removed],
                 ));
             }
-            let _guard = lock_secret(&key.id).await?;
-            db::pool::Db::process().tx(|conn| secrets::delete(conn, &key.id))?;
+            let _guard = lock_secret(&name).await?;
+            db::pool::Db::process().tx(|conn| secrets::delete(conn, &name))?;
             Ok(Mutation::Applied { value: current })
         })
     }
 
     fn select(filter: SecretFilter, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Vec<String>>> {
-        Box::pin(async move { Ok(matching(&filter, None)?.into_iter().map(|s| s.id).collect()) })
+        Box::pin(async move {
+            Ok(matching(&filter, None)?
+                .into_iter()
+                .map(|s| s.id.into_string())
+                .collect())
+        })
     }
 }
 
@@ -803,24 +845,27 @@ impl SubResource for SecretReveal {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
+            let name = load(&key.id)?.name;
             let row = db::pool::Db::process()
-                .read(|c| secrets::get(c, &key.id))?
-                .ok_or_else(|| not_found(&key.id))?;
+                .read(|c| secrets::get(c, &name))?
+                .ok_or_else(|| not_found(&name))?;
             if ctx.dry_run() {
                 return Ok(plan(
                     Self::TOOL.name,
+                    "id",
                     &key.id,
-                    format!("the value of `{}` would be read", key.id),
+                    format!("the value of `{name}` would be read"),
                     Vec::new(),
                 ));
             }
             if row.backend != INLINE {
                 crate::secret_refs::authorize_ref(&row.backend, &row.ref_path).await?;
             }
-            let (source, value) = get_secret(&key.id).await?;
+            let (source, value) = get_secret(&name).await?;
             Ok(Mutation::Applied {
                 value: Self {
                     id: key.id,
+                    name,
                     source,
                     value: value.expose_secret().clone(),
                 },
@@ -830,9 +875,13 @@ impl SubResource for SecretReveal {
 }
 
 fn record_reveal(audit: SubResourceAudit) -> BoxFuture<'static, anyhow::Result<()>> {
-    Box::pin(
-        db::pool::Db::process().write_async(move |conn| secrets::reveals::record(conn, &audit)),
-    )
+    Box::pin(db::pool::Db::process().write_async(move |conn| {
+        let audit = SubResourceAudit {
+            id: secrets::name_of(conn, &audit.id)?.unwrap_or_else(|| audit.id.clone()),
+            ..audit
+        };
+        secrets::reveals::record(conn, &audit)
+    }))
 }
 
 inventory::submit! {
@@ -1199,9 +1248,9 @@ mod tests {
         ctx
     }
 
-    fn draft(id: &str, value: &str, grants: Option<Vec<SecretAccessGrant>>) -> SecretDraft {
+    fn draft(name: &str, value: &str, grants: Option<Vec<SecretAccessGrant>>) -> SecretDraft {
         SecretDraft {
-            id: id.to_owned(),
+            name: name.to_owned(),
             source: INLINE.to_owned(),
             path: None,
             value: Some(value.to_owned()),
@@ -1218,12 +1267,18 @@ mod tests {
         }
     }
 
+    fn key(name: &str) -> SecretKey {
+        SecretKey {
+            id: id_named(name).unwrap(),
+        }
+    }
+
     fn reveal_args(
-        id: &str,
+        name: &str,
         reason: &str,
     ) -> tool_registry::resource::PostArgs<SecretKey, SecretRevealBody> {
         tool_registry::resource::PostArgs {
-            key: SecretKey { id: id.to_owned() },
+            key: key(name),
             body: SecretRevealBody {
                 reason: reason.to_owned(),
             },
@@ -1237,9 +1292,36 @@ mod tests {
             let ctx = admin("super-admin");
             let created = applied(OrcaSecret::create(draft("app.token", "v1", None), &ctx).await);
             assert_eq!(
-                (created.id.as_str(), created.source.as_str()),
+                (created.name.as_str(), created.source.as_str()),
                 ("app.token", INLINE)
             );
+            assert!(utils::id::is_uuidv7(&created.id));
+            let got = OrcaSecret::get(
+                SecretKey {
+                    id: created.id.clone(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.name, "app.token");
+            let by_name = OrcaSecret::list(
+                Query::<OrcaSecret> {
+                    cursor: None,
+                    limit: None,
+                    q: None,
+                    filter: SecretFilter {
+                        name: Some("app.token".to_owned()),
+                        ..SecretFilter::default()
+                    },
+                    sort: None,
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(by_name.items.len(), 1);
+            assert_eq!(by_name.items[0].id, created.id);
             let listed = serde_json::to_string(
                 &OrcaSecret::list(
                     Query::<OrcaSecret> {
@@ -1268,16 +1350,7 @@ mod tests {
                 value: Some("v2".to_owned()),
                 ..SecretChanges::default()
             };
-            applied(
-                OrcaSecret::patch(
-                    SecretKey {
-                        id: "app.token".to_owned(),
-                    },
-                    changes,
-                    &ctx,
-                )
-                .await,
-            );
+            applied(OrcaSecret::patch(key("app.token"), changes, &ctx).await);
             assert_eq!(
                 get_secret("app.token").await.unwrap().1.expose_secret(),
                 "v2"
@@ -1287,19 +1360,11 @@ mod tests {
                 get_secret("app.token").await.unwrap().1.expose_secret(),
                 "v1"
             );
-            applied(
-                OrcaSecret::delete(
-                    SecretKey {
-                        id: "app.token".to_owned(),
-                    },
-                    &ctx,
-                )
-                .await,
-            );
+            applied(OrcaSecret::delete(key("app.token"), &ctx).await);
             assert!(
                 OrcaSecret::get(
                     SecretKey {
-                        id: "app.token".to_owned()
+                        id: created.id.clone()
                     },
                     &ctx
                 )
@@ -1321,16 +1386,7 @@ mod tests {
                 panic!("expected a plan");
             };
             assert!(!serde_json::to_string(&plan).unwrap().contains("hunter2"));
-            assert!(
-                OrcaSecret::get(
-                    SecretKey {
-                        id: "dry.token".to_owned()
-                    },
-                    &ctx
-                )
-                .await
-                .is_err()
-            );
+            assert!(id_named("dry.token").is_err());
         })
         .await;
     }
@@ -1341,20 +1397,18 @@ mod tests {
         db::with_db_path(dir.path().join("orca.db"), async {
             let ctx = admin("super-admin");
             applied(OrcaSecret::create(draft("shared.token", "v", None), &ctx).await);
-            let key = || SecretKey {
-                id: "shared.token".to_owned(),
-            };
+            let shared = || key("shared.token");
             let grant = |id: &str| workload_read(id.to_owned());
             let set = |grants: Vec<SecretAccessGrant>| SecretChanges {
                 grants: Some(grants),
                 ..SecretChanges::default()
             };
             let granted = applied(
-                OrcaSecret::patch(key(), set(vec![grant("plex"), grant("sonarr")]), &ctx).await,
+                OrcaSecret::patch(shared(), set(vec![grant("plex"), grant("sonarr")]), &ctx).await,
             );
             assert_eq!(granted.grants, vec![grant("plex"), grant("sonarr")]);
             let narrowed =
-                applied(OrcaSecret::patch(key(), set(vec![grant("sonarr")]), &ctx).await);
+                applied(OrcaSecret::patch(shared(), set(vec![grant("sonarr")]), &ctx).await);
             assert_eq!(narrowed.grants, vec![grant("sonarr")]);
             let to_user = SecretAccessGrant {
                 principal: GrantPrincipal::User {
@@ -1362,7 +1416,7 @@ mod tests {
                 },
                 access: GrantAccess::Read,
             };
-            let err = OrcaSecret::patch(key(), set(vec![to_user]), &ctx)
+            let err = OrcaSecret::patch(shared(), set(vec![to_user]), &ctx)
                 .await
                 .err();
             let field = err
@@ -1370,7 +1424,10 @@ mod tests {
                 .and_then(|e| e.downcast_ref::<contract::OrcaError>())
                 .and_then(|e| e.field.clone());
             assert_eq!(field.as_deref(), Some("grants"));
-            assert_eq!(load("shared.token").unwrap().grants, vec![grant("sonarr")]);
+            assert_eq!(
+                load_named("shared.token").unwrap().grants,
+                vec![grant("sonarr")]
+            );
         })
         .await;
     }
