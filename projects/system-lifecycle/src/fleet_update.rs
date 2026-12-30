@@ -409,14 +409,17 @@ fn system_row_outcome(
 }
 
 #[derive(Clone, Copy)]
-struct RollMode {
+struct RollMode<'a> {
     execute: bool,
     prerelease: bool,
+    name: Option<&'a str>,
+    version: Option<&'a str>,
+    pins: &'a crate::plugin_pin::HeldPlugins,
 }
 
 async fn run_plugins(
     t: &Target,
-    mode: RollMode,
+    mode: RollMode<'_>,
     ctx: &contract::ToolCtx,
     out: &mut FleetUpdateOutput,
 ) {
@@ -438,16 +441,33 @@ async fn run_plugins(
         }
     };
 
-    let installed: Vec<_> = list
+    let (installed, pinned): (Vec<_>, Vec<_>) = list
         .plugins
         .into_iter()
         .filter(|p| {
             matches!(
                 p.status,
                 PluginLoadStatus::Loaded | PluginLoadStatus::InstalledNotLoaded
-            )
+            ) && mode.name.is_none_or(|want| p.name == want)
         })
-        .collect();
+        .partition(|p| mode.version.is_some() || mode.pins.of(&p.name, &t.peer_id).is_none());
+    out.plugins.extend(pinned.into_iter().map(|p| {
+        let version = mode
+            .pins
+            .of(&p.name, &t.peer_id)
+            .unwrap_or_default()
+            .to_owned();
+        FleetPluginResult {
+            host: t.host.clone(),
+            id: t.peer_id.clone(),
+            reason: Some(format!("pinned to {version}")),
+            target: Some(version),
+            installed: p.installed_version,
+            name: p.name,
+            status: UpdateRowStatus::Pinned,
+            applied: None,
+        }
+    }));
 
     if mode.execute {
         for p in installed {
@@ -466,22 +486,34 @@ async fn probe_or_apply(
     t: &Target,
     name: &str,
     installed: Option<String>,
-    mode: RollMode,
+    mode: RollMode<'_>,
     ctx: &contract::ToolCtx,
 ) -> FleetPluginResult {
     let args = PluginUpdateArgs {
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
         expected_digests: Vec::new(),
-        name: name.to_owned(),
-        version: None,
+        name: Some(name.to_owned()),
+        id: None,
+        all_systems: None,
+        version: mode.version.map(str::to_owned),
         prereleases: system_plugins::plugin_fetch::Prereleases::included(mode.prerelease),
     };
     let mut row = FleetPluginResult {
         host: t.host.clone(),
+        id: t.peer_id.clone(),
         name: name.to_owned(),
         installed,
         ..Default::default()
     };
+    if row
+        .installed
+        .as_deref()
+        .is_some_and(system_plugins::install_record::is_unstamped)
+    {
+        row.status = UpdateRowStatus::Unknown;
+        row.reason = Some(PREDATES_INSTALL_RECORDS.to_owned());
+        return row;
+    }
     match dispatch_at::<system_plugins::plugin_manager::PluginUpdate>(
         t,
         args,
@@ -501,6 +533,8 @@ async fn probe_or_apply(
     }
     row
 }
+
+const PREDATES_INSTALL_RECORDS: &str = "remote predates install records; update it first";
 
 fn plugin_row_outcome(
     out: &PluginUpdateOutput,
@@ -681,6 +715,13 @@ async fn probe_fleet(
         execute: false,
         version,
     };
+    let held = crate::plugin_pin::HeldPlugins::load().unwrap_or_else(|e| {
+        run.out
+            .errors
+            .push(format!("cannot read plugin pins: {e:#}"));
+        crate::plugin_pin::HeldPlugins::default()
+    });
+    let pins = &held;
     let probes = targets.iter().map(|t| async move {
         let row = run_system(t, leg, ctx).await;
         let mut plugins = FleetUpdateOutput::default();
@@ -688,6 +729,9 @@ async fn probe_fleet(
             let mode = RollMode {
                 execute: false,
                 prerelease: plan.prerelease,
+                name: None,
+                version: None,
+                pins,
             };
             run_plugins(t, mode, ctx, &mut plugins).await;
         }
@@ -769,9 +813,21 @@ async fn roll_plugins(
         );
         return;
     }
+    let pins = match crate::plugin_pin::HeldPlugins::load() {
+        Ok(pins) => pins,
+        Err(e) => {
+            run.out
+                .errors
+                .push(format!("cannot read plugin pins: {e:#}"));
+            return;
+        }
+    };
     let mode = RollMode {
         execute: true,
         prerelease: plan.prerelease,
+        name: None,
+        version: None,
+        pins: &pins,
     };
     for t in targets {
         run_plugins(t, mode, ctx, &mut run.out).await;
@@ -906,6 +962,67 @@ impl system::fleet::FleetUpdateHook for MeshFleetUpdateHook {
     ) -> Result<FleetUpdateOutput> {
         fleet_update(req, ctx).await
     }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct MeshPluginFleetUpdateHook;
+
+#[async_trait::async_trait]
+impl system::fleet::PluginFleetUpdateHook for MeshPluginFleetUpdateHook {
+    async fn plugin_update(
+        &self,
+        req: system::fleet::PluginFleetRequest,
+        ctx: &contract::ToolCtx,
+    ) -> Result<system::fleet::PluginFleetOutput> {
+        let targets = plugin_targets(fleet_targets()?, &req.scope)?;
+        plugin_fleet_update(&targets, &req, ctx).await
+    }
+}
+
+fn plugin_targets(
+    targets: Vec<Target>,
+    scope: &system::fleet::PluginFleetScope,
+) -> Result<Vec<Target>> {
+    use system::fleet::PluginFleetScope;
+    let chosen: Vec<Target> = targets
+        .into_iter()
+        .filter(|t| match scope {
+            PluginFleetScope::Local => t.is_local,
+            PluginFleetScope::System(id) => t.peer_id.eq_ignore_ascii_case(id),
+            PluginFleetScope::AllSystems => true,
+        })
+        .collect();
+    if let PluginFleetScope::System(id) = scope
+        && chosen.is_empty()
+    {
+        return Err(crate::commands::invalid_args(format!(
+            "no system with id {id}"
+        )));
+    }
+    Ok(chosen)
+}
+
+async fn plugin_fleet_update(
+    targets: &[Target],
+    req: &system::fleet::PluginFleetRequest,
+    ctx: &contract::ToolCtx,
+) -> Result<system::fleet::PluginFleetOutput> {
+    let pins = crate::plugin_pin::HeldPlugins::load()?;
+    let mode = RollMode {
+        execute: req.execute,
+        prerelease: req.prerelease,
+        name: req.name.as_deref(),
+        version: req.version.as_deref(),
+        pins: &pins,
+    };
+    let mut out = FleetUpdateOutput::default();
+    for t in targets {
+        run_plugins(t, mode, ctx, &mut out).await;
+    }
+    Ok(system::fleet::PluginFleetOutput {
+        rows: out.plugins,
+        errors: out.errors,
+    })
 }
 
 fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
@@ -1145,6 +1262,9 @@ mod tests {
             RollMode {
                 execute: true,
                 prerelease: false,
+                name: None,
+                version: None,
+                pins: &crate::plugin_pin::HeldPlugins::default(),
             },
             &ctx,
             &mut plugins,
@@ -1152,6 +1272,70 @@ mod tests {
         .await;
         assert!(plugins.errors.is_empty());
         db::reachability::remove(&peer_id);
+    }
+
+    #[tokio::test]
+    async fn a_remote_reporting_zero_is_unknown_and_never_reinstalled() {
+        let target = Target {
+            host: "elder".into(),
+            peer_ref: "id-elder".into(),
+            peer_id: "id-elder".into(),
+            is_local: false,
+        };
+        let ctx =
+            contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
+        let row = probe_or_apply(
+            &target,
+            "bazarr",
+            Some("0".into()),
+            RollMode {
+                execute: true,
+                prerelease: false,
+                name: None,
+                version: None,
+                pins: &crate::plugin_pin::HeldPlugins::default(),
+            },
+            &ctx,
+        )
+        .await;
+        assert_eq!(row.status, UpdateRowStatus::Unknown);
+        assert_eq!(row.reason.as_deref(), Some(PREDATES_INSTALL_RECORDS));
+        assert_eq!(row.applied, None);
+        assert_eq!(row.id, "id-elder");
+    }
+
+    fn fleet_of_three() -> Vec<Target> {
+        ["a", "b", "c"]
+            .into_iter()
+            .map(|h| Target {
+                host: h.to_owned(),
+                peer_id: format!("id-{h}"),
+                peer_ref: format!("id-{h}"),
+                is_local: h == "c",
+            })
+            .collect()
+    }
+
+    #[test]
+    fn plugin_scopes_pick_the_local_system_one_system_or_all() {
+        use system::fleet::PluginFleetScope;
+        let hosts = |scope: PluginFleetScope| -> Vec<String> {
+            plugin_targets(fleet_of_three(), &scope)
+                .unwrap()
+                .into_iter()
+                .map(|t| t.host)
+                .collect()
+        };
+        assert_eq!(hosts(PluginFleetScope::Local), ["c"]);
+        assert_eq!(hosts(PluginFleetScope::System("ID-B".into())), ["b"]);
+        assert_eq!(hosts(PluginFleetScope::AllSystems), ["a", "b", "c"]);
+        let err = plugin_targets(fleet_of_three(), &PluginFleetScope::System("id-z".into()))
+            .expect_err("unknown system");
+        assert_eq!(
+            err.downcast_ref::<contract::OrcaError>()
+                .and_then(|e| e.code.as_deref()),
+            Some("args.invalid")
+        );
     }
 
     const PINNED: &str = "019f0000-0000-7000-8000-0000000000c1";
@@ -1649,6 +1833,8 @@ mod tests {
             executed,
             note: "note".into(),
             load_error: None,
+            rows: Vec::new(),
+            errors: Vec::new(),
         }
     }
 

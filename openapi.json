@@ -5415,6 +5415,11 @@
             "description": "Display hostname of the host.",
             "type": "string"
           },
+          "id": {
+            "default": "",
+            "description": "The system's id.",
+            "type": "string"
+          },
           "installed": {
             "description": "Installed version on the host, or `None` when not installed.",
             "type": [
@@ -12369,6 +12374,28 @@
             "type": "string"
           }
         ]
+      },
+      "PluginPin": {
+        "properties": {
+          "plugin": {
+            "description": "The pinned plugin's name.",
+            "type": "string"
+          },
+          "scope": {
+            "description": "`fleet` for the fleet-wide pin, otherwise the pinned system's id.",
+            "type": "string"
+          },
+          "version": {
+            "description": "The version the plugin is held at.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "plugin",
+          "scope",
+          "version"
+        ],
+        "type": "object"
       },
       "PluginPolicy": {
         "additionalProperties": false,
@@ -41904,6 +41931,13 @@
               "schema": {
                 "additionalProperties": false,
                 "properties": {
+                  "allSystems": {
+                    "description": "Update plugins on every system; each resolves its own versions.",
+                    "type": [
+                      "boolean",
+                      "null"
+                    ]
+                  },
                   "expectedDigests": {
                     "default": [],
                     "description": "The sha256 digests `version` was verified with on the rollout controller. When set, the downloaded plugin must match one of them.",
@@ -41912,10 +41946,21 @@
                     },
                     "type": "array"
                   },
+                  "id": {
+                    "description": "System to update plugins on. Omit for this system.",
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-orca-ref": "system"
+                  },
                   "name": {
-                    "default": "",
-                    "description": "Catalog / target-software name of the plugin to update.",
-                    "type": "string"
+                    "description": "Catalog / target-software name of the plugin to update. Omit to update every installed plugin.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
                   },
                   "prereleases": {
                     "allOf": [
@@ -41961,6 +42006,13 @@
               "application/json": {
                 "schema": {
                   "properties": {
+                    "errors": {
+                      "description": "Systems whose plugins could not be listed, with the reason.",
+                      "items": {
+                        "type": "string"
+                      },
+                      "type": "array"
+                    },
                     "executed": {
                       "description": "False for a dry run; true when the install actually ran.",
                       "type": "boolean"
@@ -41990,6 +42042,13 @@
                     "note": {
                       "description": "Human-readable summary of what happened / would happen.",
                       "type": "string"
+                    },
+                    "rows": {
+                      "description": "One row per (system, plugin) when no `name` was given, or `id` / `allSystems` was.",
+                      "items": {
+                        "$ref": "#/components/schemas/FleetPluginResult"
+                      },
+                      "type": "array"
                     },
                     "targetVersion": {
                       "description": "The version an update would move to (newest, or the pinned tag). Empty when the plugin has no catalog release source.",
@@ -42062,6 +42121,457 @@
           }
         ],
         "x-orca-dry-run": "report",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/plugin.update.pin.clear": {
+      "post": {
+        "description": "Release a pin set by `plugin.update.pin.set`, fleet-wide or for one system, so unpinned updates and auto-update reach the plugin again.",
+        "operationId": "pluginUpdatePinClear",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "description": "System whose pin to clear. Omit to clear the fleet-wide pin.",
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-orca-ref": "system"
+                  },
+                  "plugin": {
+                    "default": "",
+                    "description": "Plugin whose pin to clear.",
+                    "type": "string"
+                  }
+                },
+                "title": "PluginPinClearArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "nextCursor": {
+                          "description": "Opaque cursor for the next page, or absent on the last page.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "pins": {
+                          "items": {
+                            "$ref": "#/components/schemas/PluginPin"
+                          },
+                          "type": "array"
+                        },
+                        "total": {
+                          "description": "Total rows across all pages.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "pins"
+                      ],
+                      "title": "PluginPins",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "plugin.update.pin.clear",
+        "tags": [
+          "plugin"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca plugin update pin clear '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"plugin_update_pin_clear\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
+        "x-orca-local-only": false,
+        "x-orca-mutates": true,
+        "x-orca-risk": "medium",
+        "x-orca-role": "admin",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/plugin.update.pin.list": {
+      "post": {
+        "description": "List the active plugin version pins, fleet-wide and per system.",
+        "operationId": "pluginUpdatePinList",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "cursor": {
+                    "default": null,
+                    "description": "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "id": {
+                    "description": "Only pins on this system, or fleet-wide.",
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-orca-ref": "system"
+                  },
+                  "limit": {
+                    "default": null,
+                    "description": "Max items to return this page (clamped to [1, 200]; default 50).",
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": [
+                      "integer",
+                      "null"
+                    ]
+                  },
+                  "plugin": {
+                    "description": "Only this plugin's pins.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "search": {
+                    "default": null,
+                    "description": "Only pins whose plugin, scope or version contains this text.",
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  }
+                },
+                "title": "PluginPinListArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "nextCursor": {
+                      "description": "Opaque cursor for the next page, or absent on the last page.",
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "pins": {
+                      "items": {
+                        "$ref": "#/components/schemas/PluginPin"
+                      },
+                      "type": "array"
+                    },
+                    "total": {
+                      "description": "Total rows across all pages.",
+                      "format": "uint64",
+                      "minimum": 0,
+                      "type": [
+                        "integer",
+                        "null"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "pins"
+                  ],
+                  "title": "PluginPins",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "plugin.update.pin.list",
+        "tags": [
+          "plugin"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca plugin update pin list '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"plugin_update_pin_list\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-local-only": false,
+        "x-orca-mutates": false,
+        "x-orca-risk": "low",
+        "x-orca-role": "any",
+        "x-orca-second-factor": false,
+        "x-orca-sensitive": false
+      }
+    },
+    "/api/v1/plugin.update.pin.set": {
+      "post": {
+        "description": "Hold a plugin at one version on one system, or on every system. A pinned plugin is skipped by unpinned `plugin.update` runs and by auto-update. The pin is replicated to every system.",
+        "operationId": "pluginUpdatePinSet",
+        "parameters": [
+          {
+            "description": "Describe the change without applying it. Omitted or false applies the change; only `true` and `false` are accepted. Equivalent to `dryRun` in the body; the two must agree when both are given.",
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "default": false,
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "additionalProperties": false,
+                "properties": {
+                  "id": {
+                    "description": "System to pin it on. Omit to pin it on every system.",
+                    "format": "uuid",
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-orca-ref": "system"
+                  },
+                  "plugin": {
+                    "default": "",
+                    "description": "Plugin to hold.",
+                    "type": "string"
+                  },
+                  "version": {
+                    "default": "",
+                    "description": "Version to hold at (semver, leading `v` optional).",
+                    "type": "string"
+                  }
+                },
+                "title": "PluginPinSetArgs",
+                "type": "object"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "properties": {
+                        "nextCursor": {
+                          "description": "Opaque cursor for the next page, or absent on the last page.",
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "pins": {
+                          "items": {
+                            "$ref": "#/components/schemas/PluginPin"
+                          },
+                          "type": "array"
+                        },
+                        "total": {
+                          "description": "Total rows across all pages.",
+                          "format": "uint64",
+                          "minimum": 0,
+                          "type": [
+                            "integer",
+                            "null"
+                          ]
+                        }
+                      },
+                      "required": [
+                        "pins"
+                      ],
+                      "title": "PluginPins",
+                      "type": "object"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ExecutionPlan"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Tool result"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Unknown tool"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "Tool execution failed"
+          },
+          "default": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OrcaError"
+                }
+              }
+            },
+            "description": "The call failed; `kind` sets the status"
+          }
+        },
+        "summary": "plugin.update.pin.set",
+        "tags": [
+          "plugin"
+        ],
+        "x-codeSamples": [
+          {
+            "label": "CLI",
+            "lang": "shell",
+            "source": "orca plugin update pin set '<args-json>'"
+          },
+          {
+            "label": "MCP",
+            "lang": "json",
+            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"plugin_update_pin_set\",\n    \"arguments\": {}\n  }\n}"
+          }
+        ],
+        "x-orca-dry-run": "plan",
         "x-orca-local-only": false,
         "x-orca-mutates": true,
         "x-orca-risk": "medium",

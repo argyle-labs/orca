@@ -2,8 +2,8 @@ use anyhow::Result;
 use derive_tool::orca_tool;
 use system::system_id::SystemId;
 
-const PIN_NOUN: &str = "update_pin";
-const FLEET_SCOPE: &str = "fleet";
+const SYSTEM_PINS: PinStore = PinStore { noun: "update_pin" };
+pub(crate) const FLEET_SCOPE: &str = "fleet";
 
 #[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct PinValue {
@@ -67,8 +67,42 @@ pub struct UpdatePinListArgs {
     pub cursor: Option<String>,
 }
 
-fn scope_of(id: Option<SystemId>) -> String {
-    id.map_or_else(|| FLEET_SCOPE.to_owned(), |id| id.to_string())
+pub(crate) fn scope_of(id: Option<&SystemId>) -> String {
+    id.map_or_else(|| FLEET_SCOPE.to_owned(), ToString::to_string)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PinStore {
+    pub(crate) noun: &'static str,
+}
+
+impl PinStore {
+    pub(crate) fn held(self) -> Result<Vec<UpdatePin>> {
+        let newest = db::pool::Db::process()
+            .read(|c| db::config_store::newest_per_name::<PinValue>(c, self.noun))?;
+        let mut pins: Vec<UpdatePin> = newest
+            .into_iter()
+            .filter_map(|(scope, pin)| pin.version.map(|version| UpdatePin { scope, version }))
+            .collect();
+        pins.sort_by(|a, b| a.scope.cmp(&b.scope));
+        Ok(pins)
+    }
+
+    pub(crate) fn set(self, name: &str, version: &str, id: Option<&SystemId>) -> Result<()> {
+        let version = parse_version(version)?;
+        require_known_system(id)?;
+        self.record(name, Some(version))
+    }
+
+    pub(crate) fn clear(self, name: &str, id: Option<&SystemId>) -> Result<()> {
+        require_known_system(id)?;
+        self.record(name, None)
+    }
+
+    fn record(self, name: &str, version: Option<String>) -> Result<()> {
+        db::pool::Db::process()
+            .write(|c| db::config_store::set_local(c, self.noun, name, &PinValue { version }))
+    }
 }
 
 #[derive(Debug)]
@@ -76,14 +110,7 @@ pub struct PinTable(Vec<UpdatePin>);
 
 impl PinTable {
     pub fn load() -> Result<Self> {
-        let newest = db::pool::Db::process()
-            .read(|c| db::config_store::newest_per_name::<PinValue>(c, PIN_NOUN))?;
-        let mut pins: Vec<UpdatePin> = newest
-            .into_iter()
-            .filter_map(|(scope, pin)| pin.version.map(|version| UpdatePin { scope, version }))
-            .collect();
-        pins.sort_by(|a, b| a.scope.cmp(&b.scope));
-        Ok(Self(pins))
+        SYSTEM_PINS.held().map(Self)
     }
 
     #[must_use]
@@ -97,11 +124,6 @@ impl PinTable {
 
 pub fn pin_for(system_id: &str) -> Result<Option<String>> {
     Ok(PinTable::load()?.of(system_id).map(str::to_owned))
-}
-
-fn record_pin(scope: &str, version: Option<String>) -> Result<()> {
-    db::pool::Db::process()
-        .write(|c| db::config_store::set_local(c, PIN_NOUN, scope, &PinValue { version }))
 }
 
 fn require_known_system(id: Option<&SystemId>) -> Result<()> {
@@ -136,14 +158,19 @@ fn parse_version(raw: &str) -> Result<String> {
         })
 }
 
+pub(crate) const fn list_query(
+    search: Option<String>,
+    limit: Option<u32>,
+    cursor: Option<String>,
+) -> contract::paging::ListQuery {
+    contract::paging::ListQuery {
+        search,
+        page: contract::paging::PageParams { limit, cursor },
+    }
+}
+
 fn listed(pins: PinTable, args: UpdatePinListArgs) -> UpdatePins {
-    let query = contract::paging::ListQuery {
-        search: args.search,
-        page: contract::paging::PageParams {
-            limit: args.limit,
-            cursor: args.cursor,
-        },
-    };
+    let query = list_query(args.search, args.limit, args.cursor);
     let page = query.apply(pins.0, |p| [p.scope.as_str(), p.version.as_str()]);
     UpdatePins {
         pins: page.items,
@@ -162,9 +189,8 @@ pub(crate) fn update_pin_set(
     args: UpdatePinSetArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
-    let version = parse_version(&args.version)?;
-    require_known_system(args.id.as_ref())?;
-    record_pin(&scope_of(args.id), Some(version))?;
+    let UpdatePinSetArgs { version, id } = args;
+    SYSTEM_PINS.set(&scope_of(id.as_ref()), &version, id.as_ref())?;
     Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
 }
 
@@ -178,8 +204,8 @@ pub(crate) fn update_pin_clear(
     args: UpdatePinClearArgs,
     _ctx: &contract::ToolCtx,
 ) -> Result<UpdatePins> {
-    require_known_system(args.id.as_ref())?;
-    record_pin(&scope_of(args.id), None)?;
+    let UpdatePinClearArgs { id } = args;
+    SYSTEM_PINS.clear(&scope_of(id.as_ref()), id.as_ref())?;
     Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
 }
 
@@ -257,7 +283,7 @@ mod tests {
                     c,
                     db::config_store::RowKey {
                         host_owner: owner,
-                        noun: PIN_NOUN,
+                        noun: SYSTEM_PINS.noun,
                         name: FLEET_SCOPE,
                     },
                     db::config_store::MeshRowUpdate {

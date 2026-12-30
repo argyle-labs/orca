@@ -267,6 +267,12 @@ pub fn check_binary(bin: BinaryUnderTest<'_>) -> Result<(AssetDigest, bool), Ver
     ))
 }
 
+struct ServedRelease {
+    api: String,
+    token: utils::secret::Secret<String>,
+    release: FeedRelease,
+}
+
 #[derive(Debug)]
 pub struct RegistrySource {
     ctx: contract::ToolCtx,
@@ -278,9 +284,13 @@ impl RegistrySource {
         Self { ctx }
     }
 
-    async fn repo_api(&self, artifact: &Artifact) -> Result<String, VerifyError> {
+    async fn repo_sources(
+        &self,
+        artifact: &Artifact,
+    ) -> Result<Vec<system::release_source::ReleaseSource>, VerifyError> {
+        let sources = system::release_source::configured_or_defaults();
         let Some(name) = artifact.plugin_name() else {
-            return Ok(system::update::release_api_base());
+            return Ok(sources);
         };
         let entry = system_plugins::plugin_manager::catalog_entry(&self.ctx, name)
             .await
@@ -290,44 +300,57 @@ impl RegistrySource {
         let repo = entry.repo_url.strip_prefix(GITHUB_PREFIX).ok_or_else(|| {
             VerifyError::Rejected(format!("plugin `{name}` has repo url {}", entry.repo_url))
         })?;
-        Ok(format!(
-            "{}/repos/{repo}",
-            system::update::release_host_api_base()
-        ))
+        let repo = repo.trim_end_matches('/');
+        Ok(sources.iter().map(|s| s.for_repo(repo)).collect())
     }
 
     async fn release(
         &self,
         artifact: &Artifact,
         version: &str,
-    ) -> Result<FeedRelease, VerifyError> {
-        let api = self.repo_api(artifact).await?;
-        net::http::shared()
-            .get(format!("{api}/releases/tags/v{version}"))
-            .header("Accept", "application/json")
-            .header(
-                "User-Agent",
-                format!("orca/{}", utils::build_info::version()),
-            )
-            .timeout(std::time::Duration::from_secs(30))
-            .send()
+    ) -> Result<ServedRelease, VerifyError> {
+        let sources = self.repo_sources(artifact).await?;
+        let github_token = system::update::resolve_github_token(&self.ctx.config.env);
+        let github_token = github_token.as_str();
+        system::release_source::SourceAttempt::live(&sources)
+            .first_success(|from| async move {
+                let token = from.token(github_token);
+                let mut request = net::http::shared()
+                    .get(format!("{}/releases/tags/v{version}", from.api()))
+                    .header("Accept", "application/json")
+                    .header(
+                        "User-Agent",
+                        format!("orca/{}", utils::build_info::version()),
+                    )
+                    .timeout(std::time::Duration::from_secs(30));
+                if !token.is_empty() {
+                    request = request.bearer(token);
+                }
+                let release: FeedRelease = request.send().await?.json()?;
+                Ok(ServedRelease {
+                    api: from.api().to_owned(),
+                    token: utils::secret::Secret::new(token.to_owned()),
+                    release,
+                })
+            })
             .await
-            .map_err(unavailable)?
-            .json()
             .map_err(unavailable)
     }
 
     async fn verify_binaries(
         &self,
         artifact: &Artifact,
-        release: &FeedRelease,
+        served: &ServedRelease,
         version: &str,
     ) -> Result<(Vec<AssetDigest>, bool), VerifyError> {
         let client = net::http::shared();
+        let release = &served.release;
         let fetch = |url: &str| {
-            let url = system::update::localize_asset_url(url);
+            let url = system::update::localize_for(&served.api, url);
             async move {
-                system::update::download_asset(client, &url, "")
+                let token =
+                    system::release_source::github_token_for(&url, served.token.expose_secret());
+                system::update::download_asset(client, &url, token)
                     .await
                     .map_err(unavailable)
             }

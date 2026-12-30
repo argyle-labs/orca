@@ -95,6 +95,20 @@ impl HttpError {
     pub const fn is_response_too_large(&self) -> bool {
         matches!(self, Self::ResponseTooLarge { .. })
     }
+
+    #[must_use]
+    pub const fn is_server_unavailable(&self) -> bool {
+        match self {
+            Self::Timeout { .. } | Self::Connect(_) | Self::Request(_) => true,
+            Self::Status { status, .. } => *status >= 500,
+            Self::InvalidUrl(_)
+            | Self::PinMismatch(_)
+            | Self::Decode(_)
+            | Self::Redirect(_)
+            | Self::Build(_)
+            | Self::ResponseTooLarge { .. } => false,
+        }
+    }
 }
 
 fn timed_out(connect: bool, after_ms: Option<u64>) -> String {

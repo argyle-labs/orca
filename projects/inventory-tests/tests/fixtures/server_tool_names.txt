@@ -150,6 +150,9 @@ plugin.list
 plugin.overview
 plugin.serve_asset
 plugin.update
+plugin.update.pin.clear
+plugin.update.pin.list
+plugin.update.pin.set
 plugin.view
 quick.update.apply
 quick.update.skip
