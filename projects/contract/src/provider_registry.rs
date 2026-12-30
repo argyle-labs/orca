@@ -183,7 +183,10 @@ mod tests {
         registry
             .register("plugin-a", Arc::new(Named("hooked", 1)))
             .unwrap();
-        let _ = registry.register("plugin-b", Arc::new(Named("hooked", 2)));
+        assert!(matches!(
+            registry.register("plugin-b", Arc::new(Named("hooked", 2))),
+            Err(ProviderRegistryError::HeldByAnotherPlugin { .. })
+        ));
         registry.deregister("hooked");
         registry.deregister("hooked");
         assert_eq!(
