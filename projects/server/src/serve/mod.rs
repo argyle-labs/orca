@@ -4,6 +4,8 @@ pub mod middleware;
 pub mod openapi;
 #[cfg(feature = "pdf")]
 pub mod pdf_gen;
+#[cfg(test)]
+mod v1_settings_tests;
 mod ws;
 
 use std::net::SocketAddr;
@@ -916,6 +918,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     mesh::power_state::spawn_expiry();
     system_lifecycle::maintenance::spawn_periodic();
+    crate::bulk_plans::spawn_prune();
     spawn_ctx_watchers();
     system_storage::storage_quota::spawn_periodic(env.home.clone());
     mesh::power::idle::spawn();
@@ -1878,7 +1881,8 @@ fn assemble_router(
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
             mesh::dispatcher::install(Arc::clone(&ctx));
-            api.nest("/api/v1", dispatch::axum_router(ctx))
+            api.nest("/api/v1", dispatch::axum_router(Arc::clone(&ctx)))
+                .merge(dispatch::v1::router(ctx))
         }
         Err(e) => {
             tracing::warn!("Config::load failed, /api/v1/* disabled: {e}");

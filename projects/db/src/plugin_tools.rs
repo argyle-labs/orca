@@ -47,19 +47,19 @@ pub struct PluginScope<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct ToolDecl<'a> {
+pub struct DeclaredTool<'a> {
     pub name: &'a str,
     pub description: &'a str,
     pub input_schema: &'a str,
     pub sensitivity: &'a str,
 }
 
-pub fn upsert(conn: &Connection, plugin: PluginScope<'_>, tool: ToolDecl<'_>) -> Result<()> {
+pub fn upsert(conn: &Connection, plugin: PluginScope<'_>, tool: DeclaredTool<'_>) -> Result<()> {
     let PluginScope {
         plugin_id,
         namespace: plugin_namespace,
     } = plugin;
-    let ToolDecl {
+    let DeclaredTool {
         name,
         description,
         input_schema,

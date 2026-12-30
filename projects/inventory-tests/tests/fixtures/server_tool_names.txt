@@ -57,8 +57,6 @@ config.source.event.list
 config.source.object.list
 config.source.propose
 config.source.pull
-config.source.repo.detail
-config.source.repo.upsert
 config.source.signer.delete
 config.source.signer.list
 config.source.signer.upsert
@@ -218,6 +216,8 @@ service.overview
 service.update
 service.view
 setting.plan
+settings.get
+settings.patch
 spec.create
 spec.delete
 spec.detail
@@ -299,8 +299,6 @@ system.update
 system.update.pin.clear
 system.update.pin.list
 system.update.pin.set
-system.update.source.list
-system.update.source.set
 system.update.status
 topology.node
 topology.view

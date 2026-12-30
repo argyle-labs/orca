@@ -19,6 +19,7 @@ use system_services as _;
 use system_storage as _;
 use views as _;
 
+mod bulk_plans;
 pub mod daemon_client;
 pub mod mcp;
 pub mod serve;

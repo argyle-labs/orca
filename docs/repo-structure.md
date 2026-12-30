@@ -170,7 +170,7 @@ publishing writes the tag version into `Cargo.toml` in `job-release-crates`
 only, after the release build.
 `orca openapi emit` writes the version without the `-dev+g<sha>` suffix so the
 committed spec does not change per commit. It sorts every object key, so the output is byte-stable
-across builds. `make openapi` writes it to `openapi.json` at the repo root, and
+across builds. `orca openapi emit > openapi.json` writes it at the repo root, and
 the `orca-server` integration test `the_committed_root_spec_matches_emit` fails
 when the committed file drifts. `orca package build` normalises the
 version per format (deb `0.2.1~rc.21`, rpm release `0.rc.21`, apk `0.2.1_rc21`,

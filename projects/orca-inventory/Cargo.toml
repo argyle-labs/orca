@@ -13,6 +13,8 @@ path = "src/lib.rs"
 [dependencies]
 macro-runtime = { workspace = true }
 mesh = { workspace = true }
+inventory = { workspace = true }
+tool-registry = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }

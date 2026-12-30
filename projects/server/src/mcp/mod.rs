@@ -364,7 +364,8 @@ async fn tools_call(
     federated: &FederatedTools,
     caller: RpcCaller<'_>,
 ) -> JsonRpcValue {
-    let name = str_field(params, "name").unwrap_or("");
+    let requested = str_field(params, "name").unwrap_or("");
+    let name = tool_registry::resource::from_mcp_name(requested).unwrap_or(requested);
     let args = params.get("arguments").unwrap_or(&JsonRpcValue::Null);
     if let Some(detail) = call_refusal(name, federated, caller) {
         return error_reply(id, -32000, &contract::refusal::deny(name, &detail));
@@ -504,6 +505,14 @@ pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
         .collect();
 
     let mut all_orca: Vec<JsonRpcValue> = registry_defs;
+    for def in &mut all_orca {
+        let resource_tool = str_field(def, "name")
+            .filter(|n| tool_registry::resource::is_resource_tool(n))
+            .map(tool_registry::resource::mcp_name);
+        if let (Some(mcp), Some(obj)) = (resource_tool, def.as_object_mut()) {
+            obj.insert("name".to_owned(), JsonRpcValue::String(mcp));
+        }
+    }
     if let Some(arr) = tools::tool_defs().as_array() {
         for t in arr {
             if str_field(t, "name").is_none_or(|n| !registry_names.contains(n)) {
@@ -1195,7 +1204,7 @@ mod tests {
                 plugin_id: "pid",
                 namespace: "myns",
             },
-            db::plugin_tools::ToolDecl {
+            db::plugin_tools::DeclaredTool {
                 name: "dothing",
                 description: "desc here",
                 input_schema: r#"{"type":"object","properties":{"x":{"type":"string"}}}"#,
@@ -1265,7 +1274,7 @@ mod tests {
                 plugin_id: "pid2",
                 namespace: "badns",
             },
-            db::plugin_tools::ToolDecl {
+            db::plugin_tools::DeclaredTool {
                 name: "broke",
                 description: "d",
                 input_schema: "not valid json{",

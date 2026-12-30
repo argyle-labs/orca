@@ -291,7 +291,7 @@ fn is_open_path(path: &str) -> bool {
 }
 
 fn is_api_path(path: &str) -> bool {
-    path.starts_with("/api/") || AUTH_REQUIRED_PATHS.contains(&path)
+    path.starts_with("/api/") || path.starts_with("/v1/") || AUTH_REQUIRED_PATHS.contains(&path)
 }
 
 use utils::hash::sha256_hex;

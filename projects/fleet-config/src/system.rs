@@ -211,7 +211,7 @@ fn with_tailnet(routes: &[RouteDecl], tailnet: bool) -> Vec<RouteDecl> {
     description = "What this system's workloads get when they leave a field out."
 )]
 #[orca(deny_unknown)]
-pub struct WorkloadDefaults {
+pub struct WorkloadDeclDefaults {
     pub kind: RuntimeId,
 }
 
@@ -223,7 +223,7 @@ pub struct System {
     #[orca(default)]
     pub runtimes: Vec<RuntimeId>,
     #[orca(optional)]
-    pub default_workload: Option<WorkloadDefaults>,
+    pub default_workload: Option<WorkloadDeclDefaults>,
     #[orca(default)]
     pub roles: Vec<SystemRole>,
     #[orca(optional)]
@@ -300,7 +300,7 @@ pub struct Runs {
 
 #[derive::orca_struct(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
-pub struct Workload {
+pub struct WorkloadDecl {
     #[orca(optional)]
     pub name: Option<Slug>,
     #[orca(optional)]
@@ -321,7 +321,7 @@ pub struct Workload {
     pub runs: Runs,
 }
 
-impl Workload {
+impl WorkloadDecl {
     #[must_use]
     pub fn resolved_name(&self) -> Option<&Slug> {
         self.name.as_ref().or(self.runs.plugin.as_ref())
@@ -471,7 +471,7 @@ pub struct BroughtPlugin {
 )]
 #[orca(deny_unknown)]
 pub struct WorkloadFile {
-    pub workload: Workload,
+    pub workload: WorkloadDecl,
     #[orca(flatten)]
     pub body: WorkloadBody,
 }

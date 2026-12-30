@@ -2673,6 +2673,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "log",
  "portable-atomic",
  "portable-atomic-util",
@@ -2699,6 +2700,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "jni"
@@ -3876,6 +3883,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "async-trait",
+ "clap",
  "getrandom 0.4.4",
  "include_dir",
  "orca-derive",
@@ -4219,6 +4227,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "inventory",
  "orca-contract",
  "orca-db",
  "orca-derive",
@@ -4228,6 +4237,7 @@ dependencies = [
  "orca-mesh",
  "orca-scrub",
  "orca-system",
+ "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
  "serde_json",
@@ -4765,12 +4775,14 @@ dependencies = [
  "clap",
  "futures",
  "inventory",
+ "jiff",
  "orca-config-source",
  "orca-contract",
  "orca-db",
  "orca-derive",
  "orca-derive-tool",
  "orca-identities",
+ "orca-inventory",
  "orca-macro-runtime",
  "orca-mesh",
  "orca-net",
@@ -4778,6 +4790,7 @@ dependencies = [
  "orca-system",
  "orca-system-lifecycle",
  "orca-system-plugins",
+ "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4785,6 +4798,7 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
@@ -4881,6 +4895,7 @@ dependencies = [
  "orca-system-services",
  "orca-system-storage",
  "orca-tls",
+ "orca-tool-registry",
  "orca-utils",
  "orca-views",
  "orca-wire",

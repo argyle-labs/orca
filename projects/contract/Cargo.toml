@@ -19,6 +19,7 @@ in-process = ["dep:tokio", "utils/reactor"]
 utils = { workspace = true }
 scrub = { workspace = true }
 environment = { workspace = true }
+clap = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 derive = { workspace = true }

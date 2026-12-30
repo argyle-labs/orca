@@ -1,4 +1,3 @@
-use anyhow::Context;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use derive_tool::orca_tool;
 
@@ -6,7 +5,7 @@ use crate::authority::Approver;
 use crate::fleet_docs::{self, FleetDocumentCheck};
 use crate::git::Git;
 use crate::pipeline::{HeldPlan, RunOutcome, RunReport};
-use crate::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
+use crate::repo::{self, ConfigRepo};
 use crate::signers::{self, SignerBinding};
 use crate::store::{self, ObjectSource, SourceEvent};
 use crate::sync::{self, Sync, SyncReport};
@@ -131,17 +130,6 @@ pub struct SignerDeleteArgs {
 #[derive::orca_struct(copy)]
 pub struct SignerDeleteOutput {
     pub removed: bool,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct RepoDetailOutput {
-    #[orca(optional)]
-    pub repo: Option<ConfigRepo>,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct RepoUpsertOutput {
-    pub repo: ConfigRepo,
 }
 
 fn liveness_verdict(schemas: usize, unit_ops: usize) -> (bool, String) {
@@ -464,43 +452,8 @@ fn config_source_object_list(
     Ok(ObjectListOutput { objects })
 }
 
-#[orca_tool(
-    id = "01a2a5a3-c85b-71cb-9fb2-15c52e4e27ba",
-    domain = "config.source.repo",
-    verb = "detail",
-    role = "admin",
-    description = "Show the config repo setting: clone URL, branch, checkout path, webhook secret ref, poll interval and signing rules."
-)]
-fn config_source_repo_detail(
-    _args: SourceArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<RepoDetailOutput> {
-    let repo = db::pool::Db::process().read(repo::load)?;
-    Ok(RepoDetailOutput { repo })
-}
-
-#[orca_tool(
-    id = "01a2a5a3-c85b-721c-bf77-17cabe0d9a0b",
-    domain = "config.source.repo",
-    verb = "upsert",
-    role = "super-admin",
-    local_only = true,
-    description = "Set the config repo this system watches and applies. Every problem in the setting is reported at once. The signing rules decide who can authorize elevated and billable changes, so this needs `super-admin`."
-)]
-fn config_source_repo_upsert(
-    args: ConfigRepoUpsertArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<RepoUpsertOutput> {
-    let repo = ConfigRepo::try_from(args)
-        .map_err(|problems| anyhow::anyhow!("invalid config repo: {}", problems.join("; ")))?;
-    db::pool::Db::process()
-        .write(|conn| repo::replace(conn, &repo, &actor(ctx)))
-        .context("save the config repo setting")?;
-    crate::watcher::nudge();
-    Ok(RepoUpsertOutput { repo })
-}
-
-fn actor(ctx: &contract::ToolCtx) -> String {
+#[must_use]
+pub fn actor(ctx: &contract::ToolCtx) -> String {
     ctx.caller()
         .map_or_else(|| sync::WATCHER.to_owned(), |c| c.username)
 }
