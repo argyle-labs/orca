@@ -2280,14 +2280,21 @@ mod tests {
                 .tag
         }
 
-        #[tokio::test]
-        async fn the_gitea_source_is_used_first() {
-            let gitea = release_server(200, "v1.0.0").await;
+        async fn gitea_then_github(
+            gitea_status: u16,
+        ) -> (MockServer, MockServer, [ReleaseSource; 2]) {
+            let gitea = release_server(gitea_status, "v1.0.0").await;
             let github = release_server(200, "v2.0.0").await;
             let sources = [
                 ReleaseSource::Gitea(api_of(&gitea)),
                 ReleaseSource::Github(api_of(&github)),
             ];
+            (gitea, github, sources)
+        }
+
+        #[tokio::test]
+        async fn the_gitea_source_is_used_first() {
+            let (gitea, github, sources) = gitea_then_github(200).await;
             let failures = FailureCache::new(std::time::Duration::from_mins(1));
             let now = std::time::Instant::now();
             assert_eq!(newest(&sources, &failures, now).await, "v1.0.0");
@@ -2296,12 +2303,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_failing_gitea_falls_through_to_github() {
-            let gitea = release_server(500, "v1.0.0").await;
-            let github = release_server(200, "v2.0.0").await;
-            let sources = [
-                ReleaseSource::Gitea(api_of(&gitea)),
-                ReleaseSource::Github(api_of(&github)),
-            ];
+            let (_gitea, _github, sources) = gitea_then_github(500).await;
             let failures = FailureCache::new(std::time::Duration::from_mins(1));
             let now = std::time::Instant::now();
             assert_eq!(newest(&sources, &failures, now).await, "v2.0.0");
@@ -2309,12 +2311,7 @@ mod tests {
 
         #[tokio::test]
         async fn a_failed_source_is_skipped_within_the_window_and_retried_after() {
-            let gitea = release_server(500, "v1.0.0").await;
-            let github = release_server(200, "v2.0.0").await;
-            let sources = [
-                ReleaseSource::Gitea(api_of(&gitea)),
-                ReleaseSource::Github(api_of(&github)),
-            ];
+            let (gitea, _github, sources) = gitea_then_github(500).await;
             let failures = FailureCache::new(std::time::Duration::from_mins(1));
             let now = std::time::Instant::now();
             newest(&sources, &failures, now).await;

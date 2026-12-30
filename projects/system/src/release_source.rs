@@ -96,7 +96,7 @@ pub fn set(sources: Vec<ReleaseSource>) -> Result<()> {
         bail!("at least one release source is required");
     }
     db::pool::Db::process().write(|c| {
-        db::config_store::set_stamped(c, SOURCES_NOUN, SOURCES_NAME, SourcesValue { sources })
+        db::config_store::set_local(c, SOURCES_NOUN, SOURCES_NAME, &SourcesValue { sources })
     })
 }
 

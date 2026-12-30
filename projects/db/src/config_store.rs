@@ -833,48 +833,37 @@ pub fn get_by_id(conn: &Connection, row_id: &str) -> Result<Option<ConfigRow>> {
     Ok(r)
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
-pub struct Stamped<T> {
-    #[orca(flatten)]
-    pub value: T,
-    pub set_at_ms: i64,
-}
-
 pub fn newest_per_name<T: serde::de::DeserializeOwned>(
     conn: &Connection,
     noun: &str,
 ) -> Result<Vec<(String, T)>> {
-    let mut newest: Vec<(String, (i64, String), T)> = Vec::new();
-    for row in list(conn, Some(noun), None)? {
-        let stamped: Stamped<T> = serde_json::from_str(&row.json)
-            .with_context(|| format!("{noun}/{} row is malformed", row.name))?;
-        let order = (stamped.set_at_ms, row.host_owner);
-        match newest.iter_mut().find(|(name, ..)| *name == row.name) {
-            Some((_, held, _)) if *held >= order => {}
-            Some((_, held, value)) => {
-                *held = order;
-                *value = stamped.value;
-            }
-            None => newest.push((row.name, order, stamped.value)),
+    let mut stmt = conn.prepare(
+        "SELECT name, json, version, origin FROM config_rows
+          WHERE noun = ?1 ORDER BY name, version DESC, origin DESC",
+    )?;
+    let rows = stmt.query_map(params![noun], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut newest: Vec<(String, T)> = Vec::new();
+    for row in rows {
+        let (name, json) = row?;
+        if newest.last().is_some_and(|(held, _)| *held == name) {
+            continue;
         }
+        let value = serde_json::from_str(&json)
+            .with_context(|| format!("{noun}/{name} row is malformed"))?;
+        newest.push((name, value));
     }
-    Ok(newest
-        .into_iter()
-        .map(|(name, _, value)| (name, value))
-        .collect())
+    Ok(newest)
 }
 
-pub fn set_stamped<T: serde::Serialize>(
+pub fn set_local<T: serde::Serialize>(
     conn: &Connection,
     noun: &str,
     name: &str,
-    value: T,
+    value: &T,
 ) -> Result<()> {
     let owner = local_system_id(conn);
-    let json = serde_json::to_string(&Stamped {
-        value,
-        set_at_ms: utils::time::now_millis_since_epoch(),
-    })?;
     set(
         conn,
         &owner,
@@ -883,7 +872,7 @@ pub fn set_stamped<T: serde::Serialize>(
             noun,
             name,
         },
-        &json,
+        &serde_json::to_string(value)?,
         &owner,
     )?;
     Ok(())

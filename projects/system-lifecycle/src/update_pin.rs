@@ -101,7 +101,7 @@ pub fn pin_for(system_id: &str) -> Result<Option<String>> {
 
 fn record_pin(scope: &str, version: Option<String>) -> Result<()> {
     db::pool::Db::process()
-        .write(|c| db::config_store::set_stamped(c, PIN_NOUN, scope, PinValue { version }))
+        .write(|c| db::config_store::set_local(c, PIN_NOUN, scope, &PinValue { version }))
 }
 
 fn require_known_system(id: Option<&SystemId>) -> Result<()> {
@@ -247,20 +247,26 @@ mod tests {
         .await
     }
 
-    fn write_row(owner: &str, set_at_ms: i64, version: Option<&str>) {
-        let json = serde_json::json!({ "version": version, "set_at_ms": set_at_ms }).to_string();
+    fn write_row(owner: &str, tick: i64, version: Option<&str>) {
+        let json = serde_json::json!({ "version": version }).to_string();
+        let at = utils::time::now().to_rfc3339();
+        let base = db::testing::mesh_row_update(&json, &at, owner, owner);
         db::pool::Db::process()
             .write(|c| {
-                db::config_store::set(
+                db::config_store::upsert_mesh_row(
                     c,
-                    owner,
                     db::config_store::RowKey {
                         host_owner: owner,
                         noun: PIN_NOUN,
                         name: FLEET_SCOPE,
                     },
-                    &json,
-                    owner,
+                    db::config_store::MeshRowUpdate {
+                        version: db::config_store::RowVersion {
+                            stamp: base.version.stamp + tick,
+                            origin: owner,
+                        },
+                        ..base
+                    },
                 )
             })
             .expect("write pin row");
@@ -331,7 +337,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn owners_writing_the_same_ms_resolve_to_the_larger_owner() {
+    async fn owners_writing_the_same_version_resolve_to_the_larger_origin() {
         let b_first = in_scratch_db(async |_| {
             write_row("host-b", 100, Some("v2.0.0"));
             write_row("host-a", 100, Some("v1.0.0"));
