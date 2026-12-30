@@ -351,12 +351,8 @@ mod tests {
                     name: "nightly",
                 },
                 db::config_store::MeshRowUpdate {
-                    payload_json: forged,
-                    updated_at: &forged_at,
-                    updated_by: "peer",
                     is_replica: false,
-                    uuidv7: "",
-                    version: db::config_store::RowVersion::from_updated_at(&forged_at, "h"),
+                    ..db::testing::mesh_row_update(forged, &forged_at, "peer", "h")
                 },
             )
             .unwrap();

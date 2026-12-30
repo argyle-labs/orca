@@ -159,7 +159,17 @@ pub fn invalidate_all_roots() {
 }
 
 fn compute_root(conn: &Connection, reg: &ReplicatedRegistration) -> Result<String> {
-    let rows = (reg.export)(conn)?;
+    root_of((reg.export)(conn)?, reg.unhashed)
+}
+
+pub(crate) fn root_of(mut rows: ReplicaJson, unhashed: &[&str]) -> Result<String> {
+    if let Some(arr) = rows.as_array_mut() {
+        for obj in arr.iter_mut().filter_map(ReplicaJson::as_object_mut) {
+            for key in unhashed {
+                obj.remove(*key);
+            }
+        }
+    }
     let canonical = serde_json::to_vec(&rows)?;
     let mut hasher = Sha256::new();
     hasher.update(&canonical);

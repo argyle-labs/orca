@@ -361,6 +361,7 @@ inventory::submit! {
         merge: replicate_merge,
         keys: &[],
         peer_delete: None,
+        unhashed: &[],
     }
 }
 
