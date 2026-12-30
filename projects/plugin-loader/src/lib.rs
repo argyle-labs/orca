@@ -2114,6 +2114,18 @@ mod loader_tests {
         "account",
     ];
 
+    fn register_docker_service(name: &str, invoke: BackendInvoke) {
+        let def = BackendDef {
+            domain: "service".to_owned(),
+            name: name.to_owned(),
+            kind: "8080".to_owned(),
+            runtime: "docker".to_owned(),
+            invoke_prefix: name.to_owned(),
+            ..Default::default()
+        };
+        register_seam("service", &def, invoke, &DeployTargetIds::new()).expect("service register");
+    }
+
     fn register_seam(
         domain: &str,
         def: &BackendDef,
@@ -3059,15 +3071,7 @@ mod loader_tests {
             assert_eq!(op, "status");
             Ok(sj::json!({ "healthy": true, "detail": "all-green" }))
         });
-        let def = BackendDef {
-            domain: "service".to_owned(),
-            name: name.to_owned(),
-            kind: "8080".to_owned(),
-            runtime: "docker".to_owned(),
-            invoke_prefix: name.to_owned(),
-            ..Default::default()
-        };
-        register_seam("service", &def, invoke, &DeployTargetIds::new()).expect("service register");
+        register_docker_service(name, invoke);
 
         let backend = service::backend(name).expect("backend is registered");
         let status = backend
@@ -3092,15 +3096,7 @@ mod loader_tests {
         let invoke: BackendInvoke = Arc::new(|_op: &str, _args: JsonRpcValue, _call| {
             Err(JsonRpcValue::String("svc-down".into()))
         });
-        let def = BackendDef {
-            domain: "service".to_owned(),
-            name: name.to_owned(),
-            kind: "8080".to_owned(),
-            runtime: "docker".to_owned(),
-            invoke_prefix: name.to_owned(),
-            ..Default::default()
-        };
-        register_seam("service", &def, invoke, &DeployTargetIds::new()).expect("service register");
+        register_docker_service(name, invoke);
 
         let backend = service::backend(name).expect("backend is registered");
         let err = backend
