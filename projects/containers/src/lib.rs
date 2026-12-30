@@ -1,4 +1,5 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 use container_runtime::{
     AdapterError, Container, ContainerExecOutput, ContainerState, HostObservation, ListFilter,
@@ -56,7 +57,7 @@ pub fn register_adapter(adapter: Arc<dyn RuntimeAdapter>) {
 }
 
 fn register_entry(name: Option<String>, adapter: Arc<dyn RuntimeAdapter>) {
-    let mut reg = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
+    let mut reg = REGISTRY.write_now();
     let kind = adapter.kind();
     if let Some(slot) = reg.iter_mut().find(|a| a.adapter.kind() == kind) {
         *slot = AdapterEntry { name, adapter };
@@ -69,15 +70,14 @@ fn register_entry(name: Option<String>, adapter: Arc<dyn RuntimeAdapter>) {
 
 pub fn registered_adapters() -> Vec<Arc<dyn RuntimeAdapter>> {
     REGISTRY
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .map(|e| Arc::clone(&e.adapter))
         .collect()
 }
 
 pub fn deregister_adapter(name: &str) -> bool {
-    let mut reg = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
+    let mut reg = REGISTRY.write_now();
     let before = reg.len();
     reg.retain(|e| e.name.as_deref() != Some(name));
     let removed = before != reg.len();
@@ -87,7 +87,7 @@ pub fn deregister_adapter(name: &str) -> bool {
 }
 
 pub fn replace_registry(adapters: Vec<Arc<dyn RuntimeAdapter>>) {
-    let mut g = REGISTRY.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = REGISTRY.write_now();
     *g = adapters
         .into_iter()
         .map(|adapter| AdapterEntry {
@@ -98,10 +98,7 @@ pub fn replace_registry(adapters: Vec<Arc<dyn RuntimeAdapter>>) {
 }
 
 pub fn reset_registry() {
-    REGISTRY
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clear();
+    REGISTRY.write_now().clear();
     LOCAL_LISTING.expire();
 }
 

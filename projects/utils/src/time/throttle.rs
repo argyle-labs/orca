@@ -1,7 +1,8 @@
+use crate::sync::LockExt;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
-use std::sync::{Mutex, OnceLock, PoisonError};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MAX_ENTRIES: usize = 4096;
@@ -134,8 +135,7 @@ impl<K: Eq + Hash + Clone + Debug> SharedRepeatThrottle<K> {
     pub fn admit(&self, key: K, count: u64, now: Instant) -> Option<u64> {
         self.inner
             .get_or_init(|| Mutex::new(RepeatThrottle::new(self.window)))
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+            .locked()
             .admit(key, count, now)
     }
 }

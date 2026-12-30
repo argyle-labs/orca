@@ -1,10 +1,11 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 #[cfg(feature = "in-process")]
 use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 #[cfg(feature = "in-process")]
 use tokio::process::Command;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
+use utils::sync::RwLockExt;
 
 pub use contract::BoxFuture;
 
@@ -314,7 +315,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ServiceBackend>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_backend(backend: Arc<dyn ServiceBackend>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = backend.provider().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.provider() == name) {
         *slot = backend;
@@ -324,23 +325,19 @@ pub fn register_backend(backend: Arc<dyn ServiceBackend>) {
 }
 
 pub fn backends() -> Vec<Arc<dyn ServiceBackend>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn backend(name: &str) -> Option<Arc<dyn ServiceBackend>> {
     GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .find(|b| b.provider() == name)
         .cloned()
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|b| b.provider() != name);
     before != g.len()
@@ -424,9 +421,12 @@ impl ServiceProxy {
             .map_err(|e| ServiceError::Other(format!("encode `{op}` args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("service", &self.name);
-        let out = tokio::task::spawn_blocking(move || invoke(op, args_json, call))
-            .await
-            .map_err(|e| ServiceError::Transport(format!("`{op}` proxy task failed: {e}")))??;
+        let out = utils::task::blocking(
+            || format!("`{op}` proxy"),
+            move || invoke(op, args_json, call),
+        )
+        .await
+        .map_err(|e| ServiceError::Transport(e.to_string()))??;
         serde_json::from_str(&out)
             .map_err(|e| ServiceError::Other(format!("decode `{op}` result: {e}")))
     }
@@ -784,7 +784,7 @@ static METHODS: LazyLock<RwLock<Vec<Arc<dyn BackupMethod>>>> = LazyLock::new(|| 
 
 #[cfg(feature = "in-process")]
 pub fn register_method(method: Arc<dyn BackupMethod>) {
-    let mut g = METHODS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = METHODS.write_now();
     let name = method.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|m| m.name() == name) {
         *slot = method;
@@ -796,8 +796,7 @@ pub fn register_method(method: Arc<dyn BackupMethod>) {
 #[cfg(feature = "in-process")]
 pub fn backup_method(name: &str) -> Option<Arc<dyn BackupMethod>> {
     METHODS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .find(|m| m.name() == name)
         .cloned()
@@ -806,8 +805,7 @@ pub fn backup_method(name: &str) -> Option<Arc<dyn BackupMethod>> {
 #[cfg(feature = "in-process")]
 pub fn methods() -> Vec<String> {
     METHODS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .map(|m| m.name().to_owned())
         .collect()
@@ -1480,6 +1478,7 @@ impl BackupMethod for PbsMethod {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utils::sync::LockExt;
 
     struct Fake {
         name: String,
@@ -3141,7 +3140,7 @@ mod tests {
         ) -> BoxFuture<'a, Result<BackupArtifact, ServiceError>> {
             let seen = Arc::clone(&self.0);
             Box::pin(async move {
-                *seen.lock().unwrap_or_else(PoisonError::into_inner) = ctx.exclude.to_vec();
+                *seen.locked() = ctx.exclude.to_vec();
                 Ok(BackupArtifact {
                     service: ctx.provider.to_owned(),
                     instance: ctx.instance.to_owned(),
@@ -3190,7 +3189,7 @@ mod tests {
             .await
             .expect("captured");
         assert_eq!(
-            *seen.lock().unwrap_or_else(PoisonError::into_inner),
+            *seen.locked(),
             vec!["/config/cache".to_owned()],
             "the backend's declared excludes must reach the method"
         );

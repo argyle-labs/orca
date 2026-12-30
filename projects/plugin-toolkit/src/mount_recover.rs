@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use utils::sync::LockExt;
 
 use derive::{orca_async, orca_error};
 
@@ -468,9 +469,7 @@ fn ledger_lock_handle(path: &Path) -> std::io::Result<&'static LedgerLock> {
     static HANDLES: std::sync::LazyLock<
         std::sync::Mutex<std::collections::HashMap<PathBuf, &'static LedgerLock>>,
     > = std::sync::LazyLock::new(Default::default);
-    let mut handles = HANDLES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut handles = HANDLES.locked();
     if let Some(h) = handles.get(path) {
         return Ok(h);
     }

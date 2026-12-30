@@ -4,6 +4,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 use utils::json::{ConfigJson, ReplicaJson};
+use utils::sync::LockExt;
 
 pub const PEER_WRITABLE_NOUNS: &[&str] = &["display", "graphics", "host_status"];
 
@@ -345,9 +346,7 @@ impl ConfigStore {
     }
 
     fn last_stamp(&self) -> MutexGuard<'_, i64> {
-        self.last_stamp
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.last_stamp.locked()
     }
 
     fn next_stamp(&self, floor: i64) -> i64 {

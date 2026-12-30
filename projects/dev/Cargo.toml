@@ -10,13 +10,14 @@ name = "dev"
 path = "src/lib.rs"
 
 [dependencies]
+fleet-config = { workspace = true }
 contract = { workspace = true }
 db = { workspace = true, default-features = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 macro-runtime = { workspace = true }
 storage = { workspace = true }
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
 pki = { workspace = true }
 

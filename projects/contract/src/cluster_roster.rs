@@ -1,6 +1,7 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 #[cfg(feature = "in-process")]
 use utils::json::JsonRpcValue;
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -34,7 +35,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn ClusterRoster>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_backend(backend: Arc<dyn ClusterRoster>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = backend.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|b| b.name() == name) {
         *slot = backend;
@@ -44,14 +45,11 @@ pub fn register_backend(backend: Arc<dyn ClusterRoster>) {
 }
 
 pub fn backends() -> Vec<Arc<dyn ClusterRoster>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_backend(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|b| b.name() != name);
     before != g.len()
@@ -94,16 +92,17 @@ impl ClusterRoster for ClusterRosterProxy {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("cluster_roster", &name);
-        let out =
-            tokio::task::spawn_blocking(move || invoke(ROSTER_OP, serde_json::json!({}), call))
-                .await
-                .map_err(|e| anyhow::anyhow!("cluster_roster '{name}' invoke task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "cluster_roster '{name}' invoke failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+        let out = utils::task::blocking(
+            || format!("cluster_roster '{name}' invoke"),
+            move || invoke(ROSTER_OP, serde_json::json!({}), call),
+        )
+        .await?
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "cluster_roster '{name}' invoke failed: {}",
+                crate::render_invoke_error(&e)
+            )
+        })?;
         let entries: Vec<ClusterEntry> = serde_json::from_value(out)
             .map_err(|e| anyhow::anyhow!("cluster_roster '{name}' returned invalid JSON: {e}"))?;
         Ok(entries)

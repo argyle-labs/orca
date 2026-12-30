@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -132,7 +133,7 @@ static CAPABILITIES: LazyLock<RwLock<BTreeMap<String, BackendCapabilities>>> =
 
 pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
     let name = provider.name().to_owned();
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     if g.iter().any(|(p, _)| p.name() == name) {
         anyhow::bail!("secrets backend '{name}' is already registered");
     }
@@ -149,25 +150,17 @@ pub fn register_provider(provider: Arc<dyn SecretsBackend>) -> Result<()> {
 }
 
 fn forget_capabilities(name: &str) {
-    CAPABILITIES
-        .write()
-        .unwrap_or_else(PoisonError::into_inner)
-        .remove(name);
+    CAPABILITIES.write_now().remove(name);
 }
 
 #[must_use]
 pub fn cached_capabilities(name: &str) -> Option<BackendCapabilities> {
-    CAPABILITIES
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .get(name)
-        .cloned()
+    CAPABILITIES.read_now().get(name).cloned()
 }
 
 pub fn providers() -> Vec<Arc<dyn SecretsBackend>> {
     GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .map(|(p, _)| Arc::clone(p))
         .collect()
@@ -175,15 +168,14 @@ pub fn providers() -> Vec<Arc<dyn SecretsBackend>> {
 
 pub fn provider_epoch(name: &str) -> Option<String> {
     GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
+        .read_now()
         .iter()
         .find(|(p, _)| p.name() == name)
         .map(|(_, e)| e.clone())
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|(p, _)| p.name() != name);
     let removed = before != g.len();
@@ -276,8 +268,7 @@ pub async fn capabilities(backend_kind: &str) -> Result<BackendCapabilities> {
     let probed = find(backend_kind)?.capabilities().await;
     if provider_epoch(backend_kind).is_some() {
         CAPABILITIES
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
+            .write_now()
             .insert(backend_kind.to_owned(), probed.clone());
     }
     Ok(probed)
@@ -483,16 +474,18 @@ impl SecretsBackendProxy {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("secrets_backend", &name);
-        tokio::task::spawn_blocking(move || invoke(op, args, call))
-            .await
-            .map_err(|e| anyhow::anyhow!("secrets_backend '{name}' invoke task panicked: {e}"))?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "secrets_backend '{}' {op} failed: {}",
-                    self.name,
-                    crate::render_invoke_error(&e)
-                )
-            })
+        utils::task::blocking(
+            || format!("secrets_backend '{name}' invoke"),
+            move || invoke(op, args, call),
+        )
+        .await?
+        .map_err(|e| {
+            anyhow::anyhow!(
+                "secrets_backend '{}' {op} failed: {}",
+                self.name,
+                crate::render_invoke_error(&e)
+            )
+        })
     }
 }
 

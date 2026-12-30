@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 use utils::time::{Backoff, BackoffMap};
 
@@ -159,7 +160,7 @@ impl SyncGuard {
 static GUARD: LazyLock<Mutex<SyncGuard>> = LazyLock::new(|| Mutex::new(SyncGuard::new()));
 
 fn with_guard<T>(f: impl FnOnce(&mut SyncGuard) -> T) -> T {
-    f(&mut GUARD.lock().unwrap_or_else(PoisonError::into_inner))
+    f(&mut GUARD.locked())
 }
 
 #[must_use]

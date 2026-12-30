@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use utils::json::JsonRpcValue;
+use utils::sync::LockExt;
 
 use anyhow::{Context, Result, bail};
 use plugin_proto::{
@@ -450,10 +451,7 @@ impl<S: Write> Write for FrameWriter<S> {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        let _guard = self
-            .lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = self.lock.locked();
         let pending = std::mem::take(&mut self.pending);
         self.inner.write_all(&pending)?;
         self.inner.flush()
@@ -502,9 +500,7 @@ impl Heartbeat {
 }
 
 fn beat(mut writer: &mut (dyn Write + Send), lock: &Mutex<()>) -> bool {
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = lock.locked();
     write_frame(&mut writer, &Frame::heartbeat()).is_ok()
 }
 

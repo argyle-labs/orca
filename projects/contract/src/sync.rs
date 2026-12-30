@@ -1,4 +1,5 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -68,7 +69,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn SyncProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn SyncProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -78,14 +79,11 @@ pub fn register_provider(provider: Arc<dyn SyncProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn SyncProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()

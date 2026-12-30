@@ -1,6 +1,7 @@
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -139,10 +140,6 @@ impl Throttle {
     }
 }
 
-fn locked(throttle: &Mutex<Throttle>) -> std::sync::MutexGuard<'_, Throttle> {
-    throttle.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
 pub fn screened(
     throttle: &Mutex<Throttle>,
     client: &str,
@@ -150,21 +147,21 @@ pub fn screened(
     check: impl FnOnce() -> Result<WebhookVerdict>,
     seen: impl FnOnce(&AcceptedPush) -> Result<bool>,
 ) -> Result<WebhookVerdict> {
-    if !locked(throttle).admit(client, now) {
+    if !throttle.locked().admit(client, now) {
         return Ok(WebhookVerdict::Refused(TOO_MANY_FAILED.to_owned()));
     }
     let verdict = check()?;
     if matches!(verdict, WebhookVerdict::Refused(_)) {
         return Ok(verdict);
     }
-    locked(throttle).refund(client, now);
+    throttle.locked().refund(client, now);
     let WebhookVerdict::Accepted(push) = &verdict else {
         return Ok(verdict);
     };
     if seen(push)? {
         return Ok(WebhookVerdict::Ignored("a repeated delivery".to_owned()));
     }
-    if !locked(throttle).admit_authentic(now) {
+    if !throttle.locked().admit_authentic(now) {
         return Ok(WebhookVerdict::Refused(
             "too many deliveries to the webhook".to_owned(),
         ));
@@ -283,8 +280,7 @@ pub fn record_delivery(conn: &Connection, push: &AcceptedPush) -> Result<bool> {
 }
 
 fn cached_key(secret: &SecretRef) -> Option<WebhookKey> {
-    KEY.lock()
-        .unwrap_or_else(PoisonError::into_inner)
+    KEY.locked()
         .as_ref()
         .filter(|c| &c.secret == secret && c.at.elapsed() < KEY_TTL)
         .cloned()
@@ -300,7 +296,7 @@ pub fn webhook_key(secret: &SecretRef, fetch: SecretFetch<'_>) -> Result<Option<
         name: secret.as_str().to_owned(),
     })?;
     let key = reply.value.filter(|v| !v.is_empty()).map(Secret::new);
-    *KEY.lock().unwrap_or_else(PoisonError::into_inner) = Some(WebhookKey {
+    *KEY.locked() = Some(WebhookKey {
         secret: secret.clone(),
         key: key.clone(),
         at: Instant::now(),

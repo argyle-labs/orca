@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex};
+use utils::sync::LockExt;
 
 use contract::plan::{Confirmation, ExecutionPlan, PlannedChange};
 use contract::{JsonAny, OrcaError, Risk, ToolCtx};
@@ -81,7 +82,7 @@ fn in_background(write: impl FnOnce(&rusqlite::Connection) -> anyhow::Result<()>
 
 fn remember(key: OfferKey) -> Uuid {
     let now = utils::time::now_millis_since_epoch();
-    let mut offers = OFFERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut offers = OFFERS.locked();
     if let Some(id) = offers.by_key.get(&key).copied() {
         if let Some(o) = offers.by_id.get_mut(&id) {
             o.offered_at = now;
@@ -119,8 +120,7 @@ fn remember(key: OfferKey) -> Uuid {
 
 fn offered(user: &str, id: Uuid) -> anyhow::Result<Option<OfferKey>> {
     let held = OFFERS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
+        .locked()
         .by_id
         .get(&id)
         .filter(|o| o.key.user == user)

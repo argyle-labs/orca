@@ -1,5 +1,6 @@
 use std::path::Path;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use contract::{BoxFuture, ToolCtx};
@@ -44,7 +45,7 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn BackupProvider>) {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let kind = provider.kind().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.kind() == kind) {
         *slot = provider;
@@ -54,23 +55,15 @@ pub fn register_provider(provider: Arc<dyn BackupProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn BackupProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    GLOBAL.read_now().clone()
 }
 
 pub fn provider(kind: &str) -> Option<Arc<dyn BackupProvider>> {
-    GLOBAL
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .find(|p| p.kind() == kind)
-        .cloned()
+    GLOBAL.read_now().iter().find(|p| p.kind() == kind).cloned()
 }
 
 pub fn deregister_provider(kind: &str) -> bool {
-    let mut g = GLOBAL.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = GLOBAL.write_now();
     let before = g.len();
     g.retain(|p| p.kind() != kind);
     before != g.len()

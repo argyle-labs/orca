@@ -477,6 +477,7 @@ pub fn spawn(build_ctx: fn(Arc<contract::config::Config>) -> contract::ToolCtx) 
             name: "rollout.watch",
             initial_delay: WATCH_DELAY,
             interval: WATCH_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed({
             let base = Arc::clone(&base);

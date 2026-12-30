@@ -1,6 +1,7 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
 use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 #[cfg(feature = "in-process")]
@@ -53,23 +54,20 @@ static RUNNER_HOSTS: LazyLock<RwLock<Vec<Arc<dyn RunnerHost>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_runner_host(host: Arc<dyn RunnerHost>) {
-    let mut g = RUNNER_HOSTS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = RUNNER_HOSTS.write_now();
     g.retain(|h| h.name() != host.name());
     g.push(host);
 }
 
 pub fn deregister_runner_host(name: &str) -> bool {
-    let mut g = RUNNER_HOSTS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = RUNNER_HOSTS.write_now();
     let before = g.len();
     g.retain(|h| h.name() != name);
     before != g.len()
 }
 
 pub fn pick_runner_host(name: Option<&str>) -> Result<Arc<dyn RunnerHost>> {
-    let all = RUNNER_HOSTS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let all = RUNNER_HOSTS.read_now().clone();
     let names = || all.iter().map(|h| h.name()).collect::<Vec<_>>().join(", ");
     match (name, all.as_slice()) {
         (Some(n), _) => all.iter().find(|h| h.name() == n).cloned().ok_or_else(|| {
@@ -127,16 +125,18 @@ impl RunnerHost for RunnerHostProxy {
         Box::pin(async move {
             let args = serde_json::to_value(&request)?;
             let scope = crate::invocation_scope::capture("runner_host", &host);
-            let reply = tokio::task::spawn_blocking(move || invoke(RUNNER_STATUS_OP, args, scope))
-                .await
-                .map_err(|e| anyhow!("runner host '{host}' status task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow!(
-                        "runner host '{host}' could not report runner {}: {}",
-                        request.runner_id,
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+            let reply = utils::task::blocking(
+                || format!("runner host '{host}' status"),
+                move || invoke(RUNNER_STATUS_OP, args, scope),
+            )
+            .await?
+            .map_err(|e| {
+                anyhow!(
+                    "runner host '{host}' could not report runner {}: {}",
+                    request.runner_id,
+                    crate::render_invoke_error(&e)
+                )
+            })?;
             serde_json::from_value(reply)
                 .map_err(|e| anyhow!("runner host '{host}' sent an unreadable status: {e}"))
         })

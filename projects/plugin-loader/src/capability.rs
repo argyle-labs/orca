@@ -1,6 +1,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use utils::json::JsonRpcValue;
+use utils::sync::LockExt;
 
 use anyhow::{Result, anyhow};
 use plugin_toolkit::abi::{
@@ -177,8 +178,7 @@ fn plugin_body_share(principal: &str) -> Arc<Semaphore> {
     Arc::clone(
         SHARES
             .get_or_init(Default::default)
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .locked()
             .entry(principal.to_owned())
             .or_insert_with(|| Arc::new(Semaphore::new(PLUGIN_BODY_SHARE_BYTES))),
     )

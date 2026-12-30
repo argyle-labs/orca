@@ -374,15 +374,17 @@ impl WebProvider for WebProxy {
         let args = serde_json::to_value(&req).unwrap_or_else(|_| serde_json::json!({}));
         Box::pin(async move {
             let call = crate::invocation_scope::capture("web", &name);
-            let out = tokio::task::spawn_blocking(move || invoke(RENDER_OP, args, call))
-                .await
-                .map_err(|e| anyhow::anyhow!("web '{name}' render task panicked: {e}"))?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "web '{name}' render failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+            let out = utils::task::blocking(
+                || format!("web '{name}' render"),
+                move || invoke(RENDER_OP, args, call),
+            )
+            .await?
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "web '{name}' render failed: {}",
+                    crate::render_invoke_error(&e)
+                )
+            })?;
             serde_json::from_value(out)
                 .map_err(|e| anyhow::anyhow!("web '{name}' render returned invalid JSON: {e}"))
         })
@@ -392,6 +394,7 @@ impl WebProvider for WebProxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utils::sync::LockExt;
 
     #[test]
     fn csp_hash_requires_exact_digest_length() {
@@ -476,9 +479,7 @@ mod tests {
     static TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
     fn guard() -> std::sync::MutexGuard<'static, ()> {
-        let g = TEST_LOCK
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let g = TEST_LOCK.locked();
         if let Ok(mut reg) = GLOBAL.write() {
             reg.clear();
         }

@@ -1,4 +1,5 @@
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, RwLock};
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
@@ -31,20 +32,17 @@ impl<T: ?Sized + Named> HostRegistry<T> {
     }
 
     pub fn register(&self, host: Arc<T>) {
-        let mut g = self.hosts.write().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.hosts.write_now();
         g.retain(|h| h.host_name() != host.host_name());
         g.push(host);
     }
 
     pub fn all(&self) -> Vec<Arc<T>> {
-        self.hosts
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.hosts.read_now().clone()
     }
 
     pub fn deregister(&self, name: &str) -> bool {
-        let mut g = self.hosts.write().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.hosts.write_now();
         let before = g.len();
         g.retain(|h| h.host_name() != name);
         before != g.len()

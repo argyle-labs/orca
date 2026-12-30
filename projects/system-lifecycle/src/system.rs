@@ -604,6 +604,7 @@ pub fn spawn_id_scan_task() -> tokio::task::JoinHandle<()> {
             name: "mesh.id_scan.run",
             initial_delay: std::time::Duration::ZERO,
             interval: std::time::Duration::from_mins(5),
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed(|| async move {
             tokio::task::spawn_blocking(|| {

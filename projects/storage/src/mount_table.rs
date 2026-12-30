@@ -1,5 +1,6 @@
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
+use utils::sync::{LockExt, RwLockExt};
 
 #[derive::orca_struct(
     eq,
@@ -77,7 +78,7 @@ static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn MountTableProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_mount_table_provider(provider: Arc<dyn MountTableProvider>) {
-    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = PROVIDERS.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -87,17 +88,14 @@ pub fn register_mount_table_provider(provider: Arc<dyn MountTableProvider>) {
 }
 
 pub fn deregister_mount_table_provider(name: &str) -> bool {
-    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = PROVIDERS.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()
 }
 
 pub fn provided_mount_table() -> std::io::Result<Vec<MountEntry>> {
-    let providers = PROVIDERS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone();
+    let providers = PROVIDERS.read_now().clone();
     let mut failures = Vec::new();
     for provider in providers {
         match provider.mount_table() {
@@ -277,7 +275,7 @@ fn unescape_octal(s: &str) -> String {
 fn probes_in_flight() -> std::sync::MutexGuard<'static, std::collections::BTreeSet<String>> {
     static IN_FLIGHT: std::sync::Mutex<std::collections::BTreeSet<String>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
-    IN_FLIGHT.lock().unwrap_or_else(PoisonError::into_inner)
+    IN_FLIGHT.locked()
 }
 
 #[must_use]

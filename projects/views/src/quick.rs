@@ -1,5 +1,6 @@
 use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
+use utils::sync::RwLockExt;
 
 use contract::remediation::{ActionItem, ActionState};
 use contract::{JsonAny, ToolCtx};
@@ -88,16 +89,11 @@ pub(crate) struct QuickInputs {
 static CACHE: LazyLock<RwLock<Option<Arc<QuickInputs>>>> = LazyLock::new(RwLock::default);
 
 fn cached() -> Option<Arc<QuickInputs>> {
-    CACHE
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    CACHE.read_now().clone()
 }
 
 fn store(inputs: QuickInputs) {
-    *CACHE
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::new(inputs));
+    *CACHE.write_now() = Some(Arc::new(inputs));
 }
 
 async fn contributed<T: serde::de::DeserializeOwned>(
@@ -174,20 +170,26 @@ pub type QuickCtxFactory = Arc<dyn Fn() -> anyhow::Result<ToolCtx> + Send + Sync
 
 #[must_use]
 pub fn spawn_refresher(make_ctx: QuickCtxFactory) -> tokio::task::JoinHandle<()> {
-    tokio::spawn(async move {
-        let mut tick = tokio::time::interval(REFRESH_EVERY);
-        loop {
-            tick.tick().await;
-            let refreshed = match make_ctx() {
-                Ok(ctx) => Box::pin(gather(&ctx)).await,
-                Err(e) => Err(e),
-            };
-            match refreshed {
-                Ok(inputs) => store(inputs),
-                Err(e) => tracing::warn!("quick view refresh failed: {e:#}"),
+    system::periodic::spawn(
+        system::periodic::PeriodicSpec {
+            name: "views.quick.refresh",
+            initial_delay: Duration::ZERO,
+            interval: REFRESH_EVERY,
+            record: system::periodic::Record::Every,
+        },
+        system::periodic::boxed(move || {
+            let make_ctx = Arc::clone(&make_ctx);
+            async move {
+                let refreshed = match make_ctx() {
+                    Ok(ctx) => Box::pin(gather(&ctx)).await,
+                    Err(e) => Err(e),
+                };
+                refreshed
+                    .map(store)
+                    .inspect_err(|e| tracing::warn!("quick view refresh failed: {e:#}"))
             }
-        }
-    })
+        }),
+    )
 }
 
 fn link_offer(key: ItemKey, label: &str, kind: DestinationKind) -> AllowedAction {

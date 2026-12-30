@@ -1543,78 +1543,82 @@ async fn set_os_hostname(name: &str) -> Result<()> {
         anyhow::bail!("invalid hostname");
     }
     let name = name.to_owned();
-    tokio::task::spawn_blocking(move || -> Result<()> {
-        #[cfg(target_os = "linux")]
-        {
-            let st = utils::command::new("hostnamectl")
-                .args(["set-hostname", &name])
-                .status()
-                .context("invoke hostnamectl")?;
-            anyhow::ensure!(st.success(), "hostnamectl exited with {st}");
-        }
-        #[cfg(target_os = "macos")]
-        {
-            for key in ["HostName", "LocalHostName", "ComputerName"] {
-                let st = utils::command::new("scutil")
-                    .args(["--set", key, &name])
+    utils::task::blocking(
+        || "hostname".to_owned(),
+        move || -> Result<()> {
+            #[cfg(target_os = "linux")]
+            {
+                let st = utils::command::new("hostnamectl")
+                    .args(["set-hostname", &name])
                     .status()
-                    .with_context(|| format!("invoke scutil --set {key}"))?;
-                anyhow::ensure!(st.success(), "scutil --set {key} exited with {st}");
+                    .context("invoke hostnamectl")?;
+                anyhow::ensure!(st.success(), "hostnamectl exited with {st}");
             }
-        }
-        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-        {
-            let _ = name;
-            anyhow::bail!("hostname set unsupported on this platform");
-        }
-        Ok(())
-    })
-    .await
-    .context("hostname join")?
+            #[cfg(target_os = "macos")]
+            {
+                for key in ["HostName", "LocalHostName", "ComputerName"] {
+                    let st = utils::command::new("scutil")
+                        .args(["--set", key, &name])
+                        .status()
+                        .with_context(|| format!("invoke scutil --set {key}"))?;
+                    anyhow::ensure!(st.success(), "scutil --set {key} exited with {st}");
+                }
+            }
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+            {
+                let _ = name;
+                anyhow::bail!("hostname set unsupported on this platform");
+            }
+            Ok(())
+        },
+    )
+    .await?
 }
 
 async fn run_os_package_update() -> Result<String> {
-    tokio::task::spawn_blocking(|| -> Result<String> {
-        let run = |cmd: &str, args: &[&str]| -> Result<String> {
-            let out = utils::command::new(cmd)
-                .args(args)
-                .output()
-                .with_context(|| format!("invoke {cmd}"))?;
-            let tail = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .rev()
-                .take(20)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect::<Vec<_>>()
-                .join("\n");
-            anyhow::ensure!(
-                out.status.success(),
-                "{cmd} exited with {}: {}",
-                out.status,
-                String::from_utf8_lossy(&out.stderr)
-            );
-            Ok(tail)
-        };
-        let Some(mgr) = OsPackageManager::detect(which) else {
-            anyhow::bail!("{}", OsPackageManager::unsupported_message())
-        };
-        let mut tail = String::new();
-        for (cmd, args) in mgr.apply_plan() {
-            tail = run(cmd, args)?;
-        }
-        if mgr.stages_only() {
-            tail = format!(
-                "{tail}\n\n[staged] {} wrote a new deployment. The running system is UNCHANGED \
+    utils::task::blocking(
+        || "os package update".to_owned(),
+        || -> Result<String> {
+            let run = |cmd: &str, args: &[&str]| -> Result<String> {
+                let out = utils::command::new(cmd)
+                    .args(args)
+                    .output()
+                    .with_context(|| format!("invoke {cmd}"))?;
+                let tail = String::from_utf8_lossy(&out.stdout)
+                    .lines()
+                    .rev()
+                    .take(20)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                anyhow::ensure!(
+                    out.status.success(),
+                    "{cmd} exited with {}: {}",
+                    out.status,
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                Ok(tail)
+            };
+            let Some(mgr) = OsPackageManager::detect(which) else {
+                anyhow::bail!("{}", OsPackageManager::unsupported_message())
+            };
+            let mut tail = String::new();
+            for (cmd, args) in mgr.apply_plan() {
+                tail = run(cmd, args)?;
+            }
+            if mgr.stages_only() {
+                tail = format!(
+                    "{tail}\n\n[staged] {} wrote a new deployment. The running system is UNCHANGED \
                  until it is rebooted; orca does not reboot a host to finish an OS update.",
-                mgr.label()
-            );
-        }
-        Ok(tail)
-    })
-    .await
-    .context("os package join")?
+                    mgr.label()
+                );
+            }
+            Ok(tail)
+        },
+    )
+    .await?
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

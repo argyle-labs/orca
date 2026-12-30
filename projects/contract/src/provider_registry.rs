@@ -1,5 +1,6 @@
 use std::fmt;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, RwLock};
+use utils::sync::RwLockExt;
 
 use thiserror::Error;
 
@@ -48,7 +49,7 @@ impl<P: NamedProvider + ?Sized> ProviderRegistry<P> {
             return Err(ProviderRegistryError::DottedName(name));
         }
         {
-            let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
+            let mut entries = self.entries.write_now();
             match entries
                 .iter_mut()
                 .find(|e| e.provider.provider_name() == name)
@@ -72,8 +73,7 @@ impl<P: NamedProvider + ?Sized> ProviderRegistry<P> {
 
     pub fn providers(&self) -> Vec<Arc<P>> {
         self.entries
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
+            .read_now()
             .iter()
             .map(|e| Arc::clone(&e.provider))
             .collect()
@@ -81,7 +81,7 @@ impl<P: NamedProvider + ?Sized> ProviderRegistry<P> {
 
     pub fn deregister(&self, name: &str) -> bool {
         let removed = {
-            let mut entries = self.entries.write().unwrap_or_else(PoisonError::into_inner);
+            let mut entries = self.entries.write_now();
             let before = entries.len();
             entries.retain(|e| e.provider.provider_name() != name);
             before != entries.len()
@@ -93,18 +93,11 @@ impl<P: NamedProvider + ?Sized> ProviderRegistry<P> {
     }
 
     pub fn subscribe(&self, hook: ChangeHook) {
-        self.hooks
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(hook);
+        self.hooks.write_now().push(hook);
     }
 
     fn notify(&self, change: ProviderChange, name: &str) {
-        let hooks = self
-            .hooks
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
+        let hooks = self.hooks.read_now().clone();
         for hook in hooks {
             hook(change, name);
         }
@@ -113,7 +106,7 @@ impl<P: NamedProvider + ?Sized> ProviderRegistry<P> {
 
 impl<P: NamedProvider + ?Sized> fmt::Debug for ProviderRegistry<P> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let entries = self.entries.read().unwrap_or_else(PoisonError::into_inner);
+        let entries = self.entries.read_now();
         f.debug_list()
             .entries(entries.iter().map(|e| e.provider.provider_name()))
             .finish()
@@ -123,6 +116,7 @@ impl<P: NamedProvider + ?Sized> fmt::Debug for ProviderRegistry<P> {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
+    use utils::sync::LockExt;
 
     use super::*;
 
@@ -137,9 +131,7 @@ mod tests {
     static SEEN: Mutex<Vec<(ProviderChange, String)>> = Mutex::new(Vec::new());
 
     fn record(change: ProviderChange, name: &str) {
-        SEEN.lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push((change, name.to_owned()));
+        SEEN.locked().push((change, name.to_owned()));
     }
 
     #[test]
@@ -190,7 +182,7 @@ mod tests {
         registry.deregister("hooked");
         registry.deregister("hooked");
         assert_eq!(
-            *SEEN.lock().unwrap_or_else(PoisonError::into_inner),
+            *SEEN.locked(),
             vec![
                 (ProviderChange::Registered, "hooked".to_owned()),
                 (ProviderChange::Deregistered, "hooked".to_owned()),

@@ -3,6 +3,7 @@ use contract::config::{APP_REPO_API_URL, APP_REPO_GITEA_API_URL};
 use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 const SOURCES_NOUN: &str = "release_sources";
 const SOURCES_NAME: &str = "fleet";
@@ -181,9 +182,7 @@ impl FailureCache {
     }
 
     fn entries(&self) -> std::sync::MutexGuard<'_, HashMap<ReleaseSource, Instant>> {
-        self.failed_at
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.failed_at.locked()
     }
 
     #[must_use]

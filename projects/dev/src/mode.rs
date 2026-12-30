@@ -1,5 +1,6 @@
 use anyhow::{Context, Result};
 use contract::config::OrcaEnv;
+use fleet_config::doc::{DocName, parse_doc};
 use std::ffi::OsString;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ const DEV_REPO_SUBDIR: &str = "dev/orca";
 const DEV_INSTANCE_SUBDIR: &str = "dev-instance";
 
 const DEV_OVERLAY_FILE: &str = "dev-overlay.json";
+const CARGO_CONFIG_DOC: DocName = DocName(".cargo/config.toml");
 
 #[derive(Debug, Clone, Default)]
 pub struct DevEnv {
@@ -439,13 +441,11 @@ fn read_overlay(env: &DevEnv) -> Result<Option<DevOverlay>> {
 
 fn write_overlay(env: &DevEnv, overlay: &DevOverlay) -> Result<()> {
     let path = overlay_path(env).context("no ORCA_HOME or HOME set")?;
-    if let Some(p) = path.parent() {
-        std::fs::create_dir_all(p)?;
-    }
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_string_pretty(overlay)?)?;
-    std::fs::rename(&tmp, &path)?;
-    Ok(())
+    utils::atomic::write_mode(
+        &path,
+        serde_json::to_string_pretty(overlay)?.as_bytes(),
+        0o644,
+    )
 }
 
 fn clear_overlay(env: &DevEnv) {
@@ -837,7 +837,7 @@ fn configured_build_target(
     for file in config_files.iter().filter(|f| f.is_file()) {
         let raw = std::fs::read_to_string(file)
             .with_context(|| format!("read cargo config {}", file.display()))?;
-        let config: toml::Table = toml::from_str(&raw)
+        let config: toml::Table = parse_doc(CARGO_CONFIG_DOC, &raw)
             .with_context(|| format!("parse cargo config {}", file.display()))?;
         let target = match config.get("build").and_then(|b| b.get("target")) {
             Some(toml::Value::String(triple)) => Some(triple.clone()),

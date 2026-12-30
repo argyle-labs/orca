@@ -7,6 +7,7 @@ use anyhow::{Context, Result};
 use db::ports::mesh_port;
 use std::time::Instant;
 use system::update_state::read_channel_marker;
+use utils::sync::{LockExt, RwLockExt};
 
 use crate::cli::dial_bootstrap_pub;
 use crate::pki_dir;
@@ -1170,9 +1171,7 @@ static LISTED_BACKOFF: std::sync::Mutex<RefreshBackoff> = std::sync::Mutex::new(
 });
 
 fn listed_backoff() -> std::sync::MutexGuard<'static, RefreshBackoff> {
-    LISTED_BACKOFF
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    LISTED_BACKOFF.locked()
 }
 
 impl RefreshBackoff {
@@ -1204,10 +1203,7 @@ where
 }
 
 fn published_roster() -> Option<std::sync::Arc<ListedRoster>> {
-    LISTED
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone()
+    LISTED.read_now().clone()
 }
 
 impl ListedRoster {
@@ -1218,9 +1214,7 @@ impl ListedRoster {
 
 fn publish_listed_roster(roster: ListedRoster) -> std::sync::Arc<ListedRoster> {
     let roster = std::sync::Arc::new(roster);
-    *LISTED
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(std::sync::Arc::clone(&roster));
+    *LISTED.write_now() = Some(std::sync::Arc::clone(&roster));
     roster
 }
 
@@ -1316,6 +1310,7 @@ pub fn spawn_liveness_refresher() -> tokio::task::JoinHandle<()> {
             name: "mesh.liveness.refresh",
             initial_delay: std::time::Duration::ZERO,
             interval: std::time::Duration::from_secs(10),
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed(refresh_liveness_once),
     )

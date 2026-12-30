@@ -250,12 +250,11 @@ pub fn notify_reachable(peer_id: &str) {
 mod tests {
     use super::*;
     use std::sync::{Mutex, MutexGuard};
+    use utils::sync::LockExt;
 
     fn guard() -> MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
-        LOCK.get_or_init(|| Mutex::new(()))
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        LOCK.get_or_init(|| Mutex::new(())).locked()
     }
 
     fn key(base: &str, line: u32) -> String {

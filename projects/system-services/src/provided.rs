@@ -1,7 +1,8 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as Atomic};
-use std::sync::{Once, PoisonError, RwLock};
+use std::sync::{Once, RwLock};
 use std::time::Duration;
+use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use contract::api::{Finding, Health, HealthState, Mutation};
@@ -48,6 +49,7 @@ pub(crate) struct ProvidedCache<T> {
     generation: AtomicU64,
     refreshing: AtomicBool,
     writes: tokio::sync::Mutex<()>,
+    subscribed: Once,
     started: Once,
 }
 
@@ -77,15 +79,13 @@ impl<T: Clone> ProvidedCache<T> {
             generation: AtomicU64::new(0),
             refreshing: AtomicBool::new(false),
             writes: tokio::sync::Mutex::const_new(()),
+            subscribed: Once::new(),
             started: Once::new(),
         }
     }
 
     fn get(&self) -> Option<ProviderSnapshot<T>> {
-        self.observed
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.observed.read_now().clone()
     }
 
     fn generation(&self) -> u64 {
@@ -93,31 +93,20 @@ impl<T: Clone> ProvidedCache<T> {
     }
 
     fn store(&self, generation: u64, observed: ProviderSnapshot<T>) {
-        let mut slot = self
-            .observed
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.observed.write_now();
         if self.generation() == generation {
             *slot = Some(observed);
         }
     }
 
     fn update(&self, change: impl FnOnce(&mut ProviderSnapshot<T>)) {
-        if let Some(observed) = self
-            .observed
-            .write()
-            .unwrap_or_else(PoisonError::into_inner)
-            .as_mut()
-        {
+        if let Some(observed) = self.observed.write_now().as_mut() {
             change(observed);
         }
     }
 
     fn invalidate(&self) {
-        let mut slot = self
-            .observed
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
+        let mut slot = self.observed.write_now();
         self.generation.fetch_add(1, Atomic::SeqCst);
         *slot = None;
     }
@@ -125,6 +114,11 @@ impl<T: Clone> ProvidedCache<T> {
     #[cfg(test)]
     pub(crate) fn forget(&self) {
         self.invalidate();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invalidations(&self) -> u64 {
+        self.generation()
     }
 }
 
@@ -154,12 +148,26 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
     fn resolve(spec: &Self::Spec) -> BoxFuture<'_, Result<Self::Write>>;
 }
 
-fn started<P: Provided>() {
+pub(crate) fn started<P: Provided>() {
+    P::cache()
+        .subscribed
+        .call_once(|| P::registry().subscribe(invalidated::<P>));
+    if !system::periodic::daemon_ready() || tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
     P::cache().started.call_once(|| {
-        P::registry().subscribe(invalidated::<P>);
-        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
-            runtime.spawn(refresh_forever::<P>());
-        }
+        drop(system::periodic::spawn(
+            system::periodic::PeriodicSpec {
+                name: P::NAME,
+                initial_delay: Duration::ZERO,
+                interval: REFRESH_EVERY,
+                record: system::periodic::Record::Every,
+            },
+            system::periodic::boxed(|| async {
+                refresh::<P>().await;
+                Ok(())
+            }),
+        ));
     });
 }
 
@@ -182,14 +190,6 @@ fn kick<P: Provided>() {
             });
         }
         Err(_) => refreshing.store(false, Atomic::SeqCst),
-    }
-}
-
-async fn refresh_forever<P: Provided>() {
-    let mut every = tokio::time::interval(REFRESH_EVERY);
-    loop {
-        every.tick().await;
-        refresh::<P>().await;
     }
 }
 

@@ -12,6 +12,7 @@ use axum::{
     response::IntoResponse,
     routing::post,
 };
+use utils::sync::LockExt;
 
 #[cfg(feature = "server")]
 pub const PEER_HEADER: &str = "x-orca-peer";
@@ -476,9 +477,7 @@ static CORE_VERB_KEY: OnceLock<contract::invocation_scope::CoreVerbKey> = OnceLo
 
 pub fn init() -> std::result::Result<(), contract::invocation_scope::KeyStolen> {
     static INIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _guard = INIT
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let _guard = INIT.locked();
     if CORE_VERB_KEY.get().is_some() {
         return Ok(());
     }

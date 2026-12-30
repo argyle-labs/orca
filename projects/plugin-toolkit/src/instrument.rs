@@ -1,7 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::hash::Hash;
-use std::sync::{Arc, LazyLock, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{Arc, LazyLock, Mutex, Weak};
 use std::time::{Duration, Instant};
+use utils::sync::LockExt;
 
 pub const INSTRUMENT_ENV: &str = "ORCA_PLUGIN_INSTRUMENT";
 
@@ -102,7 +103,7 @@ where
 {
     fn stats(&self) -> InventoryStats {
         let now = Instant::now();
-        let mut g = self.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut g = self.locked();
         g.prune_expired(now);
         InventoryStats {
             name: g.name.clone(),
@@ -149,10 +150,6 @@ where
     K: Eq + Hash + Clone + Send + 'static,
     V: Send + 'static,
 {
-    fn locked(&self) -> MutexGuard<'_, Inner<K, V>> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
     pub fn new(name: impl Into<String>) -> Self {
         let inner = Arc::new(Mutex::new(Inner {
             name: name.into(),
@@ -169,19 +166,19 @@ where
 
     #[must_use]
     pub fn with_capacity(self, capacity: usize) -> Self {
-        self.locked().capacity = Some(capacity);
+        self.inner.locked().capacity = Some(capacity);
         self
     }
 
     #[must_use]
     pub fn with_ttl(self, ttl: Duration) -> Self {
-        self.locked().ttl = Some(ttl);
+        self.inner.locked().ttl = Some(ttl);
         self
     }
 
     pub fn reconcile(&self, snapshot: impl IntoIterator<Item = (K, V)>) {
         let now = Instant::now();
-        let mut g = self.locked();
+        let mut g = self.inner.locked();
         g.prune_expired(now);
         let mut next: HashMap<K, Entry<V>> = HashMap::new();
         let mut order: VecDeque<K> = VecDeque::new();
@@ -199,7 +196,7 @@ where
 
     pub fn insert(&self, key: K, value: V) {
         let now = Instant::now();
-        let mut g = self.locked();
+        let mut g = self.inner.locked();
         g.prune_expired(now);
         if !g.map.contains_key(&key) {
             g.order.push_back(key.clone());
@@ -217,7 +214,7 @@ where
     #[must_use]
     pub fn len(&self) -> usize {
         let now = Instant::now();
-        let mut g = self.locked();
+        let mut g = self.inner.locked();
         g.prune_expired(now);
         g.map.len()
     }
@@ -229,7 +226,7 @@ where
 
     pub fn with<R>(&self, key: &K, f: impl FnOnce(&V) -> R) -> Option<R> {
         let now = Instant::now();
-        let mut g = self.locked();
+        let mut g = self.inner.locked();
         g.prune_expired(now);
         g.map.get(key).map(|e| f(&e.value))
     }
@@ -519,7 +516,7 @@ mod tests {
             PollInventory::new("t-ttl").with_ttl(Duration::from_millis(20));
         inv.insert(1, 1);
         assert_eq!(inv.len(), 1);
-        for entry in inv.locked().map.values_mut() {
+        for entry in inv.inner.locked().map.values_mut() {
             entry.inserted = entry
                 .inserted
                 .checked_sub(Duration::from_millis(40))

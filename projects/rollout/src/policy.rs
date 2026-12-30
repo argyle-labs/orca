@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 
+use fleet_config::doc::{DocDiagnostics, DocName, parse_doc};
 use schemars::JsonSchema;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -376,7 +377,8 @@ fn list<T: DeserializeOwned>(
 }
 
 fn read_document(source: &str) -> Result<PolicyDocument, Vec<String>> {
-    let mut table: toml::Table = toml::from_str(source).map_err(|e| vec![e.to_string()])?;
+    let mut table: toml::Table =
+        parse_doc(DocName(POLICY_FILE), source).map_err(DocDiagnostics::into_messages)?;
     let mut errors = Vec::new();
     let controller = if let Some(v) = table.remove("controller") {
         field::<SystemId>("controller", v, &mut errors)

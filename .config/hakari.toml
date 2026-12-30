@@ -24,6 +24,7 @@ workspace-members = [
     "orca-dispatch",
     "orca-build-env",
     "orca-env",
+    "orca-fleet-config",
     "orca-graphql",
     "orca-macro-runtime",
     "orca-mcp",

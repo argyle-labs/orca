@@ -395,8 +395,8 @@ mod tests {
     use super::*;
     use crate::networks::tests::{key, registered};
     use crate::networks::{NetworkChanges, NetworkSettings};
-    use crate::provided::refresh;
     use crate::provided::test_support::{ctx, in_db};
+    use crate::provided::{refresh, started};
     use crate::routes::{RouteChanges, RouteDraft, RouteKey, WorkloadRoute};
     use crate::service_instance::EndpointRow;
     use contract::resource::Query;
@@ -510,6 +510,28 @@ mod tests {
             assert_eq!(written[0].from_addresses, vec!["10.0.20.0/24".to_owned()]);
             assert_eq!(written[0].to_addresses, vec!["10.0.0.5".to_owned()]);
             assert_eq!(written[0].rule.ports, vec![32400]);
+            reset();
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(network_providers)]
+    fn a_provider_change_invalidates_the_cache_without_a_daemon_key() {
+        in_db(async || {
+            reset();
+            assert!(!system::periodic::daemon_ready());
+            started::<RuleItem>();
+            let before = CACHE.invalidations();
+            RULES
+                .register(
+                    "rule-tests",
+                    Arc::new(FakeRules {
+                        name: "invalidator",
+                        ..FakeRules::default()
+                    }),
+                )
+                .unwrap();
+            assert!(CACHE.invalidations() > before);
             reset();
         });
     }

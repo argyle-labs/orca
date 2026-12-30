@@ -110,6 +110,7 @@ pub fn spawn(ctx: Arc<ToolCtx>) -> tokio::task::JoinHandle<()> {
             name: "scheduler.run",
             initial_delay: Duration::from_secs(5),
             interval: TICK_INTERVAL,
+            record: periodic::Record::Every,
         },
         periodic::boxed(move || {
             let ctx = Arc::clone(&ctx);

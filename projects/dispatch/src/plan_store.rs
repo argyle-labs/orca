@@ -4,8 +4,9 @@
 )]
 
 use std::collections::HashMap;
-use std::sync::{LazyLock, Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
+use utils::sync::LockExt;
 
 use anyhow::Result;
 use contract::plan::{Confirmation, DRY_RUN_FIELD, ExecutionPlan, PlanRefusal, PlannedChange};
@@ -141,7 +142,7 @@ fn confirmation_for(plan: &ExecutionPlan, args: &Value, ctx: &ToolCtx) -> Confir
 }
 
 fn plans() -> std::sync::MutexGuard<'static, HashMap<Id, RecordedPlan>> {
-    PLANS.lock().unwrap_or_else(PoisonError::into_inner)
+    PLANS.locked()
 }
 
 fn insert(plan_id: Id, plan: RecordedPlan) -> bool {

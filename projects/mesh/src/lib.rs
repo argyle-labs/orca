@@ -6,6 +6,7 @@ pub mod host_status_writer;
 pub mod topology_infer;
 
 pub use db::replicate_engine::PeerSyncReport;
+use utils::sync::RwLockExt;
 
 use serde::{Deserialize, Serialize};
 
@@ -1707,8 +1708,7 @@ static ROSTER: std::sync::RwLock<Option<RosterSnapshot>> = std::sync::RwLock::ne
 fn roster_snapshot() -> Option<Vec<contract::PeerRef>> {
     let written = db::mesh::roster_generation();
     ROSTER
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .read_now()
         .as_ref()
         .filter(|(read, _)| *read == written)
         .map(|(_, roster)| roster.clone())
@@ -1720,9 +1720,7 @@ pub(crate) fn refresh_roster() -> Result<Vec<contract::PeerRef>> {
     })?;
     let read = db::mesh::roster_generation();
     let roster = peer_refs(fleet_targets::fleet_targets()?, local_id);
-    *ROSTER
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((read, roster.clone()));
+    *ROSTER.write_now() = Some((read, roster.clone()));
     Ok(roster)
 }
 

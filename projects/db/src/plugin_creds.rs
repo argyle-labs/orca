@@ -137,15 +137,17 @@ async fn with_conn<T: Send + 'static>(
     db_path: Option<std::path::PathBuf>,
     f: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
 ) -> Result<T> {
-    tokio::task::spawn_blocking(move || {
-        let conn = match db_path {
-            Some(path) => crate::open_unencrypted(&path)?,
-            None => crate::open_default()?,
-        };
-        f(&conn)
-    })
-    .await
-    .context("credential DB task panicked")?
+    utils::task::blocking(
+        || "credential DB".to_owned(),
+        move || {
+            let conn = match db_path {
+                Some(path) => crate::open_unencrypted(&path)?,
+                None => crate::open_default()?,
+            };
+            f(&conn)
+        },
+    )
+    .await?
 }
 
 fn push_error_text(e: &net::http::HttpError) -> String {

@@ -1,6 +1,7 @@
 use serde::Deserialize;
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, PoisonError, RwLock};
+use std::sync::{Arc, LazyLock, RwLock};
+use utils::sync::RwLockExt;
 
 #[derive::orca_struct(
     verbatim,
@@ -116,7 +117,7 @@ static PROVIDERS: LazyLock<RwLock<Vec<Arc<dyn AgentProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 
 pub fn register_provider(provider: Arc<dyn AgentProvider>) {
-    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = PROVIDERS.write_now();
     let name = provider.name().to_owned();
     if let Some(slot) = g.iter_mut().find(|p| p.name() == name) {
         *slot = provider;
@@ -126,14 +127,11 @@ pub fn register_provider(provider: Arc<dyn AgentProvider>) {
 }
 
 pub fn providers() -> Vec<Arc<dyn AgentProvider>> {
-    PROVIDERS
-        .read()
-        .unwrap_or_else(PoisonError::into_inner)
-        .clone()
+    PROVIDERS.read_now().clone()
 }
 
 pub fn deregister_provider(name: &str) -> bool {
-    let mut g = PROVIDERS.write().unwrap_or_else(PoisonError::into_inner);
+    let mut g = PROVIDERS.write_now();
     let before = g.len();
     g.retain(|p| p.name() != name);
     before != g.len()

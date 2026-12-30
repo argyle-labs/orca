@@ -31,6 +31,7 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
             name: "mesh.cert_rotation.run",
             initial_delay: Duration::from_mins(1),
             interval: TICK_INTERVAL,
+            record: periodic::Record::Every,
         },
         periodic::boxed(tick),
     )

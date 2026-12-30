@@ -429,6 +429,7 @@ pub async fn terminate(
 #[cfg(any(test, feature = "test-scope"))]
 pub mod testing {
     use super::{PrivilegedCall, PrivilegedExec, PrivilegedFuture, PrivilegedOutput};
+    use crate::sync::LockExt;
     use std::future::Future;
     use std::sync::{Arc, Mutex};
 
@@ -473,19 +474,13 @@ pub mod testing {
         }
 
         pub fn calls(&self) -> Vec<PrivilegedCall> {
-            self.calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone()
+            self.calls.locked().clone()
         }
     }
 
     impl PrivilegedExec for Recorder {
         fn exec(&self, call: PrivilegedCall) -> PrivilegedFuture {
-            self.calls
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(call);
+            self.calls.locked().push(call);
             let reply = self.reply.clone();
             Box::pin(async move { Ok(reply) })
         }
