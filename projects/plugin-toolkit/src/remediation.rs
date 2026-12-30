@@ -4,7 +4,7 @@ pub use contract::{
 };
 
 pub fn blocked(
-    reason_code: impl Into<String>,
+    reason_code: impl Into<contract::ErrorCode>,
     detail: impl Into<String>,
     remediation: impl Into<Remediation>,
 ) -> anyhow::Error {

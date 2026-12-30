@@ -484,7 +484,12 @@ mod tests {
 
         let e = OrcaError::from(b);
         assert_eq!(e.kind, crate::ErrorKind::Unavailable);
-        assert_eq!(e.code.as_deref(), Some("unraid.vm_service_disabled"));
+        assert_eq!(
+            e.code,
+            Some(crate::ErrorCode::Other(
+                "unraid.vm_service_disabled".to_owned()
+            ))
+        );
         assert!(e.remediation.is_some());
     }
 

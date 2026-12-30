@@ -135,8 +135,7 @@ fn set_target(
     reason: Option<&str>,
     now: i64,
 ) {
-    let now = utils::time::Timestamp::from_unix_seconds(now)
-        .map_or_else(utils::time::now_rfc3339, |t| t.to_rfc3339());
+    let now = utils::time::Timestamp::from_unix_seconds(now).unwrap_or_else(utils::time::now);
     for target in plan
         .rings
         .iter_mut()
@@ -145,7 +144,7 @@ fn set_target(
     {
         target.status = status;
         target.reason = reason.map(str::to_owned);
-        target.updated_at = Some(now.clone());
+        target.updated_at = Some(now);
     }
 }
 
@@ -336,7 +335,7 @@ impl Executor<'_> {
                 return false;
             }
             plan.state = PlanState::Rolling;
-            plan.updated_at = utils::time::now_rfc3339();
+            plan.updated_at = utils::time::now();
             true
         })?;
         let Some(started) = started else {

@@ -238,7 +238,8 @@ pub(crate) fn peer_selector(
 }
 
 fn invalid_peer(why: &str) -> contract::OrcaError {
-    contract::OrcaError::invalid(format!("{AMBIENT_PEER_KEY}: {why}")).with_code("args.invalid")
+    contract::OrcaError::invalid(format!("{AMBIENT_PEER_KEY}: {why}"))
+        .with_code(contract::ErrorCode::ArgsInvalid)
 }
 
 pub type Ambient = (Value, Option<String>, Option<String>);
@@ -533,7 +534,7 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
                 name,
                 "runs only for a caller on this system, never for a relayed call",
             ))
-            .with_code("tool.local_only")
+            .with_code(contract::ErrorCode::ToolLocalOnly)
             .into());
         }
         return tool.run_json(args, ctx).await;
@@ -565,7 +566,7 @@ fn refuse_unverifiable_remote_dry_run(name: &str, system: &str, args: &Value) ->
         format!("{name}: a dry run can't be verified on system {system}; run it without dryRun")
     };
     Err(contract::OrcaError::invalid(msg)
-        .with_code("args.invalid")
+        .with_code(contract::ErrorCode::ArgsInvalid)
         .into())
 }
 
@@ -593,7 +594,7 @@ fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
         || crate::vpn_surface::vpn_owns(name);
     if known_here {
         return contract::OrcaError::invalid(format!("{name} does not support dryRun"))
-            .with_code("args.invalid");
+            .with_code(contract::ErrorCode::ArgsInvalid);
     }
     let msg = ctx.peer().map_or_else(
         || format!("{name} is not available on this system; cannot verify dryRun support"),
@@ -604,7 +605,7 @@ fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
             )
         },
     );
-    contract::OrcaError::invalid(msg).with_code("args.invalid")
+    contract::OrcaError::invalid(msg).with_code(contract::ErrorCode::ArgsInvalid)
 }
 
 async fn dispatch_fixed_surfaces(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -803,7 +804,7 @@ async fn http_dispatch(
     let Query(query) = query.map_err(|e| {
         orca_error_response(
             &contract::OrcaError::invalid(format!("invalid query string: {e}"))
-                .with_code("args.invalid"),
+                .with_code(contract::ErrorCode::ArgsInvalid),
         )
     })?;
     apply_dry_run_query(&query, &mut args).map_err(|e| orca_error_response(&e))?;
@@ -818,7 +819,7 @@ async fn http_dispatch(
         .or(body_correlation_id);
     if peer.is_none() && !dispatchable(&name, &args) {
         let oe = contract::OrcaError::not_found(format!("unknown tool: {name}"))
-            .with_code("tool.unknown");
+            .with_code(contract::ErrorCode::ToolUnknown);
         return Err(orca_error_response(&oe));
     }
     let mut ctx = http_caller_ctx(
@@ -922,7 +923,8 @@ fn apply_dry_run_query(
     args: &mut Value,
 ) -> std::result::Result<(), contract::OrcaError> {
     let field = contract::plan::DRY_RUN_FIELD;
-    let invalid = |msg: String| contract::OrcaError::invalid(msg).with_code("args.invalid");
+    let invalid =
+        |msg: String| contract::OrcaError::invalid(msg).with_code(contract::ErrorCode::ArgsInvalid);
     let mut values = query.iter().filter(|(k, _)| k == field).map(|(_, v)| v);
     let Some(raw) = values.next() else {
         return Ok(());
@@ -2459,7 +2461,7 @@ mod tests {
 
     fn plan_code(err: &anyhow::Error) -> Option<String> {
         err.downcast_ref::<contract::OrcaError>()
-            .and_then(|e| e.code.clone())
+            .and_then(|e| e.code.as_ref().map(ToString::to_string))
     }
 
     #[tokio::test]

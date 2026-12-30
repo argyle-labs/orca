@@ -78,7 +78,7 @@ impl SystemsFrame {
     pub fn failed(error: &anyhow::Error) -> Self {
         let code = error
             .downcast_ref::<contract::OrcaError>()
-            .and_then(|e| e.code.clone())
+            .and_then(|e| e.code.as_ref().map(ToString::to_string))
             .unwrap_or_else(|| "systems.roster_unavailable".to_owned());
         Self::Error {
             code,

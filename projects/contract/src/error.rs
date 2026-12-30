@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::ErrorCode;
+
 #[derive::orca_struct(
     copy,
     eq,
@@ -77,7 +79,7 @@ pub struct OrcaError {
         optional,
         description = "Stable error code for client matching (e.g. `\"secrets.backend_missing\"`). `kind` is the broad bucket; `code` is the specific reason."
     )]
-    pub code: Option<String>,
+    pub code: Option<ErrorCode>,
     #[orca(
         optional,
         description = "Caller-correlatable context (request id, tool name) — populated by the surface layer (axum middleware / cli wrapper / mcp handler)."
@@ -114,7 +116,7 @@ impl OrcaError {
     }
 
     pub fn blocked(
-        reason_code: impl Into<String>,
+        reason_code: impl Into<ErrorCode>,
         detail: impl Into<String>,
         remediation: impl Into<crate::remediation::Remediation>,
     ) -> Self {
@@ -133,7 +135,7 @@ impl OrcaError {
     }
 
     #[must_use]
-    pub fn with_code(mut self, code: impl Into<String>) -> Self {
+    pub fn with_code(mut self, code: impl Into<ErrorCode>) -> Self {
         self.code = Some(code.into());
         self
     }
@@ -153,7 +155,7 @@ impl OrcaError {
     #[must_use]
     pub fn invalid_field(field: impl Into<String>, problem: impl Into<String>) -> anyhow::Error {
         Self::invalid(problem)
-            .with_code("args.invalid")
+            .with_code(ErrorCode::ArgsInvalid)
             .with_field(field)
             .into()
     }
@@ -402,9 +404,9 @@ mod tests {
     #[test]
     fn with_code_and_context_attach() {
         let e = OrcaError::not_found("missing")
-            .with_code("secrets.not_found")
+            .with_code(ErrorCode::SecretsNotFound)
             .with_context("req-abc");
-        assert_eq!(e.code.as_deref(), Some("secrets.not_found"));
+        assert_eq!(e.code, Some(ErrorCode::SecretsNotFound));
         assert_eq!(e.context.as_deref(), Some("req-abc"));
     }
 }

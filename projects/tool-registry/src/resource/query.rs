@@ -155,7 +155,7 @@ impl Scalar {
 
 fn invalid(key: &str, problem: &str) -> anyhow::Error {
     OrcaError::invalid(format!("the query parameter `{key}` {problem}"))
-        .with_code("args.invalid")
+        .with_code(contract::ErrorCode::ArgsInvalid)
         .with_field(key)
         .into()
 }
@@ -214,7 +214,7 @@ pub(super) fn merge<T: JsonSchema>(
         return Err(OrcaError::invalid(format!(
             "the query parameter `{key}` collides with the path or the body"
         ))
-        .with_code("args.conflict")
+        .with_code(contract::ErrorCode::ArgsConflict)
         .into());
     }
     let schema = QuerySchema::of::<T>();
@@ -285,7 +285,7 @@ mod tests {
             .as_ref()
             .err()?
             .downcast_ref::<OrcaError>()
-            .and_then(|e| e.code.clone())
+            .and_then(|e| e.code.as_ref().map(ToString::to_string))
     }
 
     #[test]

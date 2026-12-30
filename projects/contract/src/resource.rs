@@ -137,7 +137,7 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
         }
         Err(
             crate::OrcaError::invalid(format!("{} does not support {}", Self::NAME, method.verb()))
-                .with_code("method.undeclared")
+                .with_code(crate::ErrorCode::MethodUndeclared)
                 .into(),
         )
     }
@@ -477,7 +477,7 @@ pub trait SubResource: SubResourceDecl {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
-    pub parent: Option<String>,
+    pub parent: Option<utils::id::StoredId>,
     pub member: bool,
 }
 
@@ -623,7 +623,7 @@ mod tests {
             _ => (None, false),
         };
         Placement {
-            parent: parent.map(str::to_owned),
+            parent: parent.map(|p| utils::id::StoredId::stored(p.to_owned())),
             member,
         }
     }

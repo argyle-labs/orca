@@ -292,7 +292,7 @@ pub struct BackupPolicy {
         optional,
         description = "IANA timezone the schedule's clock runs in (e.g. `\"America/Chicago\"`). `None` inherits the fleet-wide default from the `backup`/`timezone` config row; absent that, the system local time. Set per unit/service to override."
     )]
-    pub timezone: Option<String>,
+    pub timezone: Option<crate::tz::Tz>,
     #[orca(
         default,
         description = "Where backups are written — a list of independent target bindings, each a destination the backup fans out to with its OWN schedule and retention ([[no-top-level-urls-use-addresses-array]], [[backup-target-independent-retention-schedule]]). Editable after creation. Empty resolves to the built-in `local` target."

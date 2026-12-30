@@ -9,7 +9,7 @@ pub struct CredentialRow {
     pub key: String,
     pub value: String,
     pub synced_at: Option<String>,
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
 }
 
 pub fn set(conn: &Connection, plugin_id: &str, key: &str, value: &str) -> Result<()> {

@@ -8,7 +8,7 @@ pub struct PluginCredEntry {
     pub key: String,
     #[orca(description = "`true` once the credential has been synced to the plugin runtime.")]
     pub synced: bool,
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
 }
 
 #[derive::orca_struct(no_clone)]

@@ -94,7 +94,7 @@ fn auth_of(auth: &Expr, krate: &syn::Path) -> syn::Result<TokenStream2> {
             let role = call.args.first().ok_or_else(|| {
                 syn::Error::new_spanned(call, "#[orca_route] `Role(..)` needs a role")
             })?;
-            Ok(quote!(#krate::routes::RouteAuth::#func(#krate::routes::ToolRole::#role)))
+            Ok(quote!(#krate::routes::RouteAuth::#func(#krate::routes::RoleName::#role)))
         }
         other => Err(syn::Error::new_spanned(
             other,

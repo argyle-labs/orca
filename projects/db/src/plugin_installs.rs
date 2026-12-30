@@ -12,7 +12,7 @@ pub struct PluginInstallRow {
     pub desired_version: Option<String>,
     pub installed_version: Option<String>,
     pub installed_at: Option<String>,
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
     pub source: String,
 }
 

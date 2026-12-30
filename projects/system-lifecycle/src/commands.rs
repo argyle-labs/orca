@@ -538,7 +538,7 @@ fn dry_run_unpreviewable_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
 
 pub(crate) fn invalid_args(message: impl Into<String>) -> anyhow::Error {
     contract::OrcaError::invalid(message)
-        .with_code("args.invalid")
+        .with_code(contract::ErrorCode::ArgsInvalid)
         .into()
 }
 

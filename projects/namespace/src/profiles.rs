@@ -8,7 +8,7 @@ pub struct ProfileRow {
     pub owner_user_id: String,
     pub description: Option<String>,
     pub created_at: String,
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
 }
 
 #[derive(Debug, Clone)]

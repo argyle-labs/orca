@@ -29,7 +29,6 @@ secrets = { workspace = true }
 utils = { workspace = true }
 net = { workspace = true }
 inventory = { workspace = true }
-jiff = { workspace = true }
 rusqlite = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }

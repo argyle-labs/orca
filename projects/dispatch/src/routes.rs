@@ -7,14 +7,14 @@ use axum::routing::MethodRouter;
 
 pub use axum;
 pub use contract::resource::HttpMethod;
+pub use contract::roles::RoleName;
 pub use inventory;
-pub use plugin_abi::ToolRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteAuth {
     Public,
     Session,
-    Role(ToolRole),
+    Role(RoleName),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -168,7 +168,7 @@ async fn settings_get_and_patch_agree_over_rest_mcp_and_cli() {
         );
         let read = channels.every_channel_reads().await;
         assert_eq!(json(&cli), json(&read));
-        assert_eq!(read.timezone.as_deref(), Some("America/Chicago"));
+        assert_eq!(read.timezone, Some(contract::tz::Tz::AmericaChicago));
         assert_eq!(read.channel, Channel::Beta);
         assert!(read.auto_update);
     })

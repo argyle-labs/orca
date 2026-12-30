@@ -1719,7 +1719,7 @@ fn reserve_reinstall(
         &tripped.steps(),
     );
     Err(contract::OrcaError::conflict(tripped.detail())
-        .with_code(install_guard::REINSTALL_LOOP_CODE)
+        .with_code(contract::ErrorCode::PluginReinstallLoop)
         .into())
 }
 
@@ -2162,7 +2162,7 @@ async fn update_many(
     if args.all_systems == Some(true) && args.id.is_some() {
         return Err(
             contract::OrcaError::invalid("pass `--id` or `--all-systems`, not both")
-                .with_code("args.invalid")
+                .with_code(contract::ErrorCode::ArgsInvalid)
                 .into(),
         );
     }
@@ -2172,7 +2172,7 @@ async fn update_many(
             contract::OrcaError::unavailable(
                 "updating several plugins needs the daemon's mesh wiring; run it against a running orca daemon",
             )
-            .with_code(PLUGIN_FLEET_UNWIRED_CODE)
+            .with_code(contract::ErrorCode::PluginUpdateUnwired)
         })?;
     let targeted = if let system::fleet::PluginFleetScope::System(id) = &scope {
         Some(id.clone())
@@ -2213,8 +2213,6 @@ async fn update_many(
     })
 }
 
-const PLUGIN_FLEET_UNWIRED_CODE: &str = "plugin.update.unwired";
-
 fn fleet_note(rows: &[system::fleet::FleetPluginResult]) -> String {
     let count = |status| rows.iter().filter(|r| r.status == status).count();
     format!(
@@ -2242,7 +2240,7 @@ async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUp
     if args.name.is_none() && args.version.is_some() {
         return Err(
             contract::OrcaError::invalid("`--version` needs a plugin `name`")
-                .with_code("args.invalid")
+                .with_code(contract::ErrorCode::ArgsInvalid)
                 .into(),
         );
     }

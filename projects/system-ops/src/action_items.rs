@@ -416,7 +416,12 @@ fn authorize_completer(item: &ActionItem, caller: Option<&CallerIdentity>) -> an
         return Err(OrcaError::forbidden("completing an action item needs a caller").into());
     };
     let originator = item.principal.as_deref() == Some(caller.username.as_str());
-    if originator || dispatch::tool_roles::satisfies(&caller.role, "super-admin") {
+    if originator
+        || dispatch::tool_roles::satisfies(
+            &caller.role,
+            contract::roles::RoleName::SuperAdmin.as_str(),
+        )
+    {
         return Ok(());
     }
     Err(OrcaError::forbidden(format!(

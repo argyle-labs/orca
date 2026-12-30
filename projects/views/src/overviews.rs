@@ -387,10 +387,7 @@ pub(crate) fn secrets(list: &[auth::secrets::OrcaSecret]) -> SeamPage {
                         txt(&x.source),
                         RowParts {
                             status: Some(status(
-                                &format!(
-                                    "updated {}",
-                                    x.updated_at.get(..10).unwrap_or(&x.updated_at)
-                                ),
+                                &format!("updated {}", x.updated_at.date()),
                                 Tone::Neutral,
                             )),
                             ..RowParts::default()

@@ -1491,7 +1491,7 @@ fn resolve_peer_row<'a>(peers: &'a [pdb::PeerRow], input: &str) -> Result<&'a pd
         return Err(contract::OrcaError::invalid(
             "peer: a blank peer selector matches no system; omit it to run here",
         )
-        .with_code("args.invalid")
+        .with_code(contract::ErrorCode::ArgsInvalid)
         .into());
     }
     let want = input.to_ascii_lowercase();

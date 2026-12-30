@@ -828,7 +828,7 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
             StatusCode::NOT_FOUND,
             axum::Json(
                 contract::OrcaError::not_found(format!("unknown tool: {tool}"))
-                    .with_code("tool.unknown"),
+                    .with_code(contract::ErrorCode::ToolUnknown),
             ),
         )
             .into_response(),

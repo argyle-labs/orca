@@ -37,6 +37,10 @@ tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
 inventory = { workspace = true, optional = true }
 plugin-abi = { workspace = true, optional = true }
 
+[build-dependencies]
+environment = { workspace = true }
+jiff = { workspace = true }
+
 [dev-dependencies]
 tempfile = { workspace = true }
 scrub = { workspace = true, features = ["sink"] }

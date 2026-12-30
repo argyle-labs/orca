@@ -177,7 +177,7 @@ pub fn dry_run_requested(args: &JsonRpcValue) -> Result<bool, crate::OrcaError> 
         Some(other) => Err(crate::OrcaError::invalid(format!(
             "{DRY_RUN_FIELD} must be a boolean, got {other}"
         ))
-        .with_code("args.invalid")
+        .with_code(crate::ErrorCode::ArgsInvalid)
         .with_field(DRY_RUN_FIELD)),
     }
 }
@@ -193,7 +193,7 @@ pub fn refuse_non_canonical_switches(args: &JsonRpcValue) -> Result<(), crate::O
         return Ok(());
     };
     Err(crate::OrcaError::invalid(message)
-        .with_code("args.switch_spelling")
+        .with_code(crate::ErrorCode::ArgsSwitchSpelling)
         .with_field(key.clone()))
 }
 
@@ -224,7 +224,11 @@ mod tests {
 
     fn refusal(key: &str, value: bool) -> crate::OrcaError {
         let err = dry_run_requested(&serde_json::json!({ key: value })).expect_err(key);
-        assert_eq!(err.code.as_deref(), Some("args.switch_spelling"), "{key}");
+        assert_eq!(
+            err.code,
+            Some(crate::ErrorCode::ArgsSwitchSpelling),
+            "{key}"
+        );
         assert_eq!(err.field.as_deref(), Some(key));
         err
     }

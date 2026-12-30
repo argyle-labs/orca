@@ -1288,7 +1288,7 @@ mod tests {
             Ok(_) => true,
             Err(e) => e
                 .downcast_ref::<contract::OrcaError>()
-                .is_some_and(|oe| oe.code.as_deref() == Some(contract::swr::WARMING_CODE)),
+                .is_some_and(|oe| oe.code == Some(contract::ErrorCode::CacheWarming)),
         };
         assert!(
             answered_here,

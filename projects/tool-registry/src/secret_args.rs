@@ -111,7 +111,7 @@ pub async fn resolve(
         };
         let arg: SecretRefArg = serde_json::from_value(slot.take()).map_err(|e| {
             OrcaError::invalid(format!("invalid args for {tool}: `{field}`: {e}"))
-                .with_code("args.invalid")
+                .with_code(contract::ErrorCode::ArgsInvalid)
                 .with_field(field.clone())
         })?;
         if dry_run {
@@ -122,7 +122,7 @@ pub async fn resolve(
             OrcaError::unavailable(format!(
                 "{tool}: `{field}` is a secret reference, but this host resolves none"
             ))
-            .with_code("secrets.resolver_missing")
+            .with_code(contract::ErrorCode::SecretsResolverMissing)
         })?;
         *slot = Value::String(resolver.resolve(&arg.secret_ref, ctx).await?);
     }
