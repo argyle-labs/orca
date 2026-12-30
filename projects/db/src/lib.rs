@@ -649,7 +649,32 @@ pub fn applied_count(conn: &Connection) -> Result<u32> {
     Ok(u32::try_from(n.max(0)).unwrap_or(u32::MAX))
 }
 
+fn refuse_unregistered_history(conn: &Connection) -> Result<()> {
+    ensure_migrations_table(conn)?;
+    let registered: HashSet<i64> = discover_migrations()?.iter().map(|m| m.version).collect();
+    let unregistered: Vec<String> = conn
+        .prepare("SELECT version, slug FROM schema_migrations WHERE version > 0 ORDER BY version")?
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?
+        .into_iter()
+        .filter(|(version, _)| !registered.contains(version))
+        .map(|(version, slug)| format!("{version}__{slug}"))
+        .collect();
+    if unregistered.is_empty() {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "refusing to start: schema_migrations records migration(s) {} that no MigrationSet in this binary registers; start a binary that links their owning crates",
+        unregistered.join(", ")
+    )
+}
+
 fn run_pending_migrations(conn: &Connection) -> Result<()> {
+    refuse_unregistered_history(conn)?;
+    apply_registered_migrations(conn)
+}
+
+fn apply_registered_migrations(conn: &Connection) -> Result<()> {
     migrate(conn, MigrateDirection::Up, usize::MAX)?;
     converge_mesh_self_tier(conn)?;
     Ok(())
@@ -1214,7 +1239,9 @@ pub fn fs_allow_unrestricted(conn: &Connection) -> bool {
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
-    use super::{Connection, Result, apply_schema, apply_tuning_pragmas, run_pending_migrations};
+    use super::{
+        Connection, Result, apply_registered_migrations, apply_schema, apply_tuning_pragmas,
+    };
     #[cfg(test)]
     use super::{replicate, replication_ops};
 
@@ -1231,7 +1258,7 @@ pub mod testing {
     pub fn bring_schema_current(conn: &Connection) -> Result<()> {
         apply_tuning_pragmas(conn)?;
         apply_schema(conn)?;
-        run_pending_migrations(conn)
+        apply_registered_migrations(conn)
     }
 
     pub fn migration_history(conn: &Connection) -> Result<Vec<(i64, String, i64)>> {
@@ -2102,6 +2129,25 @@ mod registry_tests {
         assert!(err.contains("migration version 3"), "{err}");
         assert!(err.contains("`alpha` (alpha_three)"), "{err}");
         assert!(err.contains("`clash` (clash_three)"), "{err}");
+    }
+
+    #[test]
+    fn unregistered_migration_history_refuses_to_start() {
+        let conn = test_conn().unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (1, 'ghost_table', 0)",
+            [],
+        )
+        .unwrap();
+        let err = run_pending_migrations(&conn).unwrap_err().to_string();
+        assert!(err.contains("refusing to start"), "{err}");
+        assert!(err.contains("1__ghost_table"), "{err}");
+    }
+
+    #[test]
+    fn registered_migration_history_starts() {
+        let conn = test_conn().unwrap();
+        run_pending_migrations(&conn).unwrap();
     }
 
     #[test]
