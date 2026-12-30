@@ -1262,8 +1262,8 @@ mod tests {
                     args: serde_json::json!({ "path": "/" }).into(),
                 })
                 .action(contract::Remediation::Automatic {
-                    tool: "secrets.detail".into(),
-                    args: serde_json::json!({ "name": "x" }).into(),
+                    tool: "secrets.reveals.create".into(),
+                    args: serde_json::json!({ "id": "x", "reason": "probe" }).into(),
                 })
                 .action(contract::ManualSteps::new("why").step("Free space", "detail")),
         );

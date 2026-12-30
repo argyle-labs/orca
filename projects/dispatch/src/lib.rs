@@ -14,6 +14,8 @@ pub mod tool_roles;
 pub mod tunnel_surface;
 pub mod unit_surface;
 pub mod ups_surface;
+#[cfg(feature = "server")]
+pub mod v1;
 pub mod verb_meta;
 pub mod vpn_surface;
 

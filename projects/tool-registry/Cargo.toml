@@ -15,6 +15,7 @@ testing = []
 
 [dependencies]
 anyhow = { workspace = true }
+async-trait = { workspace = true }
 clap = { workspace = true }
 derive = { workspace = true }
 contract = { workspace = true }
@@ -30,7 +31,6 @@ utils = { workspace = true }
 scrub = { workspace = true }
 
 [dev-dependencies]
-async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

@@ -1,0 +1,1841 @@
+use std::collections::BTreeMap;
+use std::io::Write as _;
+use std::marker::PhantomData;
+use std::sync::Arc;
+
+use anyhow::Result;
+use async_trait::async_trait;
+use clap::{ArgMatches, Command};
+use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Mutation, parse_json};
+use contract::paging::Page;
+use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::resource::{
+    BulkPlanRecord, Method, Query, Resource, RevealOutcome, SubResource, SubResourceAudit,
+};
+use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
+use schemars::{JsonSchema, Schema, SchemaGenerator};
+use utils::id::Id;
+use utils::json::JsonSchemaDoc;
+
+use crate::ToolDispatcher;
+use crate::cli::{CliOp, CliRunFuture};
+
+mod query;
+
+#[derive::orca_struct(
+    args,
+    description = "The arguments of a PATCH: which rows, and the fields to set on them."
+)]
+#[schemars(rename = "PatchArgs_for_{K}_and_{C}")]
+pub struct PatchArgs<K: clap::Args, C: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub key: K,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub changes: C,
+}
+
+#[derive::orca_struct(
+    args,
+    description = "The arguments of a POST to a sub-resource: which row, and the body to record under it."
+)]
+#[schemars(rename = "PostArgs_for_{K}_and_{B}")]
+pub struct PostArgs<K: clap::Args, B: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub key: K,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub body: B,
+}
+
+#[derive::orca_struct(
+    args,
+    description = "The arguments of a bulk PATCH: a filter and the changes to plan, or the `planId` of a plan to apply."
+)]
+#[schemars(rename = "BulkPatchArgs_for_{F}_and_{C}")]
+#[serde(bound(deserialize = "F: serde::de::DeserializeOwned"))]
+pub struct BulkPatchArgs<
+    F: clap::Args + Default,
+    C: serde::de::DeserializeOwned + Clone + Send + Sync + 'static,
+> {
+    #[command(flatten)]
+    #[orca(default)]
+    pub filter: BulkFilter<F>,
+    #[arg(long, value_parser = parse_json::<C>)]
+    #[orca(
+        optional,
+        description = "The fields to set on every matched row; needed to plan."
+    )]
+    pub changes: Option<C>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Apply this plan; the filter and changes are taken from it."
+    )]
+    pub plan_id: Option<Id>,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..))]
+    #[orca(
+        optional,
+        description = "The most rows patched at once; 8 when omitted, and never more than 8."
+    )]
+    pub max_concurrent: Option<u32>,
+}
+
+pub const BULK_PLAN_TTL: std::time::Duration = std::time::Duration::from_mins(10);
+
+pub const MAX_CONCURRENT: u32 = 8;
+
+pub type BulkPlanLookup =
+    fn(String, &'static str, String) -> utils::BoxFuture<'static, Result<Option<BulkPlanRecord>>>;
+
+#[derive(Debug, Clone, Copy)]
+pub struct BulkPlanStore {
+    pub save: fn(BulkPlanRecord) -> utils::BoxFuture<'static, Result<()>>,
+    pub take: BulkPlanLookup,
+    pub peek: BulkPlanLookup,
+}
+
+inventory::collect!(BulkPlanStore);
+
+fn bulk_plan_store() -> Result<&'static BulkPlanStore> {
+    inventory::iter::<BulkPlanStore>
+        .into_iter()
+        .next()
+        .ok_or_else(|| OrcaError::unavailable("no bulk plan store is linked").into())
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SubResourceAuditStore {
+    pub tool: &'static str,
+    pub record: fn(SubResourceAudit) -> utils::BoxFuture<'static, Result<()>>,
+}
+
+inventory::collect!(SubResourceAuditStore);
+
+fn sub_resource_audit_store<S: SubResource>() -> Result<&'static SubResourceAuditStore> {
+    inventory::iter::<SubResourceAuditStore>
+        .into_iter()
+        .find(|store| store.tool == S::TOOL.name)
+        .ok_or_else(|| {
+            OrcaError::unavailable(format!("no audit store is linked for {}", S::TOOL.name)).into()
+        })
+}
+
+fn plan_owner(ctx: &ToolCtx) -> Result<String> {
+    ctx.verified_caller()
+        .map(|caller| caller.user_id.clone())
+        .ok_or_else(|| {
+            OrcaError::unauthorized("a bulk patch plan needs a verified caller")
+                .with_code("auth.required")
+                .into()
+        })
+}
+
+async fn bulk_patch<R: Resource>(
+    args: BulkPatchArgs<R::Filter, R::Changes>,
+    ctx: &ToolCtx,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    let owner = plan_owner(ctx)?;
+    match args.plan_id {
+        Some(plan_id) if ctx.dry_run() => preview_bulk_plan::<R>(plan_id, owner).await,
+        Some(plan_id) => apply_bulk_plan::<R>(plan_id, owner, ctx).await,
+        None => plan_bulk_patch::<R>(args, owner, ctx).await,
+    }
+}
+
+async fn plan_bulk_patch<R: Resource>(
+    args: BulkPatchArgs<R::Filter, R::Changes>,
+    owner: String,
+    ctx: &ToolCtx,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    if args.filter.is_empty() && !args.filter.all {
+        return Err(OrcaError::invalid(format!(
+            "a bulk patch of {} needs a filter, or `filter.all=true` to match every row",
+            R::NAME
+        ))
+        .with_code("filter.required")
+        .into());
+    }
+    let Some(changes) = args.changes.clone() else {
+        return Err(OrcaError::invalid("a bulk patch plan needs `changes`")
+            .with_code("changes.required")
+            .into());
+    };
+    R::check_bulk_changes(&changes)?;
+    let mut frozen = serde_json::to_value(&changes)?;
+    let carries_secrets =
+        crate::secret_args::strip(&schemars::schema_for!(R::Changes).to_value(), &mut frozen);
+    let ids = R::select(args.filter.fields.clone(), ctx).await?;
+    let plan_id = Id::mint();
+    let expires_at_ms = utils::time::now_millis_since_epoch()
+        .saturating_add(i64::try_from(BULK_PLAN_TTL.as_millis()).unwrap_or(i64::MAX));
+    let record = BulkPlanRecord {
+        id: plan_id.as_str().to_owned(),
+        resource: R::NAME.to_owned(),
+        owner,
+        changes: frozen.to_string(),
+        ids,
+        max_concurrent: Some(
+            args.max_concurrent
+                .map_or(MAX_CONCURRENT, |n| n.min(MAX_CONCURRENT)),
+        ),
+        expires_at_ms,
+    };
+    (bulk_plan_store()?.save)(record.clone()).await?;
+    let inputs = if carries_secrets {
+        contract::JsonAny::default()
+    } else {
+        serde_json::to_value(&args)?.into()
+    };
+    Ok(bulk_plan::<R>(&record, plan_id, inputs))
+}
+
+async fn preview_bulk_plan<R: Resource>(
+    plan_id: Id,
+    owner: String,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    let record = frozen_plan::<R>(bulk_plan_store()?.peek, plan_id.clone(), owner).await?;
+    let args = serde_json::json!({ "planId": record.id });
+    Ok(bulk_plan::<R>(&record, plan_id, args.into()))
+}
+
+fn bulk_plan<R: Resource>(
+    record: &BulkPlanRecord,
+    plan_id: Id,
+    inputs: contract::JsonAny,
+) -> Mutation<BulkResult<R::Item>> {
+    let planned = record
+        .ids
+        .iter()
+        .map(|id| PlannedChange::new(format!("{}/{id}", R::NAME), "patch"))
+        .collect();
+    let mut plan = ExecutionPlan::generic(R::TOOLS.bulk_patch.name, inputs).detailed(
+        format!("{} {} rows would be patched", record.ids.len(), R::NAME),
+        planned,
+    );
+    plan.plan_id = Some(plan_id);
+    plan.expires_at_ms = Some(record.expires_at_ms);
+    plan.how_to_execute = format!("send `{{\"planId\"}}` to {}", R::TOOLS.bulk_patch.name);
+    Mutation::Plan {
+        plan: Box::new(plan),
+    }
+}
+
+async fn frozen_plan<R: Resource>(
+    lookup: BulkPlanLookup,
+    plan_id: Id,
+    owner: String,
+) -> Result<BulkPlanRecord> {
+    lookup(plan_id.into_string(), R::NAME, owner)
+        .await?
+        .ok_or_else(|| {
+            OrcaError::not_found("the bulk patch plan is unknown or expired")
+                .with_code("plan.expired")
+                .into()
+        })
+}
+
+async fn apply_bulk_plan<R: Resource>(
+    plan_id: Id,
+    owner: String,
+    ctx: &ToolCtx,
+) -> Result<Mutation<BulkResult<R::Item>>> {
+    let record = frozen_plan::<R>(bulk_plan_store()?.take, plan_id, owner).await?;
+    let changes: R::Changes = serde_json::from_str(&record.changes)?;
+    let cap = record
+        .max_concurrent
+        .unwrap_or(MAX_CONCURRENT)
+        .min(MAX_CONCURRENT);
+    let mut items = Vec::with_capacity(record.ids.len());
+    let mut failure: Option<String> = None;
+    for wave in R::order(record.ids, ctx).await? {
+        let width = wave.limit.map_or(cap, |limit| limit.min(cap)).max(1);
+        for chunk in wave
+            .ids
+            .chunks(usize::try_from(width).unwrap_or(usize::MAX))
+        {
+            if let Some(caused_by) = &failure {
+                items.extend(chunk.iter().map(|id| BulkItem {
+                    id: id.clone(),
+                    result: BulkOutcome::Skipped {
+                        reason: format!("`{caused_by}` failed before this row ran"),
+                        caused_by: caused_by.clone(),
+                    },
+                }));
+                continue;
+            }
+            let results = futures::future::join_all(
+                chunk
+                    .iter()
+                    .map(|id| patch_one::<R>(id, changes.clone(), ctx)),
+            )
+            .await;
+            failure = results
+                .iter()
+                .find(|item| matches!(item.result, BulkOutcome::Failed { .. }))
+                .map(|item| item.id.clone());
+            items.extend(results);
+        }
+    }
+    Ok(Mutation::Applied {
+        value: BulkResult { items },
+    })
+}
+
+async fn patch_one<R: Resource>(id: &str, changes: R::Changes, ctx: &ToolCtx) -> BulkItem<R::Item> {
+    let outcome: Result<R::Item> = async {
+        let address = serde_json::Map::from_iter([(ID_FIELD.to_owned(), id.into())]);
+        let key = serde_json::from_value(address.into())?;
+        match R::patch(key, changes, ctx).await? {
+            Mutation::Applied { value } => Ok(value),
+            Mutation::Plan { .. } | Mutation::Unknown => Err(OrcaError::internal(format!(
+                "{} patch of `{id}` did not apply",
+                R::NAME
+            ))
+            .into()),
+        }
+    }
+    .await;
+    BulkItem {
+        id: id.to_owned(),
+        result: outcome.map_or_else(
+            |e| BulkOutcome::Failed {
+                error: contract::api::ApiError::from(&e),
+            },
+            |value| BulkOutcome::Applied { value },
+        ),
+    }
+}
+
+pub trait ResourceTool: OrcaTool {
+    type Of: Resource;
+    const METHOD: Method;
+    const DOMAIN: &'static str = <Self::Of as contract::resource::ResourceDecl>::NAME;
+}
+
+macro_rules! resource_tool {
+    ($tool:ident, $method:ident, $args:ty, $output:ty, |$a:ident, $ctx:ident| $run:expr) => {
+        #[derive(Debug)]
+        pub struct $tool<R>(PhantomData<fn() -> R>);
+
+        impl<R: Resource> OrcaToolDef for $tool<R> {
+            const ID: &'static str = R::TOOLS.of(Method::$method).name;
+            const NAME: &'static str = R::TOOLS.of(Method::$method).name;
+            const DESCRIPTION: &'static str = R::TOOLS.of(Method::$method).summary;
+            const REQUIRED_ROLE: &'static str = if Method::$method.writes() {
+                R::WRITE_ROLE
+            } else {
+                R::READ_ROLE
+            };
+            const DRY_RUN_AWARE: bool = Method::$method.writes();
+            const RISK: contract::Risk = if Method::$method.writes() {
+                contract::Risk::Medium
+            } else {
+                contract::Risk::Low
+            };
+            type Args = $args;
+            type Output = $output;
+        }
+
+        #[async_trait]
+        impl<R: Resource> OrcaTool for $tool<R> {
+            async fn run($a: Self::Args, $ctx: &ToolCtx) -> Result<Self::Output> {
+                R::require(Method::$method)?;
+                $run.await
+            }
+        }
+
+        impl<R: Resource> ResourceTool for $tool<R> {
+            type Of = R;
+            const METHOD: Method = Method::$method;
+        }
+    };
+}
+
+resource_tool!(ListTool, List, Query<R>, Page<R::Item>, |query, ctx| {
+    R::list(query, ctx)
+});
+resource_tool!(GetTool, Get, R::Key, R::Item, |key, ctx| R::get(key, ctx));
+resource_tool!(
+    CreateTool,
+    Create,
+    R::Draft,
+    Mutation<R::Item>,
+    |draft, ctx| R::create(draft, ctx)
+);
+resource_tool!(
+    PatchTool,
+    Patch,
+    PatchArgs<R::Key, R::Changes>,
+    Mutation<R::Item>,
+    |args, ctx| R::patch(args.key, args.changes, ctx)
+);
+resource_tool!(
+    BulkPatchTool,
+    BulkPatch,
+    BulkPatchArgs<R::Filter, R::Changes>,
+    Mutation<BulkResult<R::Item>>,
+    |args, ctx| bulk_patch::<R>(args, ctx)
+);
+resource_tool!(DeleteTool, Delete, R::Key, Mutation<R::Item>, |key, ctx| {
+    R::delete(key, ctx)
+});
+
+#[derive(Debug)]
+pub struct SubPostTool<S>(PhantomData<fn() -> S>);
+
+impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
+    const ID: &'static str = S::TOOL.name;
+    const NAME: &'static str = S::TOOL.name;
+    const DESCRIPTION: &'static str = S::TOOL.summary;
+    const REQUIRED_ROLE: &'static str = S::REQUIRED_ROLE;
+    const SENSITIVE: bool = S::SENSITIVE;
+    const DRY_RUN_AWARE: bool = true;
+    const RISK: contract::Risk = contract::Risk::Medium;
+    type Args = PostArgs<<S::Of as Resource>::Key, S::Body>;
+    type Output = Mutation<S::Output>;
+}
+
+#[async_trait]
+impl<S: SubResource> OrcaTool for SubPostTool<S> {
+    async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
+        if !S::SENSITIVE {
+            return S::post(args.key, args.body, ctx).await;
+        }
+        let reason = S::reason(&args.body)
+            .filter(|reason| !reason.trim().is_empty())
+            .ok_or_else(|| {
+                OrcaError::invalid(format!("{} needs a `reason`", S::TOOL.name))
+                    .with_code("args.invalid")
+                    .with_field("reason")
+            })?
+            .to_owned();
+        let id = keyed_id(&args.key);
+        let posted = match authorize_reveal::<S>(ctx) {
+            Ok(()) => S::post(args.key, args.body, ctx).await,
+            Err(refused) => Err(refused),
+        };
+        if !ctx.dry_run() {
+            (sub_resource_audit_store::<S>()?.record)(SubResourceAudit {
+                tool: S::TOOL.name.to_owned(),
+                id,
+                actor: ctx.audit_actor(),
+                reason,
+                outcome: reveal_outcome(posted.as_ref().err()),
+                at_ms: utils::time::now_millis_since_epoch(),
+            })
+            .await?;
+        }
+        Ok(match posted? {
+            Mutation::Plan { mut plan } => {
+                plan.inputs = contract::JsonAny::default();
+                Mutation::Plan { plan }
+            }
+            other @ (Mutation::Applied { .. } | Mutation::Unknown) => other,
+        })
+    }
+}
+
+fn reveal_outcome(error: Option<&anyhow::Error>) -> RevealOutcome {
+    match error.map(|e| e.downcast_ref::<OrcaError>().map(|e| e.kind)) {
+        None => RevealOutcome::Allowed,
+        Some(Some(contract::ErrorKind::Forbidden | contract::ErrorKind::Unauthorized)) => {
+            RevealOutcome::Denied
+        }
+        Some(_) => RevealOutcome::Error,
+    }
+}
+
+fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
+    let allowed = ctx.relay_caller().is_some_and(|caller| {
+        contract::roles::grants(&caller.role, contract::roles::Capability::Reveal)
+    });
+    if !allowed {
+        return Err(OrcaError::forbidden(contract::refusal::deny(
+            S::TOOL.name,
+            "this caller's role may not reveal",
+        ))
+        .with_code("auth.forbidden")
+        .into());
+    }
+    Ok(())
+}
+
+fn keyed_id<K: serde::Serialize>(key: &K) -> String {
+    serde_json::to_value(key)
+        .ok()
+        .and_then(|value| value.get(ID_FIELD)?.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+impl<S: SubResource> ResourceTool for SubPostTool<S> {
+    type Of = S::Of;
+    const METHOD: Method = Method::Create;
+    const DOMAIN: &'static str = S::DOMAIN;
+}
+
+fn cli_build<T: ResourceTool>() -> Command
+where
+    T::Args: clap::Args,
+{
+    stdin_fields::<T>().fold(
+        crate::cli::build_op::<T>(T::METHOD.verb(), T::DESCRIPTION),
+        |cmd, stdin| {
+            cmd.arg(
+                clap::Arg::new(stdin.flag)
+                    .long(stdin.flag)
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Read this value from stdin, keeping it out of argv; preferred."),
+            )
+        },
+    )
+}
+
+fn stdin_fields<T: ResourceTool>() -> impl Iterator<Item = &'static contract::resource::StdinField>
+{
+    let schema = schemars::schema_for!(T::Args).to_value();
+    <T::Of as Resource>::STDIN_FIELDS
+        .iter()
+        .filter(move |stdin| {
+            schema
+                .get("properties")
+                .and_then(|properties| properties.get(stdin.field))
+                .is_some()
+        })
+}
+
+fn parse_with_stdin<T: ResourceTool>(m: &ArgMatches) -> Result<T::Args>
+where
+    T::Args: clap::FromArgMatches,
+{
+    let args = crate::cli::parse_op_args::<T>(m)?;
+    fill_from_stdin::<T>(m, args, &mut std::io::stdin().lock())
+}
+
+fn fill_from_stdin<T: ResourceTool>(
+    m: &ArgMatches,
+    args: T::Args,
+    src: &mut impl std::io::Read,
+) -> Result<T::Args> {
+    let piped: Vec<_> = stdin_fields::<T>()
+        .filter(|stdin| m.get_flag(stdin.flag))
+        .collect();
+    let [stdin] = piped.as_slice() else {
+        if piped.is_empty() {
+            return Ok(args);
+        }
+        anyhow::bail!("stdin can feed only one field; pass one `--*-stdin` flag");
+    };
+    let mut fields = serde_json::to_value(&args)?;
+    if fields.get(stdin.field).is_some_and(|v| !v.is_null()) {
+        anyhow::bail!("pass `{}` or `--{}`, not both", stdin.field, stdin.flag);
+    }
+    let mut buf = String::new();
+    src.read_to_string(&mut buf)
+        .map_err(|e| anyhow::anyhow!("read `{}` from stdin: {e}", stdin.field))?;
+    let value = buf.strip_suffix('\n').unwrap_or(&buf);
+    let value = value.strip_suffix('\r').unwrap_or(value);
+    if value.is_empty() {
+        anyhow::bail!("`--{}` got empty stdin; pipe the value in", stdin.flag);
+    }
+    if let Some(obj) = fields.as_object_mut() {
+        obj.insert(stdin.field.to_owned(), value.into());
+    }
+    Ok(serde_json::from_value(fields)?)
+}
+
+fn cli_render<T: ResourceTool>(out: T::Output) {
+    let text = serde_json::to_value(out)
+        .and_then(|value| serde_json::to_string_pretty(&value))
+        .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
+    writeln!(std::io::stdout().lock(), "{text}").ok();
+}
+
+fn cli_run<T: ResourceTool>(
+    m: &ArgMatches,
+    ctx: Arc<ToolCtx>,
+    dispatcher: &'static ToolDispatcher,
+) -> CliRunFuture
+where
+    T::Args: clap::FromArgMatches,
+{
+    crate::cli::run_op_with::<T>(m, ctx, dispatcher, cli_render::<T>, parse_with_stdin::<T>)
+}
+
+#[must_use]
+pub const fn cli_op<T: ResourceTool>() -> CliOp
+where
+    T::Args: clap::Args,
+{
+    CliOp {
+        domain: T::DOMAIN,
+        verb: T::METHOD.verb(),
+        summary: T::DESCRIPTION,
+        build: cli_build::<T>,
+        run: cli_run::<T>,
+    }
+}
+
+#[derive(Debug)]
+pub struct RestRequest {
+    pub id: Option<String>,
+    pub query: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+pub type RestCall = for<'a> fn(
+    RestRequest,
+    &'a ToolCtx,
+    &'static ToolDispatcher,
+) -> utils::BoxFuture<'a, Result<Vec<u8>>>;
+
+#[derive(Debug, Clone, Copy)]
+pub struct RestRoute {
+    pub tool: &'static str,
+    pub summary: &'static str,
+    pub resource: &'static str,
+    pub method: Method,
+    pub path: &'static str,
+    pub item: bool,
+    pub sensitive: bool,
+    pub schemas: fn(&mut SchemaGenerator) -> (Schema, Schema),
+    pub call: RestCall,
+}
+
+inventory::collect!(RestRoute);
+
+pub fn rest_routes() -> impl Iterator<Item = &'static RestRoute> {
+    inventory::iter::<RestRoute>.into_iter()
+}
+
+#[must_use]
+pub fn is_resource_tool(name: &str) -> bool {
+    rest_routes().any(|route| route.tool == name)
+}
+
+#[must_use]
+pub fn mcp_name(tool: &str) -> String {
+    tool.replace('.', "_")
+}
+
+#[must_use]
+pub fn from_mcp_name(name: &str) -> Option<&'static str> {
+    rest_routes()
+        .map(|route| route.tool)
+        .find(|tool| mcp_name(tool) == name)
+}
+
+fn route_schemas<T: ResourceTool>(generator: &mut SchemaGenerator) -> (Schema, Schema) {
+    (
+        generator.subschema_for::<T::Args>(),
+        generator.subschema_for::<T::Output>(),
+    )
+}
+
+const ID_FIELD: &str = "id";
+
+fn rest_call<'a, T: ResourceTool>(
+    request: RestRequest,
+    ctx: &'a ToolCtx,
+    dispatcher: &'static ToolDispatcher,
+) -> utils::BoxFuture<'a, Result<Vec<u8>>> {
+    Box::pin(async move {
+        let mut args: serde_json::Map<String, _> = if request.body.is_empty() {
+            serde_json::Map::new()
+        } else {
+            serde_json::from_slice(&request.body).map_err(|e| {
+                OrcaError::invalid(format!("the request body is not a JSON object: {e}"))
+                    .with_code("args.invalid")
+            })?
+        };
+        query::merge::<T::Args>(
+            &mut args,
+            request.query,
+            request.id.is_some().then_some(ID_FIELD),
+        )?;
+        if let Some(id) = request.id {
+            args.insert(ID_FIELD.to_owned(), id.into());
+        }
+        let mut out = (dispatcher.dispatch)(T::NAME, serde_json::to_value(args)?.into(), ctx)
+            .await?
+            .0;
+        if let Some(obj) = out.as_object_mut() {
+            obj.remove(contract::plan::DRY_RUN_FIELD);
+        }
+        let typed: T::Output = serde_json::from_value(out)
+            .map_err(|e| anyhow::anyhow!("decode {} output: {e}", T::NAME))?;
+        serde_json::to_vec(&typed).map_err(|e| anyhow::anyhow!("encode {} output: {e}", T::NAME))
+    })
+}
+
+#[must_use]
+pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> RestRoute {
+    RestRoute {
+        tool: T::NAME,
+        summary: T::DESCRIPTION,
+        resource: <T::Of as contract::resource::ResourceDecl>::NAME,
+        method: T::METHOD,
+        path,
+        item,
+        sensitive: T::SENSITIVE,
+        schemas: route_schemas::<T>,
+        call: rest_call::<T>,
+    }
+}
+
+#[derive::orca_struct(serialize_only, no_schema)]
+pub struct OpenApiInfo {
+    pub title: String,
+    pub version: String,
+}
+
+#[derive::orca_struct(serialize_only, no_schema)]
+pub struct OpenApiParameter {
+    pub name: String,
+    #[orca(rename = "in")]
+    pub location: String,
+    pub required: bool,
+    #[orca(optional)]
+    pub style: Option<String>,
+    #[orca(optional)]
+    pub explode: Option<bool>,
+    pub schema: Schema,
+}
+
+#[derive::orca_struct(serialize_only, no_schema)]
+pub struct OpenApiMedia {
+    pub schema: Schema,
+}
+
+#[derive::orca_struct(serialize_only, no_schema)]
+pub struct OpenApiBody {
+    pub required: bool,
+    pub content: BTreeMap<String, OpenApiMedia>,
+}
+
+#[derive::orca_struct(serialize_only, no_schema)]
+pub struct OpenApiResponse {
+    pub description: String,
+    pub content: BTreeMap<String, OpenApiMedia>,
+}
+
+#[derive::orca_struct(serialize_only, no_schema)]
+pub struct OpenApiOperation {
+    pub operation_id: String,
+    pub summary: String,
+    pub tags: Vec<String>,
+    #[orca(default, skip_if = "Vec::is_empty")]
+    pub parameters: Vec<OpenApiParameter>,
+    #[orca(optional)]
+    pub request_body: Option<OpenApiBody>,
+    pub responses: BTreeMap<String, OpenApiResponse>,
+    #[orca(rename = "x-orca-sensitive", default, skip_if = "std::ops::Not::not")]
+    pub sensitive: bool,
+}
+
+#[derive::orca_struct(serialize_only, no_schema)]
+pub struct OpenApiComponents {
+    pub schemas: BTreeMap<String, Schema>,
+}
+
+#[derive::orca_struct(serialize_only, no_schema)]
+pub struct OpenApiDocument {
+    pub openapi: String,
+    pub info: OpenApiInfo,
+    pub paths: BTreeMap<String, BTreeMap<String, OpenApiOperation>>,
+    pub components: OpenApiComponents,
+}
+
+impl OpenApiDocument {
+    #[must_use]
+    pub fn has_operation(&self, path: &str, method: &str) -> bool {
+        self.paths
+            .get(path)
+            .is_some_and(|ops| ops.contains_key(method))
+    }
+}
+
+const JSON: &str = "application/json";
+
+fn json_content(schema: Schema) -> BTreeMap<String, OpenApiMedia> {
+    BTreeMap::from([(JSON.to_owned(), OpenApiMedia { schema })])
+}
+
+fn schema_of<T: JsonSchema>(generator: &mut SchemaGenerator) -> Schema {
+    generator.subschema_for::<T>()
+}
+
+fn parameter(name: &str, location: &str, required: bool, schema: Schema) -> OpenApiParameter {
+    OpenApiParameter {
+        name: name.to_owned(),
+        location: location.to_owned(),
+        required,
+        style: None,
+        explode: None,
+        schema,
+    }
+}
+
+fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOperation {
+    let (args, output) = (route.schemas)(generator);
+    let error = schema_of::<contract::api::ApiError>(generator);
+    let mut parameters = Vec::new();
+    if route.item {
+        parameters.push(parameter(
+            ID_FIELD,
+            "path",
+            true,
+            schema_of::<String>(generator),
+        ));
+    }
+    let request_body = if matches!(
+        route.method,
+        Method::Create | Method::Patch | Method::BulkPatch
+    ) {
+        Some(OpenApiBody {
+            required: true,
+            content: json_content(args),
+        })
+    } else {
+        parameters.push(OpenApiParameter {
+            style: Some("form".to_owned()),
+            explode: Some(true),
+            ..parameter("query", "query", false, args)
+        });
+        None
+    };
+    if route.method.writes() {
+        parameters.push(parameter(
+            contract::plan::DRY_RUN_FIELD,
+            "query",
+            false,
+            schema_of::<bool>(generator),
+        ));
+    }
+    OpenApiOperation {
+        operation_id: route.tool.to_owned(),
+        summary: route.summary.to_owned(),
+        tags: vec![route.resource.to_owned()],
+        parameters,
+        request_body,
+        sensitive: route.sensitive,
+        responses: BTreeMap::from([
+            (
+                "200".to_owned(),
+                OpenApiResponse {
+                    description: route.summary.to_owned(),
+                    content: json_content(output),
+                },
+            ),
+            (
+                "default".to_owned(),
+                OpenApiResponse {
+                    description: "The request failed.".to_owned(),
+                    content: json_content(error),
+                },
+            ),
+        ]),
+    }
+}
+
+pub const SINCE_EXTENSION: &str = "x-orca-since";
+pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
+const COMPONENTS: &str = "#/components/schemas/";
+const SINCE_BASELINE: &str = include_str!("../spec/since.json");
+
+pub type SinceBaseline = BTreeMap<String, String>;
+
+#[must_use]
+pub fn recorded_since() -> SinceBaseline {
+    serde_json::from_str(SINCE_BASELINE).unwrap_or_default()
+}
+
+fn tag_value<'v>(variant: &'v JsonSchemaDoc, tag: &str) -> Option<&'v str> {
+    let required = variant.get("required")?.as_array()?;
+    if !required.iter().any(|name| name == tag) {
+        return None;
+    }
+    variant.get("properties")?.get(tag)?.get("const")?.as_str()
+}
+
+fn tag_of(variants: &[JsonSchemaDoc]) -> Option<String> {
+    variants
+        .first()?
+        .get("properties")?
+        .as_object()?
+        .keys()
+        .find(|tag| {
+            variants
+                .iter()
+                .all(|variant| tag_value(variant, tag).is_some())
+        })
+        .cloned()
+}
+
+fn discriminate(name: &str, schema: &mut Schema) -> Vec<(String, Schema)> {
+    let Some(variants) = schema
+        .get("oneOf")
+        .and_then(JsonSchemaDoc::as_array)
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    let Some(tag) = tag_of(&variants) else {
+        return Vec::new();
+    };
+    let mut mapping = serde_json::Map::new();
+    let mut references = Vec::new();
+    let mut hoisted = Vec::new();
+    for variant in variants {
+        let value = tag_value(&variant, &tag).unwrap_or_default().to_owned();
+        let component = format!("{name}_{value}");
+        let reference = format!("{COMPONENTS}{component}");
+        mapping.insert(value, reference.clone().into());
+        references.push(serde_json::json!({ "$ref": reference }));
+        if let Ok(variant) = Schema::try_from(variant) {
+            hoisted.push((component, variant));
+        }
+    }
+    schema.insert("oneOf".to_owned(), references.into());
+    schema.insert(
+        "discriminator".to_owned(),
+        serde_json::json!({ "propertyName": tag, "mapping": mapping }),
+    );
+    hoisted
+}
+
+fn field_objects(schema: &mut Schema) -> Vec<&mut serde_json::Map<String, JsonSchemaDoc>> {
+    let Some(object) = schema.as_object_mut() else {
+        return Vec::new();
+    };
+    let mut fields = Vec::new();
+    for (key, value) in object.iter_mut() {
+        match (key.as_str(), value) {
+            ("properties", JsonSchemaDoc::Object(properties)) => fields.push(properties),
+            ("oneOf" | "anyOf", JsonSchemaDoc::Array(variants)) => fields.extend(
+                variants
+                    .iter_mut()
+                    .filter_map(|variant| variant.get_mut("properties")?.as_object_mut()),
+            ),
+            _ => {}
+        }
+    }
+    fields
+}
+
+fn hint_fields(name: &str, schema: &mut Schema, since: &SinceBaseline) {
+    for properties in field_objects(schema) {
+        for (field_name, field) in properties.iter_mut() {
+            let Some(field) = field.as_object_mut() else {
+                continue;
+            };
+            let version = since
+                .get(&format!("{name}.{field_name}"))
+                .map_or(env!("CARGO_PKG_VERSION"), String::as_str);
+            field.insert(SINCE_EXTENSION.to_owned(), version.into());
+            let sensitive = field.contains_key(contract::SECRET_EXTENSION);
+            field
+                .entry(SENSITIVE_EXTENSION)
+                .or_insert_with(|| sensitive.into());
+        }
+    }
+}
+
+#[must_use]
+pub fn field_paths(document: &OpenApiDocument) -> SinceBaseline {
+    document
+        .components
+        .schemas
+        .iter()
+        .flat_map(|(name, schema)| {
+            let mut schema = schema.clone();
+            field_objects(&mut schema)
+                .into_iter()
+                .flat_map(|properties| {
+                    properties
+                        .iter()
+                        .map(|(field, hints)| {
+                            let since = hints
+                                .get(SINCE_EXTENSION)
+                                .and_then(JsonSchemaDoc::as_str)
+                                .unwrap_or(env!("CARGO_PKG_VERSION"));
+                            (format!("{name}.{field}"), since.to_owned())
+                        })
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn openapi() -> OpenApiDocument {
+    let mut settings = schemars::generate::SchemaSettings::draft2020_12();
+    settings.definitions_path = "/components/schemas".into();
+    let mut generator = settings.into_generator();
+    let mut paths: BTreeMap<String, BTreeMap<String, OpenApiOperation>> = BTreeMap::new();
+    for route in rest_routes() {
+        let op = operation(route, &mut generator);
+        paths
+            .entry(route.path.to_owned())
+            .or_default()
+            .insert(route.method.http().to_owned(), op);
+    }
+    let mut schemas: BTreeMap<String, Schema> = generator
+        .take_definitions(true)
+        .into_iter()
+        .filter_map(|(name, schema)| Schema::try_from(schema).ok().map(|s| (name, s)))
+        .collect();
+    let hoisted: Vec<(String, Schema)> = schemas
+        .iter_mut()
+        .flat_map(|(name, schema)| discriminate(name, schema))
+        .collect();
+    schemas.extend(hoisted);
+    let since = recorded_since();
+    for (name, schema) in &mut schemas {
+        hint_fields(name, schema, &since);
+    }
+    OpenApiDocument {
+        openapi: "3.1.0".to_owned(),
+        info: OpenApiInfo {
+            title: "orca".to_owned(),
+            version: utils::build_info::version().to_owned(),
+        },
+        paths,
+        components: OpenApiComponents { schemas },
+    }
+}
+
+#[macro_export]
+macro_rules! orca_resource {
+    (@path singleton $name:literal) => { concat!("/v1/", $name) };
+    (@path collection $name:literal) => { concat!("/v1/", $name, "/{id}") };
+    (@item singleton) => { false };
+    (@item collection) => { true };
+    (@register $kind:ident $ty:ty, $name:literal, list) => {
+        $crate::orca_resource!(@submit $ty, ListTool, concat!("/v1/", $name), false);
+    };
+    (@register $kind:ident $ty:ty, $name:literal, create) => {
+        $crate::orca_resource!(@submit $ty, CreateTool, concat!("/v1/", $name), false);
+    };
+    (@register $kind:ident $ty:ty, $name:literal, get) => {
+        $crate::orca_resource!(@submit $ty, GetTool, $crate::orca_resource!(@path $kind $name), $crate::orca_resource!(@item $kind));
+    };
+    (@register singleton $ty:ty, $name:literal, patch) => {
+        $crate::orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name), false);
+    };
+    (@register collection $ty:ty, $name:literal, patch) => {
+        $crate::orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name, "/{id}"), true);
+        $crate::orca_resource!(@submit $ty, BulkPatchTool, concat!("/v1/", $name), false);
+    };
+    (@register $kind:ident $ty:ty, $name:literal, delete) => {
+        $crate::orca_resource!(@submit $ty, DeleteTool, $crate::orca_resource!(@path $kind $name), $crate::orca_resource!(@item $kind));
+    };
+    (@submit $ty:ty, $tool:ident, $path:expr, $item:expr) => {
+        $crate::inventory::submit! {
+            $crate::ToolRegistration::of::<$crate::resource::$tool<$ty>>()
+        }
+        $crate::inventory::submit! {
+            $crate::resource::cli_op::<$crate::resource::$tool<$ty>>()
+        }
+        $crate::inventory::submit! {
+            $crate::resource::rest_route::<$crate::resource::$tool<$ty>>($path, $item)
+        }
+    };
+    (@method list) => { $crate::contract::resource::Method::List };
+    (@method get) => { $crate::contract::resource::Method::Get };
+    (@method create) => { $crate::contract::resource::Method::Create };
+    (@method patch) => { $crate::contract::resource::Method::Patch };
+    (@method delete) => { $crate::contract::resource::Method::Delete };
+    ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?]) => {
+        impl $crate::contract::resource::ResourceDecl for $ty {
+            const NAME: &'static str = $name;
+            const SINGLETON: bool = !$crate::orca_resource!(@item $kind);
+            const METHODS: &'static [$crate::contract::resource::Method] =
+                &[$($crate::orca_resource!(@method $method)),+];
+            const TOOLS: $crate::contract::resource::ResourceTools =
+                $crate::contract::resource::ResourceTools {
+                    list: $crate::contract::resource::ResourceToolName {
+                        name: concat!($name, ".list"),
+                        summary: concat!("List ", $name, ": paged, searchable, filterable and sortable."),
+                    },
+                    get: $crate::contract::resource::ResourceToolName {
+                        name: concat!($name, ".get"),
+                        summary: concat!("Read ", $name, "."),
+                    },
+                    create: $crate::contract::resource::ResourceToolName {
+                        name: concat!($name, ".create"),
+                        summary: concat!("Create ", $name, "; `dryRun` returns the plan."),
+                    },
+                    patch: $crate::contract::resource::ResourceToolName {
+                        name: concat!($name, ".patch"),
+                        summary: concat!("Set fields of ", $name, "; `dryRun` returns the plan."),
+                    },
+                    bulk_patch: $crate::contract::resource::ResourceToolName {
+                        name: concat!($name, ".bulk_patch"),
+                        summary: concat!("Plan a PATCH of every ", $name, " a filter matches, then apply the plan by `planId`."),
+                    },
+                    delete: $crate::contract::resource::ResourceToolName {
+                        name: concat!($name, ".delete"),
+                        summary: concat!("Delete ", $name, "; `dryRun` returns the plan."),
+                    },
+                };
+        }
+        $( $crate::orca_resource!(@register $kind $ty, $name, $method); )+
+    };
+}
+
+#[macro_export]
+macro_rules! orca_subresource {
+    ($ty:ty = $parent:literal / $sub:literal) => {
+        impl $crate::contract::resource::SubResourceDecl for $ty {
+            const DOMAIN: &'static str = concat!($parent, ".", $sub);
+            const TOOL: $crate::contract::resource::ResourceToolName =
+                $crate::contract::resource::ResourceToolName {
+                    name: concat!($parent, ".", $sub, ".create"),
+                    summary: concat!("Record one of the ", $sub, " of ", $parent, " by `id`."),
+                };
+        }
+        $crate::orca_resource!(@submit $ty, SubPostTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
+    };
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use contract::api::{BulkWave, NoSortKey, Singleton};
+    use contract::resource::{ResourceDecl, SubResourceDecl};
+    use utils::BoxFuture;
+
+    use super::*;
+
+    static PLANS: Mutex<Vec<BulkPlanRecord>> = Mutex::new(Vec::new());
+    static RUNNING: AtomicUsize = AtomicUsize::new(0);
+    static PEAK: AtomicUsize = AtomicUsize::new(0);
+
+    fn save(plan: BulkPlanRecord) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            PLANS.lock().map_err(|e| anyhow::anyhow!("{e}"))?.push(plan);
+            Ok(())
+        })
+    }
+
+    fn find(
+        id: String,
+        resource: &'static str,
+        owner: String,
+        consume: bool,
+    ) -> BoxFuture<'static, Result<Option<BulkPlanRecord>>> {
+        Box::pin(async move {
+            let mut plans = PLANS.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
+            let found = plans
+                .iter()
+                .position(|p| p.id == id && p.resource == resource && p.owner == owner)
+                .map(|at| {
+                    if consume {
+                        plans.remove(at)
+                    } else {
+                        plans[at].clone()
+                    }
+                });
+            drop(plans);
+            Ok(found)
+        })
+    }
+
+    fn take(
+        id: String,
+        resource: &'static str,
+        owner: String,
+    ) -> BoxFuture<'static, Result<Option<BulkPlanRecord>>> {
+        find(id, resource, owner, true)
+    }
+
+    fn peek(
+        id: String,
+        resource: &'static str,
+        owner: String,
+    ) -> BoxFuture<'static, Result<Option<BulkPlanRecord>>> {
+        find(id, resource, owner, false)
+    }
+
+    inventory::submit! {
+        BulkPlanStore { save, take, peek }
+    }
+
+    #[derive::orca_struct(description = "A test lamp.")]
+    pub(super) struct Lamp {
+        pub(super) id: String,
+        pub(super) on: bool,
+    }
+
+    #[derive::orca_struct(args, default, description = "Filter lamps.")]
+    pub(super) struct LampFilter {
+        #[arg(long)]
+        #[orca(optional)]
+        pub(super) room: Option<String>,
+        #[arg(long)]
+        #[orca(optional)]
+        pub(super) on: Option<bool>,
+    }
+
+    impl IsEmpty for LampFilter {
+        fn is_empty(&self) -> bool {
+            self.room.is_none() && self.on.is_none()
+        }
+    }
+
+    #[derive::orca_struct(args, description = "Address a lamp.")]
+    pub(super) struct LampKey {
+        #[arg(long)]
+        pub(super) id: String,
+    }
+
+    #[derive::orca_struct(args, description = "Change a lamp.")]
+    pub(super) struct LampChanges {
+        #[arg(long)]
+        #[orca(optional)]
+        pub(super) on: Option<bool>,
+        #[arg(long)]
+        #[orca(optional)]
+        pub(super) fail: Option<String>,
+        #[arg(long)]
+        #[orca(optional)]
+        #[schemars(extend("x-orca-secret" = true))]
+        pub(super) pin: Option<String>,
+    }
+
+    crate::orca_resource!(collection Lamp = "lamp", [list, get, patch]);
+
+    impl Resource for Lamp {
+        type Item = Self;
+        type Filter = LampFilter;
+        type SortKey = NoSortKey;
+        type Key = LampKey;
+        type Draft = Singleton;
+        type Changes = LampChanges;
+        const STDIN_FIELDS: &'static [contract::resource::StdinField] =
+            &[contract::resource::StdinField {
+                field: "pin",
+                flag: "pin-stdin",
+            }];
+
+        fn patch(
+            key: LampKey,
+            changes: LampChanges,
+            _ctx: &ToolCtx,
+        ) -> BoxFuture<'_, Result<Mutation<Self>>> {
+            Box::pin(async move {
+                let counted = changes.on == Some(true);
+                if counted {
+                    let now = RUNNING.fetch_add(1, Ordering::SeqCst) + 1;
+                    PEAK.fetch_max(now, Ordering::SeqCst);
+                    tokio::task::yield_now().await;
+                    RUNNING.fetch_sub(1, Ordering::SeqCst);
+                }
+                if changes.fail.as_deref() == Some(key.id.as_str()) {
+                    return Err(OrcaError::conflict("the lamp is stuck").into());
+                }
+                Ok(Mutation::Applied {
+                    value: Self {
+                        id: key.id,
+                        on: changes.on.unwrap_or(false),
+                    },
+                })
+            })
+        }
+
+        fn select(_filter: LampFilter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
+            Box::pin(async { Ok(["a", "b", "c", "d"].map(str::to_owned).to_vec()) })
+        }
+
+        fn order(ids: Vec<String>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<BulkWave>>> {
+            Box::pin(async move {
+                let (members, rest): (Vec<_>, Vec<_>) = ids.into_iter().partition(|id| id == "d");
+                Ok(vec![
+                    BulkWave {
+                        ids: rest,
+                        limit: None,
+                    },
+                    BulkWave {
+                        ids: members,
+                        limit: Some(1),
+                    },
+                ])
+            })
+        }
+    }
+
+    #[derive::orca_struct(args, description = "Why a lamp is flashed.")]
+    pub(super) struct LampFlashBody {
+        #[arg(long)]
+        pub(super) reason: String,
+    }
+
+    #[derive::orca_struct(description = "One flash of a lamp.")]
+    pub(super) struct LampFlash {
+        pub(super) id: String,
+        pub(super) reason: String,
+    }
+
+    crate::orca_subresource!(LampFlash = "lamp" / "flashes");
+
+    impl SubResource for LampFlash {
+        type Of = Lamp;
+        type Body = LampFlashBody;
+        type Output = Self;
+        const REQUIRED_ROLE: &'static str = "super-admin";
+        const SENSITIVE: bool = true;
+
+        fn reason(body: &LampFlashBody) -> Option<&str> {
+            Some(&body.reason)
+        }
+
+        fn post(
+            key: LampKey,
+            body: LampFlashBody,
+            ctx: &ToolCtx,
+        ) -> BoxFuture<'_, Result<Mutation<Self>>> {
+            Box::pin(async move {
+                if ctx.dry_run() {
+                    let plan = ExecutionPlan::generic(
+                        Self::TOOL.name,
+                        serde_json::to_value(&body)?.into(),
+                    );
+                    return Ok(Mutation::Plan {
+                        plan: Box::new(plan),
+                    });
+                }
+                Ok(Mutation::Applied {
+                    value: Self {
+                        id: key.id,
+                        reason: body.reason,
+                    },
+                })
+            })
+        }
+    }
+
+    static AUDITS: Mutex<Vec<SubResourceAudit>> = Mutex::new(Vec::new());
+
+    fn audit(entry: SubResourceAudit) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            AUDITS
+                .lock()
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .push(entry);
+            Ok(())
+        })
+    }
+
+    inventory::submit! {
+        SubResourceAuditStore { tool: LampFlash::TOOL.name, record: audit }
+    }
+
+    fn audits_of(reason: &str) -> Vec<SubResourceAudit> {
+        AUDITS
+            .lock()
+            .map(|audits| {
+                audits
+                    .iter()
+                    .filter(|a| a.reason == reason)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn flash(reason: &str) -> PostArgs<LampKey, LampFlashBody> {
+        PostArgs {
+            key: LampKey { id: "a".to_owned() },
+            body: LampFlashBody {
+                reason: reason.to_owned(),
+            },
+        }
+    }
+
+    fn as_role(role: &str, mcp: bool) -> ToolCtx {
+        let mut ctx = crate::test_ctx();
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "u1".to_owned(),
+            username: "u1".to_owned(),
+            role: role.to_owned(),
+            can_mutate: true,
+        }));
+        ctx.set_via_mcp(mcp);
+        ctx
+    }
+
+    fn args(changes: Option<LampChanges>, all: bool) -> BulkPatchArgs<LampFilter, LampChanges> {
+        BulkPatchArgs {
+            filter: BulkFilter {
+                fields: LampFilter::default(),
+                all,
+            },
+            changes,
+            plan_id: None,
+            max_concurrent: None,
+        }
+    }
+
+    fn changes(on: bool, fail: Option<&str>) -> LampChanges {
+        LampChanges {
+            on: Some(on),
+            fail: fail.map(str::to_owned),
+            pin: None,
+        }
+    }
+
+    fn caller(user: Option<&str>) -> ToolCtx {
+        let mut ctx = crate::test_ctx();
+        ctx.set_verified_caller(user.map(|user| contract::CallerIdentity {
+            user_id: user.to_owned(),
+            username: user.to_owned(),
+            role: "admin".to_owned(),
+            can_mutate: true,
+        }));
+        ctx
+    }
+
+    fn owner() -> ToolCtx {
+        caller(Some("u1"))
+    }
+
+    async fn planned(request: BulkPatchArgs<LampFilter, LampChanges>) -> ExecutionPlan {
+        match bulk_patch::<Lamp>(request, &owner()).await {
+            Ok(Mutation::Plan { plan }) => *plan,
+            other => panic!("expected a plan, got {other:?}"),
+        }
+    }
+
+    async fn applied_as(plan: &ExecutionPlan, ctx: &ToolCtx) -> Result<Mutation<BulkResult<Lamp>>> {
+        let mut request = args(None, false);
+        request.plan_id.clone_from(&plan.plan_id);
+        bulk_patch::<Lamp>(request, ctx).await
+    }
+
+    async fn applied(plan: &ExecutionPlan) -> Result<Vec<BulkItem<Lamp>>> {
+        match applied_as(plan, &owner()).await? {
+            Mutation::Applied { value } => Ok(value.items),
+            other @ (Mutation::Plan { .. } | Mutation::Unknown) => {
+                panic!("expected applied, got {other:?}")
+            }
+        }
+    }
+
+    fn frozen(plan: &ExecutionPlan) -> Option<BulkPlanRecord> {
+        let id = plan.plan_id.as_ref()?.as_str().to_owned();
+        PLANS.lock().ok()?.iter().find(|p| p.id == id).cloned()
+    }
+
+    fn code(err: &anyhow::Error) -> Option<String> {
+        err.downcast_ref::<OrcaError>().and_then(|e| e.code.clone())
+    }
+
+    #[test]
+    fn collections_declare_bulk_patch() {
+        assert!(Lamp::declares(Method::BulkPatch));
+        assert_eq!(Lamp::TOOLS.bulk_patch.name, "lamp.bulk_patch");
+        assert!(
+            rest_routes().any(|r| r.tool == "lamp.bulk_patch" && r.path == "/v1/lamp" && !r.item)
+        );
+    }
+
+    #[tokio::test]
+    async fn an_empty_filter_is_refused_without_all() {
+        let err = bulk_patch::<Lamp>(args(Some(changes(false, None)), false), &owner())
+            .await
+            .err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("filter.required")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_plan_freezes_the_matched_ids() {
+        let plan = planned(args(Some(changes(false, None)), true)).await;
+        assert!(plan.plan_id.is_some());
+        assert!(plan.expires_at_ms.is_some());
+        let targets: Vec<_> = plan.changes.iter().map(|c| c.target.as_str()).collect();
+        assert_eq!(targets, ["lamp/a", "lamp/b", "lamp/c", "lamp/d"]);
+    }
+
+    #[tokio::test]
+    async fn a_bulk_plan_never_carries_secret_values() {
+        let mut request = args(Some(changes(true, None)), true);
+        if let Some(changes) = request.changes.as_mut() {
+            changes.pin = Some("1234".to_owned());
+        }
+        let plan = planned(request).await;
+        assert_eq!(plan.inputs, contract::JsonAny::default());
+        let record = frozen(&plan).map(|p| p.changes).unwrap_or_default();
+        assert!(!record.contains("1234"), "{record}");
+        assert!(!record.contains("pin"), "{record}");
+        assert!(record.contains("\"on\":true"), "{record}");
+    }
+
+    fn patch_matches(argv: &[&str]) -> ArgMatches {
+        cli_build::<PatchTool<Lamp>>()
+            .try_get_matches_from(argv)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn filled(argv: &[&str], stdin: &[u8]) -> Result<PatchArgs<LampKey, LampChanges>> {
+        let m = patch_matches(argv);
+        let parsed = crate::cli::parse_op_args::<PatchTool<Lamp>>(&m)?;
+        fill_from_stdin::<PatchTool<Lamp>>(&m, parsed, &mut &stdin[..])
+    }
+
+    #[test]
+    fn a_stdin_flag_fills_its_secret_field_off_argv() {
+        assert!(
+            cli_build::<GetTool<Lamp>>()
+                .get_arguments()
+                .all(|arg| arg.get_id() != "pin-stdin")
+        );
+        let args = filled(&["patch", "--id", "a", "--pin-stdin"], b"1234\r\n").ok();
+        assert_eq!(args.and_then(|a| a.changes.pin).as_deref(), Some("1234"));
+        let untouched = filled(&["patch", "--id", "a", "--pin", "9"], b"ignored").ok();
+        assert_eq!(untouched.and_then(|a| a.changes.pin).as_deref(), Some("9"));
+        assert!(
+            filled(
+                &["patch", "--id", "a", "--pin", "9", "--pin-stdin"],
+                b"1234"
+            )
+            .is_err()
+        );
+        assert!(filled(&["patch", "--id", "a", "--pin-stdin"], b"\n").is_err());
+    }
+
+    #[tokio::test]
+    async fn applying_runs_waves_in_order_once() {
+        let plan = planned(args(Some(changes(false, None)), true)).await;
+        let items = applied(&plan).await.unwrap_or_default();
+        let ids: Vec<_> = items.iter().map(|i| i.id.as_str()).collect();
+        assert_eq!(ids, ["a", "b", "c", "d"]);
+        assert!(
+            items
+                .iter()
+                .all(|i| matches!(i.result, BulkOutcome::Applied { .. }))
+        );
+        let again = applied(&plan).await.err();
+        assert_eq!(
+            again.as_ref().and_then(code).as_deref(),
+            Some("plan.expired")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_wave_skips_the_waves_after_it() {
+        let plan = planned(args(Some(changes(false, Some("b"))), true)).await;
+        let items = applied(&plan).await.unwrap_or_default();
+        assert!(matches!(items[1].result, BulkOutcome::Failed { .. }));
+        assert!(matches!(items[2].result, BulkOutcome::Applied { .. }));
+        assert!(matches!(
+            &items[3].result,
+            BulkOutcome::Skipped { caused_by, .. } if caused_by == "b"
+        ));
+    }
+
+    #[tokio::test]
+    async fn max_concurrent_bounds_each_wave() {
+        let mut request = args(Some(changes(true, None)), true);
+        request.max_concurrent = Some(1);
+        let plan = planned(request).await;
+        let items = applied(&plan).await.unwrap_or_default();
+        assert_eq!(items.len(), 4);
+        assert_eq!(PEAK.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_filter_of_false_and_empty_values_is_not_empty() {
+        let mut request = args(Some(changes(false, None)), false);
+        request.filter.fields = LampFilter {
+            room: Some(String::new()),
+            on: Some(false),
+        };
+        assert!(planned(request).await.plan_id.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_with_a_plan_id_leaves_the_plan() {
+        let plan = planned(args(Some(changes(false, None)), true)).await;
+        let mut ctx = owner();
+        ctx.set_dry_run(true);
+        let preview = applied_as(&plan, &ctx).await;
+        assert!(matches!(
+            preview,
+            Ok(Mutation::Plan { plan: ref p }) if p.plan_id == plan.plan_id && p.changes.len() == 4
+        ));
+        assert_eq!(applied(&plan).await.unwrap_or_default().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn a_caller_without_an_identity_is_refused() {
+        let err = bulk_patch::<Lamp>(args(Some(changes(false, None)), true), &caller(None))
+            .await
+            .err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("auth.required")
+        );
+    }
+
+    #[tokio::test]
+    async fn another_owner_cannot_take_the_plan() {
+        let plan = planned(args(Some(changes(false, None)), true)).await;
+        let err = applied_as(&plan, &caller(Some("u2"))).await.err();
+        assert_eq!(err.as_ref().and_then(code).as_deref(), Some("plan.expired"));
+        assert_eq!(applied(&plan).await.unwrap_or_default().len(), 4);
+    }
+
+    #[tokio::test]
+    async fn max_concurrent_defaults_to_and_is_capped_at_eight() {
+        let defaulted = planned(args(Some(changes(false, None)), true)).await;
+        assert_eq!(
+            frozen(&defaulted).and_then(|p| p.max_concurrent),
+            Some(MAX_CONCURRENT)
+        );
+        let mut request = args(Some(changes(false, None)), true);
+        request.max_concurrent = Some(100);
+        let capped = planned(request).await;
+        assert_eq!(
+            frozen(&capped).and_then(|p| p.max_concurrent),
+            Some(MAX_CONCURRENT)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_chunk_stops_the_rest_of_its_wave() {
+        let mut request = args(Some(changes(false, Some("a"))), true);
+        request.max_concurrent = Some(1);
+        let plan = planned(request).await;
+        let items = applied(&plan).await.unwrap_or_default();
+        assert!(matches!(items[0].result, BulkOutcome::Failed { .. }));
+        assert!(items[1..].iter().all(|item| matches!(
+            &item.result,
+            BulkOutcome::Skipped { caused_by, .. } if caused_by == "a"
+        )));
+    }
+
+    fn echo<'a>(
+        _tool: &'a str,
+        args: contract::JsonAny,
+        _ctx: &'a ToolCtx,
+    ) -> BoxFuture<'a, Result<contract::JsonAny>> {
+        Box::pin(async move { Ok(args) })
+    }
+
+    static ECHO: ToolDispatcher = ToolDispatcher {
+        init: || Ok(()),
+        dispatch: echo,
+        post_local_daemon: echo,
+        tool_manifest_json: String::new,
+    };
+
+    fn get_lamp(query: &[(&str, &str)]) -> BoxFuture<'static, Result<Vec<u8>>> {
+        let request = RestRequest {
+            id: Some("a".to_owned()),
+            query: query
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect(),
+            body: br#"{"on":true}"#.to_vec(),
+        };
+        Box::pin(async move { rest_call::<GetTool<Lamp>>(request, &owner(), &ECHO).await })
+    }
+
+    #[tokio::test]
+    async fn a_query_id_cannot_override_the_path_id() {
+        let err = get_lamp(&[("id", "b")]).await.err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("args.conflict")
+        );
+    }
+
+    #[tokio::test]
+    async fn a_query_key_cannot_override_the_body() {
+        let err = get_lamp(&[("on", "false")]).await.err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("args.conflict")
+        );
+    }
+
+    #[test]
+    fn every_tagged_union_carries_a_discriminator() {
+        let spec = serde_json::to_value(openapi()).unwrap_or_default();
+        let schemas = &spec["components"]["schemas"];
+        for (name, tag) in [
+            ("Mutation_for_Lamp", "kind"),
+            ("BulkOutcome_for_Lamp", "kind"),
+            ("Confirmation", "kind"),
+        ] {
+            assert_eq!(
+                schemas[name]["discriminator"]["propertyName"], tag,
+                "{name}"
+            );
+        }
+        let undiscriminated = schemas
+            .as_object()
+            .into_iter()
+            .flatten()
+            .find(|(_, schema)| {
+                schema["oneOf"]
+                    .as_array()
+                    .is_some_and(|v| tag_of(v).is_some())
+            });
+        assert!(undiscriminated.is_none(), "{undiscriminated:?}");
+        for (name, schema) in schemas.as_object().into_iter().flatten() {
+            let Some(mapping) = schema["discriminator"]["mapping"].as_object() else {
+                continue;
+            };
+            for reference in mapping.values().filter_map(JsonSchemaDoc::as_str) {
+                let target = reference.strip_prefix(COMPONENTS).unwrap_or_default();
+                assert!(
+                    schemas[target].is_object(),
+                    "{name} maps to missing {reference}"
+                );
+            }
+        }
+    }
+
+    fn flashes_route() -> Option<&'static RestRoute> {
+        rest_routes().find(|r| r.path == "/v1/lamp/{id}/flashes")
+    }
+
+    #[test]
+    fn a_sub_resource_posts_under_its_parent_item() {
+        let route = flashes_route();
+        assert_eq!(route.map(|r| r.tool), Some("lamp.flashes.create"));
+        assert!(route.is_some_and(|r| r.item && r.method == Method::Create && r.sensitive));
+        assert_eq!(
+            from_mcp_name("lamp_flashes_create"),
+            Some("lamp.flashes.create")
+        );
+        assert!(
+            inventory::iter::<CliOp>
+                .into_iter()
+                .any(|op| op.domain == "lamp.flashes" && op.verb == "create")
+        );
+    }
+
+    #[test]
+    fn a_sub_resource_carries_its_role_and_sensitivity() {
+        assert_eq!(
+            <SubPostTool<LampFlash> as OrcaToolDef>::REQUIRED_ROLE,
+            "super-admin"
+        );
+        const { assert!(<SubPostTool<LampFlash> as OrcaToolDef>::SENSITIVE) };
+        const { assert!(!<GetTool<Lamp> as OrcaToolDef>::SENSITIVE) };
+    }
+
+    #[test]
+    fn only_sensitive_operations_are_marked_in_the_spec() {
+        let spec = serde_json::to_value(openapi()).unwrap_or_default();
+        let paths = &spec["paths"];
+        let flash = &paths["/v1/lamp/{id}/flashes"]["post"];
+        assert_eq!(flash[SENSITIVE_EXTENSION], true);
+        assert_eq!(flash["requestBody"]["required"], true);
+        assert!(
+            paths["/v1/lamp/{id}"]["get"]
+                .get(SENSITIVE_EXTENSION)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_post_is_audited_with_its_key_actor_and_reason() {
+        let out =
+            SubPostTool::<LampFlash>::run(flash("applied"), &as_role("super-admin", false)).await;
+        assert!(matches!(
+            out,
+            Ok(Mutation::Applied { ref value }) if value.id == "a" && value.reason == "applied"
+        ));
+        let audits = audits_of("applied");
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].tool, "lamp.flashes.create");
+        assert_eq!(audits[0].id, "a");
+        assert_eq!(audits[0].actor, "u1");
+        assert_eq!(audits[0].outcome, RevealOutcome::Allowed);
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_post_without_a_reason_is_refused_at_its_field() {
+        let err = SubPostTool::<LampFlash>::run(flash("  "), &owner())
+            .await
+            .err();
+        let field = err
+            .as_ref()
+            .and_then(|e| e.downcast_ref::<OrcaError>())
+            .and_then(|e| e.field.clone());
+        assert_eq!(field.as_deref(), Some("reason"));
+        assert!(audits_of("  ").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_plans_without_auditing_or_echoing_the_body() {
+        let mut ctx = as_role("super-admin", false);
+        ctx.set_dry_run(true);
+        let out = SubPostTool::<LampFlash>::run(flash("planned"), &ctx).await;
+        assert!(matches!(
+            out,
+            Ok(Mutation::Plan { ref plan }) if plan.inputs.0.get("reason").is_none()
+        ));
+        assert!(audits_of("planned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_transport_refuses_a_sensitive_post_unless_the_role_may_reveal() {
+        for (reason, mcp) in [("over-mcp", true), ("local", false)] {
+            let err = SubPostTool::<LampFlash>::run(flash(reason), &as_role("admin", mcp))
+                .await
+                .err();
+            assert_eq!(
+                err.as_ref().and_then(code).as_deref(),
+                Some("auth.forbidden")
+            );
+            let refused = audits_of(reason);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].outcome, RevealOutcome::Denied);
+            let allowed =
+                SubPostTool::<LampFlash>::run(flash(reason), &as_role("super-admin", mcp)).await;
+            assert!(allowed.is_ok());
+            assert_eq!(audits_of(reason).len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_post_without_a_caller_is_refused() {
+        let err = SubPostTool::<LampFlash>::run(flash("anonymous"), &caller(None))
+            .await
+            .err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("auth.forbidden")
+        );
+        assert!(!audits_of("anonymous")[0].actor.is_empty());
+    }
+
+    #[test]
+    fn a_failed_post_is_audited_as_an_error_unless_refused() {
+        let failed = anyhow::Error::from(OrcaError::not_found("gone"));
+        let refused = anyhow::Error::from(OrcaError::forbidden("no"));
+        assert_eq!(reveal_outcome(None), RevealOutcome::Allowed);
+        assert_eq!(reveal_outcome(Some(&failed)), RevealOutcome::Error);
+        assert_eq!(reveal_outcome(Some(&refused)), RevealOutcome::Denied);
+    }
+
+    #[tokio::test]
+    async fn the_path_id_is_applied_last() {
+        let out = get_lamp(&[]).await.unwrap_or_default();
+        let lamp: Option<Lamp> = serde_json::from_slice(&out).ok();
+        assert_eq!(lamp.map(|l| l.id).as_deref(), Some("a"));
+    }
+}

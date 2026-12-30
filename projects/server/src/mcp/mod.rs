@@ -364,7 +364,8 @@ async fn tools_call(
     federated: &FederatedTools,
     caller: RpcCaller<'_>,
 ) -> JsonRpcValue {
-    let name = str_field(params, "name").unwrap_or("");
+    let requested = str_field(params, "name").unwrap_or("");
+    let name = tool_registry::resource::from_mcp_name(requested).unwrap_or(requested);
     let args = params.get("arguments").unwrap_or(&JsonRpcValue::Null);
     if let Some(detail) = call_refusal(name, federated, caller) {
         return error_reply(id, -32000, &contract::refusal::deny(name, &detail));
@@ -416,16 +417,13 @@ async fn call_registered(name: &str, args: &JsonRpcValue, tool_ctx: &ToolCtx) ->
         Ok(ambient) => ambient,
         Err(e) => return text_result(&format!("Error: {e}"), true),
     };
-    let ctx_owned = if peer.is_some() || correlation_id.is_some() {
-        let mut ctx = tool_ctx.clone();
+    let mut ctx = tool_ctx.clone();
+    if peer.is_some() || correlation_id.is_some() {
         ctx.set_peer(peer);
         ctx.set_correlation_id(correlation_id);
-        Some(ctx)
-    } else {
-        None
-    };
-    let ctx_ref: &ToolCtx = ctx_owned.as_ref().unwrap_or(tool_ctx);
-    match dispatch::dispatch(name, clean_args, ctx_ref).await {
+    }
+    ctx.set_via_mcp(true);
+    match dispatch::dispatch(name, clean_args, &ctx).await {
         Ok(value) => tool_ok_result(&value),
         Err(e) => tool_error_result(&e),
     }
@@ -504,6 +502,14 @@ pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
         .collect();
 
     let mut all_orca: Vec<JsonRpcValue> = registry_defs;
+    for def in &mut all_orca {
+        let resource_tool = str_field(def, "name")
+            .filter(|n| tool_registry::resource::is_resource_tool(n))
+            .map(tool_registry::resource::mcp_name);
+        if let (Some(mcp), Some(obj)) = (resource_tool, def.as_object_mut()) {
+            obj.insert("name".to_owned(), JsonRpcValue::String(mcp));
+        }
+    }
     if let Some(arr) = tools::tool_defs().as_array() {
         for t in arr {
             if str_field(t, "name").is_none_or(|n| !registry_names.contains(n)) {
@@ -1195,7 +1201,7 @@ mod tests {
                 plugin_id: "pid",
                 namespace: "myns",
             },
-            db::plugin_tools::ToolDecl {
+            db::plugin_tools::DeclaredTool {
                 name: "dothing",
                 description: "desc here",
                 input_schema: r#"{"type":"object","properties":{"x":{"type":"string"}}}"#,
@@ -1265,7 +1271,7 @@ mod tests {
                 plugin_id: "pid2",
                 namespace: "badns",
             },
-            db::plugin_tools::ToolDecl {
+            db::plugin_tools::DeclaredTool {
                 name: "broke",
                 description: "d",
                 input_schema: "not valid json{",
@@ -1292,7 +1298,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn stdio_tools_call_secrets_put_passes_without_a_second_factor() {
+    async fn stdio_tools_call_secrets_create_passes_without_a_second_factor() {
         use auth as _;
         ::model::ensure_crypto_provider();
         let cfg = Config::sandboxed();
@@ -1302,7 +1308,7 @@ mod tests {
         let mut reg = FederatedTools::default();
         let req = json!({
             "jsonrpc": "2.0", "id": 9, "method": "tools/call",
-            "params": { "name": "secrets.put", "arguments": { "name": "s", "value": "v", "dryRun": true } }
+            "params": { "name": "secrets.create", "arguments": { "name": "s", "value": "v", "dryRun": true } }
         });
         let resp = handle_jsonrpc(
             &req,

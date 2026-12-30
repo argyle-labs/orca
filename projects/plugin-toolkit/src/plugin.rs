@@ -475,6 +475,58 @@ impl Plugin {
     }
 
     #[must_use]
+    pub fn route_realizer<R: contract::route::RouteRealizer + 'static>(self, realizer: R) -> Self {
+        let mut def =
+            crate::backend_def::provider_backend_def(contract::route::DOMAIN, realizer.provider());
+        def.capabilities = realizer.kinds();
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::route::dispatch_op(&realizer, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn network_provider<P: contract::network::NetworkProvider + 'static>(
+        self,
+        provider: P,
+    ) -> Self {
+        self.provider_facet(contract::network::NETWORK_DOMAIN, provider)
+    }
+
+    #[must_use]
+    pub fn rule_provider<P: contract::network::RuleProvider + 'static>(self, provider: P) -> Self {
+        self.provider_facet(contract::network::RULE_DOMAIN, provider)
+    }
+
+    #[must_use]
+    pub fn provider_facet<S: contract::network::ProviderSeam + 'static>(
+        self,
+        domain: &str,
+        seam: S,
+    ) -> Self {
+        let def = crate::backend_def::provider_backend_def(domain, seam.provider());
+        self.facet(def, move |op, args| {
+            crate::reactor::block_on(contract::network::dispatch_op(&seam, op, args))
+        })
+    }
+
+    fn facet(
+        mut self,
+        def: BackendDef,
+        dispatch: impl Fn(&str, JsonRpcValue) -> Result<JsonRpcValue, JsonRpcValue> + 'static,
+    ) -> Self {
+        let prefix = def.invoke_prefix.clone();
+        self.defs.push(def);
+        self.dispatchers
+            .push(Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool
+                    .strip_prefix(&prefix)
+                    .and_then(|r| r.strip_prefix('.'))?;
+                Some(dispatch(op, args))
+            }));
+        self
+    }
+
+    #[must_use]
     pub fn security<S: contract::security::SecurityScanner + 'static>(
         mut self,
         scanner: S,
@@ -1360,5 +1412,115 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    struct DemoRealizer;
+    impl contract::route::RouteRealizer for DemoRealizer {
+        fn provider(&self) -> &'static str {
+            "edge"
+        }
+        fn kinds(&self) -> Vec<String> {
+            vec!["fqdn".to_owned()]
+        }
+        fn realize<'a>(
+            &'a self,
+            _route: &'a crate::route::Route,
+            target: &'a contract::route::RealizeTarget,
+        ) -> utils::BoxFuture<'a, Result<(), contract::route::RouteError>> {
+            let refused = target.host.is_empty();
+            Box::pin(async move {
+                if refused {
+                    Err(contract::route::RouteError::Other("no host".into()))
+                } else {
+                    Ok(())
+                }
+            })
+        }
+        fn withdraw<'a>(
+            &'a self,
+            _route: &'a crate::route::Route,
+        ) -> utils::BoxFuture<'a, Result<(), contract::route::RouteError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    struct DemoRules;
+    impl contract::network::ProviderSeam for DemoRules {
+        type Item = contract::network::TrafficRule;
+        type Write = contract::network::ResolvedTrafficRule;
+        fn provider(&self) -> &'static str {
+            "edge"
+        }
+        fn list(
+            &self,
+        ) -> utils::BoxFuture<'_, anyhow::Result<Vec<contract::network::TrafficRule>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn upsert<'a>(
+            &'a self,
+            _write: &'a contract::network::ResolvedTrafficRule,
+        ) -> utils::BoxFuture<'a, anyhow::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+        fn remove<'a>(&'a self, _name: &'a str) -> utils::BoxFuture<'a, anyhow::Result<()>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    #[test]
+    fn network_facets_advertise_their_domains_and_route_their_ops() {
+        let spec = Plugin::named("edge")
+            .route_realizer(DemoRealizer)
+            .rule_provider(DemoRules)
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
+        let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        let domains: Vec<(&str, &str)> = defs
+            .iter()
+            .map(|d| (d.domain.as_str(), d.invoke_prefix.as_str()))
+            .collect();
+        assert_eq!(
+            domains,
+            vec![
+                ("route", "route.__backend.edge"),
+                ("rule", "rule.__backend.edge"),
+            ]
+        );
+        assert_eq!(defs[0].capabilities, vec!["fqdn".to_owned()]);
+        let dispatch = spec.backend_dispatch.expect("has a dispatcher");
+        let route = serde_json::json!({ "kind": "fqdn", "scheme": "https", "value": "a.example" });
+        let realized = dispatch(
+            "route.__backend.edge.realize",
+            serde_json::json!({ "route": route, "target": { "host": "10.0.0.5" } }),
+        )
+        .expect("route facet matched");
+        assert!(realized.is_ok());
+        let refused = dispatch(
+            "route.__backend.edge.realize",
+            serde_json::json!({ "route": route, "target": { "host": "" } }),
+        )
+        .expect("route facet matched");
+        assert!(refused.is_err());
+        let listed = dispatch("rule.__backend.edge.list", serde_json::json!({}))
+            .expect("rule facet matched")
+            .expect("op ok");
+        assert_eq!(listed, serde_json::json!([]));
+        assert!(dispatch("network.__backend.edge.list", serde_json::json!({})).is_none());
+    }
+
+    #[test]
+    fn a_provider_facet_serves_its_seam_under_the_given_domain() {
+        let spec = Plugin::named("edge")
+            .provider_facet(contract::network::NETWORK_DOMAIN, DemoRules)
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
+        let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        assert_eq!(defs[0].domain, "network");
+        let dispatch = spec.backend_dispatch.expect("has a dispatcher");
+        let listed = dispatch("network.__backend.edge.list", serde_json::json!({}))
+            .expect("network facet matched")
+            .expect("op ok");
+        assert_eq!(listed, serde_json::json!([]));
+        assert!(dispatch("rule.__backend.edge.list", serde_json::json!({})).is_none());
     }
 }

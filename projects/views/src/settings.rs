@@ -1,23 +1,17 @@
-use contract::{JsonAny, OrcaError, ToolCtx};
-use derive_tool::orca_tool;
+use contract::ToolCtx;
 use rollout::policy::UpdateMode;
-use rollout::setting::{MODES, UPDATES_AUTO, mode_word, parse_mode};
+use rollout::setting::{MODES, UPDATES_AUTO, mode_word};
 
-use crate::args::SettingPlanArgs;
 use crate::build::txt;
 use crate::model::{
-    ActionIntent, ActionOpens, AllowedAction, ItemKey, PlanView, SettingChoice, SettingPending,
+    ActionIntent, ActionOpens, AllowedAction, ItemKey, SettingChoice, SettingPending,
 };
 
 #[derive(Debug, Clone, Copy)]
 pub struct DeclaredSetting {
     pub name: &'static str,
-    pub verb: &'static str,
     pub choices: fn() -> Vec<SettingChoice>,
-    pub args: fn(&ToolCtx, &str) -> anyhow::Result<JsonAny>,
 }
-
-const PROPOSE_VERB: &str = "config.source.propose";
 
 const fn mode_label(mode: UpdateMode) -> &'static str {
     match mode {
@@ -34,19 +28,9 @@ fn update_choices() -> Vec<SettingChoice> {
         .collect()
 }
 
-fn update_args(ctx: &ToolCtx, value: &str) -> anyhow::Result<JsonAny> {
-    let mode = parse_mode(value).ok_or_else(|| {
-        OrcaError::invalid(format!("`{value}` is not a choice of {UPDATES_AUTO}"))
-    })?;
-    let args = rollout::setting::propose_update_mode(ctx, mode)?;
-    Ok(JsonAny(serde_json::to_value(args)?))
-}
-
 pub const SETTINGS: &[DeclaredSetting] = &[DeclaredSetting {
     name: UPDATES_AUTO,
-    verb: PROPOSE_VERB,
     choices: update_choices,
-    args: update_args,
 }];
 
 #[must_use]
@@ -99,31 +83,6 @@ pub(crate) fn setting_offer(ctx: &ToolCtx, state: SettingState<'_>) -> Option<Al
     })
 }
 
-#[orca_tool(
-    id = "019f8d43-6e5c-7f0a-9b32-4c5d6e7f8094",
-    domain = "setting",
-    verb = "plan",
-    role = "read",
-    local_only = true,
-    core_planned = false,
-    data_mutation = false,
-    description = "Plans changing a setting a view offered (`opens.kind = setting`): checks `value` is one of its choices, runs the setting's verb as a dry run and answers the same plan `action.plan` does, which `plan.apply` runs. Settings are declared by the server; the verb's own role checks apply. `updates.auto` proposes the change to `config/_fleet/rollout.toml` as a change request on the config repo's forge; its value changes only once that is merged with an admin-signed commit and applied."
-)]
-async fn setting_plan_verb(args: SettingPlanArgs, ctx: &ToolCtx) -> anyhow::Result<PlanView> {
-    let SettingPlanArgs { name, value } = args;
-    let setting = declared(&name).ok_or_else(|| {
-        OrcaError::not_found(format!("`{name}` is not a setting this server declares"))
-            .with_code("setting.unknown")
-    })?;
-    anyhow::ensure!(
-        (setting.choices)().iter().any(|c| c.value == value),
-        OrcaError::invalid(format!("`{value}` is not a choice of {name}"))
-            .with_code("setting.choice")
-    );
-    let call = (setting.args)(ctx, &value)?;
-    crate::actions::dry_run_plan(setting.verb, &call, ctx).await
-}
-
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -160,7 +119,6 @@ pub(crate) mod tests {
     #[test]
     fn updates_auto_is_declared_with_the_three_policy_modes() {
         let s = declared(UPDATES_AUTO).unwrap();
-        assert_eq!(s.verb, PROPOSE_VERB);
         let values: Vec<String> = (s.choices)().into_iter().map(|c| c.value).collect();
         assert_eq!(values, ["manual", "auto", "protected"]);
         assert!(declared("nothing.here").is_none());
@@ -194,29 +152,5 @@ pub(crate) mod tests {
             offer.opens,
             ActionOpens::Setting { pending: None, .. }
         ));
-    }
-
-    #[tokio::test]
-    async fn an_unknown_setting_or_choice_is_refused_before_anything_runs() {
-        let ctx = tool_registry::test_ctx();
-        let unknown = setting_plan_verb(
-            SettingPlanArgs {
-                name: "nothing.here".into(),
-                value: "x".into(),
-            },
-            &ctx,
-        )
-        .await;
-        assert!(unknown.is_err());
-        let bad = setting_plan_verb(
-            SettingPlanArgs {
-                name: UPDATES_AUTO.into(),
-                value: "auto-rc".into(),
-            },
-            &ctx,
-        )
-        .await
-        .unwrap_err();
-        assert!(format!("{bad:#}").contains("not a choice"));
     }
 }

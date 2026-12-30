@@ -22,6 +22,8 @@ pub mod lifecycle;
 pub mod logging;
 pub mod lxc_exec;
 pub mod lxc_push;
+#[cfg(feature = "tools")]
+pub mod network;
 #[cfg(all(feature = "tools", feature = "endpoints"))]
 pub mod plugin;
 pub mod prelude;

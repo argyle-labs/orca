@@ -215,6 +215,16 @@ pub fn vpn_backend_def(name: &str) -> crate::abi::BackendDef {
 }
 
 #[must_use]
+pub fn provider_backend_def(domain: &str, name: &str) -> crate::abi::BackendDef {
+    crate::abi::BackendDef {
+        domain: domain.to_owned(),
+        name: name.to_owned(),
+        invoke_prefix: format!("{domain}.__backend.{name}"),
+        ..Default::default()
+    }
+}
+
+#[must_use]
 pub fn host_facts_backend_def(name: &str, invoke_prefix: &str) -> crate::abi::BackendDef {
     crate::abi::BackendDef {
         domain: "host_facts".to_owned(),

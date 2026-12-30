@@ -1,0 +1,401 @@
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, HashMap};
+use std::sync::OnceLock;
+
+use anyhow::Result;
+use schemars::JsonSchema;
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+
+use crate::ToolCtx;
+use crate::api::{BulkWave, IsEmpty, ListQuery, Mutation};
+use crate::paging::Page;
+use utils::BoxFuture;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    List,
+    Get,
+    Create,
+    Patch,
+    BulkPatch,
+    Delete,
+}
+
+impl Method {
+    pub const ALL: [Self; 6] = [
+        Self::List,
+        Self::Get,
+        Self::Create,
+        Self::Patch,
+        Self::BulkPatch,
+        Self::Delete,
+    ];
+
+    #[must_use]
+    pub const fn verb(self) -> &'static str {
+        match self {
+            Self::List => "list",
+            Self::Get => "get",
+            Self::Create => "create",
+            Self::Patch => "patch",
+            Self::BulkPatch => "bulk-patch",
+            Self::Delete => "delete",
+        }
+    }
+
+    #[must_use]
+    pub const fn http(self) -> &'static str {
+        match self {
+            Self::List | Self::Get => "get",
+            Self::Create => "post",
+            Self::Patch | Self::BulkPatch => "patch",
+            Self::Delete => "delete",
+        }
+    }
+
+    #[must_use]
+    pub const fn writes(self) -> bool {
+        matches!(
+            self,
+            Self::Create | Self::Patch | Self::BulkPatch | Self::Delete
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResourceToolName {
+    pub name: &'static str,
+    pub summary: &'static str,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ResourceTools {
+    pub list: ResourceToolName,
+    pub get: ResourceToolName,
+    pub create: ResourceToolName,
+    pub patch: ResourceToolName,
+    pub bulk_patch: ResourceToolName,
+    pub delete: ResourceToolName,
+}
+
+impl ResourceTools {
+    #[must_use]
+    pub const fn of(&self, method: Method) -> ResourceToolName {
+        match method {
+            Method::List => self.list,
+            Method::Get => self.get,
+            Method::Create => self.create,
+            Method::Patch => self.patch,
+            Method::BulkPatch => self.bulk_patch,
+            Method::Delete => self.delete,
+        }
+    }
+}
+
+pub trait ResourceDecl: Sized + Send + Sync + 'static {
+    const NAME: &'static str;
+    const SINGLETON: bool;
+    const METHODS: &'static [Method];
+    const TOOLS: ResourceTools;
+
+    #[must_use]
+    fn declares(method: Method) -> bool {
+        match method {
+            Method::BulkPatch => !Self::SINGLETON && Self::METHODS.contains(&Method::Patch),
+            Method::List | Method::Get | Method::Create | Method::Patch | Method::Delete => {
+                Self::METHODS.contains(&method)
+            }
+        }
+    }
+
+    fn require(method: Method) -> Result<ResourceToolName> {
+        if Self::declares(method) {
+            return Ok(Self::TOOLS.of(method));
+        }
+        Err(
+            crate::OrcaError::invalid(format!("{} does not support {}", Self::NAME, method.verb()))
+                .with_code("method.undeclared")
+                .into(),
+        )
+    }
+}
+
+pub trait ResourceData:
+    Serialize + DeserializeOwned + JsonSchema + Clone + Send + Sync + 'static
+{
+}
+
+impl<T> ResourceData for T where
+    T: Serialize + DeserializeOwned + JsonSchema + Clone + Send + Sync + 'static
+{
+}
+
+pub type Query<R> = ListQuery<<R as Resource>::Filter, <R as Resource>::SortKey>;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdinField {
+    pub field: &'static str,
+    pub flag: &'static str,
+}
+
+pub trait Resource: ResourceDecl {
+    type Item: ResourceData;
+    type Filter: ResourceData + clap::Args + Default + IsEmpty;
+    type SortKey: ResourceData + clap::ValueEnum;
+    type Key: ResourceData + clap::Args;
+    type Draft: ResourceData + clap::Args;
+    type Changes: ResourceData + clap::Args;
+    const READ_ROLE: &'static str = "any";
+    const WRITE_ROLE: &'static str = "admin";
+    const STDIN_FIELDS: &'static [StdinField] = &[];
+
+    fn list(_query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
+        Box::pin(async { Err(missing::<Self>(Method::List)) })
+    }
+
+    fn get(_key: Self::Key, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self::Item>> {
+        Box::pin(async { Err(missing::<Self>(Method::Get)) })
+    }
+
+    fn create(_draft: Self::Draft, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
+        Box::pin(async { Err(missing::<Self>(Method::Create)) })
+    }
+
+    fn patch(
+        _key: Self::Key,
+        _changes: Self::Changes,
+        _ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
+        Box::pin(async { Err(missing::<Self>(Method::Patch)) })
+    }
+
+    fn delete(_key: Self::Key, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
+        Box::pin(async { Err(missing::<Self>(Method::Delete)) })
+    }
+
+    fn check_bulk_changes(_changes: &Self::Changes) -> Result<()> {
+        Ok(())
+    }
+
+    fn select(_filter: Self::Filter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
+        Box::pin(async { Err(missing::<Self>(Method::BulkPatch)) })
+    }
+
+    #[must_use]
+    fn placement(_id: &str) -> Placement {
+        Placement::default()
+    }
+
+    #[must_use]
+    fn order(ids: Vec<String>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<BulkWave>>> {
+        Box::pin(async move { Ok(tree_order(ids, Self::placement, &raft_voters())) })
+    }
+}
+
+pub trait SubResourceDecl: Sized + Send + Sync + 'static {
+    const DOMAIN: &'static str;
+    const TOOL: ResourceToolName;
+}
+
+pub trait SubResource: SubResourceDecl {
+    type Of: Resource;
+    type Body: ResourceData + clap::Args;
+    type Output: ResourceData;
+    const REQUIRED_ROLE: &'static str = "admin";
+    const SENSITIVE: bool = false;
+
+    fn reason(_body: &Self::Body) -> Option<&str> {
+        None
+    }
+
+    fn post(
+        key: <Self::Of as Resource>::Key,
+        body: Self::Body,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self::Output>>>;
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Placement {
+    pub parent: Option<String>,
+    pub member: bool,
+}
+
+static RAFT_VOTERS: OnceLock<fn() -> Vec<String>> = OnceLock::new();
+
+pub fn set_raft_voters(voters: fn() -> Vec<String>) {
+    if RAFT_VOTERS.set(voters).is_err() {
+        tracing::warn!("the raft voter source is already set");
+    }
+}
+
+fn raft_voters() -> Vec<String> {
+    RAFT_VOTERS.get().map(|voters| voters()).unwrap_or_default()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Rank {
+    Leaf,
+    Member,
+    Voter,
+}
+
+pub fn tree_order(
+    ids: Vec<String>,
+    placement: impl Fn(&str) -> Placement,
+    voters: &[String],
+) -> Vec<BulkWave> {
+    let placements: HashMap<String, Placement> =
+        ids.iter().map(|id| (id.clone(), placement(id))).collect();
+    let parent_in_set = |id: &str| {
+        placements
+            .get(id)
+            .and_then(|p| p.parent.as_deref())
+            .filter(|parent| placements.contains_key(*parent))
+    };
+    let depth = |id: &str| {
+        std::iter::successors(parent_in_set(id), |parent| parent_in_set(parent))
+            .take(placements.len())
+            .count()
+    };
+    let mut groups: BTreeMap<(Rank, Reverse<usize>), Vec<String>> = BTreeMap::new();
+    for id in ids {
+        let rank = if voters.contains(&id) {
+            Rank::Voter
+        } else if placements.get(&id).is_some_and(|p| p.member) {
+            Rank::Member
+        } else {
+            Rank::Leaf
+        };
+        groups
+            .entry((rank, Reverse(depth(&id))))
+            .or_default()
+            .push(id);
+    }
+    groups
+        .into_iter()
+        .flat_map(|((rank, _), ids)| match rank {
+            Rank::Voter => ids
+                .into_iter()
+                .map(|id| BulkWave {
+                    ids: vec![id],
+                    limit: Some(1),
+                })
+                .collect(),
+            Rank::Leaf | Rank::Member => vec![BulkWave { ids, limit: None }],
+        })
+        .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BulkPlanRecord {
+    pub id: String,
+    pub resource: String,
+    pub owner: String,
+    pub changes: String,
+    pub ids: Vec<String>,
+    pub max_concurrent: Option<u32>,
+    pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubResourceAudit {
+    pub tool: String,
+    pub id: String,
+    pub actor: String,
+    pub reason: String,
+    pub outcome: RevealOutcome,
+    pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevealOutcome {
+    Allowed,
+    Denied,
+    Error,
+}
+
+impl RevealOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Denied => "denied",
+            Self::Error => "error",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(stored: &str) -> Option<Self> {
+        [Self::Allowed, Self::Denied, Self::Error]
+            .into_iter()
+            .find(|outcome| outcome.as_str() == stored)
+    }
+}
+
+fn missing<R: ResourceDecl>(method: Method) -> anyhow::Error {
+    R::require(method).err().unwrap_or_else(|| {
+        crate::OrcaError::internal(format!(
+            "{} declares {} but does not implement it",
+            R::NAME,
+            method.verb()
+        ))
+        .into()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wave(ids: &[&str], limit: Option<u32>) -> BulkWave {
+        BulkWave {
+            ids: ids.iter().map(|id| (*id).to_owned()).collect(),
+            limit,
+        }
+    }
+
+    fn placement(id: &str) -> Placement {
+        let (parent, member) = match id {
+            "app" => (Some("vm"), false),
+            "vm" => (Some("host-a"), false),
+            "host-a" | "host-b" | "voter-a" | "voter-b" => (None, true),
+            _ => (None, false),
+        };
+        Placement {
+            parent: parent.map(str::to_owned),
+            member,
+        }
+    }
+
+    #[test]
+    fn children_then_parents_then_members_then_voters_one_at_a_time() {
+        let ids = [
+            "voter-a", "host-a", "vm", "app", "host-b", "voter-b", "lone",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        let voters = ["voter-a", "voter-b"].map(str::to_owned).to_vec();
+        assert_eq!(
+            tree_order(ids, placement, &voters),
+            vec![
+                wave(&["app"], None),
+                wave(&["vm"], None),
+                wave(&["lone"], None),
+                wave(&["host-a", "host-b"], None),
+                wave(&["voter-a"], Some(1)),
+                wave(&["voter-b"], Some(1)),
+            ]
+        );
+    }
+
+    #[test]
+    fn with_no_tree_and_no_voters_everything_is_one_wave() {
+        let ids = ["a", "b"].map(str::to_owned).to_vec();
+        assert_eq!(
+            tree_order(ids, |_| Placement::default(), &[]),
+            vec![wave(&["a", "b"], None)]
+        );
+    }
+}

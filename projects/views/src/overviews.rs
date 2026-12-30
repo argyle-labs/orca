@@ -362,7 +362,7 @@ pub(crate) fn notifications(list: &[NotificationView], ctx: &ToolCtx) -> SeamPag
 }
 
 #[must_use]
-pub(crate) fn secrets(list: &[auth::secrets::SecretEntry]) -> SeamPage {
+pub(crate) fn secrets(list: &[auth::secrets::OrcaSecret]) -> SeamPage {
     let mut out = page(
         "Secrets",
         "Secret references and where they are kept; values stay in the store",
@@ -374,7 +374,7 @@ pub(crate) fn secrets(list: &[auth::secrets::SecretEntry]) -> SeamPage {
         grouped(
             "by-backend",
             "By store",
-            list.iter().map(|x| x.backend.as_str()),
+            list.iter().map(|x| x.source.as_str()),
         ),
         rows(
             "secrets",
@@ -382,9 +382,9 @@ pub(crate) fn secrets(list: &[auth::secrets::SecretEntry]) -> SeamPage {
             list.iter()
                 .map(|x| {
                     row(
-                        ItemKey::of(&["secret", &x.name]),
+                        ItemKey::of(&["secret", x.id.as_str()]),
                         txt(&x.name),
-                        txt(&x.backend),
+                        txt(&x.source),
                         RowParts {
                             status: Some(status(
                                 &format!(
@@ -818,7 +818,12 @@ async fn notify_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<Se
 #[orca_tool(id = "019b579b-9535-75b7-a5a8-8a4550798bf0", domain = "secret", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["secrets.list"], description = "Secret references counted by the store that keeps each; values never leave the store.")]
 async fn secret_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(secrets(
-        &fetch_all::<_, auth::secrets::SecretListReport>("secrets.list", &NoFilter {}, ctx).await?,
+        &fetch_all::<_, contract::paging::Page<auth::secrets::OrcaSecret>>(
+            "secrets.list",
+            &NoFilter {},
+            ctx,
+        )
+        .await?,
     ))
 }
 

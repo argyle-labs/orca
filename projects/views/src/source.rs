@@ -67,6 +67,13 @@ pub(crate) async fn fetch_all<F: Serialize + Sync, O: Paged>(
     Ok(fetch_pages::<F, O>(verb, filter, ctx).await?.0)
 }
 
+impl<T: DeserializeOwned> Paged for contract::paging::Page<T> {
+    type Item = T;
+    fn take_page(&mut self) -> (Vec<T>, Option<String>) {
+        (std::mem::take(&mut self.items), self.next_cursor.take())
+    }
+}
+
 macro_rules! paged {
     ($output:ty, $field:ident, $item:ty) => {
         impl Paged for $output {
@@ -104,11 +111,6 @@ paged!(
     system_ops::notify_tools::NotificationView
 );
 paged!(
-    auth::secrets::SecretListReport,
-    secrets,
-    auth::secrets::SecretEntry
-);
-paged!(
     system_plugins::plugin_manager::PluginListOutput,
     plugins,
     system_plugins::plugin_manager::PluginListRow
@@ -124,8 +126,7 @@ paged!(
     system_storage::replication::EndpointEntry
 );
 
-#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
-pub(crate) struct NoFilter {}
+pub(crate) use contract::api::NoFilter;
 
 #[must_use]
 pub(crate) fn is_admin(ctx: &ToolCtx) -> bool {

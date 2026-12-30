@@ -23,7 +23,7 @@ enum Layout<T> {
 }
 
 #[derive(Debug)]
-pub(crate) struct Change {
+pub(crate) struct BaselineChange {
     pub(crate) krate: String,
     pub(crate) lint: String,
     pub(crate) allowed: u64,
@@ -46,8 +46,8 @@ pub(crate) struct NewSite {
 
 #[derive(Debug, Default)]
 pub(crate) struct Comparison {
-    pub(crate) rises: Vec<Change>,
-    pub(crate) drops: Vec<Change>,
+    pub(crate) rises: Vec<BaselineChange>,
+    pub(crate) drops: Vec<BaselineChange>,
     pub(crate) new_sites: Vec<NewSite>,
 }
 
@@ -114,7 +114,7 @@ impl Baseline {
         counts: &Counts,
         selection: &CrateSelection,
         allow_raise: bool,
-    ) -> (Option<Self>, Vec<Change>) {
+    ) -> (Option<Self>, Vec<BaselineChange>) {
         let selected: Tally = counts
             .0
             .iter()
@@ -177,7 +177,7 @@ impl Baseline {
     }
 }
 
-pub(crate) fn rises(before: &LintCounts, after: &LintCounts) -> Vec<Change> {
+pub(crate) fn rises(before: &LintCounts, after: &LintCounts) -> Vec<BaselineChange> {
     let empty = BTreeMap::new();
     let mut rises = Vec::new();
     for (krate, lints) in after {
@@ -237,8 +237,8 @@ fn lint_counts(tally: &Tally) -> LintCounts {
         .collect()
 }
 
-fn change(krate: &str, lint: &str, allowed: u64, now: u64) -> Change {
-    Change {
+fn change(krate: &str, lint: &str, allowed: u64, now: u64) -> BaselineChange {
+    BaselineChange {
         krate: krate.to_owned(),
         lint: lint.to_owned(),
         allowed,

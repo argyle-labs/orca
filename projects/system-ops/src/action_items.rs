@@ -659,7 +659,7 @@ mod tests {
         assert!(admissible(CREATE, &steps()));
         assert!(!admissible(
             CREATE,
-            &steps_with(vec![], "secrets.put", None)
+            &steps_with(vec![], "secrets.patch", None)
         ));
         assert!(!admissible(
             CREATE,

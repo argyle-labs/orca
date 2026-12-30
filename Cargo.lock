@@ -2673,6 +2673,7 @@ checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb",
  "log",
  "portable-atomic",
  "portable-atomic-util",
@@ -2699,6 +2700,12 @@ dependencies = [
  "quote",
  "syn 3.0.10",
 ]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "jni"
@@ -3876,6 +3883,7 @@ dependencies = [
  "anyhow",
  "arc-swap",
  "async-trait",
+ "clap",
  "getrandom 0.4.4",
  "include_dir",
  "orca-derive",
@@ -3886,6 +3894,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "thiserror 2.0.21",
  "tokio",
  "tracing",
  "uuid",
@@ -4219,6 +4228,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "clap",
+ "inventory",
  "orca-contract",
  "orca-db",
  "orca-derive",
@@ -4228,6 +4238,7 @@ dependencies = [
  "orca-mesh",
  "orca-scrub",
  "orca-system",
+ "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
  "serde_json",
@@ -4276,6 +4287,7 @@ dependencies = [
  "orca-utils",
  "orca-views",
  "orca-workspace-hack",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",
@@ -4765,19 +4777,23 @@ dependencies = [
  "clap",
  "futures",
  "inventory",
+ "jiff",
  "orca-config-source",
  "orca-contract",
  "orca-db",
  "orca-derive",
  "orca-derive-tool",
  "orca-identities",
+ "orca-inventory",
  "orca-macro-runtime",
  "orca-mesh",
  "orca-net",
  "orca-notifications",
+ "orca-secrets",
  "orca-system",
  "orca-system-lifecycle",
  "orca-system-plugins",
+ "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4785,20 +4801,10 @@ dependencies = [
  "serde",
  "serde_json",
  "serde_path_to_error",
+ "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
  "tracing",
-]
-
-[[package]]
-name = "orca-route"
-version = "0.0.0"
-dependencies = [
- "orca-derive",
- "orca-utils",
- "orca-workspace-hack",
- "thiserror 2.0.21",
- "tokio",
 ]
 
 [[package]]
@@ -4881,6 +4887,7 @@ dependencies = [
  "orca-system-services",
  "orca-system-storage",
  "orca-tls",
+ "orca-tool-registry",
  "orca-utils",
  "orca-views",
  "orca-wire",
@@ -5132,6 +5139,7 @@ dependencies = [
  "anyhow",
  "async-trait",
  "clap",
+ "inventory",
  "orca-container-runtime",
  "orca-containers",
  "orca-contract",
@@ -5140,12 +5148,14 @@ dependencies = [
  "orca-derive",
  "orca-derive-tool",
  "orca-dispatch",
+ "orca-macro-runtime",
  "orca-mesh",
  "orca-net",
  "orca-notifications",
  "orca-plugin-toolkit",
  "orca-scrub",
  "orca-system",
+ "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -5293,7 +5303,6 @@ dependencies = [
  "orca-notifications",
  "orca-plugin-toolkit",
  "orca-rollout",
- "orca-route",
  "orca-storage",
  "orca-system",
  "orca-system-ops",

@@ -224,6 +224,26 @@
             ('build'), ('vendor'), ('.trash'), ('logs'), ('memory'),
             ('plugins'), ('.turbo'), ('coverage'), ('out'), ('.cache');
 
+        CREATE TABLE IF NOT EXISTS bulk_plans (
+            id             TEXT PRIMARY KEY,
+            resource       TEXT NOT NULL,
+            owner          TEXT NOT NULL,
+            changes        TEXT NOT NULL,
+            ids            TEXT NOT NULL,
+            max_concurrent INTEGER,
+            expires_at_ms  INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS secret_reveals (
+            tool        TEXT NOT NULL,
+            secret_name TEXT NOT NULL,
+            actor       TEXT NOT NULL,
+            reason      TEXT NOT NULL,
+            outcome     TEXT NOT NULL CHECK (outcome IN ('allowed', 'denied', 'error')),
+            at_ms       INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS secret_reveals_by_name ON secret_reveals (secret_name, at_ms);
+
         CREATE TABLE IF NOT EXISTS settings (
             key        TEXT PRIMARY KEY,
             value      TEXT NOT NULL,
@@ -536,7 +556,8 @@
             id           TEXT PRIMARY KEY,
             name         TEXT NOT NULL UNIQUE,
             token_hash   TEXT NOT NULL UNIQUE,
-            role         TEXT NOT NULL CHECK (role IN ('admin','read')),
+            -- See 20261230000000__api_tokens_super_admin.
+            role         TEXT NOT NULL CHECK (role IN ('super-admin','admin','read')),
             created_at   TEXT NOT NULL,
             last_used_at TEXT,
             expires_at   TEXT,

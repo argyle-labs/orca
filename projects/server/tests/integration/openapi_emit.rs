@@ -104,7 +104,7 @@ mod openapi_emit_tests {
             .expect("write emitted spec");
         assert!(
             emitted == include_str!("../../../../openapi.json"),
-            "openapi.json is stale: run `make openapi` and commit the result"
+            "openapi.json is stale: run `orca openapi emit > openapi.json` and commit the result"
         );
     }
 

@@ -1,4 +1,6 @@
+pub mod allowed_refs;
 pub mod plugin_columns;
+pub mod reveals;
 
 use anyhow::Result;
 use db::settings;
@@ -147,19 +149,73 @@ pub fn upsert(
         )
         .is_ok();
     conn.execute(
-        "INSERT INTO secrets (name, backend, ref_path, description, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4,
+        "INSERT INTO secrets (id, name, backend, ref_path, description, created_at, updated_at)
+         VALUES (?5, ?1, ?2, ?3, ?4,
                  strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
                  strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
          ON CONFLICT(name) DO UPDATE SET
+             id          = COALESCE(secrets.id, excluded.id),
              backend     = excluded.backend,
              ref_path    = excluded.ref_path,
              description = excluded.description,
              updated_at  = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-        rusqlite::params![name, backend, ref_path, description],
+        rusqlite::params![name, backend, ref_path, description, utils::id::new()],
     )?;
     clear_restore_state(conn, name)?;
+    if backend != BACKEND_INLINE {
+        settings::secret_delete(conn, name)?;
+    }
     Ok(!existed)
+}
+
+pub fn ids(conn: &Connection) -> Result<std::collections::HashMap<String, utils::id::Id>> {
+    let mut stmt = conn.prepare("SELECT name, id FROM secrets WHERE id IS NOT NULL")?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    rows.into_iter()
+        .map(|(name, id)| Ok((name, id.parse()?)))
+        .collect()
+}
+
+pub fn assign_missing_ids(conn: &Connection) -> Result<usize> {
+    let names = conn
+        .prepare("SELECT name FROM secrets WHERE id IS NULL")?
+        .query_map([], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for name in &names {
+        conn.execute(
+            "UPDATE secrets SET id = ?2 WHERE name = ?1 AND id IS NULL",
+            rusqlite::params![name, utils::id::new()],
+        )?;
+    }
+    Ok(names.len())
+}
+
+pub fn name_of(conn: &Connection, id: &str) -> Result<Option<String>> {
+    match conn.query_row(
+        "SELECT name FROM secrets WHERE id = ?1",
+        rusqlite::params![id],
+        |row| row.get(0),
+    ) {
+        Ok(name) => Ok(Some(name)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+pub fn id_of(conn: &Connection, name: &str) -> Result<Option<utils::id::Id>> {
+    match conn.query_row(
+        "SELECT id FROM secrets WHERE name = ?1 AND id IS NOT NULL",
+        rusqlite::params![name],
+        |row| row.get::<_, String>(0),
+    ) {
+        Ok(id) => Ok(Some(id.parse()?)),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+        Err(e) => Err(e.into()),
+    }
 }
 
 pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
@@ -546,6 +602,34 @@ pub fn ensure_backend_registered(backend: &str) -> Result<()> {
     ))
 }
 
+pub async fn backend_capabilities(
+    backend: &str,
+) -> Result<contract::secrets_backend::BackendCapabilities> {
+    if backend == BACKEND_INLINE {
+        return Ok(contract::secrets_backend::BackendCapabilities::writable());
+    }
+    contract::secrets_backend::capabilities(backend).await
+}
+
+#[must_use]
+pub fn sources() -> Vec<(String, contract::secrets_backend::BackendCapabilities)> {
+    use contract::secrets_backend::{BackendCapabilities, cached_capabilities};
+    let mut names: Vec<String> = contract::secrets_backend::providers()
+        .iter()
+        .map(|p| p.name().to_owned())
+        .collect();
+    names.sort();
+    let external = names.into_iter().map(|name| {
+        let capabilities = cached_capabilities(&name).unwrap_or_else(|| {
+            BackendCapabilities::unknown("this source has not reported its capabilities yet")
+        });
+        (name, capabilities)
+    });
+    std::iter::once((BACKEND_INLINE.to_owned(), BackendCapabilities::writable()))
+        .chain(external)
+        .collect()
+}
+
 pub fn exec_secret_op_pooled(
     principal: &Principal,
     op: &plugin_abi::SecretOp,
@@ -849,6 +933,42 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_secret_off_inline_purges_its_stored_value() {
+        let conn = test_conn().unwrap();
+        upsert(&conn, "app.tok", BACKEND_INLINE, "", None).unwrap();
+        put_inline_value(&conn, "app.tok", "one").unwrap();
+        put_inline_value(&conn, "app.tok", "two").unwrap();
+        upsert(
+            &conn,
+            "app.tok",
+            "fake-959",
+            "fake://vault/item/credential",
+            None,
+        )
+        .unwrap();
+        assert_eq!(read_inline_value(&conn, "app.tok").unwrap(), None);
+        assert!(restore_inline_value(&conn, "app.tok").is_err());
+    }
+
+    #[tokio::test]
+    async fn sources_answer_from_the_capability_cache() {
+        contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
+        contract::secrets_backend::capabilities("fake-959")
+            .await
+            .unwrap();
+        let listed = sources();
+        assert_eq!(listed[0].0, BACKEND_INLINE);
+        let fake = listed
+            .into_iter()
+            .find(|(name, _)| name == "fake-959")
+            .map(|(_, capabilities)| capabilities);
+        assert_eq!(
+            fake,
+            Some(contract::secrets_backend::BackendCapabilities::read_only())
+        );
+    }
+
+    #[test]
     fn ensure_backend_registered_rejects_unknown_and_lists_registered() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
         assert!(ensure_backend_registered("inline").is_ok());
@@ -996,10 +1116,36 @@ mod tests {
         assert_eq!(r.backend, "inline");
         assert_eq!(r.description.as_deref(), Some("PAT for releases"));
 
+        let id = id_of(&conn, "github_token").unwrap().unwrap();
+        assert_eq!(
+            name_of(&conn, id.as_str()).unwrap().as_deref(),
+            Some("github_token")
+        );
         let created = upsert(&conn, "github_token", "inline", "", Some("rotated")).unwrap();
         assert!(!created);
+        assert_eq!(id_of(&conn, "github_token").unwrap(), Some(id));
         let r = get(&conn, "github_token").unwrap().unwrap();
         assert_eq!(r.description.as_deref(), Some("rotated"));
+    }
+
+    #[test]
+    fn a_row_without_an_id_gets_one_and_still_resolves_by_name() {
+        let conn = test_conn().unwrap();
+        conn.execute(
+            "INSERT INTO secrets (name, backend) VALUES ('legacy.token', 'inline')",
+            [],
+        )
+        .unwrap();
+        assert!(id_of(&conn, "legacy.token").unwrap().is_none());
+        assert_eq!(assign_missing_ids(&conn).unwrap(), 1);
+        let id = id_of(&conn, "legacy.token").unwrap().unwrap();
+        assert_eq!(assign_missing_ids(&conn).unwrap(), 0);
+        assert_eq!(id_of(&conn, "legacy.token").unwrap(), Some(id));
+        assert_eq!(
+            get(&conn, "legacy.token").unwrap().unwrap().backend,
+            "inline"
+        );
+        assert_eq!(ids(&conn).unwrap().len(), 1);
     }
 
     #[test]

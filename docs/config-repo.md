@@ -4,7 +4,7 @@ A git repository declares the fleet's configuration. Every system that has the r
 
 ## The setting
 
-`orca config source repo upsert` (role `super-admin`, runs on the local system only) stores `config_source.repo`:
+The `configRepo` field of the settings resource (`PATCH /v1/settings`, `settings_patch` over MCP, `orca settings patch --config-repo '<json>'`; setting it needs `super-admin` and a caller on the local system) stores `config_source.repo`:
 
 | Field | Meaning |
 |---|---|
@@ -121,9 +121,9 @@ Every step is recorded with its commit and actor: webhook, pull, plan, reject, h
 
 ## Operator setup
 
-1. Create the webhook key secret: `orca secrets upsert config-repo.webhook --value-stdin`. For an `https://` repo, also create a token secret, for example `config-repo.token`.
+1. Create the webhook key secret: `orca secrets create --name config-repo.webhook --value-stdin` with the key piped in (preferred: `--value` puts it in argv, where any local process can read it). For an `https://` repo, also create a token secret, for example `config-repo.token`.
 2. Write the allowed-signers file outside the checkout, with one `<principal> namespaces="git" <ssh-public-key>` line per approver.
-3. Set the repo: `orca config source repo upsert --url <clone-url> --checkout <abs-path> --allowed-signers <abs-path> --webhook-secret config-repo.webhook [--credential config-repo.token] [--known-hosts <abs-path>]` (`--known-hosts` is required for ssh URLs).
+3. Set the repo: `orca settings patch --config-repo '{"url": "<clone-url>", "checkout": "<abs-path>", "allowedSigners": "<abs-path>", "webhookSecret": "config-repo.webhook", "credential": "config-repo.token", "knownHosts": "<abs-path>"}'` (`knownHosts` is required for ssh URLs; `credential` is optional).
 4. Bind each approver: `orca config source signer upsert --principal <principal> --user-id <orca-user-id>`.
 5. In the forge, add a push webhook to `https://<orca-host>/api/hooks/config-source`. Use content type `application/json`, the same key, and push events only.
 6. Protect the branch, so only reviewed merges land on it.

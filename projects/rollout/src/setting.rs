@@ -1,5 +1,4 @@
-use anyhow::{Context, Result};
-use config_source::propose::ProposeArgs;
+use anyhow::Result;
 
 use crate::policy::{POLICY_FILE, RolloutPolicy, UpdateMode};
 
@@ -74,30 +73,6 @@ pub fn with_default_update(source: &str, mode: UpdateMode) -> Result<String> {
         "{POLICY_FILE} sets its defaults in a shape orca cannot edit; change `[defaults] update` by hand"
     );
     Ok(edited)
-}
-
-pub fn propose_update_mode(ctx: &contract::ToolCtx, mode: UpdateMode) -> Result<ProposeArgs> {
-    let repo = db::pool::Db::process().read(config_source::sync::configured)?;
-    let git =
-        config_source::git::Git::new(&repo, config_source::sync::child_env(&ctx.config.env), None);
-    let applied = db::pool::Db::process()
-        .read(|conn| {
-            config_source::fleet_docs::applied_document(
-                conn,
-                &git,
-                repo.require_signed,
-                POLICY_FILE,
-            )
-        })
-        .context("the update setting edits the applied rollout policy")?;
-    Ok(ProposeArgs {
-        document: POLICY_FILE.to_owned(),
-        text: with_default_update(&applied.text, mode)?,
-        base: applied.commit,
-        title: format!("Set fleet updates to {}", mode_word(mode)),
-        setting: Some(UPDATES_AUTO.to_owned()),
-        value: Some(mode_word(mode).to_owned()),
-    })
 }
 
 #[cfg(test)]

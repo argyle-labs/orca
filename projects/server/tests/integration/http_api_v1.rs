@@ -3,7 +3,8 @@ use crate::http;
 
 use axum::http::{HeaderValue, StatusCode};
 use common::{
-    mint_admin_token, mint_token, mint_token_with, oneshot_with_headers, with_isolated_env,
+    mint_admin_token, mint_super_admin_token, mint_token, mint_token_with, oneshot_with_headers,
+    with_isolated_env,
 };
 use http::{oneshot_json, oneshot_raw};
 use utils::json::JsonRpcValue;
@@ -183,7 +184,12 @@ async fn auth_token_list_round_trips_minted_token() -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::OK, "body: {body}");
     let tokens = body["tokens"].as_array().expect("tokens array present");
     assert_eq!(tokens.len(), 1, "the one minted token should be listed");
-    assert_eq!(tokens[0]["name"], serde_json::json!("integration"));
+    assert!(
+        tokens[0]["name"]
+            .as_str()
+            .is_some_and(|name| name.starts_with("integration-")),
+        "body: {body}"
+    );
     assert_eq!(tokens[0]["role"], serde_json::json!("admin"));
     assert!(
         !body.to_string().contains(&token),
@@ -625,22 +631,24 @@ async fn body_peer_forwards_a_locally_unknown_tool() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn read_role_token_forbidden_on_secrets_detail() -> anyhow::Result<()> {
+async fn read_role_token_forbidden_on_secret_reveals() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_token(&env, "read")?;
     let (status, bytes) = oneshot_raw(
         env.router().unwrap(),
         "POST",
-        "/api/v1/secrets.detail",
+        "/api/v1/secrets.reveals.create",
         Some(&token),
-        Some(serde_json::json!({ "name": "s" })),
+        Some(
+            serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001", "reason": "probe" }),
+        ),
     )
     .await
     .unwrap();
     assert_eq!(status, StatusCode::FORBIDDEN, "expected 403 for read role");
     let text = String::from_utf8_lossy(&bytes);
     assert!(
-        text.contains("secrets.detail")
+        text.contains("secrets.reveals.create")
             && text.contains("permission denied (ref ")
             && !text.contains("admin"),
         "403 body names the tool, never the required role: {text}"
@@ -654,13 +662,13 @@ async fn read_role_cannot_tell_unknown_from_forbidden() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_token(&env, "read")?;
     let mut seen = Vec::new();
-    for tool in ["secrets.detail", "secrets.detali"] {
+    for tool in ["secrets.reveals.create", "secrets.reveals.made_up"] {
         let (status, bytes) = oneshot_raw(
             env.router().unwrap(),
             "POST",
             &format!("/api/v1/{tool}"),
             Some(&token),
-            Some(serde_json::json!({ "name": "s" })),
+            Some(serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001", "reason": "probe" })),
         )
         .await
         .unwrap();
@@ -680,13 +688,13 @@ async fn read_role_cannot_tell_unknown_from_forbidden() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn can_mutate_read_token_forbidden_on_secrets_upsert() -> anyhow::Result<()> {
+async fn can_mutate_read_token_forbidden_on_secrets_create() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_token_with(&env, "read", true)?;
     let (status, bytes) = oneshot_raw(
         env.router().unwrap(),
         "POST",
-        "/api/v1/secrets.upsert",
+        "/api/v1/secrets.create",
         Some(&token),
         Some(serde_json::json!({ "name": "s", "value": "v" })),
     )
@@ -699,7 +707,7 @@ async fn can_mutate_read_token_forbidden_on_secrets_upsert() -> anyhow::Result<(
 }
 
 #[tokio::test]
-async fn mcp_tools_call_secrets_detail_refuses_read_token() -> anyhow::Result<()> {
+async fn mcp_tools_call_secret_reveals_refuses_read_token() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_token(&env, "read")?;
     let (status, body) = oneshot_json(
@@ -709,7 +717,7 @@ async fn mcp_tools_call_secrets_detail_refuses_read_token() -> anyhow::Result<()
         Some(&token),
         Some(serde_json::json!({
             "jsonrpc": "2.0", "id": 7, "method": "tools/call",
-            "params": { "name": "secrets.detail", "arguments": { "name": "s" } }
+            "params": { "name": "secrets_reveals_create", "arguments": { "id": "0190c5a8-0000-7000-8000-000000000001", "reason": "probe" } }
         })),
     )
     .await
@@ -721,7 +729,7 @@ async fn mcp_tools_call_secrets_detail_refuses_read_token() -> anyhow::Result<()
 }
 
 #[tokio::test]
-async fn mcp_tools_call_secrets_put_refuses_admin_token() -> anyhow::Result<()> {
+async fn mcp_tools_call_secrets_patch_refuses_admin_token() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
@@ -731,7 +739,7 @@ async fn mcp_tools_call_secrets_put_refuses_admin_token() -> anyhow::Result<()> 
         Some(&token),
         Some(serde_json::json!({
             "jsonrpc": "2.0", "id": 8, "method": "tools/call",
-            "params": { "name": "secrets.put", "arguments": { "name": "s", "value": "v" } }
+            "params": { "name": "secrets_patch", "arguments": { "id": "0190c5a8-0000-7000-8000-000000000001", "value": "v" } }
         })),
     )
     .await
@@ -748,14 +756,17 @@ async fn admin_token_cannot_write_secrets() -> anyhow::Result<()> {
     let token = mint_admin_token(&env)?;
     for (tool, args) in [
         (
-            "secrets.upsert",
+            "secrets.create",
             serde_json::json!({ "name": "s", "value": "v" }),
         ),
         (
-            "secrets.put",
-            serde_json::json!({ "name": "s", "value": "v" }),
+            "secrets.patch",
+            serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001", "value": "v" }),
         ),
-        ("secrets.restore", serde_json::json!({ "name": "s" })),
+        (
+            "secrets.delete",
+            serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001" }),
+        ),
     ] {
         let (status, bytes) = oneshot_raw(
             env.router().unwrap(),
@@ -774,28 +785,34 @@ async fn admin_token_cannot_write_secrets() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn admin_token_reads_secret_value() -> anyhow::Result<()> {
+async fn only_a_super_admin_token_reveals_secret_value() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
     let conn = db::with_thread_db_path(&env.db_path, db::open_default).unwrap();
     conn.execute(
-        "INSERT INTO secrets (name, backend, ref_path, created_at, updated_at)
-         VALUES ('s', 'inline', '', '', '')",
+        "INSERT INTO secrets (id, name, backend, ref_path, created_at, updated_at)
+         VALUES ('0190c5a8-0000-7000-8000-000000000001', 's', 'inline', '', '', '')",
         [],
     )
     .unwrap();
     db::settings::secret_set(&conn, "s", "v").unwrap();
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/secrets.detail",
-        Some(&token),
-        Some(serde_json::json!({ "name": "s" })),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::OK, "detail: {body}");
-    assert_eq!(body["value"], "v", "body: {body}");
+    for (token, expected) in [
+        (mint_admin_token(&env)?, StatusCode::FORBIDDEN),
+        (mint_super_admin_token(&env)?, StatusCode::OK),
+    ] {
+        let (status, body) = oneshot_json(
+            env.router().unwrap(),
+            "POST",
+            "/api/v1/secrets.reveals.create",
+            Some(&token),
+            Some(serde_json::json!({ "id": "0190c5a8-0000-7000-8000-000000000001", "reason": "probe" })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(status, expected, "reveal: {body}");
+        if expected == StatusCode::OK {
+            assert_eq!(body["value"]["value"], "v", "body: {body}");
+        }
+    }
     drop(env);
     Ok(())
 }

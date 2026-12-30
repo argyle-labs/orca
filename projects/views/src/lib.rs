@@ -8,7 +8,6 @@ mod nav;
 mod overviews;
 pub mod plugin_updates;
 pub mod quick;
-mod routes;
 mod service;
 pub mod settings;
 mod source;

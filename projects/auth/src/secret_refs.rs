@@ -3,15 +3,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail};
 use contract::config::ChildEnv;
-use derive_tool::orca_tool;
 use tool_registry::ToolDispatcher;
 use tool_registry::cli::CliRunFuture;
 use utils::secret::Secret;
-
-#[must_use]
-pub fn allowed_refs_setting(backend: &str) -> String {
-    format!("secrets.backends.{backend}.allowed_refs")
-}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 enum InjectRef {
@@ -20,6 +14,7 @@ enum InjectRef {
 }
 
 impl InjectRef {
+    #[cfg(test)]
     fn label(&self) -> &str {
         match self {
             Self::Name(name) => name,
@@ -197,49 +192,11 @@ fn scheme_of(ref_path: &str) -> anyhow::Result<&str> {
         .ok_or_else(|| anyhow!("invalid reference '{ref_path}': expected '<scheme>://...'"))
 }
 
-fn validate_backend_name(backend: &str) -> anyhow::Result<()> {
-    if backend.is_empty()
-        || !backend
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
-    {
-        bail!("invalid backend name '{backend}'");
-    }
-    Ok(())
-}
-
-fn parse_allowlist(raw: &str) -> Vec<String> {
-    raw.split(',')
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-        .map(str::to_owned)
-        .collect()
-}
-
-fn validate_allowlist(entries: &[String]) -> anyhow::Result<()> {
-    if let Some(bad) = entries
-        .iter()
-        .find(|e| e.contains(char::is_whitespace) || e.split('/').any(str::is_empty))
-    {
-        bail!("invalid entry '{bad}': expected '/'-separated segments with no whitespace");
-    }
-    Ok(())
-}
-
-fn allowed_by(allowlist: &[String], scope: &[String]) -> bool {
-    allowlist.iter().any(|entry| {
-        let segments: Vec<&str> = entry.split('/').collect();
-        segments.len() <= scope.len() && segments.iter().zip(scope).all(|(a, b)| *a == b)
-    })
-}
-
 async fn load_allowlist(backend: &str) -> anyhow::Result<Vec<String>> {
-    let setting = allowed_refs_setting(backend);
-    let raw = db::pool::Db::process()
-        .read_async(move |c| db::settings::get(c, &setting))
-        .await?
-        .unwrap_or_default();
-    Ok(parse_allowlist(&raw))
+    let backend = backend.to_owned();
+    db::pool::Db::process()
+        .read_async(move |c| secrets::allowed_refs::load(c, &backend))
+        .await
 }
 
 fn authorize(
@@ -248,11 +205,11 @@ fn authorize(
     ref_path: &str,
     scope: &[String],
 ) -> anyhow::Result<()> {
-    if allowed_by(allowlist, scope) {
+    if secrets::allowed_refs::allows(allowlist, scope) {
         return Ok(());
     }
     bail!(
-        "'{ref_path}' is outside the allowed refs for backend '{backend}'; an admin adds '{}' with `orca secrets allowed-refs update --backend {backend}`",
+        "'{ref_path}' is outside the allowed refs for backend '{backend}'; a super-admin adds '{}' to `allowedRefs.{backend}` with `orca settings patch`",
         scope.join("/")
     )
 }
@@ -282,7 +239,7 @@ impl Renderer {
                     .read(|c| secrets::get(c, name))?
                     .ok_or_else(|| {
                         anyhow!(
-                            "no orca secret named '{name}'; register it with `orca secrets upsert {name}`"
+                            "no orca secret named '{name}'; register it with `orca secrets create --id {name}`"
                         )
                     })?;
                 if row.backend != "inline" {
@@ -327,34 +284,6 @@ async fn registered_schemes() -> Vec<String> {
         .collect()
 }
 
-fn ref_labels<'a>(pieces: impl IntoIterator<Item = &'a Piece<'a>>) -> Vec<String> {
-    let mut seen = HashSet::new();
-    pieces
-        .into_iter()
-        .filter_map(|p| match p {
-            Piece::Ref(r) => Some(r.label().to_owned()),
-            Piece::Text(_) => None,
-        })
-        .filter(|l| seen.insert(l.clone()))
-        .collect()
-}
-
-fn audit_caller(ctx: &contract::ToolCtx) -> String {
-    if let Some(caller) = ctx.relay_caller().filter(|c| !c.username.is_empty()) {
-        return caller.username;
-    }
-    if ctx.relayed() {
-        return "unverified-relay".to_owned();
-    }
-    ctx.config
-        .env
-        .user
-        .as_ref()
-        .map(|u| u.to_string_lossy().into_owned())
-        .filter(|u| !u.is_empty())
-        .unwrap_or_else(|| "local".to_owned())
-}
-
 #[derive(Clone, Copy, Debug)]
 pub struct SecretRefs;
 
@@ -389,7 +318,7 @@ impl contract::SecretRefResolver for SecretRefs {
             let permitted = may_resolve(ctx);
             tracing::info!(
                 target: "audit",
-                caller = %audit_caller(ctx),
+                caller = %ctx.audit_actor(),
                 ref_path = %secret,
                 permitted = permitted.is_ok(),
                 "secret ref resolve"
@@ -411,232 +340,15 @@ pub async fn render_template(template: &str) -> anyhow::Result<String> {
     Renderer::default().render(&pieces).await
 }
 
-const MAX_BATCH_ENTRIES: usize = 500;
-const MAX_BATCH_BYTES: usize = 1024 * 1024;
-
-fn check_batch_size(template: &str, entries: &BTreeMap<String, String>) -> anyhow::Result<()> {
-    if entries.len() > MAX_BATCH_ENTRIES {
-        bail!(
-            "secrets.inject takes at most {MAX_BATCH_ENTRIES} entries per request; got {}",
-            entries.len()
-        );
-    }
-    let bytes = template.len()
-        + entries
-            .iter()
-            .map(|(name, value)| name.len() + value.len())
-            .sum::<usize>();
-    if bytes > MAX_BATCH_BYTES {
-        bail!(
-            "secrets.inject takes at most {MAX_BATCH_BYTES} bytes of template and entries per request; got {bytes}"
-        );
-    }
-    Ok(())
-}
-
-async fn render_request(
-    template: &str,
-    entries: &BTreeMap<String, String>,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretInjectReport> {
-    check_batch_size(template, entries)?;
-    let schemes = registered_schemes().await;
-    let pieces = parse_template(template, &schemes)?;
-    let mut entry_pieces = Vec::with_capacity(entries.len());
-    for (name, value) in entries {
-        let parsed = parse_template(value, &schemes).map_err(|e| anyhow!("{name}: {e:#}"))?;
-        entry_pieces.push((name, parsed));
-    }
-    let refs = ref_labels(
-        pieces
-            .iter()
-            .chain(entry_pieces.iter().flat_map(|(_, p)| p.iter())),
-    );
-    tracing::info!(target: "audit", caller = %audit_caller(ctx), refs = ?refs, "secrets inject");
-    let mut renderer = Renderer::default();
-    let template_text = renderer.render(&pieces).await?;
-    let mut out = BTreeMap::new();
-    for (name, parsed) in &entry_pieces {
-        let value = renderer
-            .render(parsed)
-            .await
-            .map_err(|e| anyhow!("{name}: {e:#}"))?;
-        out.insert((*name).clone(), value);
-    }
-    Ok(SecretInjectReport {
-        rendered: template_text,
-        entries: out,
-    })
-}
-
 pub async fn read_item(ref_path: &str) -> anyhow::Result<BTreeMap<String, String>> {
     let backend = contract::secrets_backend::find_by_scheme(scheme_of(ref_path)?).await?;
     let name = backend.name().to_owned();
-    Renderer::default().authorize(&name, ref_path).await?;
+    authorize_ref(&name, ref_path).await?;
     backend.item(ref_path).await
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct SecretInjectArgs {
-    #[arg(skip)]
-    #[orca(
-        default,
-        description = "Text containing `{{ secret \"name\" }}`, `{{ <scheme>://... }}` and `<scheme>://...` references for any registered secrets backend. `{{{{` renders a literal `{{`."
-    )]
-    pub template: String,
-    #[arg(skip)]
-    #[orca(
-        default,
-        description = "Batch form: name-to-template pairs, each rendered like `template` with one shared lookup cache. Results come back in `entries`."
-    )]
-    pub entries: BTreeMap<String, String>,
-}
-
-#[derive::orca_struct(verbatim, no_clone, no_debug)]
-pub struct SecretInjectReport {
-    pub rendered: String,
-    #[orca(default, skip_if = "BTreeMap::is_empty")]
-    pub entries: BTreeMap<String, String>,
-}
-
-impl std::fmt::Debug for SecretInjectReport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SecretInjectReport").finish_non_exhaustive()
-    }
-}
-
-impl std::fmt::Debug for SecretItemReport {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SecretItemReport").finish_non_exhaustive()
-    }
-}
-
-#[orca_tool(
-    id = "d98b9571-c63d-7df1-ad92-27ccfa2fc382",
-    domain = "secrets",
-    verb = "inject",
-    cli = manual,
-    role = "admin",
-    sensitive = true,
-    core_planned = false,
-    description = "Render a template, replacing `{{ secret \"name\" }}` with the named orca secret and `<scheme>://...` with its value from the secrets backend that declares that scheme. Every external backend ref, including the ref behind a named secret, must fall inside that backend's allowed refs."
-)]
-async fn secret_inject(
-    args: SecretInjectArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretInjectReport> {
-    refuse_relay(ctx.relayed())?;
-    render_request(&args.template, &args.entries, ctx).await
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct SecretItemArgs {
-    #[orca(
-        description = "Item reference, `<scheme>://...`, in the form the owning backend accepts."
-    )]
-    pub ref_path: String,
-}
-
-#[derive::orca_struct(verbatim, no_clone, no_debug)]
-pub struct SecretItemReport {
-    pub fields: BTreeMap<String, String>,
-}
-
-#[orca_tool(
-    id = "3783baee-0460-7ee7-82ed-b1f5366eab20",
-    domain = "secrets",
-    verb = "item",
-    role = "admin",
-    sensitive = true,
-    description = "Fetch every field of an item reference from the secrets backend that declares its scheme, as a label-to-value object. The item must fall inside that backend's allowed refs."
-)]
-async fn secret_item(
-    args: SecretItemArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretItemReport> {
-    tracing::info!(target: "audit", caller = %audit_caller(ctx), refs = ?[&args.ref_path], "secrets item");
-    Ok(SecretItemReport {
-        fields: read_item(&args.ref_path).await?,
-    })
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct AllowedRefsDetailArgs {
-    #[arg(long)]
-    #[orca(description = "Secrets backend name.")]
-    pub backend: String,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct AllowedRefsUpdateArgs {
-    #[arg(long)]
-    #[orca(description = "Secrets backend name.")]
-    pub backend: String,
-    #[arg(long)]
-    #[orca(
-        description = "Comma-separated entries of '/'-separated segments. An entry allows every ref whose backend-declared scope starts with those segments. Empty allows nothing."
-    )]
-    #[arg(
-        help = "Comma-separated entries of '/'-separated segments. An entry allows every ref whose backend-declared scope starts with those segments. Empty allows nothing."
-    )]
-    pub value: String,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct AllowedRefsReport {
-    pub backend: String,
-    pub entries: Vec<String>,
-}
-
-#[orca_tool(
-    id = "dc34abac-3412-7706-9a1e-c71172056f3b",
-    domain = "secrets.allowed_refs",
-    verb = "detail",
-    role = "admin",
-    description = "Scope prefixes a secrets backend's refs must match before `secrets inject`, `secrets item` and `secrets run` read them."
-)]
-async fn secret_allowed_refs_detail(
-    args: AllowedRefsDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<AllowedRefsReport> {
-    validate_backend_name(&args.backend)?;
-    Ok(AllowedRefsReport {
-        entries: load_allowlist(&args.backend).await?,
-        backend: args.backend,
-    })
-}
-
-#[orca_tool(
-    id = "d4234a89-9630-79f6-b77c-33403bf93c03",
-    domain = "secrets.allowed_refs",
-    verb = "update",
-    role = "super-admin",
-    local_only = true,
-    core_planned = true,
-    data_mutation = false,
-    description = "Replace the scope prefixes a secrets backend's refs must match. Entries are '/'-separated segments with no whitespace."
-)]
-async fn secret_allowed_refs_update(
-    args: AllowedRefsUpdateArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<AllowedRefsReport> {
-    validate_backend_name(&args.backend)?;
-    let entries = parse_allowlist(&args.value);
-    validate_allowlist(&entries)?;
-    let setting = allowed_refs_setting(&args.backend);
-    let value = entries.join(",");
-    let (old, value) = db::pool::Db::process()
-        .write_async(move |c| {
-            let old = db::settings::get(c, &setting)?.unwrap_or_default();
-            db::settings::set(c, &setting, &value)?;
-            Ok((old, value))
-        })
-        .await?;
-    tracing::info!(target: "audit", caller = %audit_caller(ctx), backend = %args.backend, old = %old, new = %value, "secrets allowed refs update");
-    Ok(AllowedRefsReport {
-        backend: args.backend,
-        entries,
-    })
+pub(crate) async fn authorize_ref(backend: &str, ref_path: &str) -> anyhow::Result<()> {
+    Renderer::default().authorize(backend, ref_path).await
 }
 
 fn expand_env_vars<L: Fn(&str) -> Option<String>>(
@@ -797,6 +509,7 @@ fn run_child(_child: std::process::Command, _program: &str) -> anyhow::Result<()
     bail!("`secrets run` replaces this process and needs a Unix host")
 }
 
+const INJECT_SUMMARY: &str = "Render a template, replacing each `{{ secret \"name\" }}` with that secret's value, read through a reveal on the local daemon. Local only; CLI only.";
 const IN_FILE: &str = "in-file";
 const OUT_FILE: &str = "out-file";
 const ENV_FILE: &str = "env-file";
@@ -827,12 +540,12 @@ fn write_rendered(out_file: Option<&PathBuf>, rendered: &str) -> anyhow::Result<
 
 fn inject_cli_command() -> clap::Command {
     clap::Command::new("inject")
-        .about(<SecretInject as contract::OrcaToolDef>::DESCRIPTION)
+        .about(INJECT_SUMMARY)
         .arg(
             clap::Arg::new(IN_FILE)
                 .long(IN_FILE)
                 .value_parser(clap::value_parser!(PathBuf))
-                .help("Template to render. Omitted, the template is read from stdin. `{{ secret \"name\" }}`, `{{ <scheme>://... }}` and bare `<scheme>://...` are replaced; write `{{{{` for a literal `{{`, so `{{{{ secrets.X }}` renders `{{ secrets.X }}`."),
+                .help("Template to render. Omitted, the template is read from stdin. `{{ secret \"name\" }}` is replaced; write `{{{{` for a literal `{{`, so `{{{{ secrets.X }}` renders `{{ secrets.X }}`."),
         )
         .arg(
             clap::Arg::new(OUT_FILE)
@@ -844,7 +557,7 @@ fn inject_cli_command() -> clap::Command {
 
 fn run_cli_command() -> clap::Command {
     clap::Command::new("run")
-        .about("Resolve the secret references in an env file in one request and replace this process with the command, the resolved values set as environment variables. `${VAR}` expands from the current environment; single quotes are literal. OP_* and ORCA_* variables are not passed to the command. Local only; CLI only.")
+        .about("Resolve each `{{ secret \"name\" }}` in an env file through a reveal on the local daemon and replace this process with the command, the resolved values set as environment variables. `${VAR}` expands from the current environment; single quotes are literal. OP_* and ORCA_* variables are not passed to the command. Local only; CLI only.")
         .arg(
             clap::Arg::new(ENV_FILE)
                 .long(ENV_FILE)
@@ -861,15 +574,76 @@ fn run_cli_command() -> clap::Command {
         )
 }
 
-async fn inject_via_dispatch(
+async fn reveal(
     dispatcher: &'static ToolDispatcher,
-    args: SecretInjectArgs,
-    peer: Option<&str>,
+    id: &str,
+    reason: &str,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<SecretInjectReport> {
-    let value =
-        tool_registry::cli::exec_gated::<SecretInject>(dispatcher, args, false, peer, ctx).await?;
-    serde_json::from_value(value).map_err(|e| anyhow!("decode secrets.inject output: {e}"))
+) -> anyhow::Result<Secret<String>> {
+    let args = tool_registry::resource::PostArgs {
+        key: crate::secrets::SecretKey {
+            id: crate::secrets::id_named(id)?,
+        },
+        body: crate::secrets::SecretRevealBody {
+            reason: reason.to_owned(),
+        },
+    };
+    let out = tool_registry::cli::exec_gated::<
+        tool_registry::resource::SubPostTool<crate::secrets::SecretReveal>,
+    >(dispatcher, args, false, None, ctx)
+    .await?;
+    match serde_json::from_value(out).map_err(|e| anyhow!("decode the reveal of `{id}`: {e}"))? {
+        contract::api::Mutation::<crate::secrets::SecretReveal>::Applied { value } => {
+            Ok(Secret::new(value.value))
+        }
+        contract::api::Mutation::Plan { .. } | contract::api::Mutation::Unknown => {
+            bail!("the reveal of `{id}` returned no value")
+        }
+    }
+}
+
+struct Revealer<'a> {
+    dispatcher: &'static ToolDispatcher,
+    ctx: &'a contract::ToolCtx,
+    reason: String,
+    revealed: HashMap<String, Secret<String>>,
+}
+
+impl<'a> Revealer<'a> {
+    fn new(
+        dispatcher: &'static ToolDispatcher,
+        ctx: &'a contract::ToolCtx,
+        reason: String,
+    ) -> Self {
+        Self {
+            dispatcher,
+            ctx,
+            reason,
+            revealed: HashMap::new(),
+        }
+    }
+
+    async fn render(&mut self, template: &str) -> anyhow::Result<String> {
+        let mut out = String::new();
+        for piece in parse_template(template, &[])? {
+            match piece {
+                Piece::Text(text) => out.push_str(text),
+                Piece::Ref(InjectRef::Name(id)) => {
+                    if !self.revealed.contains_key(&id) {
+                        let value = reveal(self.dispatcher, &id, &self.reason, self.ctx).await?;
+                        self.revealed.insert(id.clone(), value);
+                    }
+                    if let Some(value) = self.revealed.get(&id) {
+                        out.push_str(value.expose_secret());
+                    }
+                }
+                Piece::Ref(InjectRef::Uri { path, .. }) => bail!(
+                    "`{path}` is not a named secret; register it with `orca secrets create` and write {{{{ secret \"<id>\" }}}}"
+                ),
+            }
+        }
+        Ok(out)
+    }
 }
 
 fn inject_cli_run(
@@ -881,12 +655,10 @@ fn inject_cli_run(
     Box::pin(async move {
         refuse_peer("inject", ctx.peer())?;
         let template = read_template(m.get_one::<PathBuf>(IN_FILE))?;
-        let args = SecretInjectArgs {
-            template,
-            entries: BTreeMap::new(),
-        };
-        let report = inject_via_dispatch(dispatcher, args, None, &ctx).await?;
-        write_rendered(m.get_one::<PathBuf>(OUT_FILE), &report.rendered)
+        let rendered = Revealer::new(dispatcher, &ctx, "orca secrets inject".to_owned())
+            .render(&template)
+            .await?;
+        write_rendered(m.get_one::<PathBuf>(OUT_FILE), &rendered)
     })
 }
 
@@ -897,51 +669,34 @@ fn refuse_peer(verb: &str, peer: Option<&str>) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn refuse_relay(relayed: bool) -> anyhow::Result<()> {
-    if relayed {
-        bail!("`secrets inject` answers on this machine only; values never cross the mesh");
-    }
-    Ok(())
-}
-
 async fn resolve_env_file(
     dispatcher: &'static ToolDispatcher,
     path: &Path,
+    reason: String,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Vec<(String, Secret<String>)>> {
     let text = std::fs::read_to_string(path)
         .map_err(|e| anyhow!("read env file '{}': {e}", path.display()))?;
     let base = ctx.config.env.secrets_run_child_env();
     let parsed = parse_env_file(&text, |name| base.get(name))?;
-    let entries: BTreeMap<String, String> = parsed
-        .iter()
-        .filter(|(_, v)| needs_resolution(v))
-        .cloned()
-        .collect();
-    let mut resolved = if entries.is_empty() {
-        BTreeMap::new()
-    } else {
-        let args = SecretInjectArgs {
-            template: String::new(),
-            entries,
+    let mut revealer = Revealer::new(dispatcher, ctx, reason);
+    let mut resolved = Vec::with_capacity(parsed.len());
+    for (name, value) in parsed {
+        let value = if needs_resolution(&value) {
+            revealer
+                .render(&value)
+                .await
+                .map_err(|e| anyhow!("{name}: {e:#}"))?
+        } else {
+            value
         };
-        inject_via_dispatch(dispatcher, args, None, ctx)
-            .await?
-            .entries
-    };
-    parsed
-        .into_iter()
-        .map(|(name, value)| {
-            let value = if needs_resolution(&value) {
-                resolved
-                    .remove(&name)
-                    .ok_or_else(|| anyhow!("secrets.inject returned no value for {name}"))?
-            } else {
-                value
-            };
-            Ok((name, Secret::new(value)))
-        })
-        .collect()
+        resolved.push((name, Secret::new(value)));
+    }
+    Ok(resolved)
+}
+
+fn run_reason(program: &str) -> String {
+    format!("orca secrets run {program}")
 }
 
 fn run_cli_run(
@@ -959,10 +714,12 @@ fn run_cli_run(
             .get_many::<String>(COMMAND)
             .map(|v| v.cloned().collect())
             .unwrap_or_default();
-        let env = resolve_env_file(dispatcher, env_file, &ctx).await?;
+        let program = command.first().map_or("", String::as_str);
+        let reason = run_reason(program);
+        let env = resolve_env_file(dispatcher, env_file, reason, &ctx).await?;
         let child = child_command(&command, &env, ctx.config.env.secrets_run_child_env())?;
         drop(env);
-        run_child(child, command.first().map_or("", String::as_str))
+        run_child(child, program)
     })
 }
 
@@ -970,7 +727,7 @@ inventory::submit! {
     tool_registry::cli::CliOp {
         domain: "secrets",
         verb: "inject",
-        summary: <SecretInject as contract::OrcaToolDef>::DESCRIPTION,
+        summary: INJECT_SUMMARY,
         build: inject_cli_command,
         run: inject_cli_run,
     }
@@ -1115,22 +872,19 @@ mod tests {
         vec![SCHEME.to_owned()]
     }
 
-    async fn seed(allowlist: &str) {
-        crate::secrets::write_secret(
-            crate::secrets::SecretWriteArgs {
-                name: "alpha".into(),
-                backend: "inline".into(),
-                value: Some(VALUE_A.into()),
-                value_stdin: false,
-                ref_path: None,
-                description: None,
-            },
-            crate::secrets::BackendRegistry::ThisProcess,
-        )
+    async fn seed(allowlist: &[&str]) {
+        crate::secrets::register(crate::secrets::SecretRegistration {
+            id: "alpha",
+            source: "inline",
+            path: None,
+            value: Some(VALUE_A),
+            description: None,
+        })
         .await
         .expect("seed alpha");
+        let entries: Vec<String> = allowlist.iter().map(|e| (*e).to_owned()).collect();
         db::pool::Db::process()
-            .write(|c| db::settings::set(c, &allowed_refs_setting(BACKEND), allowlist))
+            .write(|c| secrets::allowed_refs::store(c, BACKEND, &entries))
             .expect("seed allowlist");
     }
 
@@ -1255,27 +1009,9 @@ mod tests {
     }
 
     #[test]
-    fn batch_is_capped_by_count_and_bytes() {
-        let at_cap: BTreeMap<String, String> = (0..MAX_BATCH_ENTRIES)
-            .map(|n| (format!("K{n}"), "v".to_owned()))
-            .collect();
-        assert!(check_batch_size("", &at_cap).is_ok());
-        let mut over = at_cap;
-        over.insert("EXTRA".into(), "v".into());
-        let err = check_batch_size("", &over).unwrap_err().to_string();
-        assert!(err.contains("at most 500 entries"), "{err}");
-        let big = BTreeMap::from([("K".to_owned(), "x".repeat(MAX_BATCH_BYTES))]);
-        let err = check_batch_size("", &big).unwrap_err().to_string();
-        assert!(err.contains("bytes"), "{err}");
-        assert!(check_batch_size(&"x".repeat(MAX_BATCH_BYTES + 1), &BTreeMap::new()).is_err());
-    }
-
-    #[test]
-    fn inject_refuses_a_peer_and_a_relay() {
+    fn inject_refuses_a_peer() {
         assert!(refuse_peer("inject", Some("node-a")).is_err());
         assert!(refuse_peer("inject", None).is_ok());
-        assert!(refuse_relay(true).is_err());
-        assert!(refuse_relay(false).is_ok());
         let m = inject_cli_command()
             .try_get_matches_from(["inject"])
             .expect("parse");
@@ -1310,17 +1046,9 @@ mod tests {
     }
 
     #[test]
-    fn allowlist_matches_scope_segment_prefixes() {
-        let allow = parse_allowlist(" vault-one , vault-two/item-a ,");
-        assert_eq!(allow, vec!["vault-one", "vault-two/item-a"]);
+    fn a_ref_outside_the_allowlist_names_the_setting_that_admits_it() {
+        let allow = vec!["vault-one".to_owned(), "vault-two/item-a".to_owned()];
         let scope = |s: &str| s.split('/').map(str::to_owned).collect::<Vec<_>>();
-        assert!(allowed_by(&allow, &scope("vault-one/anything")));
-        assert!(allowed_by(&allow, &scope("vault-two/item-a")));
-        assert!(!allowed_by(&allow, &scope("vault-two/item-b")));
-        assert!(!allowed_by(&allow, &scope("vault-two")));
-        assert!(!allowed_by(&allow, &scope("vault-one-x/item")));
-        assert!(!allowed_by(&[], &scope("vault-one/item")));
-        assert!(!allowed_by(&allow, &[]));
         let err = authorize(
             BACKEND,
             &allow,
@@ -1333,19 +1061,14 @@ mod tests {
             err.contains("outside the allowed refs for backend 'fake-vault'"),
             "{err}"
         );
-        assert!(validate_allowlist(&allow).is_ok());
-        assert!(validate_allowlist(&["vault one".into()]).is_err());
-        assert!(validate_allowlist(&["vault/\titem".into()]).is_err());
-        assert!(validate_allowlist(&["vault//item".into()]).is_err());
-        assert!(validate_backend_name("bad.name").is_err());
-        assert!(validate_backend_name("").is_err());
+        assert!(err.contains("allowedRefs.fake-vault"), "{err}");
     }
 
     #[tokio::test]
     async fn template_renders_named_and_scheme_refs_deduplicating_lookups() {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
-            seed("vault-one").await;
+            seed(&["vault-one"]).await;
             let _slot = FAKE_BACKEND_SLOT.lock().await;
             let fake = fake_backend();
             let rendered = render_template(
@@ -1365,54 +1088,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn batch_entries_render_with_one_shared_cache() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        db::with_db_path(dir.path().join("orca.db"), async {
-            seed("vault-one").await;
-            let _slot = FAKE_BACKEND_SLOT.lock().await;
-            let fake = fake_backend();
-            let cfg = std::sync::Arc::new(contract::config::Config::sandboxed());
-            let ctx = contract::ToolCtx::new(cfg);
-            let entries = BTreeMap::from([
-                ("A".to_owned(), "fv://vault-one/item/f".to_owned()),
-                ("B".to_owned(), "x=fv://vault-one/item/f".to_owned()),
-                ("C".to_owned(), "{{ secret \"alpha\" }}".to_owned()),
-            ]);
-            let report = render_request("", &entries, &ctx).await;
-            assert!(contract::secrets_backend::deregister_provider(BACKEND));
-            let report = report.expect("batch");
-            assert_eq!(
-                report.entries["A"],
-                format!("{VALUE_B}:fv://vault-one/item/f")
-            );
-            assert_eq!(
-                report.entries["B"],
-                format!("x={VALUE_B}:fv://vault-one/item/f")
-            );
-            assert_eq!(report.entries["C"], VALUE_A);
-            assert_eq!(fake.calls.lock().unwrap().len(), 1);
-        })
-        .await;
-    }
-
-    #[tokio::test]
     async fn unknown_and_disallowed_references_error_without_values() {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
-            seed("vault-one,vault-two/item-a").await;
+            seed(&["vault-one", "vault-two/item-a"]).await;
             let _slot = FAKE_BACKEND_SLOT.lock().await;
             let fake = fake_backend();
-            crate::secrets::write_secret(
-                crate::secrets::SecretWriteArgs {
-                    name: "external".into(),
-                    backend: BACKEND.into(),
-                    value: None,
-                    value_stdin: false,
-                    ref_path: Some("fv://vault-x/item/field".into()),
-                    description: None,
-                },
-                crate::secrets::BackendRegistry::ThisProcess,
-            )
+            crate::secrets::register(crate::secrets::SecretRegistration {
+                id: "external",
+                source: BACKEND,
+                path: Some("fv://vault-x/item/field"),
+                value: None,
+                description: None,
+            })
             .await
             .expect("seed external");
             let unknown = render_template("{{ secret \"alpha\" }} {{ secret \"missing\" }}")
@@ -1440,7 +1128,10 @@ mod tests {
                 unknown.contains("no orca secret named 'missing'"),
                 "{unknown}"
             );
-            assert!(unknown.contains("orca secrets upsert missing"), "{unknown}");
+            assert!(
+                unknown.contains("orca secrets create --id missing"),
+                "{unknown}"
+            );
             for err in [&other_vault, &item_refused, &named_external] {
                 assert!(
                     err.contains("outside the allowed refs for backend 'fake-vault'"),
@@ -1477,7 +1168,7 @@ mod tests {
     async fn item_returns_every_field_for_an_allowed_item() {
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
-            seed("vault-two/item-a").await;
+            seed(&["vault-two/item-a"]).await;
             let _slot = FAKE_BACKEND_SLOT.lock().await;
             let _fake = fake_backend();
             let fields = read_item("fv://vault-two/item-a").await;
@@ -1630,23 +1321,7 @@ mod tests {
     }
 
     #[test]
-    fn new_verbs_are_admin_and_allowlist_writes_super_admin() {
-        use contract::OrcaToolDef;
-        assert_eq!(<SecretInject as OrcaToolDef>::REQUIRED_ROLE, "admin");
-        assert_eq!(<SecretItem as OrcaToolDef>::REQUIRED_ROLE, "admin");
-        assert_eq!(
-            <SecretAllowedRefsDetail as OrcaToolDef>::REQUIRED_ROLE,
-            "admin"
-        );
-        assert_eq!(
-            <SecretAllowedRefsUpdate as OrcaToolDef>::REQUIRED_ROLE,
-            "super-admin"
-        );
-        const { assert!(!<SecretInject as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretInject as OrcaToolDef>::CORE_PLANNED) };
-        const { assert!(!<SecretItem as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretAllowedRefsUpdate as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<SecretAllowedRefsUpdate as OrcaToolDef>::REMOTE_OK) };
-        const { assert!(<SecretAllowedRefsUpdate as OrcaToolDef>::CORE_PLANNED) };
+    fn a_run_reason_names_only_the_program() {
+        assert_eq!(run_reason("app"), "orca secrets run app");
     }
 }

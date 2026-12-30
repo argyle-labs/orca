@@ -325,18 +325,6 @@ async fn planned(verb: &str, dry_run: &str, ctx: &ToolCtx) -> anyhow::Result<Pla
     view_plan(planned)
 }
 
-pub(crate) async fn dry_run_plan(
-    verb: &str,
-    args: &JsonAny,
-    ctx: &ToolCtx,
-) -> anyhow::Result<PlanView> {
-    let dry_run = serde_json::to_string(&DryRunArgs {
-        args,
-        dry_run: true,
-    })?;
-    planned(verb, &dry_run, ctx).await
-}
-
 #[cfg(test)]
 mod tests {
     use contract::plan::{ExecutionPlan, PlannedChange};

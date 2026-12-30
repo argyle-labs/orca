@@ -15,16 +15,20 @@ config-source = { workspace = true }
 system = { workspace = true }
 system-plugins = { workspace = true }
 mesh = { workspace = true }
+orca-inventory = { workspace = true }
 notifications = { workspace = true, default-features = true }
 identities = { workspace = true }
 system-lifecycle = { workspace = true }
 contract = { workspace = true }
+tool-registry = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
+secrets = { workspace = true }
 utils = { workspace = true }
 net = { workspace = true }
 inventory = { workspace = true }
+jiff = { workspace = true }
 rusqlite = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
@@ -40,6 +44,7 @@ clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt"] }
 
 [lints]

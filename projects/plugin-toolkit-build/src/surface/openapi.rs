@@ -12,7 +12,7 @@ use crate::surface::common::{
 
 const SPEC_SUFFIXES: &[&str] = &[".openapi.json", ".openapi.yaml", ".openapi.yml"];
 
-struct Method {
+struct OperationMethod {
     ident: String,
     http: String,
     path: String,
@@ -45,7 +45,7 @@ pub fn generate(specs_dir: &Path, out_dir: &Path, flavor: &str) -> Result<()> {
     let methods = collect_methods(&file, &type_idents)?;
     check_marker_usage(&markers, &client_operation_keys(&file), flavor)?;
 
-    let mut matched: Vec<(&Method, Markers)> = Vec::new();
+    let mut matched: Vec<(&OperationMethod, Markers)> = Vec::new();
     let mut unit_returns = 0usize;
     let mut excluded = 0usize;
     for m in &methods {
@@ -240,7 +240,7 @@ pub(crate) fn check_marker_usage(
     Ok(())
 }
 
-fn collect_methods(file: &syn::File, locals: &BTreeSet<String>) -> Result<Vec<Method>> {
+fn collect_methods(file: &syn::File, locals: &BTreeSet<String>) -> Result<Vec<OperationMethod>> {
     let mut out = Vec::new();
     let mut total = 0usize;
     let mut drops: std::collections::BTreeMap<String, usize> =
@@ -276,7 +276,10 @@ fn collect_methods(file: &syn::File, locals: &BTreeSet<String>) -> Result<Vec<Me
     Ok(out)
 }
 
-fn method_from_fn(f: &syn::ImplItemFn, locals: &BTreeSet<String>) -> Result<Method, &'static str> {
+fn method_from_fn(
+    f: &syn::ImplItemFn,
+    locals: &BTreeSet<String>,
+) -> Result<OperationMethod, &'static str> {
     let doc = collect_doc(&f.attrs);
     let (http, path) = sends_request(&doc).ok_or("no-doc-path")?;
 
@@ -297,7 +300,7 @@ fn method_from_fn(f: &syn::ImplItemFn, locals: &BTreeSet<String>) -> Result<Meth
 
     let (ret, mut ret_seeds) = return_inner(&f.sig.output, locals).ok_or("return-type")?;
     seeds.append(&mut ret_seeds);
-    Ok(Method {
+    Ok(OperationMethod {
         ident: f.sig.ident.to_string(),
         http,
         path,
@@ -501,7 +504,7 @@ fn return_is_surfaceable(ty: &syn::Type, locals: &BTreeSet<String>) -> bool {
     ok_leaf && type_args(last).all(|t| return_is_surfaceable(t, locals))
 }
 
-fn emit_surface(matched: &[(&Method, Markers)], flavor: &str) -> String {
+fn emit_surface(matched: &[(&OperationMethod, Markers)], flavor: &str) -> String {
     let mut s = String::from(GENERATED_HEADER);
     for (m, mk) in matched {
         s.push_str(&emit_one(m, *mk, flavor));
@@ -510,7 +513,7 @@ fn emit_surface(matched: &[(&Method, Markers)], flavor: &str) -> String {
     s
 }
 
-fn emit_one(m: &Method, markers: Markers, flavor: &str) -> String {
+fn emit_one(m: &OperationMethod, markers: Markers, flavor: &str) -> String {
     let verb = &m.ident;
     let struct_ident = format!(
         "SurfaceArgs{}",
@@ -1304,8 +1307,8 @@ mod tests {
         assert!(collect_type_idents(&file).is_empty());
     }
 
-    fn method(http: &str, path: &str) -> Method {
-        Method {
+    fn method(http: &str, path: &str) -> OperationMethod {
+        OperationMethod {
             ident: "do_thing".into(),
             http: http.into(),
             path: path.into(),

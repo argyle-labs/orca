@@ -394,7 +394,6 @@ const RC11_CONTROLLER_LIMITS: &[&str] = &[
     "schedule.list",
     "schema.detail",
     "schema.list",
-    "secrets.list",
     "service.list",
     "spec.list",
     "storage.detail",

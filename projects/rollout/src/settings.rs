@@ -1,0 +1,540 @@
+use std::collections::BTreeMap;
+
+use anyhow::Result;
+use config_source::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
+use contract::ToolCtx;
+use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
+use contract::channel::Channel;
+use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::resource::{Resource, ResourceDecl};
+use contract::secrets_backend::SecretSource;
+use orca_inventory::workload::{InheritedSettings, InheritedSettingsSource};
+use rusqlite::Connection;
+use system::release_source::{self, ReleaseSource};
+use utils::BoxFuture;
+
+const TIMEZONE: &str = "settings.timezone";
+const CHANNEL: &str = "settings.channel";
+const AUTO_UPDATE: &str = "settings.auto_update";
+const LOCAL_ONLY_ROLE: &str = "super-admin";
+const SECRET_SETTINGS_ROLE: &str = "admin";
+
+fn is_iana_timezone(name: &str) -> bool {
+    jiff::tz::TimeZoneDatabase::bundled().get(name).is_ok()
+}
+
+#[derive::orca_struct(
+    description = "The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record."
+)]
+pub struct Settings {
+    #[orca(
+        optional,
+        description = "IANA timezone, e.g. `America/Chicago`; `null` is the system's local time."
+    )]
+    pub timezone: Option<String>,
+    pub channel: Channel,
+    #[orca(description = "Where releases come from, in the order tried.")]
+    pub release_sources: Vec<ReleaseSource>,
+    #[orca(description = "Apply updates automatically in each system's maintenance window.")]
+    pub auto_update: bool,
+    #[orca(
+        optional,
+        description = "The config repo orca reconciles to; `null` when none is set."
+    )]
+    pub config_repo: Option<ConfigRepo>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "The secrets sources on this system, `inline` first, with what each can do; omitted below `admin`."
+    )]
+    pub secret_sources: Vec<SecretSource>,
+    #[orca(
+        default,
+        skip_if = "BTreeMap::is_empty",
+        description = "Per secrets source, the scope prefixes a ref must match before it is read; each is '/'-separated segments. Omitted below `admin`."
+    )]
+    pub allowed_refs: BTreeMap<String, Vec<String>>,
+}
+
+#[derive::orca_struct(
+    args,
+    default,
+    description = "The settings fields to set; every omitted field is left as it is."
+)]
+pub struct SettingsChanges {
+    #[arg(long)]
+    #[orca(optional, description = "IANA timezone, e.g. `America/Chicago`.")]
+    pub timezone: Option<String>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub channel: Option<Channel>,
+    #[arg(long = "release-source", value_name = "SOURCE")]
+    #[orca(
+        optional,
+        description = "The full ordered list of release sources, each `gitea[=URL]` or `github[=URL]`; replaces the current list."
+    )]
+    pub release_sources: Option<Vec<ReleaseSource>>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub auto_update: Option<bool>,
+    #[arg(long, value_parser = parse_json::<ConfigRepoUpsertArgs>)]
+    #[orca(
+        optional,
+        description = "The config repo to reconcile to. Setting it needs `super-admin` and a caller on this system."
+    )]
+    pub config_repo: Option<ConfigRepoUpsertArgs>,
+    #[arg(long, value_parser = parse_json::<BTreeMap<String, Vec<String>>>)]
+    #[orca(
+        optional,
+        description = "Allowed ref prefixes per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system."
+    )]
+    pub allowed_refs: Option<BTreeMap<String, Vec<String>>>,
+}
+
+tool_registry::orca_resource!(singleton Settings = "settings", [get, patch]);
+
+inventory::submit! {
+    InheritedSettingsSource { load: workload_defaults }
+}
+
+fn workload_defaults(ctx: &ToolCtx) -> BoxFuture<'_, Result<InheritedSettings>> {
+    Box::pin(async move {
+        let settings = Settings::get(Singleton {}, ctx).await?;
+        Ok(InheritedSettings {
+            channel: settings.channel,
+            timezone: settings.timezone,
+            auto_update: settings.auto_update,
+        })
+    })
+}
+
+impl Resource for Settings {
+    type Item = Self;
+    type Filter = NoFilter;
+    type SortKey = NoSortKey;
+    type Key = Singleton;
+    type Draft = Singleton;
+    type Changes = SettingsChanges;
+
+    fn get(_key: Singleton, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
+        Box::pin(async move {
+            let settings = db::pool::Db::process().read_async(load).await?;
+            Ok(settings.for_caller(ctx))
+        })
+    }
+
+    fn patch(
+        _key: Singleton,
+        changes: SettingsChanges,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self>>> {
+        Box::pin(async move {
+            validate(&changes)?;
+            if changes.allowed_refs.is_some() {
+                authorize_local_super_admin(ctx, "setting allowed refs")?;
+            }
+            let repo = changes
+                .config_repo
+                .clone()
+                .map(|args| {
+                    authorize_local_super_admin(ctx, "setting the config repo")
+                        .and_then(|()| config_repo(args))
+                })
+                .transpose()?;
+            if ctx.dry_run() {
+                let current = db::pool::Db::process().read_async(load).await?;
+                let next = current.clone().with(&changes, repo);
+                let plan = ExecutionPlan::generic(
+                    Self::TOOLS.patch.name,
+                    serde_json::to_value(&changes)?.into(),
+                )
+                .detailed("settings would change as listed", current.diff(&next));
+                return Ok(Mutation::Plan {
+                    plan: Box::new(plan),
+                });
+            }
+            let nudge = changes.config_repo.is_some();
+            let next = apply(changes, repo, config_source::tools::actor(ctx)).await?;
+            if nudge {
+                config_source::watcher::nudge();
+            }
+            Ok(Mutation::Applied {
+                value: next.for_caller(ctx),
+            })
+        })
+    }
+}
+
+async fn apply(
+    changes: SettingsChanges,
+    repo: Option<ConfigRepo>,
+    actor: String,
+) -> Result<Settings> {
+    db::pool::Db::process()
+        .write_async(move |conn| {
+            let tx = rusqlite::Transaction::new_unchecked(
+                conn,
+                rusqlite::TransactionBehavior::Immediate,
+            )?;
+            let next = load(&tx)?.with(&changes, repo.clone());
+            save(&tx, &next, repo.as_ref(), &actor)?;
+            tx.commit()?;
+            Ok(next)
+        })
+        .await
+}
+
+fn validate(changes: &SettingsChanges) -> Result<()> {
+    if let Some(timezone) = changes
+        .timezone
+        .as_deref()
+        .filter(|tz| !is_iana_timezone(tz))
+    {
+        return Err(invalid_field(
+            "timezone",
+            format!("`{timezone}` is not an IANA timezone"),
+        ));
+    }
+    changes
+        .allowed_refs
+        .iter()
+        .flatten()
+        .try_for_each(|(source, entries)| {
+            secrets::allowed_refs::validate_backend_name(source)
+                .and_then(|()| secrets::allowed_refs::validate(entries))
+                .map_err(|problem| {
+                    invalid_field(format!("allowedRefs.{source}"), problem.to_string())
+                })
+        })?;
+    let Some(sources) = &changes.release_sources else {
+        return Ok(());
+    };
+    if sources.is_empty() {
+        return Err(invalid_field(
+            "releaseSources",
+            "give at least one release source",
+        ));
+    }
+    sources.iter().enumerate().try_for_each(|(index, source)| {
+        source
+            .validate()
+            .map_err(|problem| invalid_field(format!("releaseSources[{index}]"), problem))
+    })
+}
+
+fn invalid_field(field: impl Into<String>, problem: impl Into<String>) -> anyhow::Error {
+    contract::OrcaError::invalid(problem)
+        .with_code("args.invalid")
+        .with_field(field)
+        .into()
+}
+
+fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
+    let allowed = ctx
+        .relay_caller()
+        .is_some_and(|c| contract::roles::satisfies(&c.role, LOCAL_ONLY_ROLE));
+    if !allowed || !ctx.local_transport() || ctx.relayed() || ctx.peer().is_some() {
+        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
+            Settings::TOOLS.patch.name,
+            &format!("{what} needs `{LOCAL_ONLY_ROLE}` on this system"),
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn sees_secret_settings(ctx: &ToolCtx) -> bool {
+    ctx.relay_caller()
+        .is_some_and(|c| contract::roles::satisfies(&c.role, SECRET_SETTINGS_ROLE))
+}
+
+fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
+    ConfigRepo::try_from(args).map_err(|problems| {
+        invalid_field(
+            "configRepo",
+            format!("invalid config repo: {}", problems.join("; ")),
+        )
+    })
+}
+
+impl Settings {
+    fn for_caller(mut self, ctx: &ToolCtx) -> Self {
+        if sees_secret_settings(ctx) {
+            self.secret_sources = secrets::sources()
+                .into_iter()
+                .map(|(name, capabilities)| SecretSource { name, capabilities })
+                .collect();
+        } else {
+            self.allowed_refs.clear();
+        }
+        self
+    }
+
+    fn with(mut self, changes: &SettingsChanges, repo: Option<ConfigRepo>) -> Self {
+        if let Some(timezone) = &changes.timezone {
+            self.timezone = Some(timezone.clone());
+        }
+        if let Some(channel) = changes.channel {
+            self.channel = channel;
+        }
+        if let Some(sources) = &changes.release_sources {
+            self.release_sources.clone_from(sources);
+        }
+        if let Some(auto_update) = changes.auto_update {
+            self.auto_update = auto_update;
+        }
+        if repo.is_some() {
+            self.config_repo = repo;
+        }
+        for (source, entries) in changes.allowed_refs.iter().flatten() {
+            self.allowed_refs.insert(source.clone(), entries.clone());
+        }
+        self
+    }
+
+    fn diff(&self, next: &Self) -> Vec<PlannedChange> {
+        let fields = [
+            ("timezone", json(&self.timezone), json(&next.timezone)),
+            ("channel", json(&self.channel), json(&next.channel)),
+            (
+                "releaseSources",
+                json(&self.release_sources),
+                json(&next.release_sources),
+            ),
+            (
+                "autoUpdate",
+                json(&self.auto_update),
+                json(&next.auto_update),
+            ),
+            (
+                "configRepo",
+                json(&self.config_repo),
+                json(&next.config_repo),
+            ),
+            (
+                "allowedRefs",
+                json(&self.allowed_refs),
+                json(&next.allowed_refs),
+            ),
+        ];
+        fields
+            .into_iter()
+            .filter(|(_, old, new)| old != new)
+            .map(|(field, old, new)| {
+                PlannedChange::new(format!("settings.{field}"), "set")
+                    .with_detail(format!("{old} -> {new}"))
+            })
+            .collect()
+    }
+}
+
+fn json<T: serde::Serialize>(value: &T) -> String {
+    serde_json::to_string(value).unwrap_or_default()
+}
+
+fn stored<T: serde::de::DeserializeOwned>(conn: &Connection, key: &str) -> Result<Option<T>> {
+    db::settings::get(conn, key)?
+        .map(|raw| {
+            serde_json::from_str(&raw)
+                .map_err(|e| anyhow::anyhow!("the stored setting `{key}` is invalid: {e}"))
+        })
+        .transpose()
+}
+
+fn load(conn: &Connection) -> Result<Settings> {
+    Ok(Settings {
+        timezone: stored::<Option<String>>(conn, TIMEZONE)?.flatten(),
+        channel: stored(conn, CHANNEL)?.unwrap_or(Channel::Stable),
+        release_sources: release_source::load(conn)?,
+        auto_update: stored(conn, AUTO_UPDATE)?.unwrap_or(false),
+        config_repo: repo::load(conn)?,
+        secret_sources: Vec::new(),
+        allowed_refs: contract::secrets_backend::providers()
+            .iter()
+            .map(|provider| {
+                let source = provider.name().to_owned();
+                secrets::allowed_refs::load(conn, &source).map(|entries| (source, entries))
+            })
+            .collect::<Result<_>>()?,
+    })
+}
+
+fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &str) -> Result<()> {
+    db::settings::set(conn, TIMEZONE, &json(&next.timezone))?;
+    db::settings::set(conn, CHANNEL, &json(&next.channel))?;
+    release_source::store(conn, next.release_sources.clone())?;
+    db::settings::set(conn, AUTO_UPDATE, &json(&next.auto_update))?;
+    next.allowed_refs
+        .iter()
+        .try_for_each(|(source, entries)| secrets::allowed_refs::store(conn, source, entries))?;
+    repo.map_or(Ok(()), |repo| repo::replace(conn, repo, actor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx(role: Option<&str>, local: bool) -> ToolCtx {
+        let config = contract::config::Config::under(std::path::Path::new("/tmp"));
+        let mut ctx = ToolCtx::new(std::sync::Arc::new(config));
+        ctx.set_verified_caller(role.map(|role| contract::CallerIdentity {
+            user_id: "u1".to_owned(),
+            username: "u1".to_owned(),
+            role: role.to_owned(),
+            can_mutate: true,
+        }));
+        ctx.set_local_transport(local);
+        ctx
+    }
+
+    fn field_of(error: &anyhow::Error) -> Option<String> {
+        error
+            .downcast_ref::<contract::OrcaError>()
+            .filter(|e| e.code.as_deref() == Some("args.invalid"))
+            .and_then(|e| e.field.clone())
+    }
+
+    #[test]
+    fn an_unknown_timezone_is_refused_at_its_field() {
+        let changes = SettingsChanges {
+            timezone: Some("Mars/Olympus".to_owned()),
+            ..SettingsChanges::default()
+        };
+        let error = validate(&changes).unwrap_err();
+        assert_eq!(field_of(&error).as_deref(), Some("timezone"));
+        let known = SettingsChanges {
+            timezone: Some("America/Chicago".to_owned()),
+            ..SettingsChanges::default()
+        };
+        assert!(validate(&known).is_ok());
+    }
+
+    #[test]
+    fn a_non_http_release_source_is_refused_at_its_index() {
+        let changes = SettingsChanges {
+            release_sources: Some(vec![
+                ReleaseSource::Github("https://api.github.com/repos/o/r".to_owned()),
+                ReleaseSource::Gitea("ftp://g.test/api/v1/repos/o/r".to_owned()),
+            ]),
+            ..SettingsChanges::default()
+        };
+        let error = validate(&changes).unwrap_err();
+        assert_eq!(field_of(&error).as_deref(), Some("releaseSources[1]"));
+    }
+
+    #[test]
+    fn a_bad_allowed_ref_is_refused_at_its_source() {
+        let changes = SettingsChanges {
+            allowed_refs: Some(BTreeMap::from([(
+                "onepassword".to_owned(),
+                vec!["orca//gitea".to_owned()],
+            )])),
+            ..SettingsChanges::default()
+        };
+        let error = validate(&changes).unwrap_err();
+        assert_eq!(field_of(&error).as_deref(), Some("allowedRefs.onepassword"));
+    }
+
+    #[tokio::test]
+    async fn allowed_refs_are_kept_per_source() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let changes = SettingsChanges {
+                allowed_refs: Some(BTreeMap::from([(
+                    "onepassword".to_owned(),
+                    vec!["orca/gitea".to_owned()],
+                )])),
+                ..SettingsChanges::default()
+            };
+            apply(changes, None, "a".to_owned()).await.expect("patch");
+            let stored = db::pool::Db::process()
+                .read_async(|c| secrets::allowed_refs::load(c, "onepassword"))
+                .await
+                .unwrap();
+            assert_eq!(stored, vec!["orca/gitea".to_owned()]);
+        })
+        .await;
+    }
+
+    fn stocked() -> Settings {
+        Settings {
+            timezone: None,
+            channel: Channel::Stable,
+            release_sources: Vec::new(),
+            auto_update: false,
+            config_repo: None,
+            secret_sources: Vec::new(),
+            allowed_refs: BTreeMap::from([("onepassword".to_owned(), vec!["orca".to_owned()])]),
+        }
+    }
+
+    #[test]
+    fn secret_settings_are_omitted_below_admin() {
+        for role in [None, Some("read")] {
+            let shown = serde_json::to_value(stocked().for_caller(&ctx(role, true))).unwrap();
+            assert!(shown.get("allowedRefs").is_none(), "{shown}");
+            assert!(shown.get("secretSources").is_none(), "{shown}");
+        }
+        let shown = stocked().for_caller(&ctx(Some("admin"), true));
+        assert_eq!(shown.secret_sources[0].name, "inline");
+        assert_eq!(shown.allowed_refs.len(), 1);
+    }
+
+    #[test]
+    fn the_bundled_database_knows_iana_names_only() {
+        assert!(is_iana_timezone("Europe/Oslo"));
+        assert!(is_iana_timezone("UTC"));
+        assert!(!is_iana_timezone("Mars/Olympus"));
+        assert!(!is_iana_timezone("Europe/../Europe/Oslo"));
+        assert!(!is_iana_timezone(""));
+    }
+
+    #[tokio::test]
+    async fn concurrent_patches_to_different_fields_both_survive() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let channel = SettingsChanges {
+                channel: Some(Channel::Beta),
+                ..SettingsChanges::default()
+            };
+            let auto_update = SettingsChanges {
+                auto_update: Some(true),
+                ..SettingsChanges::default()
+            };
+            let (first, second) = tokio::join!(
+                apply(channel, None, "a".to_owned()),
+                apply(auto_update, None, "b".to_owned()),
+            );
+            first.expect("channel patch");
+            second.expect("auto-update patch");
+            let settings = db::pool::Db::process().read_async(load).await.unwrap();
+            assert!(matches!(settings.channel, Channel::Beta));
+            assert!(settings.auto_update);
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_local_super_admin_may_set_the_config_repo() {
+        assert!(
+            authorize_local_super_admin(&ctx(Some("super-admin"), true), "setting the config repo")
+                .is_ok()
+        );
+    }
+
+    #[test]
+    fn a_remote_super_admin_may_not_set_the_config_repo() {
+        assert!(
+            authorize_local_super_admin(
+                &ctx(Some("super-admin"), false),
+                "setting the config repo"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn a_caller_without_a_role_may_not_set_the_config_repo() {
+        assert!(authorize_local_super_admin(&ctx(None, true), "setting the config repo").is_err());
+    }
+}

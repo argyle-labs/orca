@@ -3,6 +3,8 @@ use derive_tool::orca_tool;
 use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+pub mod workload;
+
 #[derive::orca_struct(verbatim)]
 pub struct MeshTopologyOutput {
     pub clusters: Vec<InventoryCluster>,
@@ -523,7 +525,14 @@ fn build_forest(
     regs: &[contract::service_identity::ServiceRegistration],
 ) -> Forest {
     let instances = canonicalize_instances(instances);
-    let instances = instances.as_slice();
+    let (roots, children_of) = place_peers(&instances);
+    let claim_children = synthesize_claim_nodes(&instances, regs);
+    (roots, children_of, claim_children)
+}
+
+type PeerForest = (Vec<MeshInstance>, HashMap<String, Vec<MeshInstance>>);
+
+fn place_peers(instances: &[MeshInstance]) -> PeerForest {
     let by_peer: HashMap<&str, &MeshInstance> =
         instances.iter().map(|i| (i.peer_id.as_str(), i)).collect();
 
@@ -589,9 +598,7 @@ fn build_forest(
         (_, "local") => std::cmp::Ordering::Greater,
         _ => sort_key(a).cmp(&sort_key(b)),
     });
-
-    let claim_children = synthesize_claim_nodes(instances, regs);
-    (roots, children_of, claim_children)
+    (roots, children_of)
 }
 
 struct ClaimCandidate {
@@ -618,6 +625,17 @@ fn synthesize_claim_nodes_with(
     lookup: &impl Fn(&str) -> Result<Option<utils::id::Id>>,
 ) -> HashMap<String, Vec<ClaimNode>> {
     let stack_ids = reported_stack_ids(instances);
+    let mut out = place_claims(instances, regs);
+    for v in out.values_mut() {
+        group_stacks(v, &stack_ids, lookup);
+    }
+    out
+}
+
+fn place_claims(
+    instances: &[MeshInstance],
+    regs: &[contract::service_identity::ServiceRegistration],
+) -> HashMap<String, Vec<ClaimNode>> {
     let peers = index_peers(instances);
     let mut out: HashMap<String, Vec<ClaimNode>> = HashMap::new();
     for cand in choose_claims(instances, &peers.macs).into_values() {
@@ -626,9 +644,6 @@ fn synthesize_claim_nodes_with(
     }
     for v in out.values_mut() {
         consolidate_controllers(v);
-    }
-    for v in out.values_mut() {
-        group_stacks(v, &stack_ids, lookup);
     }
     out
 }
@@ -1099,7 +1114,7 @@ mod tests {
         );
     }
 
-    fn inst(peer_id: &str, role: &str, hostname: &str) -> MeshInstance {
+    pub(crate) fn inst(peer_id: &str, role: &str, hostname: &str) -> MeshInstance {
         let mut sys = empty_sys();
         sys.hostname = Some(hostname.to_owned());
         MeshInstance {
@@ -1135,7 +1150,7 @@ mod tests {
         }
     }
 
-    fn with_iface_mac(mut i: MeshInstance, mac: &str) -> MeshInstance {
+    pub(crate) fn with_iface_mac(mut i: MeshInstance, mac: &str) -> MeshInstance {
         i.system.as_mut().unwrap().macs.push(mac.to_owned());
         i
     }

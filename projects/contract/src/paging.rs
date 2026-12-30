@@ -51,6 +51,12 @@ pub struct Page<T> {
         description = "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning."
     )]
     pub total: Option<u64>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item."
+    )]
+    pub findings: Vec<crate::api::Finding>,
 }
 
 impl<T> Page<T> {
@@ -66,6 +72,7 @@ impl<T> Page<T> {
             items,
             next_cursor: has_more.then(|| encode_offset_cursor(end)),
             total: Some(total),
+            findings: Vec::new(),
         }
     }
 
@@ -75,7 +82,14 @@ impl<T> Page<T> {
             items,
             next_cursor,
             total,
+            findings: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with_findings(mut self, findings: Vec<crate::api::Finding>) -> Self {
+        self.findings = findings;
+        self
     }
 }
 
@@ -145,6 +159,21 @@ mod tests {
             ListQuery::default().apply(vec![1, 2], |_| [""]).items,
             [1, 2]
         );
+    }
+
+    #[test]
+    fn page_findings_are_omitted_when_empty_and_kept_when_set() {
+        let bare = serde_json::to_value(Page::from_slice(vec![1], &PageParams::default()));
+        assert!(bare.is_ok_and(|v| v.get("findings").is_none()));
+        let finding = crate::api::Finding {
+            id: "network.unlisted".into(),
+            cause: "a provider could not be read".into(),
+            remediation: Vec::new(),
+            dismissed: false,
+        };
+        let page = Page::from_slice(vec![1], &PageParams::default()).with_findings(vec![finding]);
+        let shown = serde_json::to_value(&page);
+        assert!(shown.is_ok_and(|v| v["findings"][0]["id"] == "network.unlisted"));
     }
 
     #[test]

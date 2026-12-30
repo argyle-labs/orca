@@ -10,7 +10,6 @@ pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
     ("model.list", &["enabledOnly"]),
     ("pki.create", &["pluginId"]),
     ("plugin.data.detail", &["dataKey"]),
-    ("secrets.upsert", &["refPath", "valueStdin"]),
     (
         "system.build",
         &[
@@ -127,8 +126,8 @@ mod tests {
 
     #[test]
     fn nested_renamed_keys_count() {
-        let args = json!({ "outer": { "refPath": "/x" } });
-        assert!(incompatibility("p", "secrets.upsert", &args, Ok(false)).is_some());
+        let args = json!({ "outer": { "pluginId": "x" } });
+        assert!(incompatibility("p", "pki.create", &args, Ok(false)).is_some());
     }
 
     #[test]

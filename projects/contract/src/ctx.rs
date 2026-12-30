@@ -18,6 +18,7 @@ enum CallFlag {
     SecondFactor,
     OwnerCli,
     InPerson,
+    Mcp,
 }
 
 impl CallFlag {
@@ -29,6 +30,7 @@ impl CallFlag {
             Self::SecondFactor => 1 << 3,
             Self::OwnerCli => 1 << 4,
             Self::InPerson => 1 << 5,
+            Self::Mcp => 1 << 6,
         }
     }
 }
@@ -108,6 +110,23 @@ impl ToolCtx {
         self.verified_caller
             .clone()
             .or_else(|| (!self.relayed()).then(|| self.auth.clone()).flatten())
+    }
+
+    #[must_use]
+    pub fn audit_actor(&self) -> String {
+        if let Some(caller) = self.relay_caller().filter(|c| !c.username.is_empty()) {
+            return caller.username;
+        }
+        if self.relayed() {
+            return "unverified-relay".to_owned();
+        }
+        self.config
+            .env
+            .user
+            .as_ref()
+            .map(|u| u.to_string_lossy().into_owned())
+            .filter(|u| !u.is_empty())
+            .unwrap_or_else(|| "local".to_owned())
     }
 
     #[must_use]
@@ -234,6 +253,15 @@ impl ToolCtx {
     #[must_use]
     pub fn acting_in_person(&self) -> bool {
         self.flags.has(CallFlag::InPerson) && !self.relayed() && self.verified_caller.is_some()
+    }
+
+    pub const fn set_via_mcp(&mut self, mcp: bool) {
+        self.flags.set(CallFlag::Mcp, mcp);
+    }
+
+    #[must_use]
+    pub const fn via_mcp(&self) -> bool {
+        self.flags.has(CallFlag::Mcp)
     }
 
     pub const fn set_dry_run(&mut self, dry_run: bool) {

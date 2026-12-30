@@ -13,14 +13,20 @@ const P95_INDEX: usize = SAMPLES * 95 / 100;
 const SEEDED_ROWS: u8 = 50;
 const WRITE_INTERVAL: Duration = Duration::from_millis(2);
 
-async fn seed_populated_db(owner: &ToolCtx) -> anyhow::Result<()> {
+async fn seed_populated_db(owner: &ToolCtx) -> anyhow::Result<String> {
+    let mut first = None;
     for i in 0..SEEDED_ROWS {
-        dispatch::dispatch(
-            "secrets.upsert",
-            serde_json::json!({ "name": format!("latency-{i}"), "value": "v", "dryRun": false }),
+        let created = dispatch::dispatch(
+            "secrets.create",
+            serde_json::json!({ "name": format!("latency-{i}"), "value": "v" }),
             owner,
         )
         .await?;
+        if let contract::api::Mutation::Applied { value } =
+            serde_json::from_value::<contract::api::Mutation<auth::secrets::OrcaSecret>>(created)?
+        {
+            first.get_or_insert_with(|| value.id.into_string());
+        }
     }
     let conn = db::open_default()?;
     for i in 0..SEEDED_ROWS {
@@ -37,15 +43,18 @@ async fn seed_populated_db(owner: &ToolCtx) -> anyhow::Result<()> {
         )?;
     }
     drop(conn);
-    Ok(())
+    first.context("the first seeded secret has no id")
 }
 
-async fn p95_per_tool(owner: &ToolCtx) -> anyhow::Result<Vec<(&'static str, Duration)>> {
+async fn p95_per_tool(
+    owner: &ToolCtx,
+    secret: &str,
+) -> anyhow::Result<Vec<(&'static str, Duration)>> {
     let mut p95s = Vec::new();
     for (tool, args) in [
         ("system.list", serde_json::json!({})),
         ("plugin.list", serde_json::json!({})),
-        ("secrets.detail", serde_json::json!({ "name": "latency-0" })),
+        ("secrets.get", serde_json::json!({ "id": secret })),
         ("service.list", serde_json::json!({})),
     ] {
         dispatch::dispatch(tool, args.clone(), owner).await?;
@@ -118,13 +127,13 @@ async fn hot_read_handlers_answer_within_the_latency_budget() -> anyhow::Result<
 
 async fn measure_hot_reads() -> anyhow::Result<()> {
     let owner = ctx("super-admin", true);
-    seed_populated_db(&owner).await?;
+    let secret = seed_populated_db(&owner).await?;
     mesh::exec::refresh_listed_roster().await?;
-    let baseline = p95_per_tool(&owner).await?;
+    let baseline = p95_per_tool(&owner, &secret).await?;
 
     let path = db::db_path_override_snapshot().context("test db path")?;
     let background = LoopingWriter::start(path);
-    let contended = p95_per_tool(&owner).await;
+    let contended = p95_per_tool(&owner, &secret).await;
     let commits = background.finish()?;
     let contended = contended?;
     assert!(

@@ -152,6 +152,7 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 "flatten" => quote! { flatten },
                 "untagged" => quote! { untagged },
                 "transparent" => quote! { transparent },
+                "other" => quote! { other },
                 "deny_unknown" => quote! { deny_unknown_fields },
                 "skip_if_none" => quote! { skip_serializing_if = "Option::is_none" },
                 "optional" => quote! { default, skip_serializing_if = "Option::is_none" },

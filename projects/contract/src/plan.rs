@@ -289,7 +289,7 @@ mod tests {
             "backend": "inline",
             "value": "CANARY-VALUE-12345",
         });
-        let p = ExecutionPlan::generic("secrets.upsert", inputs.into());
+        let p = ExecutionPlan::generic("secrets.create", inputs.into());
         let text = serde_json::to_string(&p).expect("serialize plan");
         assert!(
             !text.contains("CANARY-VALUE-12345"),

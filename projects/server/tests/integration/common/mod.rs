@@ -72,6 +72,19 @@ pub(crate) fn mint_token_with(
     role: &str,
     can_mutate: bool,
 ) -> anyhow::Result<String> {
+    mint_token_for(env, role, "admin", can_mutate)
+}
+
+pub(crate) fn mint_super_admin_token(env: &IsolatedEnv) -> anyhow::Result<String> {
+    mint_token_for(env, "super-admin", "super-admin", false)
+}
+
+fn mint_token_for(
+    env: &IsolatedEnv,
+    role: &str,
+    user_role: &str,
+    can_mutate: bool,
+) -> anyhow::Result<String> {
     anyhow::ensure!(
         env.db_path.parent().is_some_and(std::path::Path::exists),
         "isolated env tempdir must exist before minting a token"
@@ -94,7 +107,7 @@ pub(crate) fn mint_token_with(
             id: &user_id,
             username: &format!("tok-{user_id}"),
             password_hash: "x-hash",
-            role: "admin",
+            role: user_role,
             now: &now,
         },
     )?;
@@ -102,7 +115,7 @@ pub(crate) fn mint_token_with(
         &conn,
         &auth::api_tokens::NewApiToken {
             id: &id,
-            name: "integration",
+            name: &format!("integration-{id}"),
             token_hash: &hash,
             role,
             created_at: &now,
