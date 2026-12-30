@@ -2,6 +2,9 @@
 -- holds the super-admin tier; revoke those first.
 PRAGMA foreign_keys=OFF;
 
+DROP TRIGGER IF EXISTS users_delete_revokes_credentials;
+DROP TRIGGER IF EXISTS users_demotion_revokes_credentials;
+
 CREATE TABLE api_tokens_new (
     id           TEXT PRIMARY KEY,
     name         TEXT NOT NULL UNIQUE,
@@ -23,7 +26,8 @@ ALTER TABLE api_tokens_new RENAME TO api_tokens;
 CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash);
 
 -- DROP TABLE above also drops the triggers defined on api_tokens
--- (20261217000000); recreate them on the rebuilt table.
+-- (20261217000000), and the users triggers that name api_tokens are
+-- dropped first so the rebuild can rename; recreate them all.
 CREATE TRIGGER IF NOT EXISTS credential_generation_token_update
     AFTER UPDATE OF role, can_mutate, expires_at, user_id, token_hash ON api_tokens BEGIN
         UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
@@ -33,7 +37,14 @@ CREATE TRIGGER IF NOT EXISTS credential_generation_token_delete
         UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
     END;
 
-DROP TRIGGER IF EXISTS users_demotion_revokes_credentials;
+CREATE TRIGGER IF NOT EXISTS users_delete_revokes_credentials
+    BEFORE DELETE ON users BEGIN
+        DELETE FROM api_tokens WHERE user_id = old.id;
+        UPDATE sessions
+           SET revoked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE user_id = old.id AND revoked_at IS NULL;
+    END;
+
 CREATE TRIGGER users_demotion_revokes_credentials
     AFTER UPDATE OF role ON users
     WHEN (CASE new.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
