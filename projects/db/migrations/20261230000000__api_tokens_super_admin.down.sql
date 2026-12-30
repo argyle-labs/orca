@@ -1,7 +1,3 @@
--- Reverts the token role CHECK to ('admin','read'). Fails if any token
--- holds the super-admin tier; revoke those first.
-PRAGMA foreign_keys=OFF;
-
 DROP TRIGGER IF EXISTS users_delete_revokes_credentials;
 DROP TRIGGER IF EXISTS users_demotion_revokes_credentials;
 
@@ -25,9 +21,6 @@ DROP TABLE api_tokens;
 ALTER TABLE api_tokens_new RENAME TO api_tokens;
 CREATE INDEX IF NOT EXISTS idx_api_tokens_hash ON api_tokens(token_hash);
 
--- DROP TABLE above also drops the triggers defined on api_tokens
--- (20261217000000), and the users triggers that name api_tokens are
--- dropped first so the rebuild can rename; recreate them all.
 CREATE TRIGGER IF NOT EXISTS credential_generation_token_update
     AFTER UPDATE OF role, can_mutate, expires_at, user_id, token_hash ON api_tokens BEGIN
         UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
@@ -62,4 +55,3 @@ CREATE TRIGGER users_demotion_revokes_credentials
          WHERE user_id = new.id AND revoked_at IS NULL;
     END;
 
-PRAGMA foreign_keys=ON;

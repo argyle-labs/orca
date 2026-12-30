@@ -2599,6 +2599,195 @@ mod registry_tests {
 #[cfg(test)]
 mod api_tokens_super_admin_tests {
     use crate::testing::{insert_user, test_conn};
+    use crate::{MigrateDirection, migrate, schema_version};
+    use rusqlite::Connection;
+
+    const VERSION: i64 = 20_261_230_000_000;
+    const TRIGGERS: [&str; 4] = [
+        "credential_generation_token_update",
+        "credential_generation_token_delete",
+        "users_delete_revokes_credentials",
+        "users_demotion_revokes_credentials",
+    ];
+
+    type TokenRow = (
+        String,
+        String,
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        i64,
+    );
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct Snapshot {
+        version: i64,
+        tokens: Vec<TokenRow>,
+        unrevoked_sessions: Vec<String>,
+        roles: Vec<(String, String)>,
+        triggers: Vec<String>,
+    }
+
+    fn strings(conn: &Connection, sql: &str) -> rusqlite::Result<Vec<String>> {
+        conn.prepare(sql)?.query_map([], |r| r.get(0))?.collect()
+    }
+
+    fn snapshot(conn: &Connection) -> anyhow::Result<Snapshot> {
+        let tokens = conn
+            .prepare(
+                "SELECT id, name, token_hash, role, expires_at, user_id, can_mutate
+                 FROM api_tokens ORDER BY id",
+            )?
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let roles = conn
+            .prepare("SELECT id, role FROM users ORDER BY id")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        Ok(Snapshot {
+            version: schema_version(conn)?,
+            tokens,
+            unrevoked_sessions: strings(
+                conn,
+                "SELECT id FROM sessions WHERE revoked_at IS NULL ORDER BY id",
+            )?,
+            roles,
+            triggers: strings(
+                conn,
+                "SELECT name FROM sqlite_master WHERE type = 'trigger' ORDER BY name",
+            )?,
+        })
+    }
+
+    fn seeded_before_migration() -> anyhow::Result<Connection> {
+        let conn = test_conn()?;
+        migrate(&conn, MigrateDirection::Down, 1)?;
+        assert!(schema_version(&conn)? < VERSION);
+        insert_user(&conn, "owner", "owner", "admin", "2026-01-01T00:00:00Z");
+        insert_user(&conn, "second", "second", "admin", "2026-02-01T00:00:00Z");
+        insert_user(&conn, "reader", "reader", "read", "2026-03-01T00:00:00Z");
+        for (id, role, user) in [
+            ("t-owner", "admin", "owner"),
+            ("t-second", "admin", "second"),
+            ("t-reader", "read", "reader"),
+        ] {
+            conn.execute(
+                "INSERT INTO api_tokens
+                    (id, name, token_hash, role, created_at, expires_at, user_id, can_mutate)
+                 VALUES (?1, ?1, 'hash-' || ?1, ?2, '2026-01-01T00:00:00Z',
+                         '2027-01-01T00:00:00Z', ?3, 1)",
+                rusqlite::params![id, role, user],
+            )?;
+        }
+        for user in ["owner", "second", "reader"] {
+            conn.execute(
+                "INSERT INTO sessions (id, user_id, created_at, last_used_at, expires_at)
+                 VALUES ('s-' || ?1, ?1, '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z',
+                         '2027-01-01T00:00:00Z')",
+                [user],
+            )?;
+        }
+        Ok(conn)
+    }
+
+    fn has_all_triggers(snapshot: &Snapshot) -> bool {
+        TRIGGERS
+            .iter()
+            .all(|t| snapshot.triggers.iter().any(|n| n == t))
+    }
+
+    #[test]
+    fn migrating_up_keeps_every_credential_and_promotes_only_the_owner() -> anyhow::Result<()> {
+        let conn = seeded_before_migration()?;
+        let before = snapshot(&conn)?;
+        assert!(has_all_triggers(&before));
+        migrate(&conn, MigrateDirection::Up, usize::MAX)?;
+        let after = snapshot(&conn)?;
+        assert_eq!(after.version, VERSION);
+        assert_eq!(after.tokens, before.tokens);
+        assert_eq!(after.unrevoked_sessions, before.unrevoked_sessions);
+        assert_eq!(after.unrevoked_sessions.len(), 3);
+        assert_eq!(role_of(&conn, "owner")?, "super-admin");
+        assert_eq!(role_of(&conn, "second")?, "admin");
+        assert_eq!(role_of(&conn, "reader")?, "read");
+        assert!(has_all_triggers(&after));
+
+        conn.execute("DELETE FROM users WHERE id = 'second'", [])?;
+        let deleted = snapshot(&conn)?;
+        assert!(deleted.tokens.iter().all(|t| t.0 != "t-second"));
+        assert_eq!(deleted.tokens.len(), 2);
+        assert!(deleted.unrevoked_sessions.iter().all(|s| s != "s-second"));
+        assert_eq!(deleted.unrevoked_sessions.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failure_midway_leaves_the_database_unchanged() -> anyhow::Result<()> {
+        let conn = seeded_before_migration()?;
+        conn.execute_batch("CREATE TABLE api_tokens_new (id TEXT PRIMARY KEY)")?;
+        let before = snapshot(&conn)?;
+        assert!(migrate(&conn, MigrateDirection::Up, usize::MAX).is_err());
+        assert_eq!(snapshot(&conn)?, before);
+        assert!(has_all_triggers(&before));
+        assert_eq!(role_of(&conn, "owner")?, "admin");
+        Ok(())
+    }
+
+    #[test]
+    fn down_refuses_while_a_super_admin_token_exists() -> anyhow::Result<()> {
+        let conn = test_conn()?;
+        insert_user(
+            &conn,
+            "owner",
+            "owner",
+            "super-admin",
+            "2026-01-01T00:00:00Z",
+        );
+        conn.execute(
+            "INSERT INTO api_tokens (id, name, token_hash, role, created_at, user_id)
+             VALUES ('t', 't', 'h', 'super-admin', '2026-01-01T00:00:00Z', 'owner')",
+            [],
+        )?;
+        let before = snapshot(&conn)?;
+        assert!(migrate(&conn, MigrateDirection::Down, 1).is_err());
+        assert_eq!(snapshot(&conn)?, before);
+        Ok(())
+    }
+
+    #[test]
+    fn down_without_super_admin_tokens_restores_the_old_check() -> anyhow::Result<()> {
+        let conn = test_conn()?;
+        insert_user(&conn, "owner", "owner", "admin", "2026-01-01T00:00:00Z");
+        conn.execute(
+            "INSERT INTO api_tokens (id, name, token_hash, role, created_at, user_id)
+             VALUES ('t', 't', 'h', 'admin', '2026-01-01T00:00:00Z', 'owner')",
+            [],
+        )?;
+        let before = snapshot(&conn)?;
+        migrate(&conn, MigrateDirection::Down, 1)?;
+        let after = snapshot(&conn)?;
+        assert!(after.version < VERSION);
+        assert_eq!(after.tokens, before.tokens);
+        assert!(has_all_triggers(&after));
+        let refused = conn.execute(
+            "INSERT INTO api_tokens (id, name, token_hash, role, created_at)
+             VALUES ('u', 'u', 'i', 'super-admin', '2026-01-01T00:00:00Z')",
+            [],
+        );
+        assert!(refused.is_err());
+        Ok(())
+    }
 
     const MIGRATION: &str =
         include_str!("../migrations/20261230000000__api_tokens_super_admin.up.sql");
