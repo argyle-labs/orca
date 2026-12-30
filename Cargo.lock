@@ -4177,6 +4177,8 @@ name = "orca-hosts"
 version = "0.0.0"
 dependencies = [
  "anyhow",
+ "include_dir",
+ "inventory",
  "orca-db",
  "orca-derive",
  "orca-utils",

@@ -16,6 +16,8 @@ utils = { workspace = true }
 
 anyhow = { workspace = true }
 rusqlite = { workspace = true }
+include_dir = { workspace = true }
+inventory = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
