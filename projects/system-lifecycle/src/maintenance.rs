@@ -142,6 +142,7 @@ async fn baseline_plugin_tick() -> anyhow::Result<()> {
             prereleases: system_plugins::plugin_fetch::Prereleases::Exclude,
             unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
             pinned: &[],
+            repo_url: None,
         },
         &ctx,
     )

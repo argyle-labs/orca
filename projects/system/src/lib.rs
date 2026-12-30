@@ -7,6 +7,7 @@ pub mod host_identity;
 pub mod mesh_status;
 pub mod owner;
 pub mod periodic;
+pub mod plugin_source;
 pub mod policy_scope;
 pub mod release_source;
 pub mod remediation;

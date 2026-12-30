@@ -14,6 +14,7 @@ pub struct PluginInstallRow {
     pub installed_at: Option<String>,
     pub updated_at: String,
     pub source: String,
+    pub repo_url: Option<String>,
 }
 
 pub fn upsert(
@@ -93,6 +94,19 @@ pub fn record_installed(
     Ok(())
 }
 
+pub fn set_repo_url(
+    conn: &Connection,
+    system_id: &str,
+    plugin_id: &str,
+    repo_url: &str,
+) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE plugin_installs SET repo_url = ?3 WHERE system_id = ?1 AND plugin_id = ?2",
+        rusqlite::params![system_id, plugin_id, repo_url],
+    )?;
+    Ok(n > 0)
+}
+
 pub fn delete(conn: &Connection, system_id: &str, plugin_id: &str) -> Result<bool> {
     let n = conn.execute(
         "DELETE FROM plugin_installs WHERE system_id = ?1 AND plugin_id = ?2",
@@ -112,6 +126,7 @@ fn install_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<PluginInstallRow> {
         installed_at: r.get(6)?,
         updated_at: r.get(7)?,
         source: r.get(8)?,
+        repo_url: r.get(9)?,
     })
 }
 
@@ -122,7 +137,7 @@ pub fn get(
 ) -> Result<Option<PluginInstallRow>> {
     let mut stmt = conn.prepare(
         "SELECT system_id, plugin_id, channel, locked_version, desired_version,
-                installed_version, installed_at, updated_at, source
+                installed_version, installed_at, updated_at, source, repo_url
          FROM plugin_installs WHERE system_id = ?1 AND plugin_id = ?2",
     )?;
     let row = stmt
@@ -134,7 +149,7 @@ pub fn get(
 pub fn list(conn: &Connection, system_id: &str) -> Result<Vec<PluginInstallRow>> {
     let mut stmt = conn.prepare(
         "SELECT system_id, plugin_id, channel, locked_version, desired_version,
-                installed_version, installed_at, updated_at, source
+                installed_version, installed_at, updated_at, source, repo_url
          FROM plugin_installs WHERE system_id = ?1 ORDER BY plugin_id",
     )?;
     let rows = stmt.query_map([system_id], install_row)?;
@@ -210,6 +225,15 @@ mod tests {
         assert_eq!(row.installed_version.as_deref(), Some("0.1.9"));
         assert_eq!(row.locked_version.as_deref(), Some("0.1.8"));
         assert_eq!(row.source, "sideload");
+        assert_eq!(row.repo_url, None);
+
+        assert!(
+            set_repo_url(&conn, LOCAL_SYSTEM, "bazarr", "https://forge.test/o/bazarr").unwrap()
+        );
+        record_installed(&conn, LOCAL_SYSTEM, "bazarr", "0.2.0", "release").unwrap();
+        let row = get(&conn, LOCAL_SYSTEM, "bazarr").unwrap().unwrap();
+        assert_eq!(row.repo_url.as_deref(), Some("https://forge.test/o/bazarr"));
+        assert!(!set_repo_url(&conn, LOCAL_SYSTEM, "plex", "https://forge.test/o/plex").unwrap());
     }
 
     #[test]

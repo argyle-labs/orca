@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 
+use system::plugin_source::PluginSource as DiscoverySource;
 use system::release_source::ReleaseSource;
 use system::update;
 
@@ -35,6 +36,50 @@ pub struct FetchedPlugin {
 }
 
 pub const SIGNATURE_POLICY_KEY: &str = "plugin_signature_policy";
+pub const UNTRUSTED_SIGNER_CODE: &str = "plugin.discovery.untrusted_signer";
+
+#[derive(Debug, Clone, Copy)]
+pub struct Signer<'a> {
+    pub repo_url: &'a str,
+    pub sources: &'a [DiscoverySource],
+}
+
+impl Signer<'_> {
+    fn keys(&self, own: bool) -> Vec<&str> {
+        self.sources
+            .iter()
+            .filter(|s| s.covers(self.repo_url) == own)
+            .filter_map(|s| s.public_key.as_deref())
+            .collect()
+    }
+
+    pub fn verify(&self, bytes: &[u8], minisig: &str, name: &str) -> Result<()> {
+        let own = self.keys(true);
+        if own.is_empty() {
+            bail!(
+                "no plugin source with a pinned key covers {}; refusing plugin '{name}'",
+                self.repo_url
+            );
+        }
+        let Err(e) = crate::plugin_sig::verify(bytes, minisig, name, &own) else {
+            return Ok(());
+        };
+        let others: Vec<&str> = self
+            .keys(false)
+            .into_iter()
+            .filter(|k| !own.contains(k))
+            .collect();
+        if !others.is_empty() && crate::plugin_sig::verify(bytes, minisig, name, &others).is_ok() {
+            return Err(contract::OrcaError::forbidden(format!(
+                "plugin '{name}' from {} is signed by another plugin source's key; refusing it",
+                self.repo_url
+            ))
+            .with_code(UNTRUSTED_SIGNER_CODE)
+            .into());
+        }
+        Err(e)
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SignaturePolicy {
@@ -73,12 +118,19 @@ impl SignaturePolicy {
 
 pub fn check_signature(
     name: &str,
+    repo_url: &str,
     bytes: &[u8],
     minisig: Option<&str>,
     allow_unsigned: bool,
 ) -> Result<()> {
+    let sources = system::plugin_source::configured_or_defaults();
+    let signer = Signer {
+        repo_url,
+        sources: &sources,
+    };
     check_signature_under(
         SignaturePolicy::current(),
+        &signer,
         name,
         bytes,
         minisig,
@@ -88,15 +140,14 @@ pub fn check_signature(
 
 fn check_signature_under(
     policy: SignaturePolicy,
+    signer: &Signer<'_>,
     name: &str,
     bytes: &[u8],
     minisig: Option<&str>,
     allow_unsigned: bool,
 ) -> Result<()> {
     match minisig {
-        Some(sig) => {
-            crate::plugin_sig::verify(bytes, sig, name, crate::plugin_sig::trusted_keys())?;
-        }
+        Some(sig) => signer.verify(bytes, sig, name)?,
         None if allow_unsigned => {
             tracing::warn!(plugin = %name, "installing an unsigned plugin release (allow-unsigned)");
         }
@@ -115,10 +166,11 @@ fn check_signature_under(
 }
 
 fn owner_repo(repo_url: &str) -> Option<String> {
-    let rest = repo_url
-        .trim_end_matches('/')
-        .strip_prefix("https://github.com/")?;
-    let mut it = rest.split('/');
+    let url = url::Url::parse(repo_url).ok()?;
+    if !matches!(url.scheme(), "https" | "http") || url.host().is_none() {
+        return None;
+    }
+    let mut it = url.path_segments()?;
     let owner = it.next()?;
     let repo = it.next()?;
     if owner.is_empty() || repo.is_empty() {
@@ -129,7 +181,13 @@ fn owner_repo(repo_url: &str) -> Option<String> {
 
 fn repo_sources(repo_url: &str) -> Result<Vec<ReleaseSource>> {
     let repo = owner_repo(repo_url)
-        .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
+        .filter(|_| {
+            crate::plugin_discovery::is_trusted_repo_url(
+                repo_url,
+                &system::plugin_source::configured_or_defaults(),
+            )
+        })
+        .with_context(|| format!("repoUrl is not covered by any plugin source: {repo_url}"))?;
     Ok(system::release_source::configured_or_defaults()
         .iter()
         .map(|s| s.for_repo(&repo))
@@ -340,6 +398,7 @@ pub async fn fetch(source: PluginSource<'_>, unsigned: Unsigned) -> Result<Fetch
     let fetched = fetch_for_target(source, triple).await?;
     check_signature(
         source.name,
+        source.repo_url,
         &fetched.bytes,
         fetched.minisig.as_deref(),
         unsigned == Unsigned::Allow,
@@ -695,11 +754,12 @@ mod tests {
     }
 
     #[test]
-    fn owner_repo_takes_the_first_two_github_path_segments() {
+    fn owner_repo_takes_the_first_two_path_segments_on_any_host() {
         for url in [
             "https://github.com/argyle-labs/proxmox",
             "https://github.com/argyle-labs/proxmox/",
             "https://github.com/argyle-labs/proxmox/tree/main",
+            "http://forge.test:3000/argyle-labs/proxmox",
         ] {
             assert_eq!(
                 owner_repo(url).as_deref(),
@@ -708,7 +768,8 @@ mod tests {
             );
         }
         for bad in [
-            "https://gitlab.com/x/y",
+            "ftp://forge.test/x/y",
+            "not a url",
             "https://github.com/only-owner",
             "https://github.com//repo",
             "https://github.com/owner/",
@@ -818,7 +879,7 @@ mod tests {
         };
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("not a github.com URL"),
+            msg.contains("not covered by any plugin source"),
             "unexpected error: {msg}"
         );
         assert!(msg.contains("gitlab.com"), "should echo the bad url: {msg}");
@@ -883,7 +944,7 @@ mod tests {
         };
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("not a github.com URL"),
+            msg.contains("not covered by any plugin source"),
             "unexpected error: {msg}"
         );
         assert!(msg.contains("gitlab.com"), "should echo the bad url: {msg}");
@@ -907,32 +968,117 @@ mod tests {
         };
         let msg = format!("{err:#}");
         assert!(
-            msg.contains("not a github.com URL"),
+            msg.contains("not covered by any plugin source"),
             "unexpected error: {msg}"
         );
         assert!(msg.contains("gitlab.com"), "should echo the bad url: {msg}");
     }
 
+    const DEMO: &[u8] = include_bytes!("../tests/fixtures/plugin_sig/demo");
+    const DEMO_SIG: &str = include_str!("../tests/fixtures/plugin_sig/demo.minisig");
+
+    fn fixture_key(file: &str) -> String {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/plugin_sig/{file}",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+        .lines()
+        .nth(1)
+        .unwrap()
+        .to_owned()
+    }
+
+    fn keyed(host: &str, org: &str, keyfile: &str) -> DiscoverySource {
+        DiscoverySource::org(system::plugin_source::Forge::Gitea, host, org)
+            .signed_by(&fixture_key(keyfile))
+    }
+
+    const DEMO_URL: &str = "https://own.test/acme/demo";
+
+    fn demo_signer(sources: &[DiscoverySource]) -> Signer<'_> {
+        Signer {
+            repo_url: DEMO_URL,
+            sources,
+        }
+    }
+
+    #[test]
+    fn a_plugin_verifies_against_its_own_sources_pinned_key() {
+        let sources = [keyed("own.test", "acme", "test.pub")];
+        demo_signer(&sources)
+            .verify(DEMO, DEMO_SIG, "demo")
+            .unwrap();
+    }
+
+    #[test]
+    fn a_signature_from_another_sources_key_is_refused() {
+        let sources = [
+            keyed("own.test", "acme", "other.pub"),
+            keyed("else.test", "acme", "test.pub"),
+        ];
+        let err = demo_signer(&sources)
+            .verify(DEMO, DEMO_SIG, "demo")
+            .unwrap_err();
+        let code = err
+            .downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.code.as_deref());
+        assert_eq!(code, Some(UNTRUSTED_SIGNER_CODE), "{err:#}");
+    }
+
+    #[test]
+    fn a_source_without_a_pinned_key_verifies_nothing() {
+        let sources = [DiscoverySource::org(
+            system::plugin_source::Forge::Gitea,
+            "own.test",
+            "acme",
+        )];
+        let err = demo_signer(&sources)
+            .verify(DEMO, DEMO_SIG, "demo")
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("pinned key"), "{err:#}");
+    }
+
     #[test]
     fn enforce_refuses_a_missing_signature_unless_unsigned_is_allowed() {
         let enforce = SignaturePolicy::Enforce;
-        let err = check_signature_under(enforce, "demo", b"x", None, false).unwrap_err();
+        let sources = [keyed("own.test", "acme", "test.pub")];
+        let signer = demo_signer(&sources);
+        let err = check_signature_under(enforce, &signer, "demo", b"x", None, false).unwrap_err();
         assert!(err.to_string().contains("no .minisig"), "{err:#}");
-        check_signature_under(enforce, "demo", b"x", None, true).unwrap();
+        check_signature_under(enforce, &signer, "demo", b"x", None, true).unwrap();
     }
 
     #[test]
     fn warn_installs_a_missing_signature() {
-        check_signature_under(SignaturePolicy::Warn, "demo", b"x", None, false).unwrap();
+        let sources = [keyed("own.test", "acme", "test.pub")];
+        check_signature_under(
+            SignaturePolicy::Warn,
+            &demo_signer(&sources),
+            "demo",
+            b"x",
+            None,
+            false,
+        )
+        .unwrap();
     }
 
     #[test]
     fn a_bad_signature_is_refused_under_every_policy() {
         for policy in [SignaturePolicy::Enforce, SignaturePolicy::Warn] {
             for allow_unsigned in [false, true] {
+                let sources = [keyed("own.test", "acme", "test.pub")];
+                let signer = demo_signer(&sources);
                 assert!(
-                    check_signature_under(policy, "demo", b"x", Some("garbage"), allow_unsigned)
-                        .is_err(),
+                    check_signature_under(
+                        policy,
+                        &signer,
+                        "demo",
+                        b"x",
+                        Some("garbage"),
+                        allow_unsigned
+                    )
+                    .is_err(),
                     "{policy:?} allow_unsigned={allow_unsigned}"
                 );
             }
@@ -969,7 +1115,7 @@ mod tests {
             panic!("non-github repoUrl must fail even with an explicit version");
         };
         assert!(
-            format!("{err:#}").contains("not a github.com URL"),
+            format!("{err:#}").contains("not covered by any plugin source"),
             "unexpected error: {err:#}"
         );
     }

@@ -38,17 +38,14 @@ fn count_plugin_list_io() {
 
 #[derive(Debug, Clone, Default)]
 struct DiscoverySource {
-    fixed: Option<Vec<system::release_source::ReleaseSource>>,
+    fixed: Option<Vec<system::plugin_source::PluginSource>>,
 }
 
 impl DiscoverySource {
-    fn hosts(&self) -> Vec<system::release_source::ReleaseSource> {
+    fn sources(&self) -> Vec<system::plugin_source::PluginSource> {
         self.fixed
             .clone()
-            .unwrap_or_else(system::release_source::configured_or_defaults)
-            .iter()
-            .map(system::release_source::ReleaseSource::host)
-            .collect()
+            .unwrap_or_else(system::plugin_source::configured_or_defaults)
     }
 }
 
@@ -68,6 +65,7 @@ pub struct PluginCatalog {
     slot: Arc<std::sync::Mutex<CatalogSlot>>,
     filled: Arc<tokio::sync::watch::Sender<()>>,
     first_fill: Arc<tokio::sync::Mutex<()>>,
+    findings: Arc<std::sync::Mutex<Vec<crate::plugin_discovery::DiscoveryFinding>>>,
     source: DiscoverySource,
 }
 
@@ -100,6 +98,7 @@ impl PluginCatalog {
             slot: Arc::default(),
             filled: Arc::new(tokio::sync::watch::Sender::new(())),
             first_fill: Arc::default(),
+            findings: Arc::default(),
             source,
         }
     }
@@ -123,6 +122,14 @@ impl PluginCatalog {
     #[must_use]
     pub fn for_ctx(ctx: &ToolCtx) -> Self {
         ctx.service::<Self>().unwrap_or_else(|_| Self::process())
+    }
+
+    fn findings(
+        &self,
+    ) -> std::sync::MutexGuard<'_, Vec<crate::plugin_discovery::DiscoveryFinding>> {
+        self.findings
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn slot(&self) -> std::sync::MutexGuard<'_, CatalogSlot> {
@@ -161,10 +168,10 @@ fn load_disk_catalog(app_dir: &Path) -> Vec<CatalogEntry> {
 fn disk_entry_trusted(entry: &CatalogEntry) -> bool {
     crate::plugin_discovery::is_allowed_plugin_id(&entry.name)
         && crate::plugin_discovery::is_allowed_plugin_id(&entry.target_software)
-        && entry.repo_url.starts_with(&format!(
-            "https://github.com/{}/",
-            crate::plugin_discovery::PLUGIN_ORG
-        ))
+        && crate::plugin_discovery::is_trusted_repo_url(
+            &entry.repo_url,
+            &system::plugin_source::configured_or_defaults(),
+        )
 }
 
 fn save_disk_catalog(app_dir: &Path, entries: &[CatalogEntry]) {
@@ -194,21 +201,18 @@ async fn discover_into(
     config: &Config,
 ) -> Vec<CatalogEntry> {
     count_plugin_list_io();
-    let hosts = catalog.source.hosts();
+    let sources = catalog.source.sources();
     let github_token = system::update::resolve_github_token(&config.env);
-    let github_token = github_token.as_str();
-    let previous_ref = &previous;
-    let discovered = system::release_source::SourceAttempt::live(&hosts)
-        .first_success(|host| async move {
-            crate::plugin_discovery::discover_from(
-                host.api(),
-                host.token(github_token),
-                system::update::build_target(),
-                previous_ref,
-            )
-            .await
-        })
-        .await;
+    let discovered = crate::plugin_discovery::discover_across(
+        &sources,
+        github_token.as_str(),
+        system::update::build_target(),
+        &previous,
+    )
+    .await;
+    if let Ok(d) = &discovered {
+        catalog.findings().clone_from(&d.findings);
+    }
     let (resolved, ttl) = match discovered {
         Ok(d) if !d.entries.is_empty() => {
             if d.complete {
@@ -407,6 +411,21 @@ fn find_catalog_entry(
                 .then(|| crate::plugin_discovery::synthesized_entry(name))
                 .flatten()
         })
+}
+
+fn recorded_entry(name: &str) -> Option<CatalogEntry> {
+    crate::install_record::recorded_repo(name)
+        .filter(|url| {
+            crate::plugin_discovery::is_trusted_repo_url(
+                url,
+                &system::plugin_source::configured_or_defaults(),
+            )
+        })
+        .and_then(|url| crate::plugin_discovery::entry_at(name, url))
+}
+
+fn update_entry(catalog: Vec<CatalogEntry>, name: &str) -> Option<CatalogEntry> {
+    find_catalog_entry(catalog, name, false).or_else(|| recorded_entry(name))
 }
 
 fn catalog_repo_url(catalog: &[CatalogEntry], name: &str) -> Result<String> {
@@ -1063,6 +1082,12 @@ pub struct PluginListOutput {
         description = "Total plugins across all pages (catalog is small + fully known)."
     )]
     pub total: Option<u64>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "Discovery problems keeping repos' plugin releases out of the catalog, each with its fix."
+    )]
+    pub findings: Vec<crate::plugin_discovery::DiscoveryFinding>,
 }
 
 #[orca_tool(
@@ -1083,6 +1108,7 @@ async fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> PluginListOutput {
         plugins: page.items,
         next_cursor: page.next_cursor,
         total: page.total,
+        findings: PluginCatalog::for_ctx(ctx).findings().clone(),
     }
 }
 
@@ -1332,6 +1358,13 @@ pub struct PluginCreateArgs {
     )]
     #[arg(help = "`install` with `--name`: explicit plugin version/tag. Omit for newest.")]
     pub version: Option<String>,
+    #[arg(long)]
+    #[orca(
+        default,
+        description = "`install` with `--name`: the repo web URL to install from instead of the catalog entry; it must be covered by a plugin source."
+    )]
+    #[arg(help = "`install` with `--name`: repo web URL to install from instead of the catalog")]
+    pub repo: Option<String>,
     #[arg(long, value_enum, default_value_t)]
     #[orca(
         default,
@@ -1424,6 +1457,7 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
                 file: args.file,
                 name: args.name,
                 version: args.version,
+                repo: args.repo,
                 prereleases: args.prereleases,
                 replace: args.replace,
                 unsigned: args.unsigned,
@@ -1519,6 +1553,11 @@ pub struct PluginInstallArgs {
         description = "With `--name`: explicit plugin version/tag to install (e.g. `0.1.1-rc.2`). Omit for the newest release."
     )]
     pub version: Option<String>,
+    #[arg(long)]
+    #[orca(
+        description = "With `--name`: the repo web URL to install from instead of the catalog entry; it must be covered by a plugin source. Recorded on the install so `plugin update` follows it."
+    )]
+    pub repo: Option<String>,
     #[arg(long, value_enum, default_value_t)]
     #[orca(
         description = "With `--name` and no `--version`: include pre-release (`-rc`) tags when picking the newest release. Off by default (stable only)."
@@ -1564,6 +1603,7 @@ async fn plugin_install(args: PluginInstallArgs, ctx: &ToolCtx) -> Result<Plugin
                 prereleases: args.prereleases,
                 unsigned: args.unsigned,
                 pinned: &[],
+                repo_url: args.repo.as_deref(),
             },
             ctx,
         )
@@ -1683,6 +1723,7 @@ pub struct CatalogInstall<'a> {
     pub prereleases: crate::plugin_fetch::Prereleases,
     pub unsigned: crate::plugin_fetch::Unsigned,
     pub pinned: &'a [system::update::AssetDigest],
+    pub repo_url: Option<&'a str>,
 }
 
 pub async fn install_from_catalog(
@@ -1762,6 +1803,31 @@ fn unchanged_install_output(
     })
 }
 
+fn requested_repo_entry(name: &str, repo_url: &str) -> Result<CatalogEntry> {
+    if !crate::plugin_discovery::is_trusted_repo_url(
+        repo_url,
+        &system::plugin_source::configured_or_defaults(),
+    ) {
+        return Err(contract::OrcaError::invalid(format!(
+            "repo {repo_url} is not covered by any plugin source; add the source first"
+        ))
+        .with_code("args.invalid")
+        .with_field("repo")
+        .into());
+    }
+    crate::plugin_discovery::entry_at(name, repo_url.trim_end_matches('/').to_owned())
+        .with_context(|| format!("'{name}' is not a valid plugin name"))
+}
+
+fn link_install_repo(installed: &Result<PluginInstallOutput>, repo_url: &str) {
+    let Ok(out) = installed else {
+        return;
+    };
+    if let Err(e) = crate::install_record::link_repo(&out.software, repo_url) {
+        tracing::warn!(plugin = %out.software, repo = %repo_url, "could not link the plugin install to its repo: {e:#}");
+    }
+}
+
 async fn install_catalog_artifact(
     request: CatalogInstall<'_>,
     origin: &InstallOrigin,
@@ -1775,9 +1841,16 @@ async fn install_catalog_artifact(
     if !crate::plugin_discovery::is_allowed_plugin_id(name) {
         bail!("'{name}' is not a valid plugin name");
     }
-    let entry = find_catalog_entry(catalog_resolved(ctx).await, name, true).with_context(|| {
-        format!("plugin '{name}' not found in the catalog (see `plugin.list` for known plugins)")
-    })?;
+    let entry = match request.repo_url {
+        Some(url) => requested_repo_entry(name, url)?,
+        None => update_entry(catalog_resolved(ctx).await, name)
+            .or_else(|| crate::plugin_discovery::synthesized_entry(name))
+            .with_context(|| {
+                format!(
+                    "plugin '{name}' not found in the catalog (see `plugin.list` for known plugins)"
+                )
+            })?,
+    };
     if !crate::plugin_discovery::is_allowed_plugin_id(&entry.target_software) {
         bail!(
             "catalog entry '{name}' has an invalid plugin name '{}'",
@@ -1796,13 +1869,16 @@ async fn install_catalog_artifact(
     let dir = install_dir_in(&ctx.config.app_dir);
     if let Some(unchanged) = unchanged_install_output(&dir, &entry.target_software, &fetched) {
         tracing::info!(plugin = %entry.target_software, asset = %fetched.asset, %origin, "installed artifact already matches the candidate digest; nothing to install");
-        return Ok(unchanged);
+        let unchanged = Ok(unchanged);
+        link_install_repo(&unchanged, &entry.repo_url);
+        return unchanged;
     }
     let reservation = reserve_reinstall(&entry.target_software, &fetched.sha256, origin)?;
     let installed = swap_and_activate(&dir, &entry.target_software, &fetched, origin, ctx).await;
     if installed.is_err() {
         install_guard::reinstall_ledger().release(&reservation);
     }
+    link_install_repo(&installed, &entry.repo_url);
     installed
 }
 
@@ -1865,6 +1941,15 @@ async fn fetch_catalog_plugin(
     };
     match crate::plugin_fetch::fetch(source, unsigned).await {
         Ok(f) => Ok(f),
+        Err(e) if is_untrusted_signer(&e) => {
+            raise_plugin_finding(
+                &entry.target_software,
+                crate::plugin_fetch::UNTRUSTED_SIGNER_CODE,
+                &format!("{e:#}"),
+                &untrusted_signer_steps(&entry.repo_url),
+            );
+            Err(e)
+        }
         Err(e) if system::update::resolve_github_token(&ctx.config.env).is_empty() => {
             delegate_plugin_fetch(entry, version, prereleases, unsigned, ctx)
                 .await
@@ -1872,6 +1957,24 @@ async fn fetch_catalog_plugin(
         }
         Err(e) => Err(e),
     }
+}
+
+fn is_untrusted_signer(e: &anyhow::Error) -> bool {
+    e.downcast_ref::<contract::OrcaError>()
+        .and_then(|o| o.code.as_deref())
+        == Some(crate::plugin_fetch::UNTRUSTED_SIGNER_CODE)
+}
+
+fn untrusted_signer_steps(repo_url: &str) -> contract::ManualSteps {
+    contract::ManualSteps::new(format!(
+        "{repo_url} serves a plugin signed by a key its plugin source does not trust"
+    ))
+    .step(
+        "Check the signing authority",
+        format!(
+            "Re-sign the release with the key pinned on the plugin source covering {repo_url}, or re-plan that source to pin the key it publishes."
+        ),
+    )
 }
 
 fn remove_temp_artifact(tmp: &Path) {
@@ -2290,7 +2393,7 @@ async fn update_one(
 ) -> Result<PluginUpdateOutput> {
     let catalog = catalog_resolved(ctx).await;
     let rows = local_plugin_rows(&catalog, ctx);
-    let Some(entry) = find_catalog_entry(catalog, name, false) else {
+    let Some(entry) = update_entry(catalog, name) else {
         return Ok(sideloaded_update_output(
             name,
             rows.iter().find(|r| r.name == name),
@@ -2349,6 +2452,7 @@ async fn update_one(
             prereleases: args.prereleases,
             unsigned: args.unsigned,
             pinned: &args.expected_digests,
+            repo_url: None,
         },
         ctx,
     )
@@ -2502,6 +2606,7 @@ async fn delegate_plugin_fetch(
         };
         if let Err(e) = crate::plugin_fetch::check_signature(
             &entry.target_software,
+            &entry.repo_url,
             &bytes,
             out.minisig.as_deref(),
             unsigned == crate::plugin_fetch::Unsigned::Allow,
@@ -2766,6 +2871,7 @@ mod tests {
             prereleases: crate::plugin_fetch::Prereleases::Exclude,
             unsigned: crate::plugin_fetch::Unsigned::Refuse,
             pinned: &[],
+            repo_url: None,
         }
     }
 
@@ -3483,8 +3589,10 @@ mod tests {
 
     fn test_source(base: &str) -> DiscoverySource {
         DiscoverySource {
-            fixed: Some(vec![system::release_source::ReleaseSource::Gitea(
-                base.to_owned(),
+            fixed: Some(vec![system::plugin_source::PluginSource::org(
+                system::plugin_source::Forge::Gitea,
+                base,
+                "argyle-labs",
             )]),
         }
     }
@@ -3566,6 +3674,7 @@ mod tests {
             file: Some(tmp.path().join("missing").display().to_string()),
             name: Some("jellyfin".to_owned()),
             version: None,
+            repo: None,
             prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
         };
@@ -3598,6 +3707,7 @@ mod tests {
             file: Some(missing.display().to_string()),
             name: None,
             version: None,
+            repo: None,
             prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
         };
@@ -3618,6 +3728,7 @@ mod tests {
             file: None,
             name: None,
             version: None,
+            repo: None,
             prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: None,
@@ -3783,6 +3894,7 @@ mod tests {
             file: Some(tmp.path().join("missing").display().to_string()),
             name: Some("jellyfin".to_owned()),
             version: None,
+            repo: None,
             prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: None,
@@ -3805,6 +3917,7 @@ mod tests {
             file: None,
             name: None,
             version: None,
+            repo: None,
             prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: None,
@@ -3828,6 +3941,7 @@ mod tests {
             file: Some(missing.display().to_string()),
             name: None,
             version: None,
+            repo: None,
             prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: None,
@@ -3850,6 +3964,7 @@ mod tests {
             file: None,
             name: None,
             version: None,
+            repo: None,
             prereleases: crate::plugin_fetch::Prereleases::Exclude,
             replace: false,
             tool: Some("nope-plugin.nope".to_owned()),
@@ -4296,6 +4411,36 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_repo_linked_install_resolves_for_update_without_a_catalog_entry() {
+        let tmp = tempfile::tempdir().unwrap();
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let catalog = || vec![entry("other", "available")];
+            assert!(update_entry(catalog(), "pi").is_none());
+            crate::install_record::record("pi", "0.1.0").unwrap();
+            let url = "https://github.com/argyle-labs/pi";
+            crate::install_record::link_repo("pi", url).unwrap();
+            assert_eq!(update_entry(catalog(), "pi").unwrap().repo_url, url);
+            crate::install_record::link_repo("pi", "https://attacker.test/argyle-labs/pi").unwrap();
+            assert!(update_entry(catalog(), "pi").is_none());
+            crate::install_record::link_repo("pi", url).unwrap();
+            crate::install_record::record_sideload("pi", "0.1.1").unwrap();
+            assert!(update_entry(catalog(), "pi").is_none());
+        })
+        .await;
+    }
+
+    #[test]
+    fn a_requested_repo_must_be_covered_by_a_plugin_source() {
+        let err = requested_repo_entry("pi", "https://attacker.test/argyle-labs/pi").unwrap_err();
+        let field = err
+            .downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.field.as_deref());
+        assert_eq!(field, Some("repo"));
+        let got = requested_repo_entry("pi", "https://github.com/argyle-labs/pi/").unwrap();
+        assert_eq!(got.repo_url, "https://github.com/argyle-labs/pi");
+    }
+
     #[test]
     fn disk_catalog_entries_must_be_valid_and_from_the_org() {
         assert!(disk_entry_trusted(&entry("nut", "available")));
@@ -4311,7 +4456,11 @@ mod tests {
     #[test]
     fn a_missing_name_synthesizes_an_org_entry_for_install() {
         let got = find_catalog_entry(vec![entry("other", "available")], "nut", true).unwrap();
-        assert_eq!(got.repo_url, "https://github.com/argyle-labs/nut");
+        assert!(
+            got.repo_url.ends_with("/argyle-labs/nut"),
+            "{}",
+            got.repo_url
+        );
         assert!(find_catalog_entry(vec![entry("other", "available")], "nut", false).is_none());
         assert!(find_catalog_entry(Vec::new(), "nut", false).is_some());
         assert!(find_catalog_entry(Vec::new(), "../nut", true).is_none());
@@ -4440,6 +4589,7 @@ mod tests {
                 file: None,
                 name: Some("Totally/Unknown".to_owned()),
                 version: None,
+                repo: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
                 replace: false,
             },
@@ -4465,6 +4615,7 @@ mod tests {
                 file: None,
                 name: Some("wip".to_owned()),
                 version: None,
+                repo: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
                 replace: false,
             },
@@ -4844,6 +4995,7 @@ mod tests {
                 file: None,
                 name: Some("svc-daemon".to_owned()),
                 version: None,
+                repo: None,
                 prereleases: crate::plugin_fetch::Prereleases::Exclude,
                 replace: false,
             },
@@ -4922,10 +5074,7 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .and(path(format!(
-                "/orgs/{}/repos",
-                crate::plugin_discovery::PLUGIN_ORG
-            )))
+            .and(path("/api/v1/orgs/argyle-labs/repos"))
             .respond_with(
                 ResponseTemplate::new(200)
                     .set_body_json(serde_json::json!([
@@ -4937,7 +5086,7 @@ mod tests {
             .mount(&server)
             .await;
         Mock::given(method("GET"))
-            .and(path("/repos/argyle-labs/nut/releases"))
+            .and(path("/api/v1/repos/argyle-labs/nut/releases"))
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
             .mount(&server)
             .await;

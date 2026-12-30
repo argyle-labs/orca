@@ -23,6 +23,26 @@ pub fn record(software: &str, version: &str) -> Result<()> {
     })
 }
 
+pub fn link_repo(software: &str, repo_url: &str) -> Result<()> {
+    db::pool::Db::process().write(|c| {
+        db::plugin_installs::set_repo_url(c, db::plugin_installs::LOCAL_SYSTEM, software, repo_url)
+            .map(drop)
+    })
+}
+
+#[must_use]
+pub fn recorded_repo(software: &str) -> Option<String> {
+    let row = db::pool::Db::process()
+        .read(|c| db::plugin_installs::get(c, db::plugin_installs::LOCAL_SYSTEM, software));
+    match row {
+        Ok(row) => row.and_then(|r| r.repo_url),
+        Err(e) => {
+            tracing::warn!(plugin = %software, "plugin install record unreadable: {e:#}");
+            None
+        }
+    }
+}
+
 pub fn record_sideload(software: &str, handshake_version: &str) -> Result<()> {
     db::pool::Db::process().tx(|c| {
         db::plugin_installs::delete(c, db::plugin_installs::LOCAL_SYSTEM, software)?;
@@ -104,6 +124,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_linked_repo_survives_a_release_reinstall_and_a_sideload_drops_it() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            record("pi", "0.1.0").unwrap();
+            link_repo("pi", "https://forge.test/argyle-labs/pi").unwrap();
+            record("pi", "0.1.1").unwrap();
+            assert_eq!(
+                recorded_repo("pi").as_deref(),
+                Some("https://forge.test/argyle-labs/pi")
+            );
+            record_sideload("pi", "0.1.2").unwrap();
+            assert_eq!(recorded_repo("pi"), None);
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn a_real_handshake_wins_over_a_stale_record() {
         let tmp = tempfile::tempdir().expect("tempdir");
         db::with_db_path(tmp.path().join("orca.db"), async {
@@ -142,6 +179,7 @@ mod tests {
             assert_eq!(row.installed_version.as_deref(), Some("0"));
             assert_eq!(row.channel, "latest");
             assert_eq!(InstalledVersions::load().of("bazarr", Some("0")), None);
+            assert_eq!(recorded_repo("bazarr"), None);
         })
         .await;
     }

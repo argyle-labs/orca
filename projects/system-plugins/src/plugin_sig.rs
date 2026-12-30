@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, bail, ensure};
 use minisign_verify::{PublicKey, Signature};
 
-const ARGYLE_LABS_PLUGIN_KEY: &str = "RWTVrqFS7EuVqssBkmxckIHagYOZcLz4beDvFcAxtiDSqqVvl3fjobl4";
+const ARGYLE_LABS_PLUGIN_KEY: &str = contract::config::PLUGIN_SOURCE_PUBLIC_KEY;
 
 #[must_use]
 pub const fn trusted_keys() -> &'static [&'static str] {
