@@ -2754,7 +2754,7 @@ mod api_tokens_super_admin_tests {
         let conn = seeded_before_migration()?;
         let before = snapshot(&conn)?;
         assert!(has_all_triggers(&before));
-        migrate(&conn, MigrateDirection::Up, usize::MAX)?;
+        migrate(&conn, MigrateDirection::Up, 1)?;
         let after = snapshot(&conn)?;
         assert_eq!(after.version, VERSION);
         assert_eq!(after.tokens, before.tokens);
