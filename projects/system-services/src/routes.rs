@@ -725,7 +725,7 @@ mod tests {
         assert_eq!(json, "\"h2c\"");
         assert_eq!(serde_json::from_str::<ProxyScheme>(&json).unwrap(), h2c);
         let routes = Routes::from(vec![Route::new("lan_v4", "h2c", "10.0.0.5", Some(8080))]);
-        let id: Id = "plex".parse().unwrap();
+        let id = Id::mint();
         let read = read(&id, &routes, &route::capabilities());
         let proxy = read.proxy.clone().unwrap();
         assert_eq!(proxy.scheme.as_str(), "h2c");
