@@ -93,14 +93,15 @@ pub enum Mutation<T> {
 #[derive::orca_struct(
     description = "Every failure: a stable code, a message, and the actions that resolve it."
 )]
-pub struct Error {
+#[schemars(rename = "Error")]
+pub struct ApiError {
     pub code: ErrorKind,
     pub message: String,
     #[orca(default)]
     pub remediation: Vec<Remediation>,
 }
 
-impl From<&anyhow::Error> for Error {
+impl From<&anyhow::Error> for ApiError {
     fn from(err: &anyhow::Error) -> Self {
         let (code, message) = err
             .chain()
@@ -165,7 +166,7 @@ pub enum BulkOutcome<T> {
     #[orca(description = "The change was made; `value` is the row after it.")]
     Applied { value: T },
     #[orca(description = "The change failed on this row.")]
-    Failed { error: Error },
+    Failed { error: ApiError },
     #[orca(description = "Not attempted because an earlier wave failed.")]
     Skipped,
     #[orca(other, description = "A kind of result this client does not know.")]

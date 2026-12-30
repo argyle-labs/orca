@@ -1201,7 +1201,7 @@ mod tests {
                 plugin_id: "pid",
                 namespace: "myns",
             },
-            db::plugin_tools::ToolDecl {
+            db::plugin_tools::DeclaredTool {
                 name: "dothing",
                 description: "desc here",
                 input_schema: r#"{"type":"object","properties":{"x":{"type":"string"}}}"#,
@@ -1271,7 +1271,7 @@ mod tests {
                 plugin_id: "pid2",
                 namespace: "badns",
             },
-            db::plugin_tools::ToolDecl {
+            db::plugin_tools::DeclaredTool {
                 name: "broke",
                 description: "d",
                 input_schema: "not valid json{",

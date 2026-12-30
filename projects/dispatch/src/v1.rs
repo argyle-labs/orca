@@ -41,7 +41,7 @@ fn json_reply(status: StatusCode, body: Vec<u8>) -> Response {
 }
 
 fn error_reply(err: &anyhow::Error) -> Response {
-    let body = contract::api::Error::from(err);
+    let body = contract::api::ApiError::from(err);
     let status =
         StatusCode::from_u16(body.code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_reply(status, serde_json::to_vec(&body).unwrap_or_default())

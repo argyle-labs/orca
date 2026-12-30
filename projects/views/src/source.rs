@@ -124,8 +124,7 @@ paged!(
     system_storage::replication::EndpointEntry
 );
 
-#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
-pub(crate) struct NoFilter {}
+pub(crate) use contract::api::NoFilter;
 
 #[must_use]
 pub(crate) fn is_admin(ctx: &ToolCtx) -> bool {

@@ -12,7 +12,7 @@ mod scope;
 use std::process::ExitCode;
 
 use args::{Args, ScopeRequest, Subcommand};
-use baseline::{Baseline, Change, Comparison};
+use baseline::{Baseline, BaselineChange, Comparison};
 use environment::{EntryPoint, OrcaEnv};
 use error::RatchetError;
 
@@ -83,7 +83,7 @@ fn run() -> Result<bool, RatchetError> {
     }
 }
 
-fn report_rises(rises: &[Change]) {
+fn report_rises(rises: &[BaselineChange]) {
     for rise in rises {
         eprintln!(
             "error: {} {}: {} violations, baseline allows {}",

@@ -216,7 +216,7 @@ async fn patch_one<R: Resource>(id: &str, changes: R::Changes, ctx: &ToolCtx) ->
         id: id.to_owned(),
         result: outcome.map_or_else(
             |e| BulkOutcome::Failed {
-                error: contract::api::Error::from(&e),
+                error: contract::api::ApiError::from(&e),
             },
             |value| BulkOutcome::Applied { value },
         ),
@@ -544,7 +544,7 @@ fn parameter(name: &str, location: &str, required: bool, schema: Schema) -> Open
 
 fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOperation {
     let (args, output) = (route.schemas)(generator);
-    let error = schema_of::<contract::api::Error>(generator);
+    let error = schema_of::<contract::api::ApiError>(generator);
     let mut parameters = Vec::new();
     if route.item {
         parameters.push(parameter(
