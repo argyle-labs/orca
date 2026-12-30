@@ -292,16 +292,16 @@ where
 mod tests {
     use super::EmptyReply;
 
-    fn decodes(body: serde_json::Value) -> bool {
-        serde_json::from_value::<EmptyReply>(body).is_ok()
+    fn decodes(body: &str) -> bool {
+        serde_json::from_str::<EmptyReply>(body).is_ok()
     }
 
     #[test]
     fn an_empty_reply_accepts_only_null_or_an_empty_object() {
-        assert!(decodes(serde_json::json!(null)));
-        assert!(decodes(serde_json::json!({})));
-        assert!(!decodes(serde_json::json!({"ok": false})));
-        assert!(!decodes(serde_json::json!(true)));
-        assert!(!decodes(serde_json::json!("done")));
+        assert!(decodes("null"));
+        assert!(decodes("{}"));
+        assert!(!decodes(r#"{"ok":false}"#));
+        assert!(!decodes("true"));
+        assert!(!decodes(r#""done""#));
     }
 }
