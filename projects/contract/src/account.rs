@@ -933,7 +933,7 @@ fn scrub_reply(known: &KnownSecrets, out: &mut JsonRpcValue) {
 
 #[cfg(feature = "in-process")]
 fn decl_error(err: crate::seam::SeamCallError) -> anyhow::Error {
-    scrub_backend_error(&err, &[])
+    scrub_backend_error(err, &[])
 }
 
 #[cfg(feature = "in-process")]
@@ -941,23 +941,24 @@ fn account_error<A: Serialize>(err: crate::seam::SeamCallError, request: &A) -> 
     let secret = serde_json::to_value(request)
         .map(|args| secret_values(&args, "secret"))
         .unwrap_or_default();
-    scrub_backend_error(&err, &secret)
+    scrub_backend_error(err, &secret)
 }
 
 #[cfg(feature = "in-process")]
-fn scrub_backend_error(err: &crate::seam::SeamCallError, secret: &[String]) -> anyhow::Error {
+fn scrub_backend_error(err: crate::seam::SeamCallError, secret: &[String]) -> anyhow::Error {
     use crate::seam::SeamCallError;
+    let text = err.to_string();
     let with_generated = |raw: &JsonRpcValue| {
         let mut known = secret.to_vec();
         known.extend(secret_values(raw, "generated"));
-        anyhow::anyhow!(scrubbed(&err.to_string(), &known))
+        anyhow::anyhow!(scrubbed(&text, &known))
     };
     match err {
-        SeamCallError::Encode { .. } => anyhow::anyhow!(scrubbed(&err.to_string(), &[])),
+        SeamCallError::Encode { .. } => anyhow::anyhow!(scrubbed(&text, &[])),
         SeamCallError::Rejected { .. } | SeamCallError::Transport { .. } => {
-            anyhow::anyhow!(scrubbed(&err.to_string(), secret))
+            anyhow::anyhow!(scrubbed(&text, secret))
         }
-        SeamCallError::Decode { raw, .. } => with_generated(raw),
+        SeamCallError::Decode { raw, .. } => with_generated(raw.as_ref()),
         SeamCallError::Reply { target, raw } => {
             match raw.get(UNSUPPORTED_KEY).and_then(JsonRpcValue::as_str) {
                 Some(returned) if returned == target.op => anyhow::Error::new(Unsupported {
@@ -979,7 +980,7 @@ fn scrub_backend_error(err: &crate::seam::SeamCallError, secret: &[String]) -> a
                             |r| r.context(format!("account '{}' regenerate", target.name)),
                         )
                 }
-                _ => with_generated(raw),
+                _ => with_generated(raw.as_ref()),
             }
         }
     }

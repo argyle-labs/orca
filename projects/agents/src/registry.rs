@@ -247,6 +247,12 @@ pub fn register_from_def(name: String, invoke: InvokeThunk) {
     register_provider(Arc::new(FfiAgentProvider { name, invoke }));
 }
 
+#[must_use]
+#[inline(never)]
+pub const fn link() -> &'static [&'static str] {
+    &["agents"]
+}
+
 contract::seam::inventory::submit! {
     contract::seam::SeamDomain::bound(
         "agents",

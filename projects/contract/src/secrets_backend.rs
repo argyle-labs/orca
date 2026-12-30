@@ -388,8 +388,11 @@ fn str_arg<'a>(args: &'a JsonRpcValue, field: &str) -> Option<&'a str> {
 }
 
 #[cfg(feature = "in-process")]
-fn capabilities_unavailable(error: impl std::fmt::Display) -> BackendCapabilities {
-    BackendCapabilities::write_unavailable(format!("{error:#}"))
+fn capabilities_unavailable(error: crate::seam::SeamCallError) -> BackendCapabilities {
+    BackendCapabilities::write_unavailable(format!(
+        "{:#}",
+        error.invalid_reply_as("capabilities response")
+    ))
 }
 
 #[cfg(feature = "in-process")]

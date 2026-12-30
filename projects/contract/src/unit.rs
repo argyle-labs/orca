@@ -649,6 +649,7 @@ pub trait UnitProvider: Send + Sync {
     #[orca_seam(field = declarations)]
     fn declarations(&self) -> Vec<KindDeclaration>;
 
+    #[orca_seam(map_err = units_failed)]
     fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>>;
 
     #[orca_seam(named, map_err = invoke_failed, after = forget_changed_listings)]
@@ -862,16 +863,7 @@ pub async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutco
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
+pub use crate::backend_thunk::InvokeThunk;
 
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct InvokeCall {
@@ -900,7 +892,12 @@ fn invoke_failed(err: crate::seam::SeamCallError, _args: &VerbArgs) -> anyhow::E
         | crate::seam::SeamCallError::Transport { .. }
         | crate::seam::SeamCallError::Decode { .. } => None,
     };
-    kind.map_or_else(|| anyhow::Error::new(err), anyhow::Error::from)
+    kind.map_or_else(|| err.invalid_reply_as("outcome JSON"), anyhow::Error::from)
+}
+
+#[cfg(feature = "in-process")]
+fn units_failed(err: crate::seam::SeamCallError) -> anyhow::Error {
+    err.invalid_reply_as("units JSON")
 }
 
 #[cfg(feature = "in-process")]

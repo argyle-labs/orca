@@ -1,8 +1,3 @@
-#![expect(
-    clippy::disallowed_types,
-    reason = "erased-invoke FFI seam: InvokeThunk and dispatch_op carry plugin wire JSON"
-)]
-
 use std::sync::Arc;
 
 use container_runtime::{
@@ -195,6 +190,12 @@ pub fn register_from_def(
         }),
     );
     Ok(())
+}
+
+#[must_use]
+#[inline(never)]
+pub const fn link() -> &'static [&'static str] {
+    &[DOMAIN]
 }
 
 contract::seam::inventory::submit! {

@@ -141,29 +141,86 @@ fn resolve_deploy_target_ids_with(
         .collect()
 }
 
-fn domain_deregister(domain: &str, name: &str) {
+fn domain_deregister(domain: &str, name: &str) -> bool {
     let Some(seam) = SeamDomain::find(domain) else {
         tracing::warn!(%domain, %name, "deregister for unknown domain ignored");
-        return;
+        return false;
     };
-    if !seam.deregister(name) {
-        tracing::warn!(%domain, %name, "deregister found no registered backend");
-    }
+    seam.deregister(name)
 }
+
+pub const SEAM_DOMAINS: &[&str] = &[
+    "storage",
+    "media",
+    "guest_mount",
+    "service",
+    "deploy_target",
+    "notifications",
+    "cluster_roster",
+    "topology",
+    "host_facts",
+    "secrets_backend",
+    "service_identity",
+    "diagnostics",
+    "permissions",
+    "notification_source",
+    "ups",
+    "app_logs",
+    "tunnel",
+    "vpn",
+    contract::route::DOMAIN,
+    contract::network::NETWORK_DOMAIN,
+    contract::network::RULE_DOMAIN,
+    "security",
+    "release_host",
+    "runner_host",
+    "change_host",
+    "host_reclaim",
+    "guest_exec",
+    "agents",
+    "container_runtime",
+    "unit",
+    "web",
+    "subprocess_env",
+    "replication",
+    "mount_table",
+    "template_kind",
+    "account",
+];
 
 #[must_use]
 pub fn unresolved_seam_domains<'a>(expected: &[&'a str]) -> Vec<&'a str> {
-    containers::link()
+    let linked = [
+        contract::seam::link().as_slice(),
+        plugin_toolkit::seam_domains::link(),
+        agents::registry::link(),
+        containers::link(),
+    ]
+    .concat();
+    let mut unresolved: Vec<&'a str> = SEAM_DOMAINS
         .iter()
+        .chain(&linked)
         .chain(expected)
         .copied()
         .filter(|domain| SeamDomain::find(domain).is_none())
-        .collect()
+        .collect();
+    unresolved.sort_unstable();
+    unresolved.dedup();
+    unresolved
 }
 
 fn rollback_domain_backends(software: &str, pairs: &[(String, String)]) {
     for (domain, name) in pairs {
         domain_deregister(domain, name);
+        release_backend_claim(software, domain, name);
+    }
+}
+
+fn unload_domain_backends(software: &str, pairs: &[(String, String)]) {
+    for (domain, name) in pairs {
+        if !domain_deregister(domain, name) {
+            tracing::warn!(%domain, %name, "deregister found no registered backend");
+        }
         release_backend_claim(software, domain, name);
     }
 }
@@ -1127,7 +1184,7 @@ fn detach_plugins(reg: &mut Registry, software: &str) -> Vec<LoadedPlugin> {
         .partition(|p| p.software == software);
     reg.plugins = kept;
     for p in &detached {
-        rollback_domain_backends(software, &p.domain_backends);
+        unload_domain_backends(software, &p.domain_backends);
         dispatch::tool_roles::remove_plugin_tools(p.tool_names());
     }
     if !detached.is_empty() {
@@ -2043,45 +2100,6 @@ mod loader_tests {
         Arc::new(|_op: &str, _args: JsonRpcValue, _call| Ok(sj::json!({})))
     }
 
-    const EXPECTED_DOMAINS: &[&str] = &[
-        "storage",
-        "media",
-        "guest_mount",
-        "service",
-        "deploy_target",
-        "notifications",
-        "cluster_roster",
-        "topology",
-        "host_facts",
-        "secrets_backend",
-        "service_identity",
-        "diagnostics",
-        "permissions",
-        "notification_source",
-        "ups",
-        "app_logs",
-        "tunnel",
-        "vpn",
-        contract::route::DOMAIN,
-        contract::network::NETWORK_DOMAIN,
-        contract::network::RULE_DOMAIN,
-        "security",
-        "release_host",
-        "runner_host",
-        "change_host",
-        "host_reclaim",
-        "guest_exec",
-        "agents",
-        "container_runtime",
-        "unit",
-        "web",
-        "subprocess_env",
-        "replication",
-        "mount_table",
-        "template_kind",
-        "account",
-    ];
-
     fn register_docker_service(name: &str, invoke: BackendInvoke) {
         let def = BackendDef {
             domain: "service".to_owned(),
@@ -2115,13 +2133,13 @@ mod loader_tests {
     #[test]
     fn every_expected_domain_is_submitted() {
         let submitted = submitted_domains();
-        for domain in EXPECTED_DOMAINS {
+        for domain in SEAM_DOMAINS {
             assert!(
                 submitted.contains(domain),
                 "expected domain '{domain}' must be submitted"
             );
         }
-        assert!(unresolved_seam_domains(EXPECTED_DOMAINS).is_empty());
+        assert!(unresolved_seam_domains(SEAM_DOMAINS).is_empty());
     }
 
     #[test]
@@ -2141,7 +2159,7 @@ mod loader_tests {
 
     #[test]
     fn each_builtin_domain_registers_and_deregisters() {
-        for domain in EXPECTED_DOMAINS {
+        for domain in SEAM_DOMAINS {
             let ctor = SeamDomain::find(domain).expect("builtin resolves");
             let name = format!("loader-test-{domain}");
             let def = BackendDef {
@@ -2431,7 +2449,7 @@ mod loader_tests {
 
     #[test]
     fn own_name_domains_refuse_another_plugins_name() {
-        for domain in EXPECTED_DOMAINS {
+        for domain in SEAM_DOMAINS {
             if name_scope(domain) == NameScope::Claimed {
                 continue;
             }
@@ -2493,7 +2511,7 @@ mod loader_tests {
 
     #[test]
     fn no_two_plugins_share_a_domain_name_pair() {
-        for domain in EXPECTED_DOMAINS {
+        for domain in SEAM_DOMAINS {
             let names = match name_scope(domain) {
                 NameScope::Agent => vec!["dup-a".to_owned(), "acme/dup-a".to_owned()],
                 NameScope::Namespaced => vec!["dup-a/item".to_owned()],
@@ -2519,7 +2537,7 @@ mod loader_tests {
 
     #[test]
     fn reserved_names_are_refused_in_every_domain() {
-        for domain in EXPECTED_DOMAINS {
+        for domain in SEAM_DOMAINS {
             let err = register_backends_with(
                 "orca",
                 &[def(domain, "orca")],

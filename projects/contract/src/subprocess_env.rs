@@ -18,7 +18,23 @@ pub struct EnvVar {
 pub trait EnvProvider: Send + Sync {
     #[orca_seam(name)]
     fn name(&self) -> &str;
+    #[orca_seam(map_err = env_failed)]
     fn env(&self) -> Result<Vec<EnvVar>>;
+}
+
+#[cfg(feature = "in-process")]
+fn env_failed(err: crate::seam::SeamCallError) -> anyhow::Error {
+    match err {
+        crate::seam::SeamCallError::Reply { target, raw } => anyhow::anyhow!(
+            "subprocess_env '{}' invoke failed: {}",
+            target.name,
+            crate::render_invoke_error(&raw)
+        ),
+        other @ (crate::seam::SeamCallError::Encode { .. }
+        | crate::seam::SeamCallError::Rejected { .. }
+        | crate::seam::SeamCallError::Transport { .. }
+        | crate::seam::SeamCallError::Decode { .. }) => anyhow::Error::new(other),
+    }
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn EnvProvider>>>> =

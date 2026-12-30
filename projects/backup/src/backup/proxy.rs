@@ -18,6 +18,7 @@ use super::store::BackupStore;
 use super::target::{self, BackupTargetProvider, TargetLocation};
 
 #[must_use]
+#[inline(never)]
 pub const fn link() -> &'static [&'static str] {
     &[DOMAIN_KIND, DOMAIN_TARGET]
 }
@@ -1063,8 +1064,13 @@ mod tests {
     }
 
     #[test]
-    fn install_registers_both_domain_constructors() {
-        install();
+    fn link_submits_both_domains() {
+        for domain in link() {
+            assert!(
+                contract::seam::SeamDomain::find(domain).is_some(),
+                "{domain}"
+            );
+        }
     }
 
     #[test]

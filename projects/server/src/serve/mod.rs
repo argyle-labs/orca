@@ -2014,7 +2014,7 @@ mod tests {
 
     #[test]
     fn every_linked_seam_domain_resolves() {
-        assert_eq!(super::unresolved_seam_domains(), Vec::<&str>::new());
+        assert_eq!(unresolved_seam_domains(), Vec::<&str>::new());
     }
 
     #[test]

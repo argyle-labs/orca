@@ -2,18 +2,51 @@ use std::collections::BTreeMap;
 pub use std::marker::PhantomData;
 pub use std::sync::Arc;
 
-pub use anyhow::Result;
-use anyhow::anyhow;
+pub use ::anyhow::Result;
+use ::anyhow::anyhow;
 use plugin_abi::BackendDef;
 
 pub use crate::backend_thunk::{
     BackendTarget, IgnoredReply, InvokeThunk, SeamCallError, WireHooks, call_backend,
     call_backend_blocking, default_on_error, encode_arg, named_args,
 };
-pub use anyhow;
+pub use ::anyhow;
 pub use inventory;
 
 use crate::invocation_scope::BackendCall;
+
+#[must_use]
+#[inline(never)]
+pub fn link() -> Vec<&'static str> {
+    [
+        crate::app_logs::AppLogProviderOp::link(),
+        crate::account::AccountProviderOp::link(),
+        crate::change_host::ChangeHostOp::link(),
+        crate::cluster_roster::ClusterRosterOp::link(),
+        crate::diagnostics::DiagnosticsProviderOp::link(),
+        crate::guest_exec::GuestExecOp::link(),
+        crate::host_facts::HostFactsProviderOp::link(),
+        crate::host_reclaim::HostReclaimProviderOp::link(),
+        crate::notification_source::NotificationSourceOp::link(),
+        crate::network::ProviderSeamOp::link(),
+        crate::permissions::PermissionsProviderOp::link(),
+        crate::release_host::ReleaseHostOp::link(),
+        crate::route::RouteRealizerOp::link(),
+        crate::runner_host::RunnerHostOp::link(),
+        crate::secrets_backend::SecretsBackendOp::link(),
+        crate::service_identity::ServiceIdentityProviderOp::link(),
+        crate::security::SecurityScannerOp::link(),
+        crate::subprocess_env::EnvProviderOp::link(),
+        crate::template_kind::TemplateKindProviderOp::link(),
+        crate::topology::TopologyCollectorOp::link(),
+        crate::tunnel::TunnelProviderOp::link(),
+        crate::ups::UpsProviderOp::link(),
+        crate::vpn::VpnProviderOp::link(),
+        crate::web::WebProviderOp::link(),
+        crate::unit::UnitProviderOp::link(),
+    ]
+    .concat()
+}
 
 pub type ResolvedIds = BTreeMap<String, utils::id::Id>;
 

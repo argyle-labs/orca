@@ -38,7 +38,7 @@ A plugin that also exposes an `#[orca_tool]` surface just adds `.tools([..])`
 Contract + def builders:
 - `secrets_backend_def` / the generic `backends_json(&[BackendDef])` serializer —
   [`../../projects/plugin-toolkit/src/backend_def.rs`](../../projects/plugin-toolkit/src/backend_def.rs)
-- `SecretsBackend` trait + `RESOLVE_OP` —
+- `SecretsBackend` trait + the generated `SecretsBackendOp` consts (`SecretsBackendOp::RESOLVE`, one per method) —
   [`../../projects/contract/src/secrets_backend.rs`](../../projects/contract/src/secrets_backend.rs)
 - The `.secrets(..)` facet method —
   [`../../projects/plugin-toolkit/src/plugin.rs`](../../projects/plugin-toolkit/src/plugin.rs)

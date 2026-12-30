@@ -75,6 +75,13 @@ pub enum RouteError {
     Other(String),
 }
 
+#[cfg(feature = "in-process")]
+impl From<crate::seam::SeamCallError> for RouteError {
+    fn from(err: crate::seam::SeamCallError) -> Self {
+        Self::Transport(err.to_string())
+    }
+}
+
 #[derive::orca_seam(
     domain = DOMAIN,
     register = register_realizer,
@@ -93,14 +100,12 @@ pub trait RouteRealizer: Send + Sync {
         self.kinds().iter().any(|k| k == &route.kind)
     }
 
-    #[orca_seam(map_err = realize_failed)]
     fn realize<'a>(
         &'a self,
         route: &'a Route,
         target: &'a RealizeTarget,
     ) -> BoxFuture<'a, Result<(), RouteError>>;
 
-    #[orca_seam(map_err = withdraw_failed)]
     fn withdraw<'a>(&'a self, route: &'a Route) -> BoxFuture<'a, Result<(), RouteError>>;
 }
 
@@ -216,20 +221,6 @@ fn deregister_realizer(name: &str) -> bool {
 #[cfg(feature = "in-process")]
 fn binding_kinds(binding: &crate::seam::SeamBinding<'_>) -> Vec<String> {
     binding.def.capabilities.clone()
-}
-
-#[cfg(feature = "in-process")]
-fn realize_failed(
-    err: crate::seam::SeamCallError,
-    _route: &Route,
-    _target: &RealizeTarget,
-) -> RouteError {
-    RouteError::Transport(err.to_string())
-}
-
-#[cfg(feature = "in-process")]
-fn withdraw_failed(err: crate::seam::SeamCallError, _route: &Route) -> RouteError {
-    RouteError::Transport(err.to_string())
 }
 
 #[cfg(test)]

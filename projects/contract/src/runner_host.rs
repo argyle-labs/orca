@@ -47,7 +47,31 @@ pub trait RunnerHost: Send + Sync {
     #[orca_seam(name)]
     fn name(&self) -> &str;
 
+    #[orca_seam(map_err = status_unreported)]
     fn runner_status(&self, request: RunnerStatusRequest) -> BoxFuture<'_, Result<RunnerStatus>>;
+}
+
+#[cfg(feature = "in-process")]
+fn status_unreported(
+    err: crate::seam::SeamCallError,
+    request: &RunnerStatusRequest,
+) -> anyhow::Error {
+    use crate::seam::SeamCallError;
+    match err {
+        SeamCallError::Reply { target, raw } => anyhow::anyhow!(
+            "runner host '{}' could not report runner {}: {}",
+            target.name,
+            request.runner_id,
+            crate::render_invoke_error(&raw)
+        ),
+        SeamCallError::Decode { target, source, .. } => anyhow::anyhow!(
+            "runner host '{}' sent an unreadable status: {source}",
+            target.name
+        ),
+        other @ (SeamCallError::Encode { .. }
+        | SeamCallError::Rejected { .. }
+        | SeamCallError::Transport { .. }) => anyhow::Error::new(other),
+    }
 }
 
 static RUNNER_HOSTS: LazyLock<RwLock<Vec<Arc<dyn RunnerHost>>>> =

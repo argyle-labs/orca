@@ -4,6 +4,21 @@ use contract::seam::{NameScope, SeamBinding, SeamDomain, inventory, string_paylo
 use crate::abi::BackendDef;
 use crate::{deploy_target, media, notify, service, storage};
 
+#[must_use]
+#[inline(never)]
+pub const fn link() -> &'static [&'static str] {
+    &[
+        "storage",
+        "media",
+        "guest_mount",
+        "replication",
+        "mount_table",
+        "service",
+        "notifications",
+        "deploy_target",
+    ]
+}
+
 pub fn deploy_target_key(def: &BackendDef) -> Result<String> {
     deploy_target::parse_target_id(&def.name, &def.runtime, &def.kind)
         .map(|id| id.canonical_key())

@@ -41,12 +41,12 @@ pub enum SeamCallError {
     },
     Reply {
         target: BackendTarget,
-        raw: JsonRpcValue,
+        raw: Box<JsonRpcValue>,
     },
     Decode {
         target: BackendTarget,
         source: serde_json::Error,
-        raw: JsonRpcValue,
+        raw: Box<JsonRpcValue>,
     },
 }
 
@@ -59,6 +59,21 @@ impl SeamCallError {
             | Self::Transport { target, .. }
             | Self::Reply { target, .. }
             | Self::Decode { target, .. } => target,
+        }
+    }
+
+    #[must_use]
+    pub fn invalid_reply_as(self, what: &str) -> anyhow::Error {
+        match self {
+            Self::Decode { target, source, .. } => anyhow::anyhow!(
+                "{} '{}' returned invalid {what}: {source}",
+                target.domain,
+                target.name
+            ),
+            other @ (Self::Encode { .. }
+            | Self::Rejected { .. }
+            | Self::Transport { .. }
+            | Self::Reply { .. }) => anyhow::Error::new(other),
         }
     }
 }
@@ -81,7 +96,15 @@ impl std::fmt::Display for SeamCallError {
     }
 }
 
-impl std::error::Error for SeamCallError {}
+impl std::error::Error for SeamCallError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Encode { source, .. } | Self::Decode { source, .. } => Some(source),
+            Self::Transport { source, .. } => Some(&**source),
+            Self::Rejected { .. } | Self::Reply { .. } => None,
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct WireHooks<C> {
@@ -110,6 +133,7 @@ pub fn named_args<const N: usize>(
         .map(JsonRpcValue::Object)
 }
 
+#[must_use]
 pub fn default_on_error<T: Default>(error: impl std::fmt::Display) -> T {
     tracing::debug!("{error:#}");
     T::default()
@@ -125,18 +149,18 @@ struct PreparedCall<C> {
 fn prepare<C>(
     target: BackendTarget,
     args: serde_json::Result<JsonRpcValue>,
-    hooks: WireHooks<C>,
+    WireHooks { before, reply }: WireHooks<C>,
 ) -> Result<PreparedCall<C>, SeamCallError> {
     let mut args = match args {
         Ok(args) => args,
         Err(source) => return Err(SeamCallError::Encode { target, source }),
     };
-    match (hooks.before)(target.op, &mut args) {
+    match before(target.op, &mut args) {
         Ok(context) => Ok(PreparedCall {
             target,
             args,
             context,
-            reply: hooks.reply,
+            reply,
         }),
         Err(reason) => Err(SeamCallError::Rejected { target, reason }),
     }
@@ -155,7 +179,12 @@ fn exchange<R: serde::de::DeserializeOwned, C>(
     } = prepared;
     let mut out = match invoke(target.op, args, call) {
         Ok(out) => out,
-        Err(raw) => return Err(SeamCallError::Reply { target, raw }),
+        Err(raw) => {
+            return Err(SeamCallError::Reply {
+                target,
+                raw: Box::new(raw),
+            });
+        }
     };
     reply(&context, &mut out);
     match R::deserialize(&out) {
@@ -163,16 +192,15 @@ fn exchange<R: serde::de::DeserializeOwned, C>(
         Err(source) => Err(SeamCallError::Decode {
             target,
             source,
-            raw: out,
+            raw: Box::new(out),
         }),
     }
 }
 
+#[must_use]
 pub fn call_backend<R, C, E>(
     invoke: &InvokeThunk,
-    domain: &'static str,
-    name: &str,
-    op: &'static str,
+    target: BackendTarget,
     args: serde_json::Result<JsonRpcValue>,
     hooks: WireHooks<C>,
 ) -> crate::BoxFuture<'static, Result<R, E>>
@@ -182,15 +210,10 @@ where
     E: From<SeamCallError> + 'static,
 {
     let invoke = Arc::clone(invoke);
-    let target = BackendTarget {
-        domain,
-        name: name.to_owned(),
-        op,
-    };
     let prepared = prepare(target.clone(), args, hooks);
     Box::pin(async move {
         let prepared = prepared?;
-        let call = crate::invocation_scope::capture(domain, &target.name);
+        let call = crate::invocation_scope::capture(target.domain, &target.name);
         let label = target.clone();
         let reply = utils::task::blocking(
             move || label.to_string(),
@@ -206,9 +229,7 @@ where
 
 pub fn call_backend_blocking<R, C, E>(
     invoke: &InvokeThunk,
-    domain: &'static str,
-    name: &str,
-    op: &'static str,
+    target: BackendTarget,
     args: serde_json::Result<JsonRpcValue>,
     hooks: WireHooks<C>,
 ) -> Result<R, E>
@@ -216,12 +237,7 @@ where
     R: serde::de::DeserializeOwned,
     E: From<SeamCallError>,
 {
-    let target = BackendTarget {
-        domain,
-        name: name.to_owned(),
-        op,
-    };
+    let call = crate::invocation_scope::capture(target.domain, &target.name);
     let prepared = prepare(target, args, hooks)?;
-    let call = crate::invocation_scope::capture(domain, name);
     exchange(invoke, prepared, call).map_err(E::from)
 }

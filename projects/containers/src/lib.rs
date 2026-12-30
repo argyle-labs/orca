@@ -7,12 +7,7 @@ use container_runtime::{
 };
 
 pub mod ffi;
-pub use ffi::{InvokeThunk, register_from_def};
-
-#[must_use]
-pub const fn link() -> &'static [&'static str] {
-    &[ffi::DOMAIN]
-}
+pub use ffi::{InvokeThunk, link, register_from_def};
 
 pub mod breaker;
 #[cfg(test)]
