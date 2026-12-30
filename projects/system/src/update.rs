@@ -276,14 +276,23 @@ struct ReleaseMeta {
 
 const VERSIONS_CACHE_TTL_SECS: u64 = 300;
 
-fn versions_cache_path(home: &std::path::Path, channel: Channel) -> PathBuf {
+fn versions_cache_path(home: &std::path::Path, api: &str, channel: Channel) -> PathBuf {
+    let source: String = api
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+        .collect();
     home.join("cache")
         .join("versions")
+        .join(source)
         .join(format!("{}.json", channel.as_marker()))
 }
 
-fn read_cached_versions(home: &std::path::Path, channel: Channel) -> Option<Vec<VersionEntry>> {
-    let path = versions_cache_path(home, channel);
+fn read_cached_versions(
+    home: &std::path::Path,
+    api: &str,
+    channel: Channel,
+) -> Option<Vec<VersionEntry>> {
+    let path = versions_cache_path(home, api, channel);
     let modified = std::fs::metadata(&path).ok()?.modified().ok()?;
     if !within_ttl(
         modified,
@@ -302,8 +311,13 @@ fn within_ttl(modified: std::time::SystemTime, now: std::time::SystemTime, ttl_s
     age.as_secs() <= ttl_secs
 }
 
-fn write_cached_versions(home: &std::path::Path, channel: Channel, entries: &[VersionEntry]) {
-    let path = versions_cache_path(home, channel);
+fn write_cached_versions(
+    home: &std::path::Path,
+    api: &str,
+    channel: Channel,
+    entries: &[VersionEntry],
+) {
+    let path = versions_cache_path(home, api, channel);
     if let Some(parent) = path.parent()
         && std::fs::create_dir_all(parent).is_err()
     {
@@ -317,19 +331,33 @@ fn write_cached_versions(home: &std::path::Path, channel: Channel, entries: &[Ve
 }
 
 pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionEntry>> {
-    let home = files::ops::orca_home();
-    if let Some(home) = &home
-        && let Some(cached) = read_cached_versions(home, channel)
+    list_versions_from(
+        &release_api_base(),
+        files::ops::orca_home().as_deref(),
+        channel,
+        effective_token(token),
+    )
+    .await
+}
+
+async fn list_versions_from(
+    api: &str,
+    home: Option<&std::path::Path>,
+    channel: Channel,
+    token: &str,
+) -> Result<Vec<VersionEntry>> {
+    if let Some(home) = home
+        && let Some(cached) = read_cached_versions(home, api, channel)
     {
         return Ok(cached);
     }
 
     let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
-    let url = format!("{APP_REPO_API_URL}/releases?per_page=100");
+    let url = format!("{api}/releases?per_page=100&limit=100");
     let releases: Vec<ReleaseMeta> = github_get(client, url, token, &user_agent)
         .await
-        .context("GitHub API request failed")?
+        .with_context(|| format!("release API request to {api} failed"))?
         .json()
         .context("failed to parse releases JSON")?;
 
@@ -352,8 +380,8 @@ pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionE
             std::cmp::Ordering::Equal
         }
     });
-    if let Some(home) = &home {
-        write_cached_versions(home, channel, &entries);
+    if let Some(home) = home {
+        write_cached_versions(home, api, channel, &entries);
     }
     Ok(entries)
 }
@@ -1500,7 +1528,8 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let home = tmp.path();
 
-        assert!(read_cached_versions(home, Channel::Beta).is_none());
+        let api = APP_REPO_API_URL;
+        assert!(read_cached_versions(home, api, Channel::Beta).is_none());
 
         let entries = vec![
             VersionEntry {
@@ -1513,14 +1542,19 @@ mod tests {
                 ..Default::default()
             },
         ];
-        write_cached_versions(home, Channel::Beta, &entries);
+        write_cached_versions(home, api, Channel::Beta, &entries);
 
-        let back = read_cached_versions(home, Channel::Beta).expect("cache hit within TTL");
+        let back = read_cached_versions(home, api, Channel::Beta).expect("cache hit within TTL");
         assert_eq!(back.len(), 2);
         assert_eq!(back[0].tag, "v0.0.5-rc.1");
         assert!(back[0].prerelease);
 
-        assert!(read_cached_versions(home, Channel::Stable).is_none());
+        assert!(read_cached_versions(home, api, Channel::Stable).is_none());
+        assert!(
+            read_cached_versions(home, "https://gitea.test/api/v1/repos/o/r", Channel::Beta)
+                .is_none(),
+            "a listing cached for one release source must never answer for another"
+        );
     }
 
     #[test]
@@ -2169,6 +2203,36 @@ mod tests {
                 apply_update(info, "", &contract::config::OrcaEnv::default()),
             )
             .await
+        }
+
+        #[tokio::test]
+        async fn list_versions_reads_the_configured_gitea_source() {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/argyle-labs/orca/releases"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"tag_name": "v0.2.21", "assets": [{}]},
+                    {"tag_name": "v0.2.22", "assets": [{}]},
+                    {"tag_name": "v0.2.23-rc.1", "prerelease": true, "assets": [{}]},
+                ])))
+                .mount(&server)
+                .await;
+            let api = format!("{}/api/v1/repos/argyle-labs/orca", server.uri());
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let tags: Vec<String> = db::with_db_path(tmp.path().join("orca.db"), async {
+                db::pool::Db::process()
+                    .write(|c| db::settings::set(c, RELEASE_SOURCE_API_KEY, &api))
+                    .expect("set release source");
+                assert_eq!(release_api_base(), api);
+                list_versions_from(&release_api_base(), None, Channel::Stable, "")
+                    .await
+                    .expect("gitea listing")
+            })
+            .await
+            .into_iter()
+            .map(|v| v.tag)
+            .collect();
+            assert_eq!(tags, ["v0.2.22", "v0.2.21"]);
         }
 
         #[tokio::test]
