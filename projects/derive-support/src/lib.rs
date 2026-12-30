@@ -1,4 +1,5 @@
-use proc_macro2::Span;
+use proc_macro2::{Span, TokenStream as TokenStream2};
+use quote::quote;
 use syn::{Expr, ExprLit, Lit, LitStr};
 
 pub mod listing;
@@ -8,6 +9,11 @@ pub mod orca_seam;
 pub mod patching;
 pub mod plugin_struct;
 pub mod snake_aliases;
+
+#[must_use]
+pub fn emit_inventory_submit(inventory: &TokenStream2, entry: &TokenStream2) -> TokenStream2 {
+    quote!(#inventory::submit! { #entry })
+}
 
 #[must_use]
 pub fn derived_tool_id(tool: &str) -> String {

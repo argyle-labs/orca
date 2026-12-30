@@ -3,11 +3,6 @@ use quote::{format_ident, quote};
 use syn::parse::{Parse, ParseStream};
 use syn::{Expr, Ident, ItemFn, LitStr, Token, Type, parse2};
 
-#[must_use]
-pub fn emit_inventory_submit(inventory: &TokenStream2, entry: &TokenStream2) -> TokenStream2 {
-    quote!(#inventory::submit! { #entry })
-}
-
 struct RouteAttr {
     method: Ident,
     path: LitStr,
@@ -143,7 +138,7 @@ fn expand_route(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
             handler: #builder,
         }
     };
-    let submit = emit_inventory_submit(&quote!(#krate::routes::inventory), &entry);
+    let submit = crate::emit_inventory_submit(&quote!(#krate::routes::inventory), &entry);
     Ok(quote! {
         #handler
 

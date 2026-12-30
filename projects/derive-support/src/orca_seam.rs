@@ -159,11 +159,13 @@ impl SeamAttr {
             .iter()
             .map(|binding| {
                 let domain_entry = self.domain_entry(binding, parts)?;
+                let submit = crate::emit_inventory_submit(
+                    &quote!(crate::seam::inventory),
+                    &quote!(#domain_entry #scoped),
+                );
                 Ok(quote! {
                     #[cfg(feature = "in-process")]
-                    crate::seam::inventory::submit! {
-                        #domain_entry #scoped
-                    }
+                    #submit
                 })
             })
             .collect()
