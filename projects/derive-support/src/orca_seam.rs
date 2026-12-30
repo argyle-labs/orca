@@ -748,9 +748,11 @@ fn proxy_method(
             } else {
                 quote!(self.#field.clone())
             };
+            let op_name = format_ident!("{}", sig.ident.to_string().to_uppercase());
+            let op_value = LitStr::new(&sig.ident.to_string(), Span::call_site());
             return Ok(Some(ProxiedMethod {
                 tokens: quote!(#sig { #body }),
-                op_const: quote!(),
+                op_const: quote!(pub const #op_name: &'static str = #op_value;),
             }));
         }
         MethodMode::Proxied(marks) => marks,
