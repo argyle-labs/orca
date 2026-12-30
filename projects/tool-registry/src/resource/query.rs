@@ -1,7 +1,7 @@
 use anyhow::Result;
 use contract::OrcaError;
 use schemars::JsonSchema;
-use serde_json::{Map, Value};
+use utils::json::{JsonRpcObject, JsonRpcValue, JsonSchemaDoc};
 
 const DEFINITIONS: &str = "#/$defs/";
 
@@ -19,7 +19,7 @@ enum QueryType {
 }
 
 struct QuerySchema {
-    root: Value,
+    root: JsonSchemaDoc,
 }
 
 impl QuerySchema {
@@ -31,11 +31,11 @@ impl QuerySchema {
         }
     }
 
-    fn resolve<'s>(&'s self, mut schema: &'s Value) -> &'s Value {
+    fn resolve<'s>(&'s self, mut schema: &'s JsonSchemaDoc) -> &'s JsonSchemaDoc {
         loop {
             let referenced = schema
                 .get("$ref")
-                .and_then(Value::as_str)
+                .and_then(JsonSchemaDoc::as_str)
                 .and_then(|reference| reference.strip_prefix(DEFINITIONS))
                 .and_then(|name| self.root.get("$defs")?.get(name));
             if let Some(next) = referenced {
@@ -44,7 +44,7 @@ impl QuerySchema {
             }
             let only_branch = ["anyOf", "oneOf", "allOf"]
                 .iter()
-                .find_map(|key| schema.get(key).and_then(Value::as_array))
+                .find_map(|key| schema.get(key).and_then(JsonSchemaDoc::as_array))
                 .and_then(|branches| {
                     let mut live = branches
                         .iter()
@@ -74,22 +74,22 @@ impl QuerySchema {
     }
 }
 
-fn primary_type(schema: &Value) -> Option<&str> {
+fn primary_type(schema: &JsonSchemaDoc) -> Option<&str> {
     match schema.get("type")? {
-        Value::String(name) => Some(name),
-        Value::Array(names) => names
+        JsonSchemaDoc::String(name) => Some(name),
+        JsonSchemaDoc::Array(names) => names
             .iter()
-            .filter_map(Value::as_str)
+            .filter_map(JsonSchemaDoc::as_str)
             .find(|name| *name != "null"),
         _ => None,
     }
 }
 
-fn choices(schema: &Value) -> Option<Vec<String>> {
-    if let Some(value) = schema.get("const").and_then(Value::as_str) {
+fn choices(schema: &JsonSchemaDoc) -> Option<Vec<String>> {
+    if let Some(value) = schema.get("const").and_then(JsonSchemaDoc::as_str) {
         return Some(vec![value.to_owned()]);
     }
-    if let Some(values) = schema.get("enum").and_then(Value::as_array) {
+    if let Some(values) = schema.get("enum").and_then(JsonSchemaDoc::as_array) {
         return values
             .iter()
             .map(|value| value.as_str().map(str::to_owned))
@@ -97,13 +97,13 @@ fn choices(schema: &Value) -> Option<Vec<String>> {
     }
     schema
         .get("oneOf")
-        .and_then(Value::as_array)?
+        .and_then(JsonSchemaDoc::as_array)?
         .iter()
         .map(|variant| variant.get("const")?.as_str().map(str::to_owned))
         .collect()
 }
 
-fn scalar(schema: &Value) -> Option<Scalar> {
+fn scalar(schema: &JsonSchemaDoc) -> Option<Scalar> {
     if let Some(allowed) = choices(schema) {
         return Some(Scalar::Choice(allowed));
     }
@@ -117,24 +117,24 @@ fn scalar(schema: &Value) -> Option<Scalar> {
 }
 
 impl Scalar {
-    fn decode(&self, key: &str, raw: &str) -> Result<Value> {
+    fn decode(&self, key: &str, raw: &str) -> Result<JsonRpcValue> {
         let value = match self {
-            Self::Text => Some(Value::from(raw)),
+            Self::Text => Some(JsonRpcValue::from(raw)),
             Self::Choice(allowed) => allowed
                 .iter()
                 .any(|choice| choice == raw)
                 .then(|| raw.into()),
             Self::Integer => raw
                 .parse::<i64>()
-                .map(Value::from)
+                .map(JsonRpcValue::from)
                 .ok()
-                .or_else(|| raw.parse::<u64>().ok().map(Value::from)),
+                .or_else(|| raw.parse::<u64>().ok().map(JsonRpcValue::from)),
             Self::Number => raw
                 .parse::<f64>()
                 .ok()
                 .and_then(serde_json::Number::from_f64)
-                .map(Value::Number),
-            Self::Boolean => raw.parse::<bool>().ok().map(Value::from),
+                .map(JsonRpcValue::Number),
+            Self::Boolean => raw.parse::<bool>().ok().map(JsonRpcValue::from),
         };
         value.ok_or_else(|| invalid(key, &format!("is `{raw}`, not {}", self.expected())))
     }
@@ -157,27 +157,27 @@ fn invalid(key: &str, problem: &str) -> anyhow::Error {
         .into()
 }
 
-fn collides(args: &Map<String, Value>, key: &str) -> bool {
+fn collides(args: &JsonRpcObject, key: &str) -> bool {
     let mut level = args;
     let mut segments = key.split('.').peekable();
     while let Some(segment) = segments.next() {
         match level.get(segment) {
             None => return false,
-            Some(Value::Object(next)) if segments.peek().is_some() => level = next,
+            Some(JsonRpcValue::Object(next)) if segments.peek().is_some() => level = next,
             Some(_) => return true,
         }
     }
     false
 }
 
-fn insert_at(args: &mut Map<String, Value>, key: &str, value: Value) {
+fn insert_at(args: &mut JsonRpcObject, key: &str, value: JsonRpcValue) {
     let (parents, leaf) = key.rsplit_once('.').unwrap_or(("", key));
     let mut level = args;
     for segment in parents.split('.').filter(|segment| !segment.is_empty()) {
         let next = level
             .entry(segment.to_owned())
-            .or_insert_with(|| Map::new().into());
-        let Value::Object(next) = next else {
+            .or_insert_with(|| JsonRpcObject::new().into());
+        let JsonRpcValue::Object(next) = next else {
             return;
         };
         level = next;
@@ -197,7 +197,7 @@ fn grouped(query: Vec<(String, String)>) -> Vec<(String, Vec<String>)> {
 }
 
 pub(super) fn merge<T: JsonSchema>(
-    args: &mut Map<String, Value>,
+    args: &mut JsonRpcObject,
     query: Vec<(String, String)>,
     reserved: Option<&str>,
 ) -> Result<()> {
@@ -227,7 +227,7 @@ pub(super) fn merge<T: JsonSchema>(
                 [raw] => scalar.decode(&key, raw)?,
                 _ => return Err(invalid(&key, "is given more than once")),
             },
-            Some(QueryType::Many(scalar)) => Value::Array(
+            Some(QueryType::Many(scalar)) => JsonRpcValue::Array(
                 raws.iter()
                     .map(|raw| scalar.decode(&key, raw))
                     .collect::<Result<_>>()?,
@@ -268,8 +268,8 @@ mod tests {
         middle: Middle,
     }
 
-    fn merged(query: &[(&str, &str)]) -> Result<Map<String, Value>> {
-        let mut args = Map::new();
+    fn merged(query: &[(&str, &str)]) -> Result<JsonRpcObject> {
+        let mut args = JsonRpcObject::new();
         let query = query
             .iter()
             .map(|(key, raw)| ((*key).to_owned(), (*raw).to_owned()))
@@ -277,7 +277,7 @@ mod tests {
         merge::<Probe>(&mut args, query, None).map(|()| args)
     }
 
-    fn code(result: &Result<Map<String, Value>>) -> Option<String> {
+    fn code(result: &Result<JsonRpcObject>) -> Option<String> {
         result
             .as_ref()
             .err()?
@@ -300,7 +300,7 @@ mod tests {
         ])
         .unwrap_or_default();
         assert_eq!(
-            Value::Object(args),
+            JsonRpcValue::Object(args),
             serde_json::json!({
                 "name": "42",
                 "on": true,
@@ -339,7 +339,7 @@ mod tests {
 
     #[test]
     fn a_nested_key_already_in_the_body_collides() {
-        let mut args = Map::new();
+        let mut args = JsonRpcObject::new();
         insert_at(&mut args, "middle.leaf.level", 1.into());
         let query = vec![("middle.leaf.level".to_owned(), "2".to_owned())];
         let err = merge::<Probe>(&mut args, query, None).err();

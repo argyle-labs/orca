@@ -15,6 +15,7 @@ use contract::resource::{
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use utils::id::Id;
+use utils::json::JsonSchemaDoc;
 
 use crate::ToolDispatcher;
 use crate::cli::{CliOp, CliRunFuture};
@@ -851,7 +852,7 @@ pub fn recorded_since() -> SinceBaseline {
     serde_json::from_str(SINCE_BASELINE).unwrap_or_default()
 }
 
-fn tag_value<'v>(variant: &'v serde_json::Value, tag: &str) -> Option<&'v str> {
+fn tag_value<'v>(variant: &'v JsonSchemaDoc, tag: &str) -> Option<&'v str> {
     let required = variant.get("required")?.as_array()?;
     if !required.iter().any(|name| name == tag) {
         return None;
@@ -859,7 +860,7 @@ fn tag_value<'v>(variant: &'v serde_json::Value, tag: &str) -> Option<&'v str> {
     variant.get("properties")?.get(tag)?.get("const")?.as_str()
 }
 
-fn tag_of(variants: &[serde_json::Value]) -> Option<String> {
+fn tag_of(variants: &[JsonSchemaDoc]) -> Option<String> {
     variants
         .first()?
         .get("properties")?
@@ -876,7 +877,7 @@ fn tag_of(variants: &[serde_json::Value]) -> Option<String> {
 fn discriminate(name: &str, schema: &mut Schema) -> Vec<(String, Schema)> {
     let Some(variants) = schema
         .get("oneOf")
-        .and_then(serde_json::Value::as_array)
+        .and_then(JsonSchemaDoc::as_array)
         .cloned()
     else {
         return Vec::new();
@@ -905,15 +906,15 @@ fn discriminate(name: &str, schema: &mut Schema) -> Vec<(String, Schema)> {
     hoisted
 }
 
-fn field_objects(schema: &mut Schema) -> Vec<&mut serde_json::Map<String, serde_json::Value>> {
+fn field_objects(schema: &mut Schema) -> Vec<&mut serde_json::Map<String, JsonSchemaDoc>> {
     let Some(object) = schema.as_object_mut() else {
         return Vec::new();
     };
     let mut fields = Vec::new();
     for (key, value) in object.iter_mut() {
         match (key.as_str(), value) {
-            ("properties", serde_json::Value::Object(properties)) => fields.push(properties),
-            ("oneOf" | "anyOf", serde_json::Value::Array(variants)) => fields.extend(
+            ("properties", JsonSchemaDoc::Object(properties)) => fields.push(properties),
+            ("oneOf" | "anyOf", JsonSchemaDoc::Array(variants)) => fields.extend(
                 variants
                     .iter_mut()
                     .filter_map(|variant| variant.get_mut("properties")?.as_object_mut()),
@@ -958,7 +959,7 @@ pub fn field_paths(document: &OpenApiDocument) -> SinceBaseline {
                         .map(|(field, hints)| {
                             let since = hints
                                 .get(SINCE_EXTENSION)
-                                .and_then(serde_json::Value::as_str)
+                                .and_then(JsonSchemaDoc::as_str)
                                 .unwrap_or(env!("CARGO_PKG_VERSION"));
                             (format!("{name}.{field}"), since.to_owned())
                         })
@@ -1691,7 +1692,7 @@ mod tests {
             let Some(mapping) = schema["discriminator"]["mapping"].as_object() else {
                 continue;
             };
-            for reference in mapping.values().filter_map(serde_json::Value::as_str) {
+            for reference in mapping.values().filter_map(JsonSchemaDoc::as_str) {
                 let target = reference.strip_prefix(COMPONENTS).unwrap_or_default();
                 assert!(
                     schemas[target].is_object(),
