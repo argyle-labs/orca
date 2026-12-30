@@ -1,11 +1,11 @@
 use anyhow::{anyhow, bail};
-use contract::ToolCtx;
-use contract::api::{IsEmpty, Mutation, SortDir, parse_json};
-use contract::paging::Page;
+use contract::api::{Mutation, parse_json};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    Query, Resource, ResourceDecl, StdinField, SubResource, SubResourceAudit, SubResourceDecl,
+    Listed, Resource, ResourceDecl, ResourceStore, StdinField, SubResource, SubResourceAudit,
+    SubResourceDecl,
 };
+use contract::{OrcaError, ToolCtx};
 use tool_registry::resource::SubResourceAuditStore;
 use utils::BoxFuture;
 use utils::id::Id;
@@ -38,49 +38,33 @@ pub struct SecretAccessGrant {
 }
 
 #[derive::orca_struct(
-    description = "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal."
+    description = "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal.",
+    filter(name = SecretFilter, description = "Filter secrets."),
+    sort(name = SecretSortKey, description = "What a list of secrets is ordered by.")
 )]
 pub struct OrcaSecret {
     pub id: Id,
+    #[orca(filter, sort, search)]
     pub name: String,
     #[orca(
-        description = "The source holding the value: `inline` (orca's encrypted store) or a registered secrets backend such as `onepassword`."
+        description = "The source holding the value: `inline` (orca's encrypted store) or a registered secrets backend such as `onepassword`.",
+        filter(description = "Only secrets held by this source.")
     )]
     pub source: String,
     #[orca(
-        description = "The value's path in its source, e.g. `op://orca/gitea/token`; empty for `inline`."
+        description = "The value's path in its source, e.g. `op://orca/gitea/token`; empty for `inline`.",
+        search
     )]
     pub path: String,
-    #[orca(optional)]
+    #[orca(optional, search)]
     pub description: Option<String>,
+    #[orca(sort)]
     pub updated_at: String,
     #[orca(
         default,
         description = "Who may read the value besides the plugin whose namespace holds it."
     )]
     pub grants: Vec<SecretAccessGrant>,
-}
-
-#[derive::orca_struct(args, default, description = "Filter secrets.")]
-pub struct SecretFilter {
-    #[arg(long)]
-    #[orca(optional)]
-    pub name: Option<String>,
-    #[arg(long)]
-    #[orca(optional, description = "Only secrets held by this source.")]
-    pub source: Option<String>,
-}
-
-impl IsEmpty for SecretFilter {
-    fn is_empty(&self) -> bool {
-        self.name.is_none() && self.source.is_none()
-    }
-}
-
-#[derive::orca_struct(args, copy, eq, description = "What a list of secrets is ordered by.")]
-pub enum SecretSortKey {
-    Name,
-    UpdatedAt,
 }
 
 #[derive::orca_struct(args, no_default, description = "Address a secret by id.")]
@@ -381,7 +365,7 @@ fn ensure_ref_in_orca_vault(backend: &str, ref_path: &str) -> anyhow::Result<()>
         .strip_prefix(ORCA_VAULT_REF_PREFIX)
         .is_some_and(|item_and_field| !item_and_field.is_empty());
     if backend == ONEPASSWORD_BACKEND && !in_orca_vault {
-        return Err(contract::OrcaError::invalid(format!(
+        return Err(OrcaError::invalid(format!(
             "1Password refs must live in the `orca` vault ({ORCA_VAULT_REF_PREFIX}<item>/<field>); got '{ref_path}'"
         ))
         .into());
@@ -409,7 +393,7 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
         ""
     } else {
         let path = path.filter(|p| !p.is_empty()).ok_or_else(|| {
-            invalid_field(
+            OrcaError::invalid_field(
                 "path",
                 format!(
                     "`path` is required for source `{source}`, e.g. `op://orca/<item>/<field>`"
@@ -430,25 +414,18 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
     })
 }
 
-fn invalid_field(field: &str, problem: impl Into<String>) -> anyhow::Error {
-    contract::OrcaError::invalid(problem)
-        .with_code("args.invalid")
-        .with_field(field)
-        .into()
-}
-
 fn not_found(key: &str) -> anyhow::Error {
-    contract::OrcaError::not_found(format!("no secret '{key}'")).into()
+    OrcaError::not_found(format!("no secret '{key}'")).into()
 }
 
 fn holder_of(grant: &SecretAccessGrant) -> anyhow::Result<&str> {
     match (&grant.principal, grant.access) {
         (GrantPrincipal::Workload { name }, GrantAccess::Read) => Ok(name.as_str()),
-        (GrantPrincipal::User { .. }, _) => Err(invalid_field(
+        (GrantPrincipal::User { .. }, _) => Err(OrcaError::invalid_field(
             "grants",
             "a grant to a user has no backing yet; grant a workload",
         )),
-        _ => Err(invalid_field(
+        _ => Err(OrcaError::invalid_field(
             "grants",
             "a grant needs a known principal and `read` access",
         )),
@@ -547,31 +524,6 @@ pub fn id_named(name: &str) -> anyhow::Result<Id> {
         .ok_or_else(|| not_found(name))
 }
 
-fn matching(filter: &SecretFilter, q: Option<&str>) -> anyhow::Result<Vec<OrcaSecret>> {
-    let q = q.map(str::to_lowercase);
-    Ok(load_all()?
-        .into_iter()
-        .filter(|s| filter.name.as_ref().is_none_or(|name| *name == s.name))
-        .filter(|s| {
-            filter
-                .source
-                .as_ref()
-                .is_none_or(|source| *source == s.source)
-        })
-        .filter(|s| {
-            q.as_deref().is_none_or(|q| {
-                [
-                    s.name.as_str(),
-                    s.path.as_str(),
-                    s.description.as_deref().unwrap_or(""),
-                ]
-                .iter()
-                .any(|field| field.to_lowercase().contains(q))
-            })
-        })
-        .collect())
-}
-
 fn plan<T>(
     tool: &str,
     field: &str,
@@ -649,7 +601,7 @@ async fn apply(
         .unwrap_or_else(inline_source);
     let becomes_inline = source == INLINE && current.as_ref().is_none_or(|c| c.source != INLINE);
     if becomes_inline && changes.value.is_none() {
-        return Err(invalid_field(
+        return Err(OrcaError::invalid_field(
             "value",
             "`value` is required for an `inline` secret",
         ));
@@ -691,10 +643,17 @@ async fn apply(
 
 tool_registry::orca_resource!(collection OrcaSecret = "secrets", [list, get, create, patch, delete]);
 
+impl ResourceStore<Self> for OrcaSecret {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Listed<Self>>> {
+        Box::pin(async { Ok((load_all()?, Vec::new())) })
+    }
+}
+
 impl Resource for OrcaSecret {
     type Item = Self;
     type Filter = SecretFilter;
     type SortKey = SecretSortKey;
+    type Store = Self;
     type Key = SecretKey;
     type Draft = SecretDraft;
     type Changes = SecretChanges;
@@ -707,30 +666,12 @@ impl Resource for OrcaSecret {
 
     fn check_bulk_changes(changes: &SecretChanges) -> anyhow::Result<()> {
         if changes.value.is_some() {
-            return Err(invalid_field(
+            return Err(OrcaError::invalid_field(
                 "value",
                 "a value is set by a PATCH of one secret, never a bulk patch",
             ));
         }
         Ok(())
-    }
-
-    fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Page<Self>>> {
-        Box::pin(async move {
-            let mut rows = matching(&query.filter, query.q.as_deref())?;
-            if let Some(sort) = &query.sort {
-                match sort.key {
-                    SecretSortKey::Name => rows.sort_by(|a, b| a.name.cmp(&b.name)),
-                    SecretSortKey::UpdatedAt => {
-                        rows.sort_by(|a, b| a.updated_at.cmp(&b.updated_at));
-                    }
-                }
-                if sort.dir == SortDir::Desc {
-                    rows.reverse();
-                }
-            }
-            Ok(Page::from_slice(rows, &query.page_params()))
-        })
     }
 
     fn get(key: SecretKey, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
@@ -740,9 +681,9 @@ impl Resource for OrcaSecret {
     fn create(draft: SecretDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             secrets::ensure_valid_name(&draft.name)
-                .map_err(|e| invalid_field("name", e.to_string()))?;
+                .map_err(|e| OrcaError::invalid_field("name", e.to_string()))?;
             if load_named(&draft.name).is_ok() {
-                return Err(contract::OrcaError::conflict(format!(
+                return Err(OrcaError::conflict(format!(
                     "a secret named '{}' already exists; patch it instead",
                     draft.name
                 ))
@@ -815,15 +756,6 @@ impl Resource for OrcaSecret {
             Ok(Mutation::Applied { value: current })
         })
     }
-
-    fn select(filter: SecretFilter, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Vec<String>>> {
-        Box::pin(async move {
-            Ok(matching(&filter, None)?
-                .into_iter()
-                .map(|s| s.id.into_string())
-                .collect())
-        })
-    }
 }
 
 tool_registry::orca_subresource!(SecretReveal = "secrets" / "reveals");
@@ -890,6 +822,8 @@ inventory::submit! {
 
 #[cfg(test)]
 mod tests {
+    use contract::resource::Query;
+
     use super::*;
 
     fn inline(id: &'static str, value: &'static str) -> SecretRegistration<'static> {
@@ -976,10 +910,7 @@ mod tests {
         };
         let field = OrcaSecret::check_bulk_changes(&changes)
             .err()
-            .and_then(|e| {
-                e.downcast_ref::<contract::OrcaError>()
-                    .and_then(|e| e.field.clone())
-            });
+            .and_then(|e| e.downcast_ref::<OrcaError>().and_then(|e| e.field.clone()));
         assert_eq!(field.as_deref(), Some("value"));
         let described = SecretChanges {
             description: Some("d".to_owned()),
@@ -1433,7 +1364,7 @@ mod tests {
                 .err();
             let field = err
                 .as_ref()
-                .and_then(|e| e.downcast_ref::<contract::OrcaError>())
+                .and_then(|e| e.downcast_ref::<OrcaError>())
                 .and_then(|e| e.field.clone());
             assert_eq!(field.as_deref(), Some("grants"));
             assert_eq!(
