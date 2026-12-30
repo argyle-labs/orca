@@ -168,8 +168,8 @@ pub fn expire_due(conn: &Connection, now_ms: i64) -> Result<usize> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::test_conn;
     use contract::approval::NewApproval;
+    use db::testing::test_conn;
 
     fn open(conn: &Connection, now: i64) -> ApprovalRequest {
         let req = ApprovalRequest::open(

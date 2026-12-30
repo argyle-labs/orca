@@ -13,6 +13,7 @@ path = "src/lib.rs"
 macro-runtime = { workspace = true }
 tool-registry = { workspace = true }
 inventory = { workspace = true }
+include_dir = { workspace = true }
 contract = { workspace = true }
 tracing = { workspace = true }
 derive = { workspace = true }
@@ -51,6 +52,3 @@ tool-registry = { workspace = true, features = ["testing"] }
 
 [lints]
 workspace = true
-
-[package.metadata.cargo-machete]
-ignored = ["macro-runtime"]

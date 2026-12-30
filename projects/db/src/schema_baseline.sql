@@ -147,14 +147,6 @@
         );
         CREATE INDEX IF NOT EXISTS idx_plugin_installs_plugin ON plugin_installs(plugin_id);
 
-        CREATE TABLE IF NOT EXISTS oauth_tokens (
-            service       TEXT PRIMARY KEY,
-            access_token  TEXT NOT NULL,
-            refresh_token TEXT,
-            expires_at    TEXT,
-            updated_at    TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-        );
-
         CREATE TABLE IF NOT EXISTS settings (
             key        TEXT PRIMARY KEY,
             value      TEXT NOT NULL,

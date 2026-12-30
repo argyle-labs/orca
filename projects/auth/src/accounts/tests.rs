@@ -775,3 +775,51 @@ async fn only_the_owner_signed_in_may_reveal_or_rotate_an_app_login() {
     })
     .await;
 }
+
+#[test]
+fn accounts_migration_adds_then_drops_the_tables() {
+    let has_tables = |c: &rusqlite::Connection| {
+        ["accounts", "account_holders", "account_rotations"]
+            .iter()
+            .all(|t| c.prepare(&format!("SELECT * FROM {t}")).is_ok())
+    };
+    let conn = db::testing::test_conn().unwrap();
+    assert!(has_tables(&conn));
+    db::testing::revert_through(&conn, "accounts").unwrap();
+    assert!(!has_tables(&conn));
+    db::migrate(&conn, db::MigrateDirection::Up, usize::MAX).unwrap();
+    assert!(has_tables(&conn));
+}
+
+#[test]
+fn accounts_reject_null_units_bad_ids_and_duplicates() {
+    const ID_A: &str = "019a0000-0000-7000-8000-00000000000a";
+    const ID_B: &str = "019a0000-0000-7000-8000-00000000000b";
+    const UNIT: &str = "019a0000-0000-7000-8000-0000000000aa";
+    let conn = db::testing::test_conn().unwrap();
+    let insert = |id: &str, unit: Option<&str>, name: &str, kind: &str, secret: &str| {
+        conn.execute(
+            "INSERT INTO accounts (id, unit_id, name, kind, provider, secret_ref, state, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 'p', ?5, 'active', 0, 0)",
+            rusqlite::params![id, unit, name, kind, secret],
+        )
+    };
+    insert(ID_A, Some(UNIT), "api", "api_key", "s1").unwrap();
+    assert!(insert(ID_B, None, "other", "api_key", "s2").is_err());
+    assert!(insert(ID_B, Some("not-a-uuid"), "other", "api_key", "s2").is_err());
+    assert!(insert("host-a", Some(UNIT), "other", "api_key", "s2").is_err());
+    assert!(insert(ID_B, Some(UNIT), "other", "wizard", "s2").is_err());
+    assert!(insert(ID_B, Some(UNIT), "api", "api_key", "s2").is_err());
+    assert!(insert(ID_B, Some(UNIT), "other", "api_key", "s1").is_err());
+    insert(ID_B, Some(UNIT), "other", "api_key", "s2").unwrap();
+    let running = |id: &str, account: &str, secret: &str| {
+        conn.execute(
+            "INSERT INTO account_rotations (id, account_id, secret_ref, step, status, started_at, updated_at)
+             VALUES (?1, ?2, ?3, 'started', 'running', 0, 0)",
+            rusqlite::params![id, account, secret],
+        )
+    };
+    running(ID_A, ID_A, "s1").unwrap();
+    assert!(running(ID_B, ID_A, "s9").is_err());
+    assert!(running(ID_B, ID_B, "s1").is_err());
+}

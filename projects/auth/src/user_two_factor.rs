@@ -51,7 +51,7 @@ pub fn put(conn: &Connection, user_id: &str, setting: &UserTwoFactor) -> Result<
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::test_conn;
+    use db::testing::test_conn;
 
     #[test]
     fn missing_row_is_unenrolled_default() {

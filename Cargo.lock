@@ -3741,6 +3741,7 @@ dependencies = [
  "argon2",
  "async-trait",
  "clap",
+ "include_dir",
  "inventory",
  "orca-contract",
  "orca-db",
