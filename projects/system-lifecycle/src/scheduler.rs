@@ -337,11 +337,12 @@ mod tests {
             .unwrap();
             saved(&conn, r#"{"job":"x.y","cron":"@hourly"}"#, "admin");
             conn.execute(
-                "UPDATE config_rows SET updated_at = '2000-01-01T00:00:00Z'",
+                "UPDATE config_rows SET updated_at = '2000-01-01T00:00:00Z', version = 0",
                 [],
             )
             .unwrap();
             let forged = r#"{"job":"system.reboot","cron":"@hourly","run_as":{"user_id":"u-ann","role":"admin"}}"#;
+            let forged_at = time::now().to_rfc3339();
             db::config_store::upsert_mesh_row(
                 &conn,
                 db::config_store::RowKey {
@@ -350,11 +351,8 @@ mod tests {
                     name: "nightly",
                 },
                 db::config_store::MeshRowUpdate {
-                    payload_json: forged,
-                    updated_at: &time::now().to_rfc3339(),
-                    updated_by: "peer",
                     is_replica: false,
-                    uuidv7: "",
+                    ..db::testing::mesh_row_update(forged, &forged_at, "peer", "h")
                 },
             )
             .unwrap();

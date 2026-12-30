@@ -45,14 +45,14 @@ pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, ReplicaJson>
     }
     let mut total = 0;
 
-    if let Some(rows) = bundle.remove(crate::replication_ops::ENTITY) {
-        for reg in registrations() {
-            if reg.name == crate::replication_ops::ENTITY {
-                match (reg.merge)(conn, rows.clone()) {
-                    Ok(n) => total += n,
-                    Err(e) => tracing::warn!("[replicate] merge of op-log failed: {e:#}"),
-                }
-            }
+    if let Some(rows) = bundle.remove(crate::replication_ops::ENTITY)
+        && let Some(reg) = registrations()
+            .into_iter()
+            .find(|r| r.name == crate::replication_ops::ENTITY)
+    {
+        match (reg.merge)(conn, rows) {
+            Ok(n) => total += n,
+            Err(e) => tracing::warn!("[replicate] merge of op-log failed: {e:#}"),
         }
     }
 
@@ -60,8 +60,8 @@ pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, ReplicaJson>
         if reg.name == crate::replication_ops::ENTITY {
             continue;
         }
-        if let Some(rows) = bundle.get(reg.name) {
-            match (reg.merge)(conn, rows.clone()) {
+        if let Some(rows) = bundle.remove(reg.name) {
+            match (reg.merge)(conn, rows) {
                 Ok(n) => {
                     total += n;
                     if n > 0 && reg.name == "mesh_peers" {
@@ -159,7 +159,17 @@ pub fn invalidate_all_roots() {
 }
 
 fn compute_root(conn: &Connection, reg: &ReplicatedRegistration) -> Result<String> {
-    let rows = (reg.export)(conn)?;
+    root_of((reg.export)(conn)?, reg.unhashed)
+}
+
+pub(crate) fn root_of(mut rows: ReplicaJson, unhashed: &[&str]) -> Result<String> {
+    if let Some(arr) = rows.as_array_mut() {
+        for obj in arr.iter_mut().filter_map(ReplicaJson::as_object_mut) {
+            for key in unhashed {
+                obj.remove(*key);
+            }
+        }
+    }
     let canonical = serde_json::to_vec(&rows)?;
     let mut hasher = Sha256::new();
     hasher.update(&canonical);

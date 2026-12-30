@@ -236,6 +236,7 @@ inventory::submit! {
         merge,
         keys: &["id"],
         peer_delete: None,
+        unhashed: &[],
     }
 }
 

@@ -12,6 +12,7 @@ pub struct ReplicatedRegistration {
     pub merge: MergeFn,
     pub keys: &'static [&'static str],
     pub peer_delete: Option<PeerDeleteFn>,
+    pub unhashed: &'static [&'static str],
 }
 
 #[must_use]

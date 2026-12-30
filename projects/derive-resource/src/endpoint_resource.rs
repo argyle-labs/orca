@@ -541,6 +541,7 @@ impl<'a> Generator<'a> {
                     merge: #merge_fn,
                     keys: &[#(#keys),*],
                     peer_delete: ::std::option::Option::None,
+                    unhashed: &[],
                 }
             }
         }
