@@ -200,10 +200,8 @@ impl FileStore {
         let layout = FileLayout {
             records: guard.values().cloned().collect(),
         };
-        let body = serde_json::to_vec_pretty(&layout)
-            .map_err(|e| WedgeError::Decode(format!("encode: {e}")))?;
-        utils::atomic::write_mkdir(&self.path, &body)
-            .map_err(|e| WedgeError::Io(format!("persist {}: {e}", self.path.display())))?;
+        utils::json::write_pretty(&self.path, &layout)
+            .map_err(|e| WedgeError::Io(format!("persist {}: {e:#}", self.path.display())))?;
         Ok(())
     }
 }

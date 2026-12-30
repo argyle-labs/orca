@@ -5,6 +5,7 @@ pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 200;
 
 #[derive::orca_struct(
+    omit_empty,
     eq,
     default,
     description = "Pagination request, embedded in any `*.list` args struct.\n\nBoth fields are optional: omit-all = first page at [`DEFAULT_LIMIT`]."
@@ -12,12 +13,10 @@ pub const MAX_LIMIT: u32 = 200;
 #[orca(default)]
 pub struct PageParams {
     #[orca(
-        skip_if_none,
         description = "Max items to return this page. Clamped to `[1, MAX_LIMIT]`; defaults to [`DEFAULT_LIMIT`] when unset."
     )]
     pub limit: Option<u32>,
     #[orca(
-        skip_if_none,
         description = "Opaque cursor from a previous page's `next_cursor`. Omit for the first page. Treat as a blob — its contents are an implementation detail."
     )]
     pub cursor: Option<String>,

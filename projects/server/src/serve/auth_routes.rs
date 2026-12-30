@@ -140,25 +140,21 @@ pub struct ChangePasswordOk {
     pub ok: bool,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct SessionOk {
     pub user_id: String,
     pub username: String,
     pub role: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub provisioning: Option<InviteProvisioning>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub redirect: Option<String>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct InviteProvisioning {
     pub identity: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub passkey_setup_url: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub device_access: Option<String>,
 }
 
@@ -178,12 +174,11 @@ impl InviteProvisioning {
     }
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct SignupStatus {
     pub allowed: bool,
     pub reason: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub inviter: Option<String>,
 }
 

@@ -6,11 +6,11 @@ use crate::PluginSearchTool;
 
 const MANIFEST_DOC: DocName = DocName("orca-plugin.toml");
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 pub struct NavLink {
     pub href: String,
     pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub section: Option<String>,
 }
 

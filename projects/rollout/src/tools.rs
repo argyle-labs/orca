@@ -16,17 +16,11 @@ const HANDOVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15)
 #[derive::orca_struct(args, copy, verbatim)]
 pub struct PolicyDetailArgs {}
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct PolicyDetailOutput {
-    #[orca(
-        skip_if_none,
-        description = "The applied policy. Absent until one is applied from meerkat."
-    )]
+    #[orca(description = "The applied policy. Absent until one is applied from meerkat.")]
     pub policy: Option<PolicyView>,
-    #[orca(
-        skip_if_none,
-        description = "Why there is no policy, when there is none."
-    )]
+    #[orca(description = "Why there is no policy, when there is none.")]
     pub note: Option<String>,
 }
 
@@ -46,11 +40,10 @@ pub struct PolicyView {
     pub systems: Vec<SystemPolicyView>,
 }
 
-#[derive::orca_struct(eq, no_clone)]
+#[derive::orca_struct(omit_empty, eq, no_clone)]
 pub struct SystemPolicyView {
     pub id: String,
     #[orca(
-        skip_if_none,
         description = "The system's hostname from the fleet roster; absent when the policy names a system the roster does not know."
     )]
     pub host: Option<String>,
@@ -61,7 +54,6 @@ pub struct SystemPolicyView {
     )]
     pub ring: String,
     #[orca(
-        skip_if_none,
         description = "The UTC maintenance window that gates it; absent means it never updates automatically."
     )]
     pub window: Option<String>,
@@ -123,11 +115,10 @@ pub enum HandoverOutcome {
     Unreachable,
 }
 
-#[derive::orca_struct(eq)]
+#[derive::orca_struct(omit_empty, eq)]
 pub struct HandoverResult {
     pub host: String,
     pub outcome: HandoverOutcome,
-    #[orca(skip_if_none)]
     pub detail: Option<String>,
 }
 
@@ -497,7 +488,7 @@ pub struct RolloutListArgs {
     pub cursor: Option<usize>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct PlanSummary {
     pub id: String,
     pub artifact: Artifact,
@@ -506,10 +497,7 @@ pub struct PlanSummary {
     pub state: PlanState,
     pub created_at: String,
     pub updated_at: String,
-    #[orca(
-        skip_if_none,
-        description = "The ring rolling or next to roll; absent once every ring is done."
-    )]
+    #[orca(description = "The ring rolling or next to roll; absent once every ring is done.")]
     pub current_ring: Option<String>,
     pub targets: usize,
     pub healthy: usize,
@@ -518,16 +506,13 @@ pub struct PlanSummary {
     pub held: usize,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct ReleaseWatch {
     pub artifact: Artifact,
     pub channel: Channel,
-    #[orca(skip_if_none, description = "Newest release seen on this channel.")]
+    #[orca(description = "Newest release seen on this channel.")]
     pub latest: Option<String>,
-    #[orca(
-        skip_if_none,
-        description = "Why the last check or verification failed, when it did."
-    )]
+    #[orca(description = "Why the last check or verification failed, when it did.")]
     pub error: Option<String>,
     pub checked_at: String,
 }

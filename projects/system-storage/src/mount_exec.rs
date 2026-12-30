@@ -33,14 +33,14 @@ pub struct SecretFile {
     pub contents: String,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct MountReq {
     pub source: String,
     pub target: String,
     pub fstype: String,
     pub options: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub secret_file: Option<SecretFile>,
 }
 
@@ -246,12 +246,13 @@ impl MountRunner {
     ) -> Result<T, String> {
         let root = self.mount_root(target)?;
         let owned = PathBuf::from(target);
-        tokio::time::timeout(
+        utils::time::bounded(
             self.timeout,
+            format!("inspecting {target}"),
             tokio::task::spawn_blocking(move || check(&root, &owned)),
         )
         .await
-        .map_err(|_| format!("timed out inspecting {target}"))?
+        .map_err(|e| e.to_string())?
         .map_err(|e| format!("inspect {target}: {e}"))?
     }
 
@@ -334,10 +335,14 @@ impl MountRunner {
     }
 
     async fn create_mountpoint(&self, target: &str) -> Result<(), String> {
-        tokio::time::timeout(self.timeout, tokio::fs::create_dir_all(target))
-            .await
-            .map_err(|_| format!("timed out after {}s", self.timeout.as_secs()))?
-            .map_err(|e| e.to_string())
+        utils::time::bounded(
+            self.timeout,
+            format!("create mountpoint {target}"),
+            tokio::fs::create_dir_all(target),
+        )
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
     }
 
     pub async fn umount(&self, target: &str) -> Result<(), MountError> {

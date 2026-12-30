@@ -43,6 +43,7 @@ pub enum NodeSource {
 
 #[derive::snake_aliases]
 #[derive::orca_struct(
+    omit_empty,
     description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`]."
 )]
 pub struct ClaimNode {
@@ -63,7 +64,6 @@ pub struct ClaimNode {
     pub runs_on: Option<String>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Endpoints (ports) this workload listens on. Passthrough from the claim."
     )]
     pub endpoints: Vec<contract::topology::ClaimEndpoint>,
@@ -106,13 +106,11 @@ pub struct ClaimNode {
     pub state: Option<String>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Every control pathway to this entity — the provider(s) that can observe and act on it. A single-provider node carries one entry; when the same logical container is reported by more than one provider on the same host (docker's socket AND unraid's GraphQL; docker AND dockge) all pathways are preserved so callers can tell whether it is controllable over docker, dockge, both, or unraid. Never collapsed to one — mirrors `unit::UnitSource`."
     )]
     pub controllers: Vec<Controller>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Container claims nested under a synthesized `stack` node. Empty on leaf (container/vm/lxc) nodes; populated only on `kind == \"stack\"` nodes, which group the container claims that share a `service_identity`."
     )]
     pub children: Vec<Self>,
@@ -316,12 +314,12 @@ impl InventoryNode {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     verbatim,
     description = "Cluster header summary. Online/total counts derived from `contract::ClusterRoster::list_clusters()`."
 )]
 pub struct ClusterSummary {
     pub name: String,
-    #[orca(skip_if_none)]
     pub quorate: Option<bool>,
     pub online: u32,
     pub total: u32,

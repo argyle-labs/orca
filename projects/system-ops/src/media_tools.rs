@@ -117,23 +117,21 @@ pub struct MediaDetailArgs {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     no_clone,
     description = "One server for a media type, with the reachable URL and (when `--user` was given) that user's orca-managed credentials for device setup."
 )]
 pub struct ServedByEntry {
     pub provider: MediaProvider,
     #[orca(
-        skip_if_none,
         description = "Reachable URL(s), resolved when the backend supports the `url` capability."
     )]
     pub url: Option<MediaUrl>,
     #[orca(
-        skip_if_none,
         description = "Per-user credentials, resolved when `--user` was given and the backend supports the `credentials` capability."
     )]
     pub credentials: Option<MediaCredentials>,
     #[orca(
-        skip_if_none,
         description = "Non-fatal per-backend resolution error, if url/credentials couldn't resolve."
     )]
     pub error: Option<String>,
@@ -328,11 +326,10 @@ pub struct MediaUnitDetailArgs {
     pub media_type: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct MediaUnitDetailOutput {
     pub unit: MediaUnit,
     #[orca(
-        skip_if = "Vec::is_empty",
         default,
         description = "Non-fatal per-backend errors gathering unit views — the unit may be a partial picture if a server was unreachable."
     )]

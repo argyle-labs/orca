@@ -70,17 +70,14 @@ fn chat_request<'a>(
     }
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 pub(super) struct ChatRequest<'a, M, T> {
     pub model: &'a str,
     pub messages: M,
     pub stream: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     pub max_tokens: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tools: Option<T>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_choice: Option<&'static str>,
 }
 

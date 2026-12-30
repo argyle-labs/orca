@@ -172,15 +172,13 @@ async fn parse_lmstudio_stream(
                 hinted_first_chunk_wait = true;
                 continue;
             }
-            result = tokio::time::timeout(STREAM_INACTIVITY, stream.next()) => {
+            result = utils::time::bounded(STREAM_INACTIVITY, format!("lmstudio stream chunk (model={model_id})"), stream.next()) => {
                 match result {
                     Ok(Some(c)) => c,
                     Ok(None) => break,
-                    Err(_) => bail!(
-                        "lmstudio: no streamed chunk for {}s (model={model_id}) — \
-                         server appears stuck. The model may be in an unbounded \
-                         reasoning loop; try a more specific prompt or switch model.",
-                        STREAM_INACTIVITY.as_secs(),
+                    Err(e) => bail!(
+                        "{e} — server appears stuck. The model may be in an unbounded \
+                         reasoning loop; try a more specific prompt or switch model."
                     ),
                 }
             }

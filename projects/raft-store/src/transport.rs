@@ -68,9 +68,7 @@ impl Conn {
                     Self::Tls(conn) => conn.call(request).await,
                 }
             };
-            tokio::time::timeout(CALL_TIMEOUT, exchange)
-                .await
-                .map_err(|_| anyhow::anyhow!("call timed out after {CALL_TIMEOUT:?}"))?
+            utils::time::bounded(CALL_TIMEOUT, "call", exchange).await?
         })
     }
 }

@@ -295,7 +295,10 @@ pub struct SystemHealthArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive::orca_struct(description = "One system's row in a mesh-wide health report.")]
+#[derive::orca_struct(
+    omit_empty,
+    description = "One system's row in a mesh-wide health report."
+)]
 pub struct MeshHealthRow {
     #[orca(description = "Display hostname of the system.")]
     pub host: String,
@@ -303,21 +306,13 @@ pub struct MeshHealthRow {
         description = "The system's id (the local row carries this host's machine id). Empty only on the row reporting a roster read failure, which names no system."
     )]
     pub id: String,
-    #[orca(
-        skip_if_none,
-        description = "The system's own health report. `None` when it could not be reached."
-    )]
+    #[orca(description = "The system's own health report. `None` when it could not be reached.")]
     pub health: Option<HealthReport>,
     #[orca(
-        skip_if_none,
         description = "Why this system could not be reported on. The sweep continues past it, so one unreachable system never hides the health of the rest."
     )]
     pub error: Option<String>,
-    #[orca(
-        default,
-        skip_if = "Vec::is_empty",
-        description = "The fixes for `error`, when orca knows them."
-    )]
+    #[orca(default, description = "The fixes for `error`, when orca knows them.")]
     pub remedies: Vec<contract::Remedy>,
 }
 

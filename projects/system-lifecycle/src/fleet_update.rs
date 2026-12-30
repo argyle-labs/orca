@@ -27,13 +27,8 @@ fn run_record_filename(started: &utils::time::Timestamp) -> String {
 
 fn persist(out: &FleetUpdateOutput, path: Option<&std::path::Path>) {
     let Some(path) = path else { return };
-    match serde_json::to_vec_pretty(out) {
-        Ok(bytes) => {
-            if let Err(e) = std::fs::write(path, bytes) {
-                tracing::warn!(path = %path.display(), error = %e, "fleet-update run record not written");
-            }
-        }
-        Err(e) => tracing::warn!(error = %e, "fleet-update run record not serializable"),
+    if let Err(e) = utils::json::write_pretty(path, out) {
+        tracing::warn!(path = %path.display(), error = %e, "fleet-update run record not written");
     }
 }
 
@@ -122,13 +117,12 @@ fn lock_refusal(rec: &LockRecord) -> String {
     )
 }
 
-fn lock_record(now: &utils::time::Timestamp) -> Vec<u8> {
-    let rec = LockRecord {
+fn lock_record(now: &utils::time::Timestamp) -> LockRecord {
+    LockRecord {
         host: system::host_identity::cli_hostname_or_fallback(),
         pid: Some(std::process::id()),
         started_at: now.to_rfc3339(),
-    };
-    serde_json::to_vec_pretty(&rec).unwrap_or_default()
+    }
 }
 
 pub fn acquire_fleet_lock(
@@ -159,7 +153,10 @@ fn acquire_fleet_lock_at(
             .open(&path)
         {
             Ok(mut file) => {
-                if let Err(e) = file.write_all(&lock_record(now)) {
+                let written = serde_json::to_vec_pretty(&lock_record(now))
+                    .map_err(std::io::Error::from)
+                    .and_then(|body| file.write_all(&body));
+                if let Err(e) = written {
                     tracing::warn!(path = %path.display(), error = %e, "fleet lock not written");
                 }
                 return Ok(Some(FleetLock { path }));
@@ -192,10 +189,7 @@ fn acquire_fleet_lock_at(
 
 impl FleetLock {
     pub fn renew(&self) {
-        let tmp = self.path.with_extension("renew");
-        let written = std::fs::write(&tmp, lock_record(&utils::time::now()))
-            .and_then(|()| std::fs::rename(&tmp, &self.path));
-        if let Err(e) = written {
+        if let Err(e) = utils::json::write_pretty(&self.path, &lock_record(&utils::time::now())) {
             tracing::warn!(path = %self.path.display(), error = %e, "fleet lock not renewed");
         }
     }
@@ -1041,27 +1035,17 @@ fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     names.pop().map(|n| dir.join(n))
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[derive::orca_struct(omit_empty, default, no_clone)]
 pub struct FleetUpdateStatusOutput {
-    #[orca(
-        skip_if_none,
-        description = "The roll itself, exactly as the run record has it."
-    )]
+    #[orca(description = "The roll itself, exactly as the run record has it.")]
     pub run: Option<FleetUpdateOutput>,
-    #[orca(
-        skip_if_none,
-        description = "Absolute path of the record this came from."
-    )]
+    #[orca(description = "Absolute path of the record this came from.")]
     pub run_record: Option<String>,
     #[orca(
-        skip_if_none,
         description = "Seconds since the record was last written. A roll updates it after every host, so a small age means one is probably still running and a large one means this is the last completed roll. Stated as an age rather than \"running: true/false\" because a controller killed mid-roll leaves a record that nothing will ever finish, and claiming it is live would be a guess."
     )]
     pub record_age_secs: Option<u64>,
-    #[orca(
-        skip_if_none,
-        description = "Why there is nothing to report, when there is nothing."
-    )]
+    #[orca(description = "Why there is nothing to report, when there is nothing.")]
     pub note: Option<String>,
 }
 

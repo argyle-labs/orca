@@ -53,22 +53,9 @@ pub fn approve(origin: &str, hash: &str) -> anyhow::Result<()> {
         .with_context(|| format!("lock {}", lock_path.display()))?;
     let mut approvals = load();
     approvals.insert((origin.to_owned(), hash.to_owned()));
-    write_private_synced(&path, &serde_json::to_vec_pretty(&approvals)?)
+    utils::json::write_pretty(&path, &approvals)
         .with_context(|| format!("write {}", path.display()))?;
     Ok(())
-}
-
-fn write_private_synced(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let dir = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let mut tmp = tempfile::NamedTempFile::new_in(dir)?;
-    #[cfg(unix)]
-    tmp.as_file()
-        .set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
-    tmp.write_all(bytes)?;
-    tmp.as_file().sync_all()?;
-    tmp.persist(path).map_err(|e| e.error)?;
-    std::fs::File::open(dir)?.sync_all()
 }
 
 #[derive::orca_struct(no_clone)]

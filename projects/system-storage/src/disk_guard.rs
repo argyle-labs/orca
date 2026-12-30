@@ -65,117 +65,95 @@ mod defaults {
 
 const NPM_CACHE: &str = "~/.npm/_cacache";
 
-#[derive::orca_struct(args, eq)]
+#[derive::orca_struct(omit_empty, args, eq)]
 #[orca(default)]
 pub struct DiskGuardConfig {
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(description = "Warn when a volume has less than this percent free. Default 15.")]
     pub warn_free_pct: Option<u8>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(description = "Warn when a volume has less than this many GB free. Default 30.")]
     pub warn_free_gb: Option<u64>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(description = "Critical when a volume has less than this percent free. Default 5.")]
     pub crit_free_pct: Option<u8>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(description = "Critical when a volume has less than this many GB free. Default 10.")]
     pub crit_free_gb: Option<u64>,
     #[arg(long = "dev-root")]
-    #[orca(skip_if = "Vec::is_empty")]
     #[orca(
         description = "Directories searched for Rust `target/` dirs and git worktrees. Default `~/code`. Each must lie strictly inside the home directory."
     )]
     pub dev_roots: Vec<String>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(description = "A `target/` build untouched this many days is removable. Default 7.")]
     pub idle_days: Option<u64>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(
         description = "CI slot cache root. Default `~/Library/Caches/orca-ci` on macOS, `~/.cache/orca-ci` elsewhere."
     )]
     pub ci_cache: Option<String>,
     #[arg(long = "ci-cache-root")]
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     #[orca(
         description = "Extra CI slot cache roots, absolute paths that may lie outside the home directory (e.g. a runner's dedicated cache volume). Used by the `ci-cache` class only; system directories are refused."
     )]
     pub ci_cache_roots: Vec<String>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(
         description = "Size budget of the CI slot cache in GB; slots beyond it go oldest first. Default 40."
     )]
     pub ci_cache_budget_gb: Option<u64>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(description = "sccache directory. Default sccache's own per-OS location.")]
     pub sccache_dir: Option<String>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(description = "sccache is trimmed oldest first down to this many GB. Default 20.")]
     pub sccache_budget_gb: Option<u64>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(
         description = "Apply the safe cleanup classes on its own when a volume turns critical. Default false: the cleanup is offered and an operator approves it."
     )]
     pub auto_cleanup: Option<bool>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(
         description = "Prune the `ci-cache` class to its budget every hour, skipping locked slots, and notify what it freed. Default false."
     )]
     pub ci_cache_auto_prune: Option<bool>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(
         description = "A container log larger than this many MB is truncated in place. Default 200."
     )]
     pub container_log_max_mb: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(description = "Engine and logrotate rotation size in MB. Default 50.")]
     pub log_max_size_mb: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(description = "Rotated log files kept. Default 3.")]
     pub log_max_files: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(description = "journald SystemMaxUse and vacuum target in MB. Default 1024.")]
     pub journal_max_mb: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(
         description = "A `/var/log` file no logrotate rule covers is reported above this many MB. Default 100."
     )]
     pub unrotated_min_mb: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(
         description = "A plugin-declared app log location larger than this many MB is reported. Default 1024."
     )]
     pub app_log_max_mb: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(
         description = "act_runner cache entries older than this many hours are pruned. Default 24."
     )]
     pub act_cache_max_age_hours: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(
         description = "Flag a volume whose growth rate fills it within this many hours. Default 24."
     )]
     pub fill_horizon_hours: Option<u64>,
     #[arg(long)]
-    #[serde(skip_serializing_if = "Option::is_none")]
     #[orca(
         description = "Apply the non-disruptive log repairs on their own (truncate, engine defaults, journald cap and vacuum, logrotate, act cache, idle runner restart). Default false: repairs are planned and an operator approves them. Engine restarts and container recreates always ask."
     )]
@@ -377,11 +355,10 @@ fn validate(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[derive::orca_struct(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct DiskGuardConfigUpsertArgs {
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(
         description = "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's row applies whole. Defaults to this member."
     )]
@@ -391,11 +368,10 @@ pub struct DiskGuardConfigUpsertArgs {
     pub config: DiskGuardConfig,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct DiskGuardConfigUpsertOutput {
     pub scope: String,
     pub config: DiskGuardConfig,
-    #[orca(skip_if_none)]
     pub warning: Option<String>,
 }
 
@@ -517,17 +493,15 @@ fn parse_item(s: &str) -> Result<PinnedItem, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid item JSON: {e}"))
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[derive::orca_struct(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct DiskCleanupArgs {
     #[arg(long = "class", value_enum)]
-    #[orca(skip_if = "Vec::is_empty")]
     #[orca(
         description = "Which classes to plan; repeatable. Empty means every class except `worktrees`, which is planned only when named."
     )]
     pub classes: Vec<CleanupClass>,
     #[arg(long = "item", value_parser = parse_item)]
-    #[orca(skip_if = "Vec::is_empty")]
     #[orca(
         description = "The exact items a dry run pinned. The plan fills these in and `plan.apply` replays them; without items the verb only plans."
     )]

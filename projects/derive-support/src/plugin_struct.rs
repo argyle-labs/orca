@@ -21,6 +21,7 @@ pub enum OrcaStructFlag {
     SerializeOnly,
     DeserializeOnly,
     NoSchema,
+    OmitEmpty,
 }
 
 #[derive(Debug, Default)]
@@ -36,7 +37,7 @@ pub struct PluginStructAttr {
     pub settings: Option<crate::listing::ListType>,
 }
 
-const FLAGS: &str = "args|output|no_default|eq|partial_eq|ord|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema";
+const FLAGS: &str = "args|output|no_default|eq|partial_eq|ord|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema|omit_empty";
 
 impl PluginStructAttr {
     #[must_use]
@@ -60,6 +61,7 @@ impl PluginStructAttr {
             "serialize_only" => OrcaStructFlag::SerializeOnly,
             "deserialize_only" => OrcaStructFlag::DeserializeOnly,
             "no_schema" => OrcaStructFlag::NoSchema,
+            "omit_empty" => OrcaStructFlag::OmitEmpty,
             "output" => return Ok(()),
             other => {
                 return Err(syn::Error::new(
@@ -198,7 +200,7 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 "content" => quote! { content = #val },
                 "alias" => quote! { alias = #val },
                 "with" => quote! { with = #val },
-                "default" => quote! { default = #val },
+                "default" | "default_fn" => quote! { default = #val },
                 "skip_if" => quote! { skip_serializing_if = #val },
                 other => {
                     return Err(syn::Error::new_spanned(
@@ -554,6 +556,9 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
     reject_covered_derives(&item.attrs)?;
     reject_item_level_keys(&item.attrs)?;
     translate_item(item, args)?;
+    if attr.has(OrcaStructFlag::OmitEmpty) {
+        omit_empty(item);
+    }
     if args && denies_unknown_fields(item)? {
         item.attrs
             .push(parse_quote! { #[serde(deny_unknown_fields)] });
@@ -579,11 +584,104 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
     Ok(())
 }
 
+fn omit_empty(item: &mut DeriveInput) {
+    for field in named_fields_mut(item) {
+        let skip = match type_name(&field.ty).as_deref() {
+            Some("Option") => "Option::is_none",
+            Some("Vec") => "Vec::is_empty",
+            Some(_) | None => continue,
+        };
+        if !field
+            .attrs
+            .iter()
+            .any(|a| serde_names(a, "skip_serializing_if"))
+        {
+            field
+                .attrs
+                .push(parse_quote! { #[serde(skip_serializing_if = #skip)] });
+        }
+    }
+}
+
+fn type_name(ty: &syn::Type) -> Option<String> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    path.path.segments.last().map(|s| s.ident.to_string())
+}
+
+fn literal_defaults(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<TokenStream2> {
+    let ident = item.ident.clone();
+    let generic = !item.generics.params.is_empty();
+    let args = attr.has(OrcaStructFlag::Args);
+    let mut fns: Vec<TokenStream2> = Vec::new();
+    for field in named_fields_mut(item) {
+        let mut value: Option<Expr> = None;
+        split_orca_metas(&mut field.attrs, |meta| match meta {
+            Meta::NameValue(nv) if nv.path.is_ident("default") => {
+                value = Some(nv.value);
+                Ok(None)
+            }
+            other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => Ok(Some(other)),
+        })?;
+        let Some(value) = value else { continue };
+        if generic {
+            return Err(syn::Error::new_spanned(
+                &value,
+                "`default = <literal>` is not supported on generic types; use `default_fn`",
+            ));
+        }
+        let Some(name) = field.ident.clone() else {
+            continue;
+        };
+        let fn_name = quote::format_ident!("orca_default_{name}");
+        let ty = &field.ty;
+        let path = format!("{ident}::{fn_name}");
+        let text = matches!(
+            &value,
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Str(_),
+                ..
+            })
+        );
+        let flag = matches!(
+            &value,
+            Expr::Lit(syn::ExprLit {
+                lit: syn::Lit::Bool(_),
+                ..
+            })
+        );
+        let body = if text {
+            quote! { ::core::convert::From::from(#value) }
+        } else {
+            quote! { #value }
+        };
+        fns.push(quote! { fn #fn_name() -> #ty { #body } });
+        field.attrs.push(parse_quote! { #[serde(default = #path)] });
+        if args && !flag && !is_clap_group(&field.attrs) {
+            field.attrs.push(if text {
+                parse_quote! { #[arg(default_value = #value)] }
+            } else {
+                parse_quote! { #[arg(default_value_t = #value)] }
+            });
+        }
+    }
+    if fns.is_empty() {
+        return Ok(TokenStream2::new());
+    }
+    Ok(quote! {
+        impl #ident {
+            #( #fns )*
+        }
+    })
+}
+
 fn companions(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<TokenStream2> {
     let listing = crate::listing::generate(attr, item)?;
     let patching = crate::patching::generate(attr, item)?;
+    let defaults = literal_defaults(attr, item)?;
     prepare_item(attr, item)?;
-    Ok(quote! { #listing #patching })
+    Ok(quote! { #listing #patching #defaults })
 }
 
 #[must_use]
@@ -1186,5 +1284,61 @@ mod tests {
                 "{out}"
             );
         }
+    }
+
+    #[test]
+    fn omit_empty_skips_empty_options_and_vecs_once() {
+        let out = expand_str(
+            &with(&[OrcaStructFlag::OmitEmpty]),
+            quote! {
+                pub struct A {
+                    pub a: Option<u32>,
+                    pub tags: Vec<String>,
+                    #[orca(optional)]
+                    pub b: Option<u32>,
+                    pub n: u32,
+                }
+            },
+        );
+        assert_eq!(
+            out.matches("skip_serializing_if = \"Option::is_none\"")
+                .count(),
+            2,
+            "{out}"
+        );
+        assert_eq!(
+            out.matches("skip_serializing_if = \"Vec::is_empty\"")
+                .count(),
+            1,
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn literal_default_generates_one_fn_for_serde_and_clap() {
+        let out = expand_str(
+            &args(),
+            quote! {
+                pub struct A {
+                    #[orca(default = 14)]
+                    pub days: u32,
+                    #[orca(default = "wolf")]
+                    pub agent: String,
+                    #[orca(default = true)]
+                    pub on: bool,
+                }
+            },
+        );
+        assert!(
+            out.contains("serde (default = \"A::orca_default_days\")"),
+            "{out}"
+        );
+        assert!(
+            out.contains("fn orca_default_days () -> u32 { 14 }"),
+            "{out}"
+        );
+        assert!(out.contains("arg (default_value_t = 14)"), "{out}");
+        assert!(out.contains("arg (default_value = \"wolf\")"), "{out}");
+        assert!(!out.contains("default_value_t = true"), "{out}");
     }
 }

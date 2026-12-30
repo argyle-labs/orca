@@ -123,8 +123,7 @@ impl BackupStore {
         {
             tracing::warn!("[backup] scratch cleanup {}: {e}", scratch.display());
         }
-        let json = serde_json::to_string_pretty(&verification).context("serialize verification")?;
-        fs::write(latest.slot.join(VERIFICATION), json)
+        utils::atomic::write_json(&latest.slot.join(VERIFICATION), &verification, 0o644)
             .with_context(|| format!("record verification in {}", latest.slot.display()))?;
         Ok(verification)
     }
@@ -507,8 +506,7 @@ impl BackupSlot {
             note,
             writer: Some(self.writer),
         };
-        let json = serde_json::to_string_pretty(&rec).context("serialize backup manifest")?;
-        utils::atomic::write_mode(&self.dir.join(MANIFEST), json.as_bytes(), 0o644)?;
+        utils::atomic::write_json(&self.dir.join(MANIFEST), &rec, 0o644)?;
         rec.path = self.payload.to_string_lossy().into_owned();
         Ok(rec)
     }

@@ -1025,11 +1025,10 @@ async fn disk_logs_audit(
     Ok(audit(&cfg).await)
 }
 
-#[derive::orca_struct(args, rename_all = "camelCase")]
+#[derive::orca_struct(omit_empty, args, rename_all = "camelCase")]
 #[serde(default)]
 pub struct DiskLogsRepairArgs {
     #[arg(long = "action", value_parser = parse_action)]
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     #[orca(
         description = "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `plan.apply` replays them."
     )]

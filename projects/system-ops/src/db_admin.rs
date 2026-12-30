@@ -144,9 +144,9 @@ pub struct DbUpdateArgs {
     )]
     #[arg(help = "`sweep`: table to sweep (currently only `session_events`)")]
     pub table: Option<String>,
-    #[arg(long, default_value_t = 14)]
+    #[arg(long)]
     #[orca(
-        default = "default_sweep_days",
+        default = 14,
         description = "`sweep`: delete rows older than this many days. Default 14."
     )]
     #[arg(help = "`sweep`: delete rows older than this many days. Default 14.")]
@@ -158,21 +158,13 @@ pub struct DbUpdateArgs {
     )]
     #[arg(help = "`compact`: run an `incremental_vacuum(pages)` instead of a full VACUUM")]
     pub incremental: bool,
-    #[arg(long, default_value_t = 4096)]
+    #[arg(long)]
     #[orca(
-        default = "default_compact_pages",
+        default = 4096,
         description = "`compact`: pages to reclaim when `incremental=true`. Ignored for full VACUUM."
     )]
     #[arg(help = "`compact`: pages to reclaim when `incremental=true`. Ignored for full VACUUM.")]
     pub pages: u32,
-}
-
-const fn default_sweep_days() -> u32 {
-    14
-}
-
-const fn default_compact_pages() -> u32 {
-    4096
 }
 
 #[derive::orca_struct(
@@ -306,9 +298,9 @@ mod tests {
         DbUpdateArgs {
             action,
             table: None,
-            days: default_sweep_days(),
+            days: DbUpdateArgs::orca_default_days(),
             incremental: false,
-            pages: default_compact_pages(),
+            pages: DbUpdateArgs::orca_default_pages(),
         }
     }
 

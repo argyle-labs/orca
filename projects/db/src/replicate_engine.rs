@@ -43,6 +43,7 @@ fn transport() -> Option<Arc<dyn ReplicationTransport>> {
 
 #[derive::camel_aliases]
 #[derive::orca_struct(
+    omit_empty,
     verbatim,
     description = "Per-peer outcome of a single sync (push or pull). `orca system mesh update --action sync` returns these directly so operators see exactly what happened."
 )]
@@ -52,9 +53,7 @@ pub struct PeerSyncReport {
     #[orca(description = "`in_sync` (0 merged), `merged` (n>0), `skipped`, `error`.")]
     pub status: String,
     pub merged: usize,
-    #[orca(skip_if_none)]
     pub error: Option<String>,
-    #[orca(skip_if_none)]
     pub skip_reason: Option<String>,
     pub duration_ms: u64,
 }

@@ -8,13 +8,15 @@ use super::monitor::{self, MonitorReport};
 use super::policy::{self, CONFIG_NOUN, ReclaimPolicy};
 use super::{ProviderReclaim, run, targets};
 
-#[derive::orca_struct(args, default, description = "Which host reclaim providers to ask.")]
+#[derive::orca_struct(
+    omit_empty,
+    args,
+    default,
+    description = "Which host reclaim providers to ask."
+)]
 pub struct ProviderArgs {
     #[arg(long)]
-    #[orca(
-        skip_if_none,
-        description = "Ask only this provider. Omit to ask every provider on this host."
-    )]
+    #[orca(description = "Ask only this provider. Omit to ask every provider on this host.")]
     pub provider: Option<String>,
 }
 
@@ -156,11 +158,10 @@ fn reclaim_policy_show(_args: tool_registry::NoArgs, _ctx: &contract::ToolCtx) -
     policy::load()
 }
 
-#[derive::orca_struct(args, default)]
+#[derive::orca_struct(omit_empty, args, default)]
 pub struct ReclaimPolicyUpsertArgs {
     #[arg(long)]
     #[orca(
-        skip_if_none,
         description = "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's policy applies whole. Defaults to this member."
     )]
     pub scope: Option<String>,
@@ -169,11 +170,10 @@ pub struct ReclaimPolicyUpsertArgs {
     pub policy: ReclaimPolicy,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct ReclaimPolicyUpsertOutput {
     pub scope: String,
     pub policy: ReclaimPolicy,
-    #[orca(skip_if_none)]
     pub warning: Option<String>,
 }
 

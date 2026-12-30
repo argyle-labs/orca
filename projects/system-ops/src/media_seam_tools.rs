@@ -12,13 +12,13 @@ use plugin_toolkit::media::{
 use crate::media_tools::{parse_external_id, parse_media_type};
 
 #[derive::orca_struct(
+    omit_empty,
     no_clone,
     description = "One backend's answer to a fanned-out media verb."
 )]
 #[schemars(rename = "MediaBackendResult_{T}")]
 pub struct MediaBackendResult<T> {
     pub provider: String,
-    #[orca(skip_if_none)]
     pub result: Option<T>,
     #[orca(optional, description = "Non-fatal failure from this one backend.")]
     pub error: Option<String>,

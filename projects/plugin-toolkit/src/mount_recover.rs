@@ -546,7 +546,7 @@ fn load_stopped_at(path: &Path, errors: &mut Vec<String>) -> Vec<StoppedConsumer
 }
 
 fn save_stopped_at(path: &Path, ledger: &[StoppedConsumer]) -> anyhow::Result<()> {
-    utils::atomic::write_mkdir(path, &serde_json::to_vec_pretty(ledger)?)?;
+    utils::json::write_pretty(path, ledger)?;
     #[cfg(unix)]
     if let Some(dir) = path.parent() {
         std::fs::File::open(dir)?.sync_all()?;

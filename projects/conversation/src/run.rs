@@ -31,9 +31,9 @@ pub struct AgentRunArgs {
     )]
     #[arg(help = "Which create action to run. Defaults to `run`.")]
     pub action: AgentCreateAction,
-    #[arg(short, long, default_value = "wolf")]
+    #[arg(short, long)]
     #[orca(
-        default = "default_agent",
+        default = "wolf",
         description = "Agent name (e.g. wolf, owl, fox, crow, raven, badger)."
     )]
     #[arg(help = "Agent name (e.g. wolf, owl, fox, crow, raven, badger).")]
@@ -41,10 +41,6 @@ pub struct AgentRunArgs {
     #[orca(description = "Task or question to send to the agent.")]
     #[arg(help = "Task or question to send to the agent")]
     pub prompt: String,
-}
-
-fn default_agent() -> String {
-    "wolf".to_owned()
 }
 
 #[derive::orca_struct(verbatim, no_clone)]

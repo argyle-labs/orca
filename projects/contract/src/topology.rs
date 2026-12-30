@@ -22,7 +22,7 @@ pub struct ClaimEndpoint {
     )]
     pub published_port: Option<u16>,
     #[orca(
-        default = "default_protocol",
+        default = "tcp",
         skip_if = "is_tcp",
         description = "`\"tcp\"` | `\"udp\"`. Defaults to `\"tcp\"`."
     )]
@@ -36,16 +36,13 @@ pub struct ClaimEndpoint {
 
 pub use ::utils::route::{Route, Routes};
 
-fn default_protocol() -> String {
-    "tcp".to_owned()
-}
-
 fn is_tcp(p: &str) -> bool {
     p == "tcp"
 }
 
 #[derive::camel_aliases]
 #[derive::orca_struct(
+    omit_empty,
     default,
     verbatim,
     description = "One child entity a host claims to run. The inference layer matches each claim's `macs` against other peers' `interfaces[].mac` to derive `parent_peer_id`."
@@ -66,7 +63,6 @@ pub struct TopologyClaim {
     pub name: String,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "MAC addresses associated with this child (lowercase, colon-separated)."
     )]
     pub macs: Vec<String>,
@@ -85,7 +81,6 @@ pub struct TopologyClaim {
     pub runs_on: Option<String>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Endpoints (ports) this workload listens on, when the provider can see them (docker publishes container ports; proxmox/dockge often can't). The join key for service-identity correlation."
     )]
     pub endpoints: Vec<ClaimEndpoint>,

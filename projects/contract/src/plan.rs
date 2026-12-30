@@ -63,6 +63,7 @@ pub struct PlanRefusal {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     description = "What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run.\n\n`dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes."
 )]
 pub struct ExecutionPlan {
@@ -74,7 +75,6 @@ pub struct ExecutionPlan {
     pub summary: String,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "The changes this verb would make. **Empty means \"this verb has not implemented plan detail yet\"**, NOT \"nothing would change\" — those are very different claims and a UI must not present the first as the second. `detailed` disambiguates them."
     )]
     pub changes: Vec<PlannedChange>,
@@ -102,11 +102,10 @@ pub struct ExecutionPlan {
         description = "Unix milliseconds after which `plan.apply` answers `plan_expired`."
     )]
     pub expires_at_ms: Option<i64>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub refusals: Vec<PlanRefusal>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "The api-surface ops applying the plan may call."
     )]
     pub reaches: Vec<String>,

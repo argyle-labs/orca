@@ -1262,9 +1262,7 @@ async fn first_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
         INLINE_ROSTER_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         refresh_listed_roster().await
     };
-    tokio::time::timeout(FIRST_FILL_BUDGET, fill)
-        .await
-        .map_err(|_| anyhow::anyhow!("the mesh roster did not load within {FIRST_FILL_BUDGET:?}"))?
+    utils::time::bounded(FIRST_FILL_BUDGET, "the mesh roster load", fill).await?
 }
 
 pub async fn list_lite() -> Result<ListedRoster> {

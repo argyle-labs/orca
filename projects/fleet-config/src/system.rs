@@ -189,10 +189,6 @@ pub fn default_routes() -> Vec<RouteDecl> {
     vec![RouteDecl::FleetNetwork(DEFAULT_ROUTE.to_owned())]
 }
 
-const fn on_tailnet() -> bool {
-    true
-}
-
 fn with_tailnet(routes: &[RouteDecl], tailnet: bool) -> Vec<RouteDecl> {
     let declared = |route: &RouteDecl| match route {
         RouteDecl::FleetNetwork(network) => network == TAILNET,
@@ -228,9 +224,9 @@ pub struct System {
     pub roles: Vec<SystemRole>,
     #[orca(optional)]
     pub vmid: Option<u32>,
-    #[orca(default = "default_routes")]
+    #[orca(default_fn = "default_routes")]
     pub routes: Vec<RouteDecl>,
-    #[orca(default = "on_tailnet")]
+    #[orca(default = true)]
     pub tailnet: bool,
     #[orca(optional)]
     pub power: Option<Power>,
@@ -309,9 +305,9 @@ pub struct WorkloadDecl {
     pub roles: Vec<SystemRole>,
     #[orca(optional)]
     pub vmid: Option<u32>,
-    #[orca(default = "default_routes")]
+    #[orca(default_fn = "default_routes")]
     pub routes: Vec<RouteDecl>,
-    #[orca(default = "on_tailnet")]
+    #[orca(default = true)]
     pub tailnet: bool,
     #[orca(optional)]
     pub power: Option<Power>,

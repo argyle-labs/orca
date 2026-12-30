@@ -63,6 +63,7 @@ pub struct WebConflict {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     eq,
     verbatim,
     description = "Where a [`WebProvider`] is mounted and how unmatched paths are handled. Constructed by the loader from the plugin's `BackendDef` (`endpoint` → `prefix`, `capabilities` contains `\"spa_fallback\"` → `spa_fallback`)."
@@ -82,11 +83,11 @@ pub struct WebRoute {
         description = "Dev-mode upstream origin (e.g. `\"http://127.0.0.1:12004\"`). When set and the daemon is in dev mode, the server proxies this provider's path to the upstream (the plugin's `npm run dev` Vite server) instead of calling `render`. `None` in prod builds where the plugin serves rendered assets."
     )]
     pub dev_upstream: Option<String>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub csp_script_hashes: Vec<String>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub csp_style_hashes: Vec<String>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub csp_style_attr_hashes: Vec<String>,
 }
 
@@ -162,7 +163,7 @@ pub struct WebRequest {
     )]
     pub path: String,
     #[orca(
-        default = "default_method",
+        default = "GET",
         description = "HTTP method, uppercased (`\"GET\"`, `\"POST\"`, …)."
     )]
     pub method: String,
@@ -176,10 +177,6 @@ pub struct WebRequest {
         description = "Base64-encoded request body. Empty string = no body."
     )]
     pub body_b64: String,
-}
-
-fn default_method() -> String {
-    "GET".to_owned()
 }
 
 #[derive::orca_struct(
@@ -689,7 +686,7 @@ mod tests {
         assert_eq!(req.method, "GET");
         assert!(req.headers.is_empty());
         assert!(req.body_b64.is_empty());
-        assert_eq!(default_method(), "GET");
+        assert_eq!(WebRequest::orca_default_method(), "GET");
     }
 
     #[test]

@@ -78,9 +78,9 @@ pub struct SecretKey {
 pub struct SecretDraft {
     #[arg(long)]
     pub name: String,
-    #[arg(long, default_value = INLINE)]
+    #[arg(long)]
     #[orca(
-        default = "inline_source",
+        default = "inline",
         description = "The source holding the value; `inline` when omitted."
     )]
     pub source: String,
@@ -134,10 +134,6 @@ pub struct SecretChanges {
         description = "Every grant the secret should have; replaces the current grants."
     )]
     pub grants: Option<Vec<SecretAccessGrant>>,
-}
-
-fn inline_source() -> String {
-    INLINE.to_owned()
 }
 
 fn redacted(value: Option<&String>) -> Option<&'static str> {
@@ -593,7 +589,7 @@ async fn apply(
         .source
         .clone()
         .or_else(|| current.as_ref().map(|c| c.source.clone()))
-        .unwrap_or_else(inline_source);
+        .unwrap_or_else(SecretDraft::orca_default_source);
     let becomes_inline = source == INLINE && current.as_ref().is_none_or(|c| c.source != INLINE);
     if becomes_inline && changes.value.is_none() {
         return Err(OrcaError::invalid_field(

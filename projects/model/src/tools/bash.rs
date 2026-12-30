@@ -94,10 +94,7 @@ async fn run_with_timeout(
     }
     let child = cmd.spawn()?;
     let timeout = Duration::from_mins(2);
-    match tokio::time::timeout(timeout, child.wait_with_output()).await {
-        Ok(result) => Ok(result?),
-        Err(_) => bail!("command timed out after {}s", timeout.as_secs()),
-    }
+    Ok(utils::time::bounded(timeout, "command", child.wait_with_output()).await??)
 }
 
 fn summarize_output(output_result: &std::process::Output) -> Result<String> {

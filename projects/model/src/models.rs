@@ -1,18 +1,16 @@
 use crate::discovery::{DiscoveredModel, EndpointProbe, claude_models, probe_endpoints};
 use derive_tool::orca_tool;
 
-#[derive::orca_struct]
+#[derive::orca_struct(omit_empty)]
 pub struct ModelRow {
     pub id: String,
     pub provider: String,
-    #[orca(skip_if_none)]
     pub endpoint: Option<String>,
     pub model_name: String,
     pub is_default: bool,
     pub enabled: bool,
     pub created_at: String,
     #[orca(
-        skip_if_none,
         description = "Masked form of the stored API key; absent when no key is stored. The key value itself is never returned."
     )]
     pub api_key_masked: Option<String>,

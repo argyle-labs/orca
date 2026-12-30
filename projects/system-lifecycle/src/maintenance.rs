@@ -1429,61 +1429,36 @@ async fn observe_wedge_candidates(cfg: &WedgeConfig) -> Vec<WedgeObserved> {
     observed
 }
 
+async fn docker_run(args: &[&str]) -> anyhow::Result<std::process::Output> {
+    let what = format!("docker {args:?}");
+    let mut cmd = utils::privileged::host_command("docker")?;
+    let out = utils::time::bounded(
+        Duration::from_secs(15),
+        &what,
+        utils::cmd::run_checked_async(cmd.args(args), &what),
+    )
+    .await??;
+    Ok(out)
+}
+
 async fn docker_output(args: &[&str]) -> String {
-    let fut = async {
-        utils::privileged::host_command("docker")?
-            .args(args)
-            .output()
-            .await
-    };
-    match tokio::time::timeout(Duration::from_secs(15), fut).await {
-        Ok(Ok(o)) if o.status.success() => String::from_utf8_lossy(&o.stdout).into_owned(),
-        Ok(Ok(o)) => {
-            tracing::debug!(
-                "[maintenance] runner_wedge docker {:?} exited {}: {}",
-                args,
-                o.status,
-                String::from_utf8_lossy(&o.stderr).trim()
-            );
-            String::new()
-        }
-        Ok(Err(e)) => {
-            tracing::debug!("[maintenance] runner_wedge docker {args:?} spawn: {e:#}");
-            String::new()
-        }
-        Err(_) => {
-            tracing::debug!("[maintenance] runner_wedge docker {args:?} timed out");
+    match docker_run(args).await {
+        Ok(o) => String::from_utf8_lossy(&o.stdout).into_owned(),
+        Err(e) => {
+            tracing::debug!("[maintenance] runner_wedge {e:#}");
             String::new()
         }
     }
 }
 
 async fn docker_kill(id: &str) -> bool {
-    let fut = async {
-        utils::privileged::host_command("docker")?
-            .args(["kill", id])
-            .output()
-            .await
-    };
-    match tokio::time::timeout(Duration::from_secs(15), fut).await {
-        Ok(Ok(o)) if o.status.success() => {
+    match docker_run(&["kill", id]).await {
+        Ok(_) => {
             tracing::warn!("[maintenance] runner_wedge: killed wedged container {id}");
             true
         }
-        Ok(Ok(o)) => {
-            tracing::warn!(
-                "[maintenance] runner_wedge: docker kill {id} exited {}: {}",
-                o.status,
-                String::from_utf8_lossy(&o.stderr).trim()
-            );
-            false
-        }
-        Ok(Err(e)) => {
-            tracing::warn!("[maintenance] runner_wedge: docker kill {id} spawn: {e:#}");
-            false
-        }
-        Err(_) => {
-            tracing::warn!("[maintenance] runner_wedge: docker kill {id} timed out");
+        Err(e) => {
+            tracing::warn!("[maintenance] runner_wedge: {e:#}");
             false
         }
     }

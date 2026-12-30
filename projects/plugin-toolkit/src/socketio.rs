@@ -99,10 +99,13 @@ impl SocketSession {
             });
         }
 
-        let client = tokio::time::timeout(cfg.connect_timeout, builder.connect())
-            .await
-            .map_err(|_| anyhow!("socket.io connect to {} timed out", cfg.url))?
-            .with_context(|| format!("socket.io connect to {}", cfg.url))?;
+        let client = ::utils::time::bounded(
+            cfg.connect_timeout,
+            format!("socket.io connect to {}", cfg.url),
+            builder.connect(),
+        )
+        .await?
+        .with_context(|| format!("socket.io connect to {}", cfg.url))?;
 
         let _readiness = tokio::time::timeout(cfg.connect_timeout, ready_rx).await;
 
@@ -146,10 +149,15 @@ impl SocketSession {
             .await
             .map_err(|e| anyhow!("emit_with_ack '{event}': {e}"))?;
 
-        match tokio::time::timeout(timeout + Duration::from_secs(1), rx).await {
-            Ok(Ok(v)) => Ok(unwrap_ack(v)),
-            Ok(Err(_)) => bail!("ack channel closed for '{event}'"),
-            Err(_) => bail!("ack for '{event}' timed out"),
+        match ::utils::time::bounded(
+            timeout + Duration::from_secs(1),
+            format!("ack for '{event}'"),
+            rx,
+        )
+        .await?
+        {
+            Ok(v) => Ok(unwrap_ack(v)),
+            Err(_) => bail!("ack channel closed for '{event}'"),
         }
     }
 

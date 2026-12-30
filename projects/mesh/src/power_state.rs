@@ -383,10 +383,9 @@ pub fn wake_target(peer_id: &str) -> Result<Option<WakeTarget>> {
         .transpose()
 }
 
-#[derive::orca_struct]
+#[derive::orca_struct(omit_empty)]
 pub struct AnnounceResult {
     pub id: String,
-    #[orca(skip_if_none)]
     pub error: Option<String>,
 }
 

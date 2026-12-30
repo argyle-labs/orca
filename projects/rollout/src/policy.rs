@@ -176,7 +176,7 @@ impl MaintenanceWindow {
 pub struct FleetDefaults {
     #[orca(default)]
     pub update: UpdateMode,
-    #[orca(default = "stable")]
+    #[orca(default = Channel::Stable)]
     pub channel: Channel,
     #[orca(
         optional,
@@ -184,18 +184,10 @@ pub struct FleetDefaults {
     )]
     pub window: Option<String>,
     #[orca(
-        default = "default_soak",
+        default = DEFAULT_SOAK_MINUTES,
         description = "Minutes a finished ring must stay healthy before the next ring starts, unless the ring sets its own."
     )]
     pub soak_minutes: u32,
-}
-
-const fn stable() -> Channel {
-    Channel::Stable
-}
-
-const fn default_soak() -> u32 {
-    DEFAULT_SOAK_MINUTES
 }
 
 impl Default for FleetDefaults {
@@ -268,6 +260,7 @@ pub struct PluginPolicy {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     eq,
     verbatim,
     description = "The fleet update policy, as written in meerkat at `config/_fleet/rollout.toml`. Systems are named by id; a system the policy does not name is never updated automatically."
@@ -278,15 +271,15 @@ pub struct PolicyDocument {
     pub controller: SystemId,
     #[orca(default)]
     pub defaults: FleetDefaults,
-    #[orca(default, rename = "window", skip_if = "Vec::is_empty")]
+    #[orca(default, rename = "window")]
     pub windows: Vec<MaintenanceWindow>,
     #[orca(optional)]
     pub canary: Option<CanaryPolicy>,
-    #[orca(default, rename = "ring", skip_if = "Vec::is_empty")]
+    #[orca(default, rename = "ring")]
     pub rings: Vec<RingPolicy>,
-    #[orca(default, rename = "system", skip_if = "Vec::is_empty")]
+    #[orca(default, rename = "system")]
     pub systems: Vec<SystemPolicy>,
-    #[orca(default, rename = "plugin", skip_if = "Vec::is_empty")]
+    #[orca(default, rename = "plugin")]
     pub plugins: Vec<PluginPolicy>,
 }
 

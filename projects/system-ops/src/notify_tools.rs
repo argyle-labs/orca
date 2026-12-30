@@ -40,25 +40,21 @@ impl From<FixView> for Fix {
     }
 }
 
-#[derive::orca_struct]
+#[derive::orca_struct(omit_empty)]
 pub struct NotificationView {
     pub key: String,
     pub source: String,
-    #[orca(skip_if_none)]
     pub source_ref: Option<String>,
     #[orca(description = "`info` | `warn` | `error` | `critical`.")]
     pub severity: Severity,
     pub actionable: bool,
-    #[orca(skip_if_none)]
     pub fix: Option<FixView>,
     pub title: String,
-    #[orca(skip_if_none)]
     pub body: Option<String>,
     #[orca(description = "`user` | `system`.")]
     pub audience: String,
     #[orca(description = "`active` | `dismissed` | `suppressed`.")]
     pub state: State,
-    #[orca(skip_if_none)]
     pub user_id: Option<String>,
     #[orca(description = "Unix milliseconds.")]
     pub created_at: i64,
@@ -235,6 +231,7 @@ pub struct NotifyKeyArgs {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     no_clone,
     description = "Outcome of pushing a dismiss back to the originating external source."
 )]
@@ -243,22 +240,15 @@ pub struct SourceDismissResult {
     pub source: String,
     #[orca(description = "Whether the source acknowledged the dismiss.")]
     pub ok: bool,
-    #[orca(
-        skip_if_none,
-        description = "Failure detail when `ok == false`. The local dismiss still stands."
-    )]
+    #[orca(description = "Failure detail when `ok == false`. The local dismiss still stands.")]
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct NotifyMutateOutput {
-    #[orca(
-        skip_if_none,
-        description = "The updated notification, or `null` if no notification had that key."
-    )]
+    #[orca(description = "The updated notification, or `null` if no notification had that key.")]
     pub notification: Option<NotificationView>,
     #[orca(
-        skip_if_none,
         description = "Present when the dismissed notification was pushed back to its external source (the source is registered, supports dismiss-at-source, and the row carries a `source_ref`). Absent for local-only dismisses."
     )]
     pub source_dismiss: Option<SourceDismissResult>,

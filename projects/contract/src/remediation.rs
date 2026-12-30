@@ -68,12 +68,13 @@ pub struct FollowUpCall {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     eq,
     default,
     description = "What finishes the action: values to pass back, a read that proves the steps took effect, and the call orca retries once they have."
 )]
 pub struct Completion {
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub inputs: Vec<CompletionInput>,
     #[orca(optional)]
     pub check: Option<FollowUpCall>,

@@ -30,11 +30,11 @@ pub enum AutofsInit {
     OpenRc,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 pub struct FileWrite {
     pub path: String,
     pub contents: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub mode: Option<u32>,
 }
 
@@ -793,20 +793,10 @@ async fn restart_autofs(init: AutofsInit) -> Result<(), String> {
         AutofsInit::Systemd => ("systemctl", &["restart", "autofs"]),
         AutofsInit::OpenRc => ("rc-service", &["autofs", "restart"]),
     };
-    let out = Command::from(utils::command::new(bin))
-        .args(args)
-        .output()
+    utils::cmd::run_checked_async(Command::from(utils::command::new(bin)).args(args), bin)
         .await
-        .map_err(|e| e.to_string())?;
-    if out.status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "exit {}: {}",
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
+        .map(drop)
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Debug, Clone, Default)]
