@@ -24,6 +24,18 @@ pub fn effective_role<'a>(user_role: &'a str, token_role: &'a str) -> &'a str {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Capability {
+    Reveal,
+}
+
+#[must_use]
+pub fn grants(role: &str, capability: Capability) -> bool {
+    match capability {
+        Capability::Reveal => satisfies(role, "super-admin"),
+    }
+}
+
 #[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
 pub enum CallerRole {
     Any,
@@ -51,6 +63,13 @@ impl CallerRole {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_super_admin_may_reveal() {
+        assert!(grants("super-admin", Capability::Reveal));
+        assert!(!grants("admin", Capability::Reveal));
+        assert!(!grants("", Capability::Reveal));
+    }
 
     #[test]
     fn caller_role_keeps_every_distinction_authorization_makes() {

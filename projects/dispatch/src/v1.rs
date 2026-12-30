@@ -76,10 +76,17 @@ async fn serve(
         query,
         body: body.to_vec(),
     };
-    match (route.call)(call, &ctx, &crate::DISPATCHER).await {
+    let mut reply = match (route.call)(call, &ctx, &crate::DISPATCHER).await {
         Ok(out) => json_reply(StatusCode::OK, out),
         Err(e) => error_reply(&e),
+    };
+    if route.sensitive {
+        reply.headers_mut().insert(
+            header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-store"),
+        );
     }
+    reply
 }
 
 fn method_router(route: &'static RestRoute) -> MethodRouter<V1State> {

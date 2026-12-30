@@ -106,7 +106,7 @@ orca system mesh update --action settings                        # current tier
   secrets — names of the form `<plugin>.<...>` where `<plugin>` is installed
   on this member (e.g. `opnsense.main.api_key` on the member running the
   opnsense plugin). Any other name is refused, and it never serves secret
-  values (`secrets.detail`) to mesh peers.
+  values (`secrets.reveals.create`) to mesh peers.
 * **secure**: may additionally hold other members' secrets and act as a
   secret source for peers.
 

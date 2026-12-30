@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use anyhow::Result;
 use config_source::repo::{self, ConfigRepo, ConfigRepoUpsertArgs};
 use contract::ToolCtx;
@@ -5,6 +7,7 @@ use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
 use contract::channel::Channel;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Resource, ResourceDecl};
+use contract::secrets_backend::SecretSource;
 use orca_inventory::workload::{InheritedSettings, InheritedSettingsSource};
 use rusqlite::Connection;
 use system::release_source::{self, ReleaseSource};
@@ -13,7 +16,8 @@ use utils::BoxFuture;
 const TIMEZONE: &str = "settings.timezone";
 const CHANNEL: &str = "settings.channel";
 const AUTO_UPDATE: &str = "settings.auto_update";
-const CONFIG_REPO_ROLE: &str = "super-admin";
+const LOCAL_ONLY_ROLE: &str = "super-admin";
+const SECRET_SETTINGS_ROLE: &str = "admin";
 
 fn is_iana_timezone(name: &str) -> bool {
     jiff::tz::TimeZoneDatabase::bundled().get(name).is_ok()
@@ -38,6 +42,18 @@ pub struct Settings {
         description = "The config repo orca reconciles to; `null` when none is set."
     )]
     pub config_repo: Option<ConfigRepo>,
+    #[orca(
+        default,
+        skip_if = "Vec::is_empty",
+        description = "The secrets sources on this system, `inline` first, with what each can do; omitted below `admin`."
+    )]
+    pub secret_sources: Vec<SecretSource>,
+    #[orca(
+        default,
+        skip_if = "BTreeMap::is_empty",
+        description = "Per secrets source, the scope prefixes a ref must match before it is read; each is '/'-separated segments. Omitted below `admin`."
+    )]
+    pub allowed_refs: BTreeMap<String, Vec<String>>,
 }
 
 #[derive::orca_struct(
@@ -67,6 +83,12 @@ pub struct SettingsChanges {
         description = "The config repo to reconcile to. Setting it needs `super-admin` and a caller on this system."
     )]
     pub config_repo: Option<ConfigRepoUpsertArgs>,
+    #[arg(long, value_parser = parse_json::<BTreeMap<String, Vec<String>>>)]
+    #[orca(
+        optional,
+        description = "Allowed ref prefixes per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system."
+    )]
+    pub allowed_refs: Option<BTreeMap<String, Vec<String>>>,
 }
 
 tool_registry::orca_resource!(singleton Settings = "settings", [get, patch]);
@@ -94,8 +116,11 @@ impl Resource for Settings {
     type Draft = Singleton;
     type Changes = SettingsChanges;
 
-    fn get(_key: Singleton, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
-        Box::pin(db::pool::Db::process().read_async(load))
+    fn get(_key: Singleton, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
+        Box::pin(async move {
+            let settings = db::pool::Db::process().read_async(load).await?;
+            Ok(settings.for_caller(ctx))
+        })
     }
 
     fn patch(
@@ -105,10 +130,16 @@ impl Resource for Settings {
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             validate(&changes)?;
+            if changes.allowed_refs.is_some() {
+                authorize_local_super_admin(ctx, "setting allowed refs")?;
+            }
             let repo = changes
                 .config_repo
                 .clone()
-                .map(|args| authorize_config_repo(ctx).and_then(|()| config_repo(args)))
+                .map(|args| {
+                    authorize_local_super_admin(ctx, "setting the config repo")
+                        .and_then(|()| config_repo(args))
+                })
                 .transpose()?;
             if ctx.dry_run() {
                 let current = db::pool::Db::process().read_async(load).await?;
@@ -127,7 +158,9 @@ impl Resource for Settings {
             if nudge {
                 config_source::watcher::nudge();
             }
-            Ok(Mutation::Applied { value: next })
+            Ok(Mutation::Applied {
+                value: next.for_caller(ctx),
+            })
         })
     }
 }
@@ -162,6 +195,17 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
             format!("`{timezone}` is not an IANA timezone"),
         ));
     }
+    changes
+        .allowed_refs
+        .iter()
+        .flatten()
+        .try_for_each(|(source, entries)| {
+            secrets::allowed_refs::validate_backend_name(source)
+                .and_then(|()| secrets::allowed_refs::validate(entries))
+                .map_err(|problem| {
+                    invalid_field(format!("allowedRefs.{source}"), problem.to_string())
+                })
+        })?;
     let Some(sources) = &changes.release_sources else {
         return Ok(());
     };
@@ -185,18 +229,23 @@ fn invalid_field(field: impl Into<String>, problem: impl Into<String>) -> anyhow
         .into()
 }
 
-fn authorize_config_repo(ctx: &ToolCtx) -> Result<()> {
+fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
     let allowed = ctx
         .relay_caller()
-        .is_some_and(|c| contract::roles::satisfies(&c.role, CONFIG_REPO_ROLE));
+        .is_some_and(|c| contract::roles::satisfies(&c.role, LOCAL_ONLY_ROLE));
     if !allowed || !ctx.local_transport() || ctx.relayed() || ctx.peer().is_some() {
         return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             Settings::TOOLS.patch.name,
-            "setting the config repo needs `super-admin` on this system",
+            &format!("{what} needs `{LOCAL_ONLY_ROLE}` on this system"),
         ))
         .into());
     }
     Ok(())
+}
+
+fn sees_secret_settings(ctx: &ToolCtx) -> bool {
+    ctx.relay_caller()
+        .is_some_and(|c| contract::roles::satisfies(&c.role, SECRET_SETTINGS_ROLE))
 }
 
 fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
@@ -209,6 +258,18 @@ fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
 }
 
 impl Settings {
+    fn for_caller(mut self, ctx: &ToolCtx) -> Self {
+        if sees_secret_settings(ctx) {
+            self.secret_sources = secrets::sources()
+                .into_iter()
+                .map(|(name, capabilities)| SecretSource { name, capabilities })
+                .collect();
+        } else {
+            self.allowed_refs.clear();
+        }
+        self
+    }
+
     fn with(mut self, changes: &SettingsChanges, repo: Option<ConfigRepo>) -> Self {
         if let Some(timezone) = &changes.timezone {
             self.timezone = Some(timezone.clone());
@@ -224,6 +285,9 @@ impl Settings {
         }
         if repo.is_some() {
             self.config_repo = repo;
+        }
+        for (source, entries) in changes.allowed_refs.iter().flatten() {
+            self.allowed_refs.insert(source.clone(), entries.clone());
         }
         self
     }
@@ -246,6 +310,11 @@ impl Settings {
                 "configRepo",
                 json(&self.config_repo),
                 json(&next.config_repo),
+            ),
+            (
+                "allowedRefs",
+                json(&self.allowed_refs),
+                json(&next.allowed_refs),
             ),
         ];
         fields
@@ -279,6 +348,14 @@ fn load(conn: &Connection) -> Result<Settings> {
         release_sources: release_source::load(conn)?,
         auto_update: stored(conn, AUTO_UPDATE)?.unwrap_or(false),
         config_repo: repo::load(conn)?,
+        secret_sources: Vec::new(),
+        allowed_refs: contract::secrets_backend::providers()
+            .iter()
+            .map(|provider| {
+                let source = provider.name().to_owned();
+                secrets::allowed_refs::load(conn, &source).map(|entries| (source, entries))
+            })
+            .collect::<Result<_>>()?,
     })
 }
 
@@ -287,6 +364,9 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
     db::settings::set(conn, CHANNEL, &json(&next.channel))?;
     release_source::store(conn, next.release_sources.clone())?;
     db::settings::set(conn, AUTO_UPDATE, &json(&next.auto_update))?;
+    next.allowed_refs
+        .iter()
+        .try_for_each(|(source, entries)| secrets::allowed_refs::store(conn, source, entries))?;
     repo.map_or(Ok(()), |repo| repo::replace(conn, repo, actor))
 }
 
@@ -343,6 +423,64 @@ mod tests {
     }
 
     #[test]
+    fn a_bad_allowed_ref_is_refused_at_its_source() {
+        let changes = SettingsChanges {
+            allowed_refs: Some(BTreeMap::from([(
+                "onepassword".to_owned(),
+                vec!["orca//gitea".to_owned()],
+            )])),
+            ..SettingsChanges::default()
+        };
+        let error = validate(&changes).unwrap_err();
+        assert_eq!(field_of(&error).as_deref(), Some("allowedRefs.onepassword"));
+    }
+
+    #[tokio::test]
+    async fn allowed_refs_are_kept_per_source() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let changes = SettingsChanges {
+                allowed_refs: Some(BTreeMap::from([(
+                    "onepassword".to_owned(),
+                    vec!["orca/gitea".to_owned()],
+                )])),
+                ..SettingsChanges::default()
+            };
+            apply(changes, None, "a".to_owned()).await.expect("patch");
+            let stored = db::pool::Db::process()
+                .read_async(|c| secrets::allowed_refs::load(c, "onepassword"))
+                .await
+                .unwrap();
+            assert_eq!(stored, vec!["orca/gitea".to_owned()]);
+        })
+        .await;
+    }
+
+    fn stocked() -> Settings {
+        Settings {
+            timezone: None,
+            channel: Channel::Stable,
+            release_sources: Vec::new(),
+            auto_update: false,
+            config_repo: None,
+            secret_sources: Vec::new(),
+            allowed_refs: BTreeMap::from([("onepassword".to_owned(), vec!["orca".to_owned()])]),
+        }
+    }
+
+    #[test]
+    fn secret_settings_are_omitted_below_admin() {
+        for role in [None, Some("read")] {
+            let shown = serde_json::to_value(stocked().for_caller(&ctx(role, true))).unwrap();
+            assert!(shown.get("allowedRefs").is_none(), "{shown}");
+            assert!(shown.get("secretSources").is_none(), "{shown}");
+        }
+        let shown = stocked().for_caller(&ctx(Some("admin"), true));
+        assert_eq!(shown.secret_sources[0].name, "inline");
+        assert_eq!(shown.allowed_refs.len(), 1);
+    }
+
+    #[test]
     fn the_bundled_database_knows_iana_names_only() {
         assert!(is_iana_timezone("Europe/Oslo"));
         assert!(is_iana_timezone("UTC"));
@@ -378,16 +516,25 @@ mod tests {
 
     #[test]
     fn a_local_super_admin_may_set_the_config_repo() {
-        assert!(authorize_config_repo(&ctx(Some("super-admin"), true)).is_ok());
+        assert!(
+            authorize_local_super_admin(&ctx(Some("super-admin"), true), "setting the config repo")
+                .is_ok()
+        );
     }
 
     #[test]
     fn a_remote_super_admin_may_not_set_the_config_repo() {
-        assert!(authorize_config_repo(&ctx(Some("super-admin"), false)).is_err());
+        assert!(
+            authorize_local_super_admin(
+                &ctx(Some("super-admin"), false),
+                "setting the config repo"
+            )
+            .is_err()
+        );
     }
 
     #[test]
     fn a_caller_without_a_role_may_not_set_the_config_repo() {
-        assert!(authorize_config_repo(&ctx(None, true)).is_err());
+        assert!(authorize_local_super_admin(&ctx(None, true), "setting the config repo").is_err());
     }
 }

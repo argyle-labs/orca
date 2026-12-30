@@ -1,43 +1,48 @@
 use crate::support::caller_ctx as ctx;
 
+const PROBE: &str = "orca-gate-probe";
+
+async fn planned(tool: &str, args: serde_json::Value, caller: &contract::ToolCtx) {
+    let out = dispatch::dispatch(tool, args, caller).await.expect(tool);
+    assert_eq!(out["kind"], serde_json::json!("plan"), "{tool}: {out}");
+}
+
 #[tokio::test]
 async fn super_admin_without_a_second_factor_passes_the_gate() {
-    for (tool, args) in [
-        (
-            "secrets.put",
-            serde_json::json!({ "name": "orca-gate-probe", "value": "v", "dryRun": true }),
-        ),
-        (
-            "secrets.restore",
-            serde_json::json!({ "name": "orca-gate-probe", "dryRun": true }),
-        ),
-        (
-            "secrets.upsert",
-            serde_json::json!({ "name": "orca-gate-probe", "value": "v", "dryRun": true }),
-        ),
-        (
-            "secrets.delete",
-            serde_json::json!({ "name": "orca-gate-probe", "dryRun": true }),
-        ),
-    ] {
-        let out = dispatch::dispatch(tool, args, &ctx("super-admin", false))
-            .await
-            .expect(tool);
-        assert_eq!(out["dryRun"], serde_json::json!(true), "{tool}: {out}");
-    }
+    let owner = ctx("super-admin", false);
+    planned(
+        "secrets.create",
+        serde_json::json!({ "id": PROBE, "value": "v", "dryRun": true }),
+        &owner,
+    )
+    .await;
+    dispatch::dispatch(
+        "secrets.create",
+        serde_json::json!({ "id": PROBE, "value": "v" }),
+        &owner,
+    )
+    .await
+    .expect("create");
+    planned(
+        "secrets.patch",
+        serde_json::json!({ "id": PROBE, "value": "w", "dryRun": true }),
+        &owner,
+    )
+    .await;
+    planned(
+        "secrets.delete",
+        serde_json::json!({ "id": PROBE, "dryRun": true }),
+        &owner,
+    )
+    .await;
 }
 
 #[tokio::test]
 async fn admin_is_forbidden_on_secret_writes() {
-    for tool in [
-        "secrets.put",
-        "secrets.restore",
-        "secrets.upsert",
-        "secrets.delete",
-    ] {
+    for tool in ["secrets.create", "secrets.patch", "secrets.delete"] {
         let err = dispatch::dispatch(
             tool,
-            serde_json::json!({ "name": "orca-gate-probe", "value": "v", "dryRun": true }),
+            serde_json::json!({ "id": PROBE, "value": "v", "dryRun": true }),
             &ctx("admin", true),
         )
         .await
@@ -51,12 +56,10 @@ async fn admin_is_forbidden_on_secret_writes() {
 
 #[tokio::test]
 async fn super_admin_with_a_second_factor_passes_the_gate() {
-    let out = dispatch::dispatch(
-        "secrets.put",
-        serde_json::json!({ "name": "orca-gate-probe", "value": "v", "dryRun": true }),
+    planned(
+        "secrets.create",
+        serde_json::json!({ "id": PROBE, "value": "v", "dryRun": true }),
         &ctx("super-admin", true),
     )
-    .await
-    .expect("plan");
-    assert_eq!(out["dryRun"], serde_json::json!(true), "{out}");
+    .await;
 }

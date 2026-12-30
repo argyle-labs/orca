@@ -9,7 +9,9 @@ use clap::{ArgMatches, Command};
 use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Mutation, parse_json};
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::resource::{BulkPlanRecord, Method, Query, Resource};
+use contract::resource::{
+    BulkPlanRecord, Method, Query, Resource, RevealOutcome, SubResource, SubResourceAudit,
+};
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use utils::id::Id;
@@ -31,6 +33,20 @@ pub struct PatchArgs<K: clap::Args, C: clap::Args> {
     #[command(flatten)]
     #[orca(flatten)]
     pub changes: C,
+}
+
+#[derive::orca_struct(
+    args,
+    description = "The arguments of a POST to a sub-resource: which row, and the body to record under it."
+)]
+#[schemars(rename = "PostArgs_for_{K}_and_{B}")]
+pub struct PostArgs<K: clap::Args, B: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub key: K,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub body: B,
 }
 
 #[derive::orca_struct(
@@ -88,6 +104,23 @@ fn bulk_plan_store() -> Result<&'static BulkPlanStore> {
         .ok_or_else(|| OrcaError::unavailable("no bulk plan store is linked").into())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct SubResourceAuditStore {
+    pub tool: &'static str,
+    pub record: fn(SubResourceAudit) -> utils::BoxFuture<'static, Result<()>>,
+}
+
+inventory::collect!(SubResourceAuditStore);
+
+fn sub_resource_audit_store<S: SubResource>() -> Result<&'static SubResourceAuditStore> {
+    inventory::iter::<SubResourceAuditStore>
+        .into_iter()
+        .find(|store| store.tool == S::TOOL.name)
+        .ok_or_else(|| {
+            OrcaError::unavailable(format!("no audit store is linked for {}", S::TOOL.name)).into()
+        })
+}
+
 fn plan_owner(ctx: &ToolCtx) -> Result<String> {
     ctx.verified_caller()
         .map(|caller| caller.user_id.clone())
@@ -128,6 +161,10 @@ async fn plan_bulk_patch<R: Resource>(
             .with_code("changes.required")
             .into());
     };
+    R::check_bulk_changes(&changes)?;
+    let mut frozen = serde_json::to_value(&changes)?;
+    let carries_secrets =
+        crate::secret_args::strip(&schemars::schema_for!(R::Changes).to_value(), &mut frozen);
     let ids = R::select(args.filter.fields.clone(), ctx).await?;
     let plan_id = Id::mint();
     let expires_at_ms = utils::time::now_millis_since_epoch()
@@ -136,7 +173,7 @@ async fn plan_bulk_patch<R: Resource>(
         id: plan_id.as_str().to_owned(),
         resource: R::NAME.to_owned(),
         owner,
-        changes: serde_json::to_string(&changes)?,
+        changes: frozen.to_string(),
         ids,
         max_concurrent: Some(
             args.max_concurrent
@@ -145,7 +182,12 @@ async fn plan_bulk_patch<R: Resource>(
         expires_at_ms,
     };
     (bulk_plan_store()?.save)(record.clone()).await?;
-    bulk_plan::<R>(&record, plan_id, serde_json::to_value(&args)?)
+    let inputs = if carries_secrets {
+        contract::JsonAny::default()
+    } else {
+        serde_json::to_value(&args)?.into()
+    };
+    bulk_plan::<R>(&record, plan_id, inputs)
 }
 
 async fn preview_bulk_plan<R: Resource>(
@@ -154,20 +196,20 @@ async fn preview_bulk_plan<R: Resource>(
 ) -> Result<Mutation<BulkResult<R::Item>>> {
     let record = frozen_plan::<R>(bulk_plan_store()?.peek, plan_id.clone(), owner).await?;
     let args = serde_json::json!({ "planId": record.id });
-    bulk_plan::<R>(&record, plan_id, args)
+    bulk_plan::<R>(&record, plan_id, args.into())
 }
 
 fn bulk_plan<R: Resource>(
     record: &BulkPlanRecord,
     plan_id: Id,
-    args: serde_json::Value,
+    inputs: contract::JsonAny,
 ) -> Result<Mutation<BulkResult<R::Item>>> {
     let planned = record
         .ids
         .iter()
         .map(|id| PlannedChange::new(format!("{}/{id}", R::NAME), "patch"))
         .collect();
-    let mut plan = ExecutionPlan::generic(R::TOOLS.bulk_patch.name, args.into()).detailed(
+    let mut plan = ExecutionPlan::generic(R::TOOLS.bulk_patch.name, inputs).detailed(
         format!("{} {} rows would be patched", record.ids.len(), R::NAME),
         planned,
     );
@@ -268,6 +310,7 @@ async fn patch_one<R: Resource>(id: &str, changes: R::Changes, ctx: &ToolCtx) ->
 pub trait ResourceTool: OrcaTool {
     type Of: Resource;
     const METHOD: Method;
+    const DOMAIN: &'static str = <Self::Of as contract::resource::ResourceDecl>::NAME;
 }
 
 macro_rules! resource_tool {
@@ -280,9 +323,9 @@ macro_rules! resource_tool {
             const NAME: &'static str = R::TOOLS.of(Method::$method).name;
             const DESCRIPTION: &'static str = R::TOOLS.of(Method::$method).summary;
             const REQUIRED_ROLE: &'static str = if Method::$method.writes() {
-                "admin"
+                R::WRITE_ROLE
             } else {
-                "any"
+                R::READ_ROLE
             };
             const DRY_RUN_AWARE: bool = Method::$method.writes();
             const RISK: contract::Risk = if Method::$method.writes() {
@@ -338,11 +381,167 @@ resource_tool!(DeleteTool, Delete, R::Key, Mutation<R::Item>, |key, ctx| {
     R::delete(key, ctx)
 });
 
+#[derive(Debug)]
+pub struct SubPostTool<S>(PhantomData<fn() -> S>);
+
+impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
+    const ID: &'static str = S::TOOL.name;
+    const NAME: &'static str = S::TOOL.name;
+    const DESCRIPTION: &'static str = S::TOOL.summary;
+    const REQUIRED_ROLE: &'static str = S::REQUIRED_ROLE;
+    const SENSITIVE: bool = S::SENSITIVE;
+    const DRY_RUN_AWARE: bool = true;
+    const RISK: contract::Risk = contract::Risk::Medium;
+    type Args = PostArgs<<S::Of as Resource>::Key, S::Body>;
+    type Output = Mutation<S::Output>;
+}
+
+#[async_trait]
+impl<S: SubResource> OrcaTool for SubPostTool<S> {
+    async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
+        if !S::SENSITIVE {
+            return S::post(args.key, args.body, ctx).await;
+        }
+        let reason = S::reason(&args.body)
+            .filter(|reason| !reason.trim().is_empty())
+            .ok_or_else(|| {
+                OrcaError::invalid(format!("{} needs a `reason`", S::TOOL.name))
+                    .with_code("args.invalid")
+                    .with_field("reason")
+            })?
+            .to_owned();
+        let id = keyed_id(&args.key);
+        let posted = match authorize_reveal::<S>(ctx) {
+            Ok(()) => S::post(args.key, args.body, ctx).await,
+            Err(refused) => Err(refused),
+        };
+        if !ctx.dry_run() {
+            (sub_resource_audit_store::<S>()?.record)(SubResourceAudit {
+                tool: S::TOOL.name.to_owned(),
+                id,
+                actor: ctx.audit_actor(),
+                reason,
+                outcome: reveal_outcome(posted.as_ref().err()),
+                at_ms: utils::time::now_millis_since_epoch(),
+            })
+            .await?;
+        }
+        Ok(match posted? {
+            Mutation::Plan { mut plan } => {
+                plan.inputs = contract::JsonAny::default();
+                Mutation::Plan { plan }
+            }
+            other => other,
+        })
+    }
+}
+
+fn reveal_outcome(error: Option<&anyhow::Error>) -> RevealOutcome {
+    match error.map(|e| e.downcast_ref::<OrcaError>().map(|e| e.kind)) {
+        None => RevealOutcome::Allowed,
+        Some(Some(contract::ErrorKind::Forbidden | contract::ErrorKind::Unauthorized)) => {
+            RevealOutcome::Denied
+        }
+        Some(_) => RevealOutcome::Error,
+    }
+}
+
+fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
+    let allowed = ctx.relay_caller().is_some_and(|caller| {
+        contract::roles::grants(&caller.role, contract::roles::Capability::Reveal)
+    });
+    if !allowed {
+        return Err(OrcaError::forbidden(contract::refusal::deny(
+            S::TOOL.name,
+            "this caller's role may not reveal",
+        ))
+        .with_code("auth.forbidden")
+        .into());
+    }
+    Ok(())
+}
+
+fn keyed_id<K: serde::Serialize>(key: &K) -> String {
+    serde_json::to_value(key)
+        .ok()
+        .and_then(|value| value.get(ID_FIELD)?.as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+impl<S: SubResource> ResourceTool for SubPostTool<S> {
+    type Of = S::Of;
+    const METHOD: Method = Method::Create;
+    const DOMAIN: &'static str = S::DOMAIN;
+}
+
 fn cli_build<T: ResourceTool>() -> Command
 where
     T::Args: clap::Args,
 {
-    crate::cli::build_op::<T>(T::METHOD.verb(), T::DESCRIPTION)
+    stdin_fields::<T>().fold(
+        crate::cli::build_op::<T>(T::METHOD.verb(), T::DESCRIPTION),
+        |cmd, stdin| {
+            cmd.arg(
+                clap::Arg::new(stdin.flag)
+                    .long(stdin.flag)
+                    .action(clap::ArgAction::SetTrue)
+                    .help("Read this value from stdin, keeping it out of argv; preferred."),
+            )
+        },
+    )
+}
+
+fn stdin_fields<T: ResourceTool>() -> impl Iterator<Item = &'static contract::resource::StdinField>
+{
+    let schema = schemars::schema_for!(T::Args).to_value();
+    <T::Of as Resource>::STDIN_FIELDS
+        .iter()
+        .filter(move |stdin| {
+            schema
+                .get("properties")
+                .and_then(|properties| properties.get(stdin.field))
+                .is_some()
+        })
+}
+
+fn parse_with_stdin<T: ResourceTool>(m: &ArgMatches) -> Result<T::Args>
+where
+    T::Args: clap::FromArgMatches,
+{
+    let args = crate::cli::parse_op_args::<T>(m)?;
+    fill_from_stdin::<T>(m, args, &mut std::io::stdin().lock())
+}
+
+fn fill_from_stdin<T: ResourceTool>(
+    m: &ArgMatches,
+    args: T::Args,
+    src: &mut impl std::io::Read,
+) -> Result<T::Args> {
+    let piped: Vec<_> = stdin_fields::<T>()
+        .filter(|stdin| m.get_flag(stdin.flag))
+        .collect();
+    let [stdin] = piped.as_slice() else {
+        if piped.is_empty() {
+            return Ok(args);
+        }
+        anyhow::bail!("stdin can feed only one field; pass one `--*-stdin` flag");
+    };
+    let mut fields = serde_json::to_value(&args)?;
+    if fields.get(stdin.field).is_some_and(|v| !v.is_null()) {
+        anyhow::bail!("pass `{}` or `--{}`, not both", stdin.field, stdin.flag);
+    }
+    let mut buf = String::new();
+    src.read_to_string(&mut buf)
+        .map_err(|e| anyhow::anyhow!("read `{}` from stdin: {e}", stdin.field))?;
+    let value = buf.strip_suffix('\n').unwrap_or(&buf);
+    let value = value.strip_suffix('\r').unwrap_or(value);
+    if value.is_empty() {
+        anyhow::bail!("`--{}` got empty stdin; pipe the value in", stdin.flag);
+    }
+    if let Some(obj) = fields.as_object_mut() {
+        obj.insert(stdin.field.to_owned(), value.into());
+    }
+    Ok(serde_json::from_value(fields)?)
 }
 
 fn cli_render<T: ResourceTool>(out: T::Output) {
@@ -360,7 +559,7 @@ fn cli_run<T: ResourceTool>(
 where
     T::Args: clap::FromArgMatches,
 {
-    crate::cli::run_op::<T>(m, ctx, dispatcher, cli_render::<T>)
+    crate::cli::run_op_with::<T>(m, ctx, dispatcher, cli_render::<T>, parse_with_stdin::<T>)
 }
 
 #[must_use]
@@ -369,7 +568,7 @@ where
     T::Args: clap::Args,
 {
     CliOp {
-        domain: <T::Of as contract::resource::ResourceDecl>::NAME,
+        domain: T::DOMAIN,
         verb: T::METHOD.verb(),
         summary: T::DESCRIPTION,
         build: cli_build::<T>,
@@ -398,6 +597,7 @@ pub struct RestRoute {
     pub method: Method,
     pub path: &'static str,
     pub item: bool,
+    pub sensitive: bool,
     pub schemas: fn(&mut SchemaGenerator) -> (Schema, Schema),
     pub call: RestCall,
 }
@@ -477,6 +677,7 @@ pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> Rest
         method: T::METHOD,
         path,
         item,
+        sensitive: T::SENSITIVE,
         schemas: route_schemas::<T>,
         call: rest_call::<T>,
     }
@@ -528,6 +729,8 @@ pub struct OpenApiOperation {
     #[orca(optional)]
     pub request_body: Option<OpenApiBody>,
     pub responses: BTreeMap<String, OpenApiResponse>,
+    #[orca(rename = "x-orca-sensitive", default, skip_if = "std::ops::Not::not")]
+    pub sensitive: bool,
 }
 
 #[derive::orca_struct(serialize_only, no_schema)]
@@ -615,6 +818,7 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
         tags: vec![route.resource.to_owned()],
         parameters,
         request_body,
+        sensitive: route.sensitive,
         responses: BTreeMap::from([
             (
                 "200".to_owned(),
@@ -881,13 +1085,28 @@ macro_rules! orca_resource {
     };
 }
 
+#[macro_export]
+macro_rules! orca_subresource {
+    ($ty:ty = $parent:literal / $sub:literal) => {
+        impl $crate::contract::resource::SubResourceDecl for $ty {
+            const DOMAIN: &'static str = concat!($parent, ".", $sub);
+            const TOOL: $crate::contract::resource::ResourceToolName =
+                $crate::contract::resource::ResourceToolName {
+                    name: concat!($parent, ".", $sub, ".create"),
+                    summary: concat!("Record one of the ", $sub, " of ", $parent, " by `id`."),
+                };
+        }
+        $crate::orca_resource!(@submit $ty, SubPostTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use contract::api::{BulkWave, NoSortKey, Singleton};
-    use contract::resource::ResourceDecl;
+    use contract::resource::{ResourceDecl, SubResourceDecl};
     use utils::BoxFuture;
 
     use super::*;
@@ -980,6 +1199,10 @@ mod tests {
         #[arg(long)]
         #[orca(optional)]
         pub fail: Option<String>,
+        #[arg(long)]
+        #[orca(optional)]
+        #[schemars(extend("x-orca-secret" = true))]
+        pub pin: Option<String>,
     }
 
     crate::orca_resource!(collection Lamp = "lamp", [list, get, patch]);
@@ -991,6 +1214,11 @@ mod tests {
         type Key = LampKey;
         type Draft = Singleton;
         type Changes = LampChanges;
+        const STDIN_FIELDS: &'static [contract::resource::StdinField] =
+            &[contract::resource::StdinField {
+                field: "pin",
+                flag: "pin-stdin",
+            }];
 
         fn patch(
             key: LampKey,
@@ -1038,6 +1266,106 @@ mod tests {
         }
     }
 
+    #[derive::orca_struct(args, description = "Why a lamp is flashed.")]
+    pub struct LampFlashBody {
+        #[arg(long)]
+        pub reason: String,
+    }
+
+    #[derive::orca_struct(description = "One flash of a lamp.")]
+    pub struct LampFlash {
+        pub id: String,
+        pub reason: String,
+    }
+
+    crate::orca_subresource!(LampFlash = "lamp" / "flashes");
+
+    impl SubResource for LampFlash {
+        type Of = Lamp;
+        type Body = LampFlashBody;
+        type Output = Self;
+        const REQUIRED_ROLE: &'static str = "super-admin";
+        const SENSITIVE: bool = true;
+
+        fn reason(body: &LampFlashBody) -> Option<&str> {
+            Some(&body.reason)
+        }
+
+        fn post(
+            key: LampKey,
+            body: LampFlashBody,
+            ctx: &ToolCtx,
+        ) -> BoxFuture<'_, Result<Mutation<Self>>> {
+            Box::pin(async move {
+                if ctx.dry_run() {
+                    let plan = ExecutionPlan::generic(
+                        Self::TOOL.name,
+                        serde_json::to_value(&body)?.into(),
+                    );
+                    return Ok(Mutation::Plan {
+                        plan: Box::new(plan),
+                    });
+                }
+                Ok(Mutation::Applied {
+                    value: Self {
+                        id: key.id,
+                        reason: body.reason,
+                    },
+                })
+            })
+        }
+    }
+
+    static AUDITS: Mutex<Vec<SubResourceAudit>> = Mutex::new(Vec::new());
+
+    fn audit(entry: SubResourceAudit) -> BoxFuture<'static, Result<()>> {
+        Box::pin(async move {
+            AUDITS
+                .lock()
+                .map_err(|e| anyhow::anyhow!("{e}"))?
+                .push(entry);
+            Ok(())
+        })
+    }
+
+    inventory::submit! {
+        SubResourceAuditStore { tool: LampFlash::TOOL.name, record: audit }
+    }
+
+    fn audits_of(reason: &str) -> Vec<SubResourceAudit> {
+        AUDITS
+            .lock()
+            .map(|audits| {
+                audits
+                    .iter()
+                    .filter(|a| a.reason == reason)
+                    .cloned()
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn flash(reason: &str) -> PostArgs<LampKey, LampFlashBody> {
+        PostArgs {
+            key: LampKey { id: "a".to_owned() },
+            body: LampFlashBody {
+                reason: reason.to_owned(),
+            },
+        }
+    }
+
+    fn as_role(role: &str, mcp: bool) -> ToolCtx {
+        let mut ctx = crate::test_ctx();
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "u1".to_owned(),
+            username: "u1".to_owned(),
+            role: role.to_owned(),
+            can_mutate: true,
+        }));
+        ctx.set_via_mcp(mcp);
+        ctx
+    }
+
     fn args(changes: Option<LampChanges>, all: bool) -> BulkPatchArgs<LampFilter, LampChanges> {
         BulkPatchArgs {
             filter: BulkFilter {
@@ -1054,6 +1382,7 @@ mod tests {
         Some(LampChanges {
             on: Some(on),
             fail: fail.map(str::to_owned),
+            pin: None,
         })
     }
 
@@ -1128,6 +1457,53 @@ mod tests {
         assert!(plan.expires_at_ms.is_some());
         let targets: Vec<_> = plan.changes.iter().map(|c| c.target.as_str()).collect();
         assert_eq!(targets, ["lamp/a", "lamp/b", "lamp/c", "lamp/d"]);
+    }
+
+    #[tokio::test]
+    async fn a_bulk_plan_never_carries_secret_values() {
+        let mut request = args(changes(true, None), true);
+        if let Some(changes) = request.changes.as_mut() {
+            changes.pin = Some("1234".to_owned());
+        }
+        let plan = planned(request).await;
+        assert_eq!(plan.inputs, contract::JsonAny::default());
+        let record = frozen(&plan).map(|p| p.changes).unwrap_or_default();
+        assert!(!record.contains("1234"), "{record}");
+        assert!(!record.contains("pin"), "{record}");
+        assert!(record.contains("\"on\":true"), "{record}");
+    }
+
+    fn patch_matches(argv: &[&str]) -> ArgMatches {
+        cli_build::<PatchTool<Lamp>>()
+            .try_get_matches_from(argv)
+            .unwrap_or_else(|e| panic!("{e}"))
+    }
+
+    fn filled(argv: &[&str], stdin: &[u8]) -> Result<PatchArgs<LampKey, LampChanges>> {
+        let m = patch_matches(argv);
+        let args = crate::cli::parse_op_args::<PatchTool<Lamp>>(&m)?;
+        fill_from_stdin::<PatchTool<Lamp>>(&m, args, &mut &stdin[..])
+    }
+
+    #[test]
+    fn a_stdin_flag_fills_its_secret_field_off_argv() {
+        assert!(
+            cli_build::<GetTool<Lamp>>()
+                .get_arguments()
+                .all(|arg| arg.get_id() != "pin-stdin")
+        );
+        let args = filled(&["patch", "--id", "a", "--pin-stdin"], b"1234\r\n").ok();
+        assert_eq!(args.and_then(|a| a.changes.pin).as_deref(), Some("1234"));
+        let untouched = filled(&["patch", "--id", "a", "--pin", "9"], b"ignored").ok();
+        assert_eq!(untouched.and_then(|a| a.changes.pin).as_deref(), Some("9"));
+        assert!(
+            filled(
+                &["patch", "--id", "a", "--pin", "9", "--pin-stdin"],
+                b"1234"
+            )
+            .is_err()
+        );
+        assert!(filled(&["patch", "--id", "a", "--pin-stdin"], b"\n").is_err());
     }
 
     #[tokio::test]
@@ -1322,6 +1698,132 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn flashes_route() -> Option<&'static RestRoute> {
+        rest_routes().find(|r| r.path == "/v1/lamp/{id}/flashes")
+    }
+
+    #[test]
+    fn a_sub_resource_posts_under_its_parent_item() {
+        let route = flashes_route();
+        assert_eq!(route.map(|r| r.tool), Some("lamp.flashes.create"));
+        assert!(route.is_some_and(|r| r.item && r.method == Method::Create && r.sensitive));
+        assert_eq!(
+            from_mcp_name("lamp_flashes_create"),
+            Some("lamp.flashes.create")
+        );
+        assert!(
+            inventory::iter::<CliOp>
+                .into_iter()
+                .any(|op| op.domain == "lamp.flashes" && op.verb == "create")
+        );
+    }
+
+    #[test]
+    fn a_sub_resource_carries_its_role_and_sensitivity() {
+        assert_eq!(
+            <SubPostTool<LampFlash> as OrcaToolDef>::REQUIRED_ROLE,
+            "super-admin"
+        );
+        assert!(<SubPostTool<LampFlash> as OrcaToolDef>::SENSITIVE);
+        assert!(!<GetTool<Lamp> as OrcaToolDef>::SENSITIVE);
+    }
+
+    #[test]
+    fn only_sensitive_operations_are_marked_in_the_spec() {
+        let spec = serde_json::to_value(openapi()).unwrap_or_default();
+        let paths = &spec["paths"];
+        let flash = &paths["/v1/lamp/{id}/flashes"]["post"];
+        assert_eq!(flash[SENSITIVE_EXTENSION], true);
+        assert_eq!(flash["requestBody"]["required"], true);
+        assert!(
+            paths["/v1/lamp/{id}"]["get"]
+                .get(SENSITIVE_EXTENSION)
+                .is_none()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_post_is_audited_with_its_key_actor_and_reason() {
+        let out =
+            SubPostTool::<LampFlash>::run(flash("applied"), &as_role("super-admin", false)).await;
+        assert!(matches!(
+            out,
+            Ok(Mutation::Applied { ref value }) if value.id == "a" && value.reason == "applied"
+        ));
+        let audits = audits_of("applied");
+        assert_eq!(audits.len(), 1);
+        assert_eq!(audits[0].tool, "lamp.flashes.create");
+        assert_eq!(audits[0].id, "a");
+        assert_eq!(audits[0].actor, "u1");
+        assert_eq!(audits[0].outcome, RevealOutcome::Allowed);
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_post_without_a_reason_is_refused_at_its_field() {
+        let err = SubPostTool::<LampFlash>::run(flash("  "), &owner())
+            .await
+            .err();
+        let field = err
+            .as_ref()
+            .and_then(|e| e.downcast_ref::<OrcaError>())
+            .and_then(|e| e.field.clone());
+        assert_eq!(field.as_deref(), Some("reason"));
+        assert!(audits_of("  ").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_dry_run_plans_without_auditing_or_echoing_the_body() {
+        let mut ctx = as_role("super-admin", false);
+        ctx.set_dry_run(true);
+        let out = SubPostTool::<LampFlash>::run(flash("planned"), &ctx).await;
+        assert!(matches!(
+            out,
+            Ok(Mutation::Plan { ref plan }) if plan.inputs.0.get("reason").is_none()
+        ));
+        assert!(audits_of("planned").is_empty());
+    }
+
+    #[tokio::test]
+    async fn every_transport_refuses_a_sensitive_post_unless_the_role_may_reveal() {
+        for (reason, mcp) in [("over-mcp", true), ("local", false)] {
+            let err = SubPostTool::<LampFlash>::run(flash(reason), &as_role("admin", mcp))
+                .await
+                .err();
+            assert_eq!(
+                err.as_ref().and_then(code).as_deref(),
+                Some("auth.forbidden")
+            );
+            let refused = audits_of(reason);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].outcome, RevealOutcome::Denied);
+            let allowed =
+                SubPostTool::<LampFlash>::run(flash(reason), &as_role("super-admin", mcp)).await;
+            assert!(allowed.is_ok());
+            assert_eq!(audits_of(reason).len(), 2);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sensitive_post_without_a_caller_is_refused() {
+        let err = SubPostTool::<LampFlash>::run(flash("anonymous"), &caller(None))
+            .await
+            .err();
+        assert_eq!(
+            err.as_ref().and_then(code).as_deref(),
+            Some("auth.forbidden")
+        );
+        assert!(!audits_of("anonymous")[0].actor.is_empty());
+    }
+
+    #[test]
+    fn a_failed_post_is_audited_as_an_error_unless_refused() {
+        let failed = anyhow::Error::from(OrcaError::not_found("gone"));
+        let refused = anyhow::Error::from(OrcaError::forbidden("no"));
+        assert_eq!(reveal_outcome(None), RevealOutcome::Allowed);
+        assert_eq!(reveal_outcome(Some(&failed)), RevealOutcome::Error);
+        assert_eq!(reveal_outcome(Some(&refused)), RevealOutcome::Denied);
     }
 
     #[tokio::test]

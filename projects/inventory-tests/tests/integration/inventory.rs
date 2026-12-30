@@ -173,7 +173,8 @@ fn phase5_service_ish_domains_are_collapsed() {
         "plugin.serve_asset",
         "plugin.data.list",
         "backup.detail",
-        "secrets.upsert",
+        "secrets.create",
+        "secrets.reveals.create",
         "agent.detail",
     ] {
         assert!(names.contains(&present), "missing `{present}`: {names:?}");
@@ -195,8 +196,16 @@ fn phase5_service_ish_domains_are_collapsed() {
         "plugin.uninstall",
         "backup.providers",
         "backup.targets",
-        "secrets.create",
+        "secrets.upsert",
         "secrets.update",
+        "secrets.detail",
+        "secrets.put",
+        "secrets.restore",
+        "secrets.inject",
+        "secrets.item",
+        "secrets.grant.create",
+        "secrets.backends.list",
+        "secrets.allowed_refs.detail",
         "agent.get",
     ] {
         assert!(!names.contains(&gone), "`{gone}` should be gone: {names:?}");

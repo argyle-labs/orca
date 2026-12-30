@@ -131,6 +131,12 @@ impl<T> ResourceData for T where
 
 pub type Query<R> = ListQuery<<R as Resource>::Filter, <R as Resource>::SortKey>;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StdinField {
+    pub field: &'static str,
+    pub flag: &'static str,
+}
+
 pub trait Resource: ResourceDecl {
     type Item: ResourceData;
     type Filter: ResourceData + clap::Args + Default + IsEmpty;
@@ -138,6 +144,9 @@ pub trait Resource: ResourceDecl {
     type Key: ResourceData + clap::Args;
     type Draft: ResourceData + clap::Args;
     type Changes: ResourceData + clap::Args;
+    const READ_ROLE: &'static str = "any";
+    const WRITE_ROLE: &'static str = "admin";
+    const STDIN_FIELDS: &'static [StdinField] = &[];
 
     fn list(_query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
         Box::pin(async { Err(missing::<Self>(Method::List)) })
@@ -163,6 +172,10 @@ pub trait Resource: ResourceDecl {
         Box::pin(async { Err(missing::<Self>(Method::Delete)) })
     }
 
+    fn check_bulk_changes(_changes: &Self::Changes) -> Result<()> {
+        Ok(())
+    }
+
     fn select(_filter: Self::Filter, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<String>>> {
         Box::pin(async { Err(missing::<Self>(Method::BulkPatch)) })
     }
@@ -174,6 +187,29 @@ pub trait Resource: ResourceDecl {
     fn order(ids: Vec<String>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<BulkWave>>> {
         Box::pin(async move { Ok(tree_order(ids, Self::placement, &raft_voters())) })
     }
+}
+
+pub trait SubResourceDecl: Sized + Send + Sync + 'static {
+    const DOMAIN: &'static str;
+    const TOOL: ResourceToolName;
+}
+
+pub trait SubResource: SubResourceDecl {
+    type Of: Resource;
+    type Body: ResourceData + clap::Args;
+    type Output: ResourceData;
+    const REQUIRED_ROLE: &'static str = "admin";
+    const SENSITIVE: bool = false;
+
+    fn reason(_body: &Self::Body) -> Option<&str> {
+        None
+    }
+
+    fn post(
+        key: <Self::Of as Resource>::Key,
+        body: Self::Body,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self::Output>>>;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -257,6 +293,41 @@ pub struct BulkPlanRecord {
     pub ids: Vec<String>,
     pub max_concurrent: Option<u32>,
     pub expires_at_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubResourceAudit {
+    pub tool: String,
+    pub id: String,
+    pub actor: String,
+    pub reason: String,
+    pub outcome: RevealOutcome,
+    pub at_ms: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RevealOutcome {
+    Allowed,
+    Denied,
+    Error,
+}
+
+impl RevealOutcome {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Allowed => "allowed",
+            Self::Denied => "denied",
+            Self::Error => "error",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(stored: &str) -> Option<Self> {
+        [Self::Allowed, Self::Denied, Self::Error]
+            .into_iter()
+            .find(|outcome| outcome.as_str() == stored)
+    }
 }
 
 fn missing<R: ResourceDecl>(method: Method) -> anyhow::Error {

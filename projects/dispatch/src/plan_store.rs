@@ -60,6 +60,13 @@ fn redact_secret_args(tool: &str, inputs: &mut Value) {
     }
 }
 
+fn redact_all(inputs: &mut Value) {
+    if let Some(obj) = inputs.as_object_mut() {
+        obj.values_mut()
+            .for_each(|v| *v = Value::String(scrub::REDACTED.to_owned()));
+    }
+}
+
 fn holds_plaintext_secret(tool: &str, args: &Value) -> bool {
     VerbMeta::secret_args_of(tool)
         .iter()
@@ -70,6 +77,10 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
     let Ok(mut plan) = serde_json::from_value::<ExecutionPlan>(result.clone()) else {
         return result;
     };
+    let private = crate::registry::sensitive(tool);
+    if private {
+        redact_all(&mut plan.inputs.0);
+    }
     redact_secret_args(tool, &mut plan.inputs.0);
     let verb_risk = VerbMeta::lookup(tool).map_or(Risk::Medium, |m| m.risk);
     plan.risk = plan.risk.max(verb_risk);
@@ -79,7 +90,8 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
         obj.remove(DRY_RUN_FIELD);
     }
     let recordable = recordable_owner(ctx).filter(|_| {
-        !holds_plaintext_secret(tool, &replay)
+        !private
+            && !holds_plaintext_secret(tool, &replay)
             && serde_json::to_vec(&replay).is_ok_and(|b| b.len() <= MAX_PLAN_ARGS_BYTES)
     });
     let plan_id = recordable.and_then(|owner| {

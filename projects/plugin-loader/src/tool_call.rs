@@ -416,7 +416,7 @@ mod tests {
                 policy("tcall.update", ToolRole::Admin, true),
                 policy("tcall.plain", ToolRole::Admin, false),
                 policy("tcall2.root", ToolRole::Admin, true),
-                policy("secrets.detail", ToolRole::Admin, false),
+                policy("secrets.reveals.create", ToolRole::Admin, false),
             ]);
         });
     }
@@ -602,7 +602,7 @@ mod tests {
     #[test]
     fn tools_not_marked_tool_callable_are_refused_even_when_declared() {
         install_roles();
-        for tool in ["tcall.plain", "secrets.detail"] {
+        for tool in ["tcall.plain", "secrets.reveals.create"] {
             let parent = inv_with(
                 "admin",
                 &[],

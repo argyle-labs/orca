@@ -24,6 +24,7 @@ tool-registry = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
+secrets = { workspace = true }
 utils = { workspace = true }
 net = { workspace = true }
 inventory = { workspace = true }

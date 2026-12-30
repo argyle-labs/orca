@@ -321,10 +321,20 @@ pub fn run_op<T: OrcaTool>(
 where
     T::Args: clap::FromArgMatches,
 {
+    run_op_with::<T>(m, ctx, dispatcher, render, parse_op_args::<T>)
+}
+
+pub fn run_op_with<T: OrcaTool>(
+    m: &ArgMatches,
+    ctx: Arc<ToolCtx>,
+    dispatcher: &'static ToolDispatcher,
+    render: fn(T::Output),
+    parse: fn(&ArgMatches) -> Result<T::Args>,
+) -> CliRunFuture {
     let m = m.clone();
     Box::pin(async move {
         let peer = ctx.peer().map(str::to_owned);
-        let args = parse_op_args::<T>(&m)?;
+        let args = parse(&m)?;
         let dry_run =
             (T::CORE_PLANNED || T::DRY_RUN_AWARE) && m.get_flag(contract::plan::DRY_RUN_FIELD);
         if T::CORE_PLANNED || dry_run {

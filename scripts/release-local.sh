@@ -12,7 +12,7 @@ RELEASES_API="${GITEA_API}/repos/${RELEASE_REPO}/releases"
 DRY_RUN=0
 
 gitea_token() {
-  orca secrets detail gitea.api.token 2>/dev/null | grep -v jemalloc | jq -r .value
+  orca secrets reveals create --id gitea.api.token --reason "scripts/release-local.sh" 2>/dev/null | grep -v jemalloc | jq -r .value.value
 }
 
 gitea() {
