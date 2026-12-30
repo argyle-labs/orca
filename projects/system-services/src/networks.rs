@@ -653,9 +653,10 @@ pub(crate) mod tests {
         in_db(async || {
             reset();
             let router = holding("router", Vec::new());
+            let (first_ctx, second_ctx) = (ctx(false), ctx(false));
             let (first, second) = tokio::join!(
-                NetworkItem::create(draft("lab", 30), &ctx(false)),
-                NetworkItem::create(draft("lab", 31), &ctx(false)),
+                NetworkItem::create(draft("lab", 30), &first_ctx),
+                NetworkItem::create(draft("lab", 31), &second_ctx),
             );
             assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
             assert_eq!(router.calls(), vec!["upsert lab"]);
