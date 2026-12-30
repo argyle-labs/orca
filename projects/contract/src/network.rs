@@ -218,11 +218,14 @@ pub async fn dispatch_op<S: ProviderSeam + ?Sized>(
 }
 
 #[cfg(feature = "in-process")]
+type WireMarker<I, W> = fn() -> (I, W);
+
+#[cfg(feature = "in-process")]
 struct SeamProxy<I, W> {
     domain: &'static str,
     name: String,
     invoke: crate::backend_thunk::InvokeThunk,
-    wire: std::marker::PhantomData<fn() -> (I, W)>,
+    wire: std::marker::PhantomData<WireMarker<I, W>>,
 }
 
 #[cfg(feature = "in-process")]

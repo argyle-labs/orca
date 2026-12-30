@@ -103,7 +103,9 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
     fn declares(method: Method) -> bool {
         match method {
             Method::BulkPatch => !Self::SINGLETON && Self::METHODS.contains(&Method::Patch),
-            _ => Self::METHODS.contains(&method),
+            Method::List | Method::Get | Method::Create | Method::Patch | Method::Delete => {
+                Self::METHODS.contains(&method)
+            }
         }
     }
 
@@ -180,10 +182,12 @@ pub trait Resource: ResourceDecl {
         Box::pin(async { Err(missing::<Self>(Method::BulkPatch)) })
     }
 
+    #[must_use]
     fn placement(_id: &str) -> Placement {
         Placement::default()
     }
 
+    #[must_use]
     fn order(ids: Vec<String>, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<BulkWave>>> {
         Box::pin(async move { Ok(tree_order(ids, Self::placement, &raft_voters())) })
     }

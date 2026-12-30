@@ -21,6 +21,8 @@ pub enum ProviderRegistryError {
     HeldByAnotherPlugin { name: String, owner: String },
 }
 
+type ChangeHook = fn(ProviderChange, &str);
+
 struct Registered<P: ?Sized> {
     owner: String,
     provider: Arc<P>,
@@ -28,7 +30,7 @@ struct Registered<P: ?Sized> {
 
 pub struct ProviderRegistry<P: ?Sized> {
     entries: RwLock<Vec<Registered<P>>>,
-    hooks: RwLock<Vec<fn(ProviderChange, &str)>>,
+    hooks: RwLock<Vec<ChangeHook>>,
 }
 
 impl<P: NamedProvider + ?Sized> ProviderRegistry<P> {
@@ -90,7 +92,7 @@ impl<P: NamedProvider + ?Sized> ProviderRegistry<P> {
         removed
     }
 
-    pub fn subscribe(&self, hook: fn(ProviderChange, &str)) {
+    pub fn subscribe(&self, hook: ChangeHook) {
         self.hooks
             .write()
             .unwrap_or_else(PoisonError::into_inner)
