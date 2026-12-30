@@ -1487,9 +1487,10 @@ impl DeployProxy {
             .map_err(|e| DeployError::Other(format!("encode `{op}` args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("deploy_target", &self.target_key());
-        let out = utils::task::blocking(&format!("`{op}` proxy"), move || {
-            invoke(op, args_json, call)
-        })
+        let out = utils::task::blocking(
+            || format!("`{op}` proxy"),
+            move || invoke(op, args_json, call),
+        )
         .await
         .map_err(|e| DeployError::Transport(e.to_string()))??;
         serde_json::from_str(&out)

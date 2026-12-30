@@ -526,9 +526,12 @@ impl Backend for NotifyProxy {
             .map_err(|e| BackendError::Transport(format!("encode `emit` args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("notifications", &self.name);
-        let out = utils::task::blocking("`emit` proxy", move || invoke("emit", args_json, call))
-            .await
-            .map_err(|e| BackendError::Transport(e.to_string()))??;
+        let out = utils::task::blocking(
+            || "`emit` proxy".to_owned(),
+            move || invoke("emit", args_json, call),
+        )
+        .await
+        .map_err(|e| BackendError::Transport(e.to_string()))??;
         serde_json::from_str(&out)
             .map_err(|e| BackendError::Transport(format!("decode `emit` result: {e}")))
     }

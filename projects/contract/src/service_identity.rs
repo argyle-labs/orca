@@ -315,17 +315,17 @@ impl ServiceIdentityProvider for ServiceIdentityProxy {
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("service_identity", &name);
-            let out =
-                utils::task::blocking(&format!("service_identity '{name}' invoke"), move || {
-                    invoke(LIST_OP, serde_json::json!({}), call)
-                })
-                .await?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "service_identity '{name}' invoke failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+            let out = utils::task::blocking(
+                || format!("service_identity '{name}' invoke"),
+                move || invoke(LIST_OP, serde_json::json!({}), call),
+            )
+            .await?
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "service_identity '{name}' invoke failed: {}",
+                    crate::render_invoke_error(&e)
+                )
+            })?;
             serde_json::from_value(out).map_err(|e| {
                 anyhow::anyhow!("service_identity '{name}' returned invalid JSON: {e}")
             })

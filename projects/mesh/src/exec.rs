@@ -1310,6 +1310,7 @@ pub fn spawn_liveness_refresher() -> tokio::task::JoinHandle<()> {
             name: "mesh.liveness.refresh",
             initial_delay: std::time::Duration::ZERO,
             interval: std::time::Duration::from_secs(10),
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed(refresh_liveness_once),
     )

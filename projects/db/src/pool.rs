@@ -307,9 +307,10 @@ impl Db {
         R: Send + 'static,
     {
         let path = crate::db_path_override_snapshot();
-        utils::task::blocking("db read", move || {
-            run_with_path_override(path, || self.read(f))
-        })
+        utils::task::blocking(
+            || "db read".to_owned(),
+            move || run_with_path_override(path, || self.read(f)),
+        )
         .await?
     }
 
@@ -326,9 +327,10 @@ impl Db {
         R: Send + 'static,
     {
         let path = crate::db_path_override_snapshot();
-        utils::task::blocking("db write", move || {
-            run_with_path_override(path, || self.write(f))
-        })
+        utils::task::blocking(
+            || "db write".to_owned(),
+            move || run_with_path_override(path, || self.write(f)),
+        )
         .await?
     }
 

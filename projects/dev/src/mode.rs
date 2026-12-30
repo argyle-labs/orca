@@ -11,7 +11,7 @@ const DEV_REPO_SUBDIR: &str = "dev/orca";
 const DEV_INSTANCE_SUBDIR: &str = "dev-instance";
 
 const DEV_OVERLAY_FILE: &str = "dev-overlay.json";
-const CARGO_CONFIG_DOC: DocName = DocName("cargo config");
+const CARGO_CONFIG_DOC: DocName = DocName(".cargo/config.toml");
 
 #[derive(Debug, Clone, Default)]
 pub struct DevEnv {
@@ -441,7 +441,11 @@ fn read_overlay(env: &DevEnv) -> Result<Option<DevOverlay>> {
 
 fn write_overlay(env: &DevEnv, overlay: &DevOverlay) -> Result<()> {
     let path = overlay_path(env).context("no ORCA_HOME or HOME set")?;
-    utils::atomic::write_json(&path, overlay, 0o644)
+    utils::atomic::write_mode(
+        &path,
+        serde_json::to_string_pretty(overlay)?.as_bytes(),
+        0o644,
+    )
 }
 
 fn clear_overlay(env: &DevEnv) {

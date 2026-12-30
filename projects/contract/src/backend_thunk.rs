@@ -24,9 +24,10 @@ pub(crate) fn call_backend<R: serde::de::DeserializeOwned + Send + 'static>(
     Box::pin(async move {
         let args = args?;
         let call = crate::invocation_scope::capture(domain, &name);
-        let out = utils::task::blocking(&format!("{domain} '{name}' {op}"), move || {
-            invoke(op, args, call)
-        })
+        let out = utils::task::blocking(
+            || format!("{domain} '{name}' {op}"),
+            move || invoke(op, args, call),
+        )
         .await?
         .map_err(|e| {
             anyhow::anyhow!(

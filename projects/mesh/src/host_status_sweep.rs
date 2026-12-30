@@ -15,6 +15,7 @@ pub fn spawn() {
             name: "mesh.host_status.sweep",
             initial_delay: SWEEP_INITIAL_DELAY,
             interval: SWEEP_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed(sweep_once),
     ));

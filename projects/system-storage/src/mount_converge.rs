@@ -842,6 +842,7 @@ pub fn spawn() -> JoinHandle<()> {
             name: "storage.converge.run",
             initial_delay: Duration::from_secs(12),
             interval: Duration::from_secs(INTERVAL_SECS),
+            record: periodic::Record::Every,
         },
         periodic::boxed(move || {
             let counters = Arc::clone(&counters);

@@ -549,9 +549,10 @@ impl ReplicationStatusProxy {
             .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("replication", &self.name);
-        let out = utils::task::blocking(&format!("`{op}` proxy"), move || {
-            invoke(op, args_json, call)
-        })
+        let out = utils::task::blocking(
+            || format!("`{op}` proxy"),
+            move || invoke(op, args_json, call),
+        )
         .await
         .map_err(|e| StorageError::Transport(e.to_string()))??;
         serde_json::from_str(&out)

@@ -2,7 +2,6 @@ use utils::schemars::{Schema, schema_for};
 use utils::serde::de::DeserializeOwned;
 
 use crate::app::{AppFile, EnvironmentFile};
-use crate::doc::{DocDiagnostics, DocName, parse_doc};
 use crate::fleet::FleetFile;
 use crate::network::{AccessPointFile, ClientFile, DeviceFile, NetworksFile, SwitchFile};
 use crate::power::{ShutdownFile, UpsFile};
@@ -10,11 +9,10 @@ use crate::storage::{BackupPolicyFile, BackupTargetFile, BackupTypeFile, Dataset
 use crate::system::{ClusterFile, PluginFile, SystemFile, WorkloadFile};
 
 fn decode<T: DeserializeOwned>(
-    doc: DocName,
     source: &str,
     wrap: fn(T) -> Document,
-) -> Result<Document, DocDiagnostics> {
-    parse_doc(doc, source).map(wrap)
+) -> Result<Document, toml::de::Error> {
+    toml::from_str(source).map(wrap)
 }
 
 macro_rules! file_kinds {
@@ -32,9 +30,9 @@ macro_rules! file_kinds {
         impl TreeFileKind {
             pub const ALL: &[Self] = &[$(Self::$kind,)+];
 
-            pub fn parse(self, source: &str) -> Result<Document, DocDiagnostics> {
+            pub fn parse(self, source: &str) -> Result<Document, toml::de::Error> {
                 match self {
-                    $(Self::$kind => decode(DocName(stringify!($kind)), source, Document::$kind),)+
+                    $(Self::$kind => decode(source, Document::$kind),)+
                 }
             }
 

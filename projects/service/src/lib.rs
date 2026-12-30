@@ -421,9 +421,10 @@ impl ServiceProxy {
             .map_err(|e| ServiceError::Other(format!("encode `{op}` args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
         let call = utils::invocation_scope::capture("service", &self.name);
-        let out = utils::task::blocking(&format!("`{op}` proxy"), move || {
-            invoke(op, args_json, call)
-        })
+        let out = utils::task::blocking(
+            || format!("`{op}` proxy"),
+            move || invoke(op, args_json, call),
+        )
         .await
         .map_err(|e| ServiceError::Transport(e.to_string()))??;
         serde_json::from_str(&out)

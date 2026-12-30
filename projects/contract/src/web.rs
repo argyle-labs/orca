@@ -374,9 +374,10 @@ impl WebProvider for WebProxy {
         let args = serde_json::to_value(&req).unwrap_or_else(|_| serde_json::json!({}));
         Box::pin(async move {
             let call = crate::invocation_scope::capture("web", &name);
-            let out = utils::task::blocking(&format!("web '{name}' render"), move || {
-                invoke(RENDER_OP, args, call)
-            })
+            let out = utils::task::blocking(
+                || format!("web '{name}' render"),
+                move || invoke(RENDER_OP, args, call),
+            )
             .await?
             .map_err(|e| {
                 anyhow::anyhow!(

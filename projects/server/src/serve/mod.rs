@@ -943,6 +943,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
                 name: "dev.source.poll",
                 initial_delay: DEV_SOURCE_POLL_EVERY,
                 interval: DEV_SOURCE_POLL_EVERY,
+                record: system::periodic::Record::FailuresAndChanges,
             },
             system::periodic::boxed(move || {
                 let src = Arc::clone(&src);

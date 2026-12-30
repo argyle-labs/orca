@@ -76,7 +76,7 @@ fn cache() -> &'static Mutex<Option<Arc<SystemInfoReport>>> {
 
 #[must_use]
 pub fn current() -> Option<Arc<SystemInfoReport>> {
-    cache().lock().ok().and_then(|g| g.clone())
+    cache().locked().clone()
 }
 
 #[must_use]
@@ -85,9 +85,7 @@ pub fn current_or_collect() -> Arc<SystemInfoReport> {
         return s;
     }
     let snap = Arc::new(collect_blocking());
-    if let Ok(mut g) = cache().lock() {
-        *g = Some(Arc::clone(&snap));
-    }
+    *cache().locked() = Some(Arc::clone(&snap));
     snap
 }
 
@@ -123,9 +121,7 @@ impl Refresher {
             history::append(&point);
         }
         snap.history = history::read_tail(720);
-        if let Ok(mut g) = cache().lock() {
-            *g = Some(Arc::new(snap));
-        }
+        *cache().locked() = Some(Arc::new(snap));
     }
 }
 
@@ -138,7 +134,7 @@ fn refresh_tick(refresher: &mut Refresher) -> utils::BoxFuture<'_, anyhow::Resul
 
 pub fn spawn_refresher(rss_ceiling: Option<u64>) {
     static SPAWNED: OnceLock<()> = OnceLock::new();
-    if SPAWNED.set(()).is_err() {
+    if !crate::periodic::daemon_ready() || SPAWNED.set(()).is_err() {
         return;
     }
     drop(crate::periodic::spawn_stateful(
@@ -146,6 +142,7 @@ pub fn spawn_refresher(rss_ceiling: Option<u64>) {
             name: "system.info.refresh",
             initial_delay: Duration::ZERO,
             interval: REFRESH_INTERVAL,
+            record: crate::periodic::Record::FailuresAndChanges,
         },
         Refresher {
             rss_ceiling,

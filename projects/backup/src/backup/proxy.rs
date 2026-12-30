@@ -100,9 +100,10 @@ fn call_async<A: Serialize, T: for<'de> Deserialize<'de> + Send + 'static>(
     Box::pin(async move {
         let label = domain.replace('_', " ");
         let call = utils::invocation_scope::capture(domain, &kind);
-        let out = utils::task::blocking(&format!("{label} '{kind}' {op}"), move || {
-            invoke(op, args, call)
-        })
+        let out = utils::task::blocking(
+            || format!("{label} '{kind}' {op}"),
+            move || invoke(op, args, call),
+        )
         .await?
         .map_err(|e| anyhow!("{label} '{kind}' {op} failed: {e}"))?;
         serde_json::from_value(out)

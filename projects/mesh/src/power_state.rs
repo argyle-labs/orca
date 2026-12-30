@@ -356,6 +356,7 @@ pub fn spawn_expiry() {
             name: "mesh.power.asleep.expire",
             initial_delay: EXPIRY_INTERVAL,
             interval: EXPIRY_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed(|| async {
             for peer_id in tokio::task::spawn_blocking(expire_stale).await?? {

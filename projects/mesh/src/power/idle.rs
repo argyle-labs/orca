@@ -267,6 +267,7 @@ pub fn spawn() {
             name: "system.power.idle",
             initial_delay: TICK_INTERVAL,
             interval: TICK_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         {
             let gate = Arc::new(tokio::sync::Mutex::new(WakePathGate::default()));

@@ -909,9 +909,10 @@ impl UnitProvider for FfiUnitProvider {
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("unit", &name);
-            let out = utils::task::blocking(&format!("unit '{name}' units"), move || {
-                invoke(UNITS_OP, serde_json::json!({}), call)
-            })
+            let out = utils::task::blocking(
+                || format!("unit '{name}' units"),
+                move || invoke(UNITS_OP, serde_json::json!({}), call),
+            )
             .await?
             .map_err(|e| {
                 anyhow::anyhow!(
@@ -933,13 +934,16 @@ impl UnitProvider for FfiUnitProvider {
             let args = serde_json::to_value(&call)
                 .map_err(|e| anyhow::anyhow!("unit '{name}' encode invoke args: {e}"))?;
             let call = crate::invocation_scope::capture("unit", &name);
-            let out = utils::task::blocking(&format!("unit '{name}' invoke"), move || {
-                let out = invoke(INVOKE_OP, args, call);
-                if mutates {
-                    crate::swr::forget_container_listings();
-                }
-                out
-            })
+            let out = utils::task::blocking(
+                || format!("unit '{name}' invoke"),
+                move || {
+                    let out = invoke(INVOKE_OP, args, call);
+                    if mutates {
+                        crate::swr::forget_container_listings();
+                    }
+                    out
+                },
+            )
             .await?
             .map_err(|e| {
                 crate::invoke_error_kind(&e).map_or_else(

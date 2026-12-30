@@ -2923,6 +2923,7 @@ pub fn spawn_periodic(home: Option<PathBuf>) {
             name: "storage.quota.janitor",
             initial_delay: Duration::from_mins(6),
             interval: TICK_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(move || janitor_tick(home.clone())),
     ));

@@ -355,6 +355,7 @@ pub fn spawn_refresh_task() -> tokio::task::JoinHandle<()> {
             name: "host.identity.refresh.run",
             initial_delay: Duration::ZERO,
             interval: TICK_INTERVAL,
+            record: crate::periodic::Record::Every,
         },
         crate::periodic::boxed(|| async move {
             let conn = db::open_default()?;

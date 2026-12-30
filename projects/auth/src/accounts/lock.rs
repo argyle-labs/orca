@@ -55,8 +55,11 @@ pub async fn lock_rotation(account_id: &str, secret_ref: &str) -> Result<Rotatio
         local.push(local_lock(key).lock_owned().await);
         if let Some(path) = lock_path(key) {
             files.push(
-                utils::task::blocking("rotation lock", move || utils::fs::FileLock::acquire(&path))
-                    .await??,
+                utils::task::blocking(
+                    || "rotation lock".to_owned(),
+                    move || utils::fs::FileLock::acquire(&path),
+                )
+                .await??,
             );
         }
     }

@@ -197,6 +197,7 @@ pub fn register() {
             name: "reclaim",
             initial_delay: FIRST_TICK,
             interval: TICK,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(tick),
     ));

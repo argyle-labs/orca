@@ -274,9 +274,10 @@ impl TopologyCollector for TopologyCollectorProxy {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("topology", &name);
-        let out = utils::task::blocking(&format!("topology '{name}' invoke"), move || {
-            invoke(COLLECT_OP, serde_json::json!({}), call)
-        })
+        let out = utils::task::blocking(
+            || format!("topology '{name}' invoke"),
+            move || invoke(COLLECT_OP, serde_json::json!({}), call),
+        )
         .await?
         .map_err(|e| {
             anyhow::anyhow!(

@@ -474,9 +474,10 @@ impl SecretsBackendProxy {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("secrets_backend", &name);
-        utils::task::blocking(&format!("secrets_backend '{name}' invoke"), move || {
-            invoke(op, args, call)
-        })
+        utils::task::blocking(
+            || format!("secrets_backend '{name}' invoke"),
+            move || invoke(op, args, call),
+        )
         .await?
         .map_err(|e| {
             anyhow::anyhow!(

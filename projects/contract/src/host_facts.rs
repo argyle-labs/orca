@@ -123,9 +123,10 @@ impl HostFactsProvider for HostFactsProxy {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("host_facts", &name);
-        let out = utils::task::blocking(&format!("host_facts '{name}' invoke"), move || {
-            invoke(FACTS_OP, serde_json::json!({}), call)
-        })
+        let out = utils::task::blocking(
+            || format!("host_facts '{name}' invoke"),
+            move || invoke(FACTS_OP, serde_json::json!({}), call),
+        )
         .await?
         .map_err(|e| {
             anyhow::anyhow!(

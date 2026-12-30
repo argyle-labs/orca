@@ -61,9 +61,10 @@ async fn backup_verify(
         for (r, store) in &stores {
             let scratch = scratch_root.join(utils::id::new());
             let (store, k, i) = (store.clone(), kind.clone(), instance.clone());
-            let result = utils::task::blocking("backup verify", move || {
-                store.verify_latest(&k, &i, &scratch)
-            })
+            let result = utils::task::blocking(
+                || "backup verify".to_owned(),
+                move || store.verify_latest(&k, &i, &scratch),
+            )
             .await?;
             let (verification, error) = match result {
                 Ok(v) => (Some(v), None),
@@ -199,8 +200,11 @@ async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<B
     for (kind, instance) in selected(&args).await {
         let held = Arc::clone(&held);
         entries.push(
-            utils::task::blocking("backup audit", move || audit_entry(&held, kind, instance))
-                .await?,
+            utils::task::blocking(
+                || "backup audit".to_owned(),
+                move || audit_entry(&held, kind, instance),
+            )
+            .await?,
         );
     }
     Ok(BackupAuditOutput { entries })

@@ -276,9 +276,10 @@ impl UpsProxy {
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("ups", &name);
-            let out = utils::task::blocking(&format!("ups '{name}' {op}"), move || {
-                invoke(op, args, call)
-            })
+            let out = utils::task::blocking(
+                || format!("ups '{name}' {op}"),
+                move || invoke(op, args, call),
+            )
             .await?
             .map_err(|e| {
                 anyhow::anyhow!(

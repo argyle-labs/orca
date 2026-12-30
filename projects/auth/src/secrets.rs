@@ -264,18 +264,21 @@ async fn lock_secret(name: &str) -> anyhow::Result<SecretWriteGuard> {
                 utils::hash::sha256_hex(name.as_bytes())
             ));
             Some(
-                utils::task::blocking("secret lock", move || -> anyhow::Result<std::fs::File> {
-                    if let Some(dir) = path.parent() {
-                        std::fs::create_dir_all(dir)?;
-                    }
-                    let file = std::fs::OpenOptions::new()
-                        .create(true)
-                        .truncate(false)
-                        .write(true)
-                        .open(&path)?;
-                    file.lock()?;
-                    Ok(file)
-                })
+                utils::task::blocking(
+                    || "secret lock".to_owned(),
+                    move || -> anyhow::Result<std::fs::File> {
+                        if let Some(dir) = path.parent() {
+                            std::fs::create_dir_all(dir)?;
+                        }
+                        let file = std::fs::OpenOptions::new()
+                            .create(true)
+                            .truncate(false)
+                            .write(true)
+                            .open(&path)?;
+                        file.lock()?;
+                        Ok(file)
+                    },
+                )
                 .await??,
             )
         }

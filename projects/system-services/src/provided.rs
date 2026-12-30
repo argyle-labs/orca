@@ -144,21 +144,23 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
 }
 
 fn started<P: Provided>() {
+    if !system::periodic::daemon_ready() || tokio::runtime::Handle::try_current().is_err() {
+        return;
+    }
     P::cache().started.call_once(|| {
         P::registry().subscribe(invalidated::<P>);
-        if tokio::runtime::Handle::try_current().is_ok() {
-            drop(system::periodic::spawn(
-                system::periodic::PeriodicSpec {
-                    name: P::NAME,
-                    initial_delay: Duration::ZERO,
-                    interval: REFRESH_EVERY,
-                },
-                system::periodic::boxed(|| async {
-                    refresh::<P>().await;
-                    Ok(())
-                }),
-            ));
-        }
+        drop(system::periodic::spawn(
+            system::periodic::PeriodicSpec {
+                name: P::NAME,
+                initial_delay: Duration::ZERO,
+                interval: REFRESH_EVERY,
+                record: system::periodic::Record::Every,
+            },
+            system::periodic::boxed(|| async {
+                refresh::<P>().await;
+                Ok(())
+            }),
+        ));
     });
 }
 

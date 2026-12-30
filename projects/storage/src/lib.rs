@@ -677,9 +677,10 @@ async fn invoke_on_blocking_pool<A: Serialize>(
         .map_err(|e| StorageError::Other(format!("encode `{op}` args: {e}")))?;
     let invoke = Arc::clone(invoke);
     let call = utils::invocation_scope::capture("storage", name);
-    utils::task::blocking(&format!("`{op}` proxy"), move || {
-        invoke(op, args_json, call)
-    })
+    utils::task::blocking(
+        || format!("`{op}` proxy"),
+        move || invoke(op, args_json, call),
+    )
     .await
     .map_err(|e| StorageError::Transport(e.to_string()))?
 }

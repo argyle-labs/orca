@@ -168,7 +168,8 @@ pub async fn scan_roots<T: RootTool>(
 ) -> Result<ScanResults<T::Hit>> {
     let selection = job.selection();
     let policy = RootPolicy::new(selection.network, selection.timeout_secs)?;
-    let roots = utils::task::blocking("load search roots", SearchRoots::load).await??;
+    let roots =
+        utils::task::blocking(|| "load search roots".to_owned(), SearchRoots::load).await??;
     let selected: Vec<_> = roots
         .select(&selection.root)?
         .into_iter()

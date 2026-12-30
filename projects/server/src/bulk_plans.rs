@@ -62,6 +62,7 @@ pub(crate) fn spawn_prune() {
             name: "bulk_plans.prune",
             initial_delay: PRUNE_INTERVAL,
             interval: PRUNE_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(prune_tick),
     ));

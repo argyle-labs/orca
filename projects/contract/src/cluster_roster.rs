@@ -92,9 +92,10 @@ impl ClusterRoster for ClusterRosterProxy {
         let invoke = Arc::clone(&self.invoke);
         let name = self.name.clone();
         let call = crate::invocation_scope::capture("cluster_roster", &name);
-        let out = utils::task::blocking(&format!("cluster_roster '{name}' invoke"), move || {
-            invoke(ROSTER_OP, serde_json::json!({}), call)
-        })
+        let out = utils::task::blocking(
+            || format!("cluster_roster '{name}' invoke"),
+            move || invoke(ROSTER_OP, serde_json::json!({}), call),
+        )
         .await?
         .map_err(|e| {
             anyhow::anyhow!(

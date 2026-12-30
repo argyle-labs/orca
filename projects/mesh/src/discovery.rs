@@ -794,6 +794,7 @@ pub fn spawn_refresher(pki_dir: PathBuf, endpoints: ListenConfig) -> tokio::task
             name: "mesh.discovery.refresh",
             initial_delay: REFRESH_EVERY,
             interval: REFRESH_EVERY,
+            record: system::periodic::Record::Every,
         },
         move || {
             refresh(&pki_dir, endpoints)
@@ -1354,6 +1355,12 @@ mod tests {
             list.len()
         );
         assert!(list.starts_with("https://192.0.2.0:12001,"));
+    }
+
+    #[test]
+    fn mesh_document_parse_errors_name_the_file_and_line() {
+        let errors = validate_mesh_document("other = 1");
+        assert!(errors[0].starts_with("mesh.toml:1:"), "{errors:?}");
     }
 
     #[test]

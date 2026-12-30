@@ -275,9 +275,10 @@ impl TunnelProxy {
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("tunnel", &name);
-            let out = utils::task::blocking(&format!("tunnel '{name}' {op}"), move || {
-                invoke(op, args, call)
-            })
+            let out = utils::task::blocking(
+                || format!("tunnel '{name}' {op}"),
+                move || invoke(op, args, call),
+            )
             .await?
             .map_err(|e| {
                 anyhow::anyhow!(

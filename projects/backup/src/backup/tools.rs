@@ -20,12 +20,12 @@ const DEFAULT_INSTANCE: &str = "default";
 
 pub(crate) async fn instances_of(p: &Arc<dyn BackupProvider>) -> anyhow::Result<Vec<String>> {
     let p = Arc::clone(p);
-    utils::task::blocking("backup instances", move || p.instances()).await?
+    utils::task::blocking(|| "backup instances".to_owned(), move || p.instances()).await?
 }
 
 async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
     let (p2, i) = (Arc::clone(p), instance.to_owned());
-    utils::task::blocking("backup layout", move || p2.layout(&i))
+    utils::task::blocking(|| "backup layout".to_owned(), move || p2.layout(&i))
         .await
         .unwrap_or_else(|e| {
             tracing::warn!("[backup] {}: layout: {e:#}; using flat layout", p.kind());
@@ -292,7 +292,7 @@ async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
         });
         let fits_here = {
             let (t, placement) = (Arc::clone(&t), placement.clone());
-            utils::task::blocking("backup fit", move || t.fits(&placement)).await?
+            utils::task::blocking(|| "backup fit".to_owned(), move || t.fits(&placement)).await?
         };
         registered.push(TargetInfo {
             kind: t.kind().to_owned(),
@@ -1285,12 +1285,15 @@ fn resolve_target_retention(r: &BackupTargetRef) -> Retention {
 
 async fn target_retention(r: &BackupTargetRef) -> Retention {
     let owned = r.clone();
-    utils::task::blocking("backup retention", move || resolve_target_retention(&owned))
-        .await
-        .unwrap_or_else(|e| {
-            tracing::warn!("[backup] retention for {}/{}: {e:#}", r.kind, r.name);
-            contract::backup::resolve_retention(None, None).value
-        })
+    utils::task::blocking(
+        || "backup retention".to_owned(),
+        move || resolve_target_retention(&owned),
+    )
+    .await
+    .unwrap_or_else(|e| {
+        tracing::warn!("[backup] retention for {}/{}: {e:#}", r.kind, r.name);
+        contract::backup::resolve_retention(None, None).value
+    })
 }
 
 async fn run_backups(

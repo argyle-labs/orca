@@ -125,9 +125,10 @@ impl RunnerHost for RunnerHostProxy {
         Box::pin(async move {
             let args = serde_json::to_value(&request)?;
             let scope = crate::invocation_scope::capture("runner_host", &host);
-            let reply = utils::task::blocking(&format!("runner host '{host}' status"), move || {
-                invoke(RUNNER_STATUS_OP, args, scope)
-            })
+            let reply = utils::task::blocking(
+                || format!("runner host '{host}' status"),
+                move || invoke(RUNNER_STATUS_OP, args, scope),
+            )
             .await?
             .map_err(|e| {
                 anyhow!(

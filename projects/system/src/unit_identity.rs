@@ -220,6 +220,7 @@ pub fn spawn_mint_task() -> tokio::task::JoinHandle<()> {
             name: "unit.identity.mint.run",
             initial_delay: std::time::Duration::ZERO,
             interval: std::time::Duration::from_mins(1),
+            record: crate::periodic::Record::Every,
         },
         crate::periodic::boxed(|| async move {
             tokio::task::spawn_blocking(mint_queued).await??;

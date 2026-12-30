@@ -175,6 +175,7 @@ pub fn spawn_refresher(make_ctx: QuickCtxFactory) -> tokio::task::JoinHandle<()>
             name: "views.quick.refresh",
             initial_delay: Duration::ZERO,
             interval: REFRESH_EVERY,
+            record: system::periodic::Record::Every,
         },
         system::periodic::boxed(move || {
             let make_ctx = Arc::clone(&make_ctx);

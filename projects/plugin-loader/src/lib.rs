@@ -1878,9 +1878,10 @@ pub async fn dispatch(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<J
         let inv = invocation_for(ctx, name, &args);
         let dry_run = dry_run_args(&args);
         let args = without_apply_confirmation(args);
-        let result = utils::task::blocking(&format!("plugin invoke for '{name}'"), move || {
-            backing.invoke(&owned, args, inv.as_ref())
-        })
+        let result = utils::task::blocking(
+            || format!("plugin invoke for '{name}'"),
+            move || backing.invoke(&owned, args, inv.as_ref()),
+        )
         .await?;
         return plan_with_reaches(parse_invoke_result(result, name, &software), name, dry_run);
     }

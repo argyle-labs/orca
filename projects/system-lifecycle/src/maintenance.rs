@@ -47,6 +47,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.sweep",
             initial_delay: Duration::from_mins(1),
             interval: SWEEP_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(sweep_tick),
     ));
@@ -55,6 +56,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.db_size",
             initial_delay: Duration::from_secs(90),
             interval: DB_SIZE_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(db_size_tick),
     ));
@@ -63,6 +65,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.disk",
             initial_delay: Duration::from_secs(5),
             interval: DISK_CHECK_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(disk_tick),
     ));
@@ -71,6 +74,7 @@ pub fn spawn_periodic() {
             name: LOG_GUARD_SOURCE,
             initial_delay: Duration::from_mins(2),
             interval: DISK_CHECK_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(logs_tick),
     ));
@@ -79,6 +83,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.guest_disk",
             initial_delay: Duration::from_mins(3),
             interval: DISK_CHECK_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(guest_disk_tick),
     ));
@@ -87,6 +92,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.ci_cache_prune",
             initial_delay: Duration::from_mins(2),
             interval: CI_CACHE_PRUNE_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(ci_cache_prune_tick),
     ));
@@ -95,6 +101,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.runner_wedge",
             initial_delay: Duration::from_mins(5),
             interval: DISK_CHECK_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(runner_wedge_tick),
     ));
@@ -103,6 +110,7 @@ pub fn spawn_periodic() {
             name: "system.maintenance.baseline_plugin",
             initial_delay: Duration::from_secs(150),
             interval: BASELINE_PLUGIN_INTERVAL,
+            record: system::periodic::Record::Every,
         },
         periodic::boxed(baseline_plugin_tick),
     ));

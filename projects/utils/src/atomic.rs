@@ -33,10 +33,13 @@ pub fn write_json<T: serde::Serialize + ?Sized>(path: &Path, value: &T, mode: u3
 #[cfg(feature = "reactor")]
 pub async fn write_mode_async(path: &Path, contents: &[u8], mode: Option<u32>) -> Result<()> {
     let (path, contents) = (path.to_owned(), contents.to_owned());
-    crate::task::blocking("atomic write", move || {
-        mkdir_parent(&path)?;
-        replace_via_temp(&path, &contents, mode)
-    })
+    crate::task::blocking(
+        || "atomic write".to_owned(),
+        move || {
+            mkdir_parent(&path)?;
+            replace_via_temp(&path, &contents, mode)
+        },
+    )
     .await?
 }
 

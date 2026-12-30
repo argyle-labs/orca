@@ -959,9 +959,10 @@ impl AccountProxy {
             })?;
             let scrub = |msg: String| anyhow::anyhow!(scrubbed(&msg, &secret));
             let call = crate::invocation_scope::capture("account", &name);
-            let out = utils::task::blocking(&format!("account '{name}' {op}"), move || {
-                invoke(op, args, call)
-            })
+            let out = utils::task::blocking(
+                || format!("account '{name}' {op}"),
+                move || invoke(op, args, call),
+            )
             .await
             .map_err(|e| scrub(e.to_string()))?
             .map_err(|e| match e.get(UNSUPPORTED_KEY).and_then(|v| v.as_str()) {

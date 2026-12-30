@@ -12,6 +12,15 @@ pub struct Position {
 }
 
 impl Position {
+    pub const START: Self = Self { line: 1, column: 1 };
+
+    #[must_use]
+    pub fn of_toml(source: &str, error: &toml::de::Error) -> Self {
+        error
+            .span()
+            .map_or(Self::START, |span| Self::of(source, span.start))
+    }
+
     #[must_use]
     pub fn of(source: &str, offset: usize) -> Self {
         let before = source.get(..offset).unwrap_or(source);
@@ -43,10 +52,7 @@ impl DocDiagnostic {
     pub fn from_toml(doc: DocName, source: &str, error: &toml::de::Error) -> Self {
         Self {
             doc,
-            at: Some(Position::of(
-                source,
-                error.span().map_or(0, |span| span.start),
-            )),
+            at: Some(Position::of_toml(source, error)),
             message: error.message().to_owned(),
         }
     }

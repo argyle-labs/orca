@@ -49,13 +49,16 @@ impl ContainerRuntimeProxy {
         let invoke = Arc::clone(&self.invoke);
         let call =
             utils::invocation_scope::capture("container_runtime", &format!("{:?}", self.kind));
-        let out = utils::task::blocking(op, move || {
-            let out = invoke(op, args, call);
-            if changes_containers(op) {
-                contract::swr::forget_container_listings();
-            }
-            out
-        })
+        let out = utils::task::blocking(
+            || op.to_owned(),
+            move || {
+                let out = invoke(op, args, call);
+                if changes_containers(op) {
+                    contract::swr::forget_container_listings();
+                }
+                out
+            },
+        )
         .await
         .map_err(|e| AdapterError::Transport(e.to_string()))?
         .map_err(|e| {

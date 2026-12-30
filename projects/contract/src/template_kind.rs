@@ -263,9 +263,10 @@ impl TemplateKindProxy {
             let args =
                 args.map_err(|e| anyhow::anyhow!("template_kind '{name}' {op} encode args: {e}"))?;
             let call = crate::invocation_scope::capture("template_kind", &name);
-            let out = utils::task::blocking(&format!("template_kind '{name}' {op}"), move || {
-                invoke(op, args, call)
-            })
+            let out = utils::task::blocking(
+                || format!("template_kind '{name}' {op}"),
+                move || invoke(op, args, call),
+            )
             .await?
             .map_err(|e| {
                 anyhow::anyhow!(

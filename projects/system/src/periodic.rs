@@ -17,6 +17,22 @@ pub struct PeriodicSpec {
     pub name: &'static str,
     pub initial_delay: Duration,
     pub interval: Duration,
+    pub record: Record,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Record {
+    Every,
+    FailuresAndChanges,
+}
+
+impl Record {
+    const fn wants(self, ok: bool, previous: Option<bool>) -> bool {
+        match self {
+            Self::Every => true,
+            Self::FailuresAndChanges => !ok || !matches!(previous, Some(true)),
+        }
+    }
 }
 
 static DAEMON_KEY: std::sync::OnceLock<contract::invocation_scope::DaemonKey> =
@@ -30,6 +46,11 @@ pub fn init() -> Result<(), contract::invocation_scope::KeyStolen> {
         .ok_or(contract::invocation_scope::KeyStolen("daemon"))?;
     drop(DAEMON_KEY.set(key));
     Ok(())
+}
+
+#[must_use]
+pub fn daemon_ready() -> bool {
+    DAEMON_KEY.get().is_some()
 }
 
 pub(crate) fn daemon_key() -> Option<&'static contract::invocation_scope::DaemonKey> {
@@ -59,7 +80,7 @@ where
         spec,
         boxed(move || {
             let tick = Arc::clone(&tick);
-            async move { utils::task::blocking(spec.name, move || tick()).await? }
+            async move { utils::task::blocking(move || spec.name.to_owned(), move || tick()).await? }
         }),
     )
 }
@@ -79,8 +100,9 @@ pub fn spawn_stateful<S: Send + 'static>(
         {
             return;
         }
+        let mut previous = None;
         loop {
-            run_one(spec.name, tick(&mut state)).await;
+            previous = Some(run_one(spec, tick(&mut state), previous).await);
             if sleep_or_shutdown(spec.interval).await == Wake::Shutdown {
                 return;
             }
@@ -88,7 +110,12 @@ pub fn spawn_stateful<S: Send + 'static>(
     }))
 }
 
-async fn run_one(name: &'static str, tick: BoxFuture<'_, anyhow::Result<()>>) {
+async fn run_one(
+    spec: PeriodicSpec,
+    tick: BoxFuture<'_, anyhow::Result<()>>,
+    previous: Option<bool>,
+) -> bool {
+    let name = spec.name;
     let started_iso = utils::time::now_rfc3339();
     let t0 = std::time::Instant::now();
 
@@ -102,15 +129,19 @@ async fn run_one(name: &'static str, tick: BoxFuture<'_, anyhow::Result<()>>) {
         debug!("[{name}] tick: {e:#}");
     }
 
-    if let Err(e) = record_run(
-        name,
-        &started_iso,
-        &finished_iso,
-        error.as_deref(),
-        duration_ms,
-    ) {
+    let ok = outcome.is_ok();
+    if spec.record.wants(ok, previous)
+        && let Err(e) = record_run(
+            name,
+            &started_iso,
+            &finished_iso,
+            error.as_deref(),
+            duration_ms,
+        )
+    {
         debug!("[{name}] record_run: {e:#}");
     }
+    ok
 }
 
 fn record_run(
@@ -158,6 +189,7 @@ mod tests {
                 name: "daemon-scope-test",
                 initial_delay: Duration::ZERO,
                 interval: Duration::from_hours(1),
+                record: Record::Every,
             },
             boxed(move || {
                 let tx = tx.clone();

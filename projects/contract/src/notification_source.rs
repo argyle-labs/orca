@@ -141,17 +141,17 @@ impl NotificationSource for SourceProxy {
         let name = self.name.clone();
         Box::pin(async move {
             let call = crate::invocation_scope::capture("notification_source", &name);
-            let out =
-                utils::task::blocking(&format!("notification_source '{name}' poll"), move || {
-                    invoke(POLL_OP, serde_json::json!({}), call)
-                })
-                .await?
-                .map_err(|e| {
-                    anyhow::anyhow!(
-                        "notification_source '{name}' poll failed: {}",
-                        crate::render_invoke_error(&e)
-                    )
-                })?;
+            let out = utils::task::blocking(
+                || format!("notification_source '{name}' poll"),
+                move || invoke(POLL_OP, serde_json::json!({}), call),
+            )
+            .await?
+            .map_err(|e| {
+                anyhow::anyhow!(
+                    "notification_source '{name}' poll failed: {}",
+                    crate::render_invoke_error(&e)
+                )
+            })?;
             serde_json::from_value(out).map_err(|e| {
                 anyhow::anyhow!("notification_source '{name}' poll returned invalid JSON: {e}")
             })
@@ -165,7 +165,7 @@ impl NotificationSource for SourceProxy {
         Box::pin(async move {
             let call = crate::invocation_scope::capture("notification_source", &name);
             utils::task::blocking(
-                &format!("notification_source '{name}' dismiss"),
+                || format!("notification_source '{name}' dismiss"),
                 move || invoke(DISMISS_OP, args, call),
             )
             .await?

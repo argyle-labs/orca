@@ -199,9 +199,10 @@ impl SecurityScanner for ScannerProxy {
         Box::pin(async move {
             let args = serde_json::to_value(&request)?;
             let call = crate::invocation_scope::capture("security", &name);
-            let out = utils::task::blocking(&format!("security '{name}' scan"), move || {
-                invoke(SCAN_OP, args, call)
-            })
+            let out = utils::task::blocking(
+                || format!("security '{name}' scan"),
+                move || invoke(SCAN_OP, args, call),
+            )
             .await?
             .map_err(|e| {
                 anyhow!(
