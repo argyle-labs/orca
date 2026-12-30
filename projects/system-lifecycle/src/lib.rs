@@ -18,6 +18,7 @@ pub mod lxc_exec;
 pub mod maintenance;
 pub mod mcp_client_config;
 pub mod package;
+pub mod plugin_pin;
 pub mod privilege_tools;
 pub mod schedule_tools;
 pub mod scheduler;

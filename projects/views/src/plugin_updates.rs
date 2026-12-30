@@ -231,6 +231,8 @@ mod tests {
                 executed: false,
                 note: String::new(),
                 load_error: None,
+                rows: Vec::new(),
+                errors: Vec::new(),
             })
         }
     }

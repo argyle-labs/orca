@@ -26,6 +26,7 @@ serde_json = { workspace = true }
 
 utils = { workspace = true, features = ["rt"] }
 net = { workspace = true }
+url = { workspace = true }
 scrub = { workspace = true }
 croner = { workspace = true }
 chrono = { workspace = true }

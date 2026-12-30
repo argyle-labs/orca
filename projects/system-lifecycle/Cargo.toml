@@ -55,6 +55,7 @@ rustix = { workspace = true, features = ["fs", "process"] }
 
 [dev-dependencies]
 system = { workspace = true, features = ["test-util"] }
+system-plugins = { workspace = true, features = ["test-util"] }
 spec = { workspace = true }
 plugin-loader = { workspace = true, features = ["testing"] }
 utils = { workspace = true, features = ["test-scope"] }

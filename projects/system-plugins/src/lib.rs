@@ -1,4 +1,5 @@
 pub mod install_guard;
+pub mod install_record;
 #[cfg(unix)]
 pub mod plugin_apply;
 pub mod plugin_discovery;

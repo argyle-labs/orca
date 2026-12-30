@@ -1,5 +1,6 @@
 use anyhow::{Context, Result, bail};
 
+use system::release_source::ReleaseSource;
 use system::update;
 
 const GITHUB_API_VERSION: &str = "2022-11-28";
@@ -113,11 +114,7 @@ fn check_signature_under(
     Ok(())
 }
 
-fn repo_api_base(repo_url: &str) -> Option<String> {
-    repo_api_base_from(&update::release_host_api_base(), repo_url)
-}
-
-fn repo_api_base_from(host_api_base: &str, repo_url: &str) -> Option<String> {
+fn owner_repo(repo_url: &str) -> Option<String> {
     let rest = repo_url
         .trim_end_matches('/')
         .strip_prefix("https://github.com/")?;
@@ -127,7 +124,16 @@ fn repo_api_base_from(host_api_base: &str, repo_url: &str) -> Option<String> {
     if owner.is_empty() || repo.is_empty() {
         return None;
     }
-    Some(format!("{host_api_base}/repos/{owner}/{repo}"))
+    Some(format!("{owner}/{repo}"))
+}
+
+fn repo_sources(repo_url: &str) -> Result<Vec<ReleaseSource>> {
+    let repo = owner_repo(repo_url)
+        .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
+    Ok(system::release_source::configured_or_defaults()
+        .iter()
+        .map(|s| s.for_repo(&repo))
+        .collect())
 }
 
 fn asset_name(name: &str, version: &str, triple: &str) -> String {
@@ -148,30 +154,6 @@ fn checksum_token(contents: &[u8]) -> String {
         .next()
         .unwrap_or_default()
         .to_owned()
-}
-
-fn split_origin(url: &str) -> Option<(&str, &str)> {
-    let (scheme, rest) = url.split_once("://")?;
-    let slash = rest.find('/')?;
-    url.split_at_checked(scheme.len() + "://".len() + slash)
-}
-
-fn localize_asset_url(browser: &str) -> String {
-    localize_against(
-        browser,
-        update::source_is_github(),
-        &update::release_host_api_base(),
-    )
-}
-
-fn localize_against(browser: &str, source_is_github: bool, release_host_api_base: &str) -> String {
-    if source_is_github {
-        return browser.to_owned();
-    }
-    match (split_origin(release_host_api_base), split_origin(browser)) {
-        (Some((src_origin, _)), Some((_, path))) => format!("{src_origin}{path}"),
-        _ => browser.to_owned(),
-    }
 }
 
 async fn download_public(client: &net::http::Client, url: &str) -> Result<Vec<u8>> {
@@ -229,26 +211,45 @@ pub struct PluginSource<'a> {
 }
 
 pub async fn resolve_version(source: PluginSource<'_>) -> Result<String> {
-    let token = active_api_token(source.env);
-    let client = net::http::shared();
-    let release = resolve_release(source, client, &token).await?;
-    Ok(release.tag_name.trim_start_matches('v').to_owned())
+    let resolved = resolve_release(source).await?;
+    Ok(resolved.release.tag_name.trim_start_matches('v').to_owned())
 }
 
-async fn resolve_release(
+struct ResolvedRelease {
+    from: ReleaseSource,
+    token: utils::secret::Secret<String>,
+    release: PluginRelease,
+}
+
+async fn resolve_release(source: PluginSource<'_>) -> Result<ResolvedRelease> {
+    let sources = repo_sources(source.repo_url)?;
+    let github_token = update::resolve_github_token(source.env);
+    let github_token = github_token.as_str();
+    system::release_source::SourceAttempt::live(&sources)
+        .first_success(|from| async move {
+            let token = from.token(github_token);
+            let release = resolve_release_from(source, from.api(), token).await?;
+            Ok(ResolvedRelease {
+                token: utils::secret::Secret::new(token.to_owned()),
+                from,
+                release,
+            })
+        })
+        .await
+}
+
+async fn resolve_release_from(
     source: PluginSource<'_>,
-    client: &net::http::Client,
+    api: &str,
     token: &str,
 ) -> Result<PluginRelease> {
     let PluginSource {
         name,
-        repo_url,
         version,
         prereleases,
         ..
     } = source;
-    let api = repo_api_base(repo_url)
-        .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
+    let client = net::http::shared();
     let ua = format!("orca/{}", utils::build_info::version());
     let get = |url: String| {
         let mut r = client
@@ -346,23 +347,20 @@ pub async fn fetch(source: PluginSource<'_>, unsigned: Unsigned) -> Result<Fetch
     Ok(fetched)
 }
 
-fn active_api_token(env: &contract::config::OrcaEnv) -> String {
-    if update::source_is_github() {
-        update::resolve_github_token(env)
-    } else {
-        String::new()
-    }
-}
-
 pub async fn fetch_for_target(source: PluginSource<'_>, triple: &str) -> Result<FetchedPlugin> {
     let name = source.name;
     if triple == "unknown-target" {
         bail!("empty/unknown target triple; cannot resolve a matching plugin asset");
     }
-    let token = active_api_token(source.env);
-
-    let client = net::http::shared();
-    let release = resolve_release(source, client, &token).await?;
+    let ResolvedRelease {
+        from,
+        token,
+        release,
+    } = resolve_release(source).await?;
+    let served = Served {
+        api: from.api(),
+        token: token.expose_secret(),
+    };
     let resolved = release.tag_name.trim_start_matches('v').to_owned();
 
     let candidates = crate::release_targets::linux_asset_candidates(triple);
@@ -387,7 +385,7 @@ pub async fn fetch_for_target(source: PluginSource<'_>, triple: &str) -> Result<
             )
         })?;
 
-    let (bytes, sha256, minisig) = download_verified(name, &release, &want, asset, &token).await?;
+    let (bytes, sha256, minisig) = download_verified(name, &release, &want, asset, served).await?;
     Ok(FetchedPlugin {
         bytes,
         version: resolved,
@@ -397,25 +395,28 @@ pub async fn fetch_for_target(source: PluginSource<'_>, triple: &str) -> Result<
     })
 }
 
+#[derive(Clone, Copy)]
+struct Served<'a> {
+    api: &'a str,
+    token: &'a str,
+}
+
 async fn download_verified(
     name: &str,
     release: &PluginRelease,
     want: &str,
     asset: &PluginAsset,
-    token: &str,
+    served: Served<'_>,
 ) -> Result<(Vec<u8>, String, Option<String>)> {
     let client = net::http::shared();
     let fetch_one = |a: &PluginAsset| {
-        let (url, browser, tok) = (
-            a.url.clone(),
-            a.browser_download_url.clone(),
-            token.to_owned(),
-        );
+        let (url, browser) = (a.url.clone(), a.browser_download_url.clone());
+        let tok = system::release_source::github_token_for(&url, served.token).to_owned();
         async move {
             if !tok.is_empty() {
                 update::download_asset(client, &url, &tok).await
             } else if !browser.is_empty() {
-                download_public(client, &localize_asset_url(&browser)).await
+                download_public(client, &update::localize_for(served.api, &browser)).await
             } else {
                 bail!("no download URL for asset and no github token to use the API URL")
             }
@@ -481,11 +482,21 @@ pub async fn fetch_file(
     ref_: Option<&str>,
     env: &contract::config::OrcaEnv,
 ) -> Result<FetchedFile> {
-    let api = repo_api_base(repo_url)
-        .with_context(|| format!("catalog repoUrl is not a github.com URL: {repo_url}"))?;
-    let token = active_api_token(env);
-    let client = net::http::shared();
-    fetch_file_from(client, &api, &token, path, ref_).await
+    let sources = repo_sources(repo_url)?;
+    let github_token = update::resolve_github_token(env);
+    let github_token = github_token.as_str();
+    system::release_source::SourceAttempt::live(&sources)
+        .first_success(|from| async move {
+            fetch_file_from(
+                net::http::shared(),
+                from.api(),
+                from.token(github_token),
+                path,
+                ref_,
+            )
+            .await
+        })
+        .await
 }
 
 async fn fetch_file_from(
@@ -684,90 +695,26 @@ mod tests {
     }
 
     #[test]
-    fn split_origin_splits_at_first_path_slash() {
-        assert_eq!(
-            split_origin("https://gitea.example/a/b/c"),
-            Some(("https://gitea.example", "/a/b/c"))
-        );
-        assert_eq!(
-            split_origin("http://10.0.0.20:3000/api/v1"),
-            Some(("http://10.0.0.20:3000", "/api/v1"))
-        );
-        assert_eq!(split_origin("https://gitea.example"), None);
-        assert_eq!(split_origin("not-a-url"), None);
-    }
-
-    #[test]
-    fn localize_rewrites_gitea_asset_origin_to_reachable_source() {
-        let browser =
-            "https://gitea.example/argyle-labs/peacock/releases/download/v0.0.2/peacock-x86_64";
-        assert_eq!(
-            localize_against(browser, false, "http://10.0.0.20:3000/api/v1"),
-            "http://10.0.0.20:3000/argyle-labs/peacock/releases/download/v0.0.2/peacock-x86_64"
-        );
-    }
-
-    #[test]
-    fn localize_is_noop_when_source_host_matches() {
-        let browser = "https://gitea.example/argyle-labs/peacock/releases/download/v0.0.2/a";
-        assert_eq!(
-            localize_against(browser, false, "https://gitea.example/api/v1"),
-            browser
-        );
-    }
-
-    #[test]
-    fn localize_is_noop_for_github_source() {
-        let browser = "https://github.com/x/y/releases/download/v1/a";
-        assert_eq!(
-            localize_against(browser, true, "https://api.github.com"),
-            browser
-        );
-    }
-
-    const GH: &str = "https://api.github.com";
-
-    #[test]
-    fn repo_api_base_maps_github_url() {
-        assert_eq!(
-            repo_api_base_from(GH, "https://github.com/argyle-labs/proxmox").as_deref(),
-            Some("https://api.github.com/repos/argyle-labs/proxmox")
-        );
-        assert_eq!(
-            repo_api_base_from(GH, "https://github.com/argyle-labs/proxmox/").as_deref(),
-            Some("https://api.github.com/repos/argyle-labs/proxmox")
-        );
-    }
-
-    #[test]
-    fn repo_api_base_maps_gitea_host_override() {
-        assert_eq!(
-            repo_api_base_from(
-                "https://gitea.example/api/v1",
-                "https://github.com/argyle-labs/proxmox"
-            )
-            .as_deref(),
-            Some("https://gitea.example/api/v1/repos/argyle-labs/proxmox")
-        );
-    }
-
-    #[test]
-    fn repo_api_base_rejects_non_github() {
-        assert_eq!(repo_api_base_from(GH, "https://gitlab.com/x/y"), None);
-        assert_eq!(
-            repo_api_base_from(GH, "https://github.com/only-owner"),
-            None
-        );
-    }
-
-    #[test]
-    fn repo_api_base_trims_trailing_and_deep_paths() {
-        assert_eq!(
-            repo_api_base_from(GH, "https://github.com/argyle-labs/proxmox/tree/main").as_deref(),
-            Some("https://api.github.com/repos/argyle-labs/proxmox")
-        );
-        assert_eq!(repo_api_base_from(GH, "https://github.com//repo"), None);
-        assert_eq!(repo_api_base_from(GH, "https://github.com/owner/"), None);
+    fn owner_repo_takes_the_first_two_github_path_segments() {
+        for url in [
+            "https://github.com/argyle-labs/proxmox",
+            "https://github.com/argyle-labs/proxmox/",
+            "https://github.com/argyle-labs/proxmox/tree/main",
+        ] {
+            assert_eq!(
+                owner_repo(url).as_deref(),
+                Some("argyle-labs/proxmox"),
+                "{url}"
+            );
+        }
+        for bad in [
+            "https://gitlab.com/x/y",
+            "https://github.com/only-owner",
+            "https://github.com//repo",
+            "https://github.com/owner/",
+        ] {
+            assert_eq!(owner_repo(bad), None, "{bad}");
+        }
     }
 
     #[test]
@@ -1343,5 +1290,94 @@ mod tests {
                 "ok"
             );
         }
+    }
+
+    async fn resolve_against(sources: Vec<ReleaseSource>) -> Result<String> {
+        resolve_version_against(sources, None).await
+    }
+
+    async fn resolve_version_against(
+        sources: Vec<ReleaseSource>,
+        version: Option<&str>,
+    ) -> Result<String> {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            system::release_source::set(sources).expect("set sources");
+            resolve_version(PluginSource {
+                name: "unraid",
+                repo_url: "https://github.com/argyle-labs/unraid",
+                version,
+                prereleases: Prereleases::Exclude,
+                env: &contract::config::OrcaEnv::default(),
+            })
+            .await
+        })
+        .await
+    }
+
+    async fn serving(tag: Option<&str>) -> wiremock::MockServer {
+        use wiremock::matchers::{method, path};
+        let server = wiremock::MockServer::start().await;
+        let response = tag.map_or_else(
+            || wiremock::ResponseTemplate::new(502),
+            |tag| {
+                wiremock::ResponseTemplate::new(200).set_body_json(serde_json::json!([{
+                    "tag_name": tag,
+                    "assets": [{ "name": format!("unraid-{tag}-x86_64-unknown-linux-musl") }],
+                }]))
+            },
+        );
+        wiremock::Mock::given(method("GET"))
+            .and(path("/api/v1/repos/argyle-labs/unraid/releases"))
+            .respond_with(response)
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn gitea_at(server: &wiremock::MockServer) -> ReleaseSource {
+        ReleaseSource::Gitea(format!("{}/api/v1/repos/argyle-labs/orca", server.uri()))
+    }
+
+    #[tokio::test]
+    async fn the_first_configured_source_decides_the_plugin_version() {
+        let gitea = serving(Some("v0.1.9")).await;
+        let mirror = serving(Some("v0.1.8")).await;
+        let resolved = resolve_against(vec![gitea_at(&gitea), gitea_at(&mirror)]).await;
+        assert_eq!(resolved.unwrap(), "0.1.9");
+        assert!(
+            mirror
+                .received_requests()
+                .await
+                .unwrap_or_default()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_mistyped_version_is_an_answer_and_cools_no_source() {
+        let gitea = serving(Some("v0.1.9")).await;
+        let mirror = serving(Some("v0.1.9")).await;
+        let sources = vec![gitea_at(&gitea), gitea_at(&mirror)];
+        let err = resolve_version_against(sources.clone(), Some("0.1.9-typo"))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains("404"), "{err:#}");
+        let now = std::time::Instant::now();
+        for source in &sources {
+            let repo = source.for_repo("argyle-labs/unraid");
+            assert!(
+                !system::release_source::failures().is_cooling(&repo, now),
+                "{repo}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failing_source_falls_through_to_the_next_in_order() {
+        let down = serving(None).await;
+        let mirror = serving(Some("v0.1.8")).await;
+        let resolved = resolve_against(vec![gitea_at(&down), gitea_at(&mirror)]).await;
+        assert_eq!(resolved.unwrap(), "0.1.8");
     }
 }

@@ -19,6 +19,9 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     let fleet_update: Arc<dyn system::fleet::FleetUpdateHook + Send + Sync> =
         Arc::new(system_lifecycle::fleet_update::MeshFleetUpdateHook);
     ctx.register_service(fleet_update);
+    let plugin_fleet_update: Arc<dyn system::fleet::PluginFleetUpdateHook + Send + Sync> =
+        Arc::new(system_lifecycle::fleet_update::MeshPluginFleetUpdateHook);
+    ctx.register_service(plugin_fleet_update);
     mesh::register_host_transport(&mut ctx);
     let cluster_roster: Arc<dyn contract::ClusterRoster> =
         Arc::new(contract::cluster_roster::AggregateClusterRoster);
