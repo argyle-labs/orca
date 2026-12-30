@@ -307,6 +307,15 @@ fn leg_ctx(ctx: &contract::ToolCtx, execute: bool) -> contract::ToolCtx {
     leg
 }
 
+fn leg_args(leg: Leg<'_>) -> SystemUpdateArgs {
+    SystemUpdateArgs {
+        self_only: true,
+        dry_run_leg: true,
+        version: leg.version.map(str::to_owned),
+        ..Default::default()
+    }
+}
+
 async fn run_system(t: &Target, leg: Leg<'_>, ctx: &contract::ToolCtx) -> FleetSystemResult {
     let execute = leg.execute;
     let mut row = FleetSystemResult {
@@ -319,13 +328,9 @@ async fn run_system(t: &Target, leg: Leg<'_>, ctx: &contract::ToolCtx) -> FleetS
         row.reason = Some(ASLEEP_SKIPPED.into());
         return row;
     }
-    let args = SystemUpdateArgs {
-        self_only: true,
-        dry_run_leg: true,
-        version: leg.version.map(str::to_owned),
-        ..Default::default()
-    };
-    match dispatch_at::<crate::commands::SystemUpdate>(t, args, &leg_ctx(ctx, execute)).await {
+    match dispatch_at::<crate::commands::SystemUpdate>(t, leg_args(leg), &leg_ctx(ctx, execute))
+        .await
+    {
         Ok(SystemUpdateResult::Update(out)) => {
             row.current = Some(out.current_version.clone());
             row.target.clone_from(&out.latest);
@@ -549,7 +554,12 @@ pub async fn fleet_update(
         prerelease: system::update_state::prerelease_for_this_host(req.prerelease),
         daemons_only: req.scope == system::fleet::FleetUpdateScope::DaemonsOnly,
     };
-    let version = req.version.as_deref();
+    let version = match pinned_version(req.version, ctx).await {
+        Ok(v) => v,
+        Err(e) => return Ok(run.refuse(format!("cannot resolve the release to roll: {e:#}"))),
+    };
+    run.note(format!("rolling every system to {version}"));
+    let version = Some(version.as_str());
     if !execute {
         probe_fleet(&targets, plan, version, ctx, &mut run).await;
         return Ok(run.out);
@@ -558,6 +568,20 @@ pub async fn fleet_update(
     roll_plugins(&targets, plan, ctx, &mut run).await;
     roll_local_daemon(&targets, version, ctx, &mut run).await;
     Ok(run.out)
+}
+
+async fn pinned_version(requested: Option<String>, ctx: &contract::ToolCtx) -> Result<String> {
+    if let Some(v) = requested {
+        return Ok(v);
+    }
+    let token = system::update::resolve_github_token(&ctx.config.env);
+    let channel = crate::commands::effective_channel();
+    system::update::list_versions(channel, &token)
+        .await?
+        .into_iter()
+        .next()
+        .map(|entry| entry.tag)
+        .with_context(|| format!("no release on the {} channel", channel.as_marker()))
 }
 
 #[derive(Clone, Copy)]
@@ -1301,6 +1325,56 @@ mod tests {
                 .is_none_or(|r| !r.contains("api.github.com")),
             "{row:?}"
         );
+    }
+
+    #[test]
+    fn a_pinned_version_reaches_a_remote_leg() {
+        let args = leg_args(Leg {
+            execute: true,
+            version: Some("v1.2.3"),
+        });
+        assert_eq!(args.version.as_deref(), Some("v1.2.3"));
+        assert!(args.self_only && args.dry_run_leg);
+    }
+
+    #[test]
+    fn every_leg_of_a_roll_receives_the_one_pinned_version() {
+        let src = include_str!("fleet_update.rs");
+        let body = fn_body(src, "pub async fn fleet_update(");
+        assert!(body.contains("pinned_version(req.version, ctx)"));
+        assert_eq!(body.matches("version, ctx, &mut run)").count(), 3, "{body}");
+    }
+
+    #[tokio::test]
+    async fn an_unpinned_roll_pins_the_coordinators_newest_release() {
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v1/repos/argyle-labs/orca/releases"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                {"tag_name": "v998.0.0", "assets": [{}]},
+                {"tag_name": "v999.0.0", "assets": [{}]},
+            ])))
+            .mount(&server)
+            .await;
+        let api = format!("{}/api/v1/repos/argyle-labs/orca", server.uri());
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()));
+        let (resolved, kept) = db::with_db_path(tmp.path().join("orca.db"), async {
+            db::pool::Db::process()
+                .write(|c| db::settings::set(c, system::update::RELEASE_SOURCE_API_KEY, &api))
+                .expect("set release source");
+            let resolved = pinned_version(None, &ctx).await.expect("resolved");
+            let kept = pinned_version(Some("v1.0.0".into()), &ctx)
+                .await
+                .expect("kept");
+            (resolved, kept)
+        })
+        .await;
+        assert_eq!(resolved, "v999.0.0");
+        assert_eq!(kept, "v1.0.0");
     }
 
     #[tokio::test]

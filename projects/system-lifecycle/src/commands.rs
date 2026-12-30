@@ -535,6 +535,24 @@ fn dry_run_unpreviewable_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     fleet_incompatible_arg(args)
 }
 
+fn invalid_args(message: impl Into<String>) -> anyhow::Error {
+    contract::OrcaError::invalid(message)
+        .with_code("args.invalid")
+        .into()
+}
+
+fn release_source_conflict(args: &SystemUpdateArgs) -> Option<&'static str> {
+    args.release_source.as_ref()?;
+    [
+        ("version", args.version.is_some()),
+        ("expected_digests", !args.expected_digests.is_empty()),
+        ("fleet_options", !args.fleet_options.is_empty()),
+        ("os_packages", args.has_host_action(HostAction::OsPackages)),
+    ]
+    .into_iter()
+    .find_map(|(name, present)| present.then_some(name))
+}
+
 fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     [
         ("hostname", args.hostname.is_some()),
@@ -622,11 +640,16 @@ async fn system_update(
     if ctx.dry_run()
         && let Some(arg) = dry_run_unpreviewable_arg(&args)
     {
-        return Err(contract::OrcaError::invalid(format!(
+        return Err(invalid_args(format!(
             "system.update cannot preview `{arg}`; dryRun covers the daemon and plugin update only"
-        ))
-        .with_code("args.invalid")
-        .into());
+        )));
+    }
+
+    if let Some(arg) = release_source_conflict(&args) {
+        return Err(invalid_args(format!(
+            "`release_source` only records the release source and applies no update; drop \
+             `{arg}` and run it as a separate `system.update`"
+        )));
     }
 
     let addressed = args.id.clone();
@@ -644,13 +667,11 @@ async fn system_update(
 
     if !this_system && fleet_incompatible_arg(&args).is_none() {
         if ctx.relayed() {
-            return Err(contract::OrcaError::invalid(
+            return Err(invalid_args(
                 "system.update reached this system over the mesh without `--id`, which would \
                  roll the whole fleet from here; pass `--id <system id>` to update one system, or \
                  omit `--peer` to roll every system",
-            )
-            .with_code("args.invalid")
-            .into());
+            ));
         }
         return update_every_system(&args, ctx).await;
     }
@@ -1026,7 +1047,7 @@ async fn apply_os_packages(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Opti
     }
 }
 
-fn effective_channel() -> Channel {
+pub(crate) fn effective_channel() -> Channel {
     let stored = read_channel_marker().unwrap_or(Channel::Stable);
     let implied = Channel::from_version(utils::build_info::version());
     if stored == Channel::Beta || implied == Channel::Beta {
@@ -1053,6 +1074,11 @@ async fn apply_binary_update(
         return apply_from_dev_source(&src, log).await;
     }
     if let Some(ver) = non_blank(args.version.as_deref()) {
+        if normalise_version(ver) == normalise_version(utils::build_info::version()) {
+            log.notes
+                .push(format!("already on {}", normalise_version(ver)));
+            return None;
+        }
         return apply_one_shot_version(
             OneShot {
                 version: ver,
@@ -2723,7 +2749,42 @@ mod tests {
         let Err(err) = system_update(SystemUpdateArgs::default(), &ctx).await else {
             panic!("an id-less update over the mesh must not roll the fleet");
         };
-        assert!(err.to_string().contains("pass `--id <system id>`"), "{err}");
+        assert_eq!(error_code(&err), Some("args.invalid"), "{err}");
+    }
+
+    fn error_code(err: &anyhow::Error) -> Option<&str> {
+        err.downcast_ref::<contract::OrcaError>()
+            .and_then(|e| e.code.as_deref())
+    }
+
+    #[tokio::test]
+    async fn a_peer_dispatched_update_with_an_id_is_served() {
+        let mut ctx = unreachable_dev_source_ctx();
+        ctx.register_service(contract::mesh_relay::RelayingPeer("caller".into()));
+        let id = "019f0000-0000-7000-8000-0000000000ab";
+        std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
+        let args = SystemUpdateArgs {
+            id: Some(id.parse().unwrap()),
+            view: Some(UpdateView::Channels),
+            ..Default::default()
+        };
+        let SystemUpdateResult::Update(out) = system_update(args, &ctx).await.unwrap() else {
+            panic!("an addressed relayed update returns the update shape");
+        };
+        assert!(attempted_apply(&out), "{out:?}");
+    }
+
+    #[tokio::test]
+    async fn a_release_source_with_a_version_is_refused() {
+        let args = SystemUpdateArgs {
+            release_source: Some(UNREACHABLE_GITEA.to_owned()),
+            version: Some("v1.2.3".to_owned()),
+            ..Default::default()
+        };
+        let Err(err) = system_update(args, &serve_ctx()).await else {
+            panic!("release_source with version must be refused");
+        };
+        assert_eq!(error_code(&err), Some("args.invalid"), "{err}");
     }
 
     #[tokio::test]

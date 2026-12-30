@@ -73,7 +73,11 @@ fn host_root_of(base: &str) -> String {
 
 #[must_use]
 pub fn source_is_github() -> bool {
-    release_api_base().starts_with("https://api.github.com/")
+    is_github_api(&release_api_base())
+}
+
+fn is_github_api(api: &str) -> bool {
+    api.starts_with("https://api.github.com/")
 }
 
 fn split_origin(url: &str) -> Option<(&str, &str)> {
@@ -98,7 +102,11 @@ fn localize_against(browser: &str, source_is_github: bool, release_host_api_base
 }
 
 fn effective_token(token: &str) -> &str {
-    if source_is_github() { token } else { "" }
+    token_for(&release_api_base(), token)
+}
+
+fn token_for<'a>(api: &str, token: &'a str) -> &'a str {
+    if is_github_api(api) { token } else { "" }
 }
 
 #[cfg(all(target_arch = "aarch64", target_os = "macos"))]
@@ -185,18 +193,25 @@ pub struct Asset {
     pub url: String,
 }
 
+async fn fetch_releases<T: for<'de> serde::Deserialize<'de>>(
+    api: &str,
+    token: &str,
+) -> Result<Vec<T>> {
+    let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
+    let url = format!("{api}/releases?per_page=100&limit=100");
+    github_get(net::http::shared(), url, token_for(api, token), &user_agent)
+        .await
+        .with_context(|| format!("release API request to {api} failed"))?
+        .json()
+        .context("failed to parse releases JSON")
+}
+
 pub async fn check_for_update(channel: Channel, token: &str) -> Result<Option<UpdateInfo>> {
     let client = net::http::shared();
     let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
-    let token = effective_token(token);
     let api = release_api_base();
-
-    let list_url = format!("{api}/releases?per_page=100&limit=100");
-    let mut releases: Vec<Release> = github_get(client, list_url, token, &user_agent)
-        .await
-        .context("release API request failed")?
-        .json()
-        .context("failed to parse releases JSON")?;
+    let mut releases: Vec<Release> = fetch_releases(&api, token).await?;
+    let token = token_for(&api, token);
 
     let latest_url = format!("{api}/releases/latest");
     match github_get(client, latest_url, token, &user_agent).await {
@@ -276,15 +291,25 @@ struct ReleaseMeta {
 
 const VERSIONS_CACHE_TTL_SECS: u64 = 300;
 
+fn versions_cache_dir(home: &std::path::Path) -> PathBuf {
+    home.join("cache").join("versions")
+}
+
 fn versions_cache_path(home: &std::path::Path, api: &str, channel: Channel) -> PathBuf {
-    let source: String = api
-        .chars()
-        .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
-        .collect();
-    home.join("cache")
-        .join("versions")
+    let digest = utils::hash::sha256_hex(api.as_bytes());
+    let source = digest.get(..16).unwrap_or(&digest);
+    versions_cache_dir(home)
         .join(source)
         .join(format!("{}.json", channel.as_marker()))
+}
+
+fn remove_unsourced_version_caches(home: &std::path::Path) {
+    for channel in Channel::all() {
+        let legacy = versions_cache_dir(home).join(format!("{}.json", channel.as_marker()));
+        if legacy.exists() {
+            remove_quietly(&legacy);
+        }
+    }
 }
 
 fn read_cached_versions(
@@ -317,6 +342,7 @@ fn write_cached_versions(
     channel: Channel,
     entries: &[VersionEntry],
 ) {
+    remove_unsourced_version_caches(home);
     let path = versions_cache_path(home, api, channel);
     if let Some(parent) = path.parent()
         && std::fs::create_dir_all(parent).is_err()
@@ -335,7 +361,7 @@ pub async fn list_versions(channel: Channel, token: &str) -> Result<Vec<VersionE
         &release_api_base(),
         files::ops::orca_home().as_deref(),
         channel,
-        effective_token(token),
+        token,
     )
     .await
 }
@@ -352,14 +378,7 @@ async fn list_versions_from(
         return Ok(cached);
     }
 
-    let client = net::http::shared();
-    let user_agent = format!("{APP_NAME}/{}", utils::build_info::version());
-    let url = format!("{api}/releases?per_page=100&limit=100");
-    let releases: Vec<ReleaseMeta> = github_get(client, url, token, &user_agent)
-        .await
-        .with_context(|| format!("release API request to {api} failed"))?
-        .json()
-        .context("failed to parse releases JSON")?;
+    let releases: Vec<ReleaseMeta> = fetch_releases(api, token).await?;
 
     let mut entries: Vec<VersionEntry> = releases
         .into_iter()
@@ -1584,6 +1603,18 @@ mod tests {
     }
 
     #[test]
+    fn writing_a_sourced_listing_removes_the_unsourced_cache() {
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let home = tmp.path();
+        let legacy = versions_cache_dir(home).join("stable.json");
+        std::fs::create_dir_all(versions_cache_dir(home)).expect("mkdir");
+        std::fs::write(&legacy, b"[]").expect("seed legacy");
+        write_cached_versions(home, APP_REPO_API_URL, Channel::Stable, &[]);
+        assert!(!legacy.exists());
+        assert!(versions_cache_path(home, APP_REPO_API_URL, Channel::Stable).exists());
+    }
+
+    #[test]
     fn write_cached_sha256_creates_file_at_expected_path() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let home = tmp.path();
@@ -2233,6 +2264,30 @@ mod tests {
             .map(|v| v.tag)
             .collect();
             assert_eq!(tags, ["v0.2.22", "v0.2.21"]);
+        }
+
+        #[tokio::test]
+        async fn list_versions_never_sends_the_token_to_a_gitea_source() {
+            let server = MockServer::start().await;
+            Mock::given(method("GET"))
+                .and(path("/api/v1/repos/argyle-labs/orca/releases"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([
+                    {"tag_name": "v0.2.22", "assets": [{}]},
+                ])))
+                .mount(&server)
+                .await;
+            let api = format!("{}/api/v1/repos/argyle-labs/orca", server.uri());
+            list_versions_from(&api, None, Channel::Stable, "ghp_secret")
+                .await
+                .expect("gitea listing");
+            let requests = server.received_requests().await.expect("recorded");
+            assert!(!requests.is_empty());
+            assert!(
+                requests
+                    .iter()
+                    .all(|r| !r.headers.contains_key("authorization")),
+                "a gitea source must never receive the GitHub token"
+            );
         }
 
         #[tokio::test]
