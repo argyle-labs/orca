@@ -467,6 +467,24 @@ mod tests {
         )
     }
 
+    async fn iot_rule_to_plex() -> Arc<FakeRules> {
+        reset();
+        let firewall = Arc::new(FakeRules {
+            name: "firewall",
+            ..FakeRules::default()
+        });
+        let _ = registered(FakeNetworks {
+            name: "router",
+            held: Mutex::new(vec![iot()]),
+            ..FakeNetworks::default()
+        });
+        refresh::<NetworkItem>().await;
+        RuleItem::create(plex_rule_behind(&firewall), &ctx(false))
+            .await
+            .unwrap();
+        firewall
+    }
+
     fn pushed(firewall: &FakeRules) -> Vec<(Vec<String>, Vec<String>)> {
         firewall
             .written
@@ -481,20 +499,7 @@ mod tests {
     #[serial_test::serial(network_providers)]
     fn a_changed_subnet_repushes_its_rules_and_a_used_network_is_not_deleted() {
         in_db(async || {
-            reset();
-            let firewall = Arc::new(FakeRules {
-                name: "firewall",
-                ..FakeRules::default()
-            });
-            let _ = registered(FakeNetworks {
-                name: "router",
-                held: Mutex::new(vec![iot()]),
-                ..FakeNetworks::default()
-            });
-            refresh::<NetworkItem>().await;
-            RuleItem::create(plex_rule_behind(&firewall), &ctx(false))
-                .await
-                .unwrap();
+            let firewall = iot_rule_to_plex().await;
             let changes = NetworkChanges {
                 subnet: Some("10.0.21.0/24".into()),
                 ..NetworkChanges::default()
@@ -529,20 +534,7 @@ mod tests {
     #[serial_test::serial(network_providers, route_realizers)]
     fn a_moved_workload_lan_address_repushes_its_rules() {
         in_db(async || {
-            reset();
-            let firewall = Arc::new(FakeRules {
-                name: "firewall",
-                ..FakeRules::default()
-            });
-            let _ = registered(FakeNetworks {
-                name: "router",
-                held: Mutex::new(vec![iot()]),
-                ..FakeNetworks::default()
-            });
-            refresh::<NetworkItem>().await;
-            RuleItem::create(plex_rule_behind(&firewall), &ctx(false))
-                .await
-                .unwrap();
+            let firewall = iot_rule_to_plex().await;
             let (id, _) = endpoint_db::find_key("plex/main").unwrap().unwrap();
             WorkloadRoute::create(
                 RouteDraft {
