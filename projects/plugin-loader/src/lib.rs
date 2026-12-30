@@ -39,7 +39,7 @@ struct LoadedPlugin {
     surface_tools: Vec<SurfaceTool>,
 }
 
-type DeployTargetIds = std::collections::BTreeMap<String, utils::id::Id>;
+type DeployTargetIds = contract::seam::ResolvedIds;
 
 const DEPLOY_TARGET_DOMAIN: &str = "deploy_target";
 
@@ -82,207 +82,11 @@ impl Backing {
     }
 }
 
-pub type DomainRegister = fn(&BackendDef, BackendInvoke) -> Result<()>;
+pub type BackendInvoke = contract::seam::InvokeThunk;
 
-pub type DomainDeregister = fn(&str);
+pub use contract::seam::NameScope;
 
-pub type BackendInvoke = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<contract::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync,
->;
-
-type ExtraDomain = (DomainRegister, DomainDeregister, NameScope);
-
-static EXTRA_DOMAINS: std::sync::LazyLock<RwLock<HashMap<String, ExtraDomain>>> =
-    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
-
-pub fn register_domain_constructor(
-    domain: &str,
-    register: DomainRegister,
-    deregister: DomainDeregister,
-    scope: NameScope,
-) {
-    EXTRA_DOMAINS
-        .write_now()
-        .insert(domain.to_owned(), (register, deregister, scope));
-}
-
-#[derive(Clone, Copy)]
-enum DomainConstructor {
-    Plain(DomainRegister),
-    Owned(OwnedRegister),
-    DeployTarget,
-}
-
-impl DomainConstructor {
-    fn register(
-        self,
-        software: &str,
-        def: &BackendDef,
-        invoke: BackendInvoke,
-        deploy_target_ids: &DeployTargetIds,
-    ) -> Result<()> {
-        match self {
-            Self::Plain(register) => register(def, invoke),
-            Self::Owned(register) => register(software, def, invoke),
-            Self::DeployTarget => register_deploy_target_backend(def, invoke, deploy_target_ids),
-        }
-    }
-}
-
-fn register_seam_backend<I: contract::network::ProviderWire, W: contract::network::ProviderWire>(
-    registry: &contract::provider_registry::ProviderRegistry<
-        dyn contract::network::ProviderSeam<Item = I, Write = W>,
-    >,
-    domain: &'static str,
-    software: &str,
-    def: &BackendDef,
-    invoke: BackendInvoke,
-) -> Result<()> {
-    Ok(registry.register_from_def(domain, software, def.name.clone(), invoke)?)
-}
-
-type OwnedRegister = fn(&str, &BackendDef, BackendInvoke) -> Result<()>;
-
-fn owned_register(domain: &str) -> Option<OwnedRegister> {
-    Some(match domain {
-        contract::route::DOMAIN => |software, def, invoke| {
-            Ok(contract::route::register_from_def(
-                software,
-                def.name.clone(),
-                def.capabilities.clone(),
-                invoke,
-            )?)
-        },
-        contract::network::NETWORK_DOMAIN => |software, def, invoke| {
-            register_seam_backend(
-                &contract::network::NETWORKS,
-                contract::network::NETWORK_DOMAIN,
-                software,
-                def,
-                invoke,
-            )
-        },
-        contract::network::RULE_DOMAIN => |software, def, invoke| {
-            register_seam_backend(
-                &contract::network::RULES,
-                contract::network::RULE_DOMAIN,
-                software,
-                def,
-                invoke,
-            )
-        },
-        _ => return None,
-    })
-}
-
-fn domain_register(domain: &str) -> Option<DomainConstructor> {
-    if let Some(owned) = owned_register(domain) {
-        return Some(DomainConstructor::Owned(owned));
-    }
-    let plain: DomainRegister = match domain {
-        DEPLOY_TARGET_DOMAIN => return Some(DomainConstructor::DeployTarget),
-        "storage" => register_storage_backend,
-        "media" => register_media_backend,
-        "guest_mount" => |def, invoke| {
-            register_guest_mount_applier(def, invoke);
-            Ok(())
-        },
-        "service" => register_service_backend,
-        "notifications" => register_notify_backend,
-        "cluster_roster" => register_cluster_roster_backend,
-        "topology" => register_topology_backend,
-        "host_facts" => register_host_facts_backend,
-        "secrets_backend" => register_secrets_backend,
-        "service_identity" => register_service_identity_backend,
-        "diagnostics" => register_diagnostics_backend,
-        "permissions" => register_permissions_backend,
-        "notification_source" => register_notification_source_backend,
-        "ups" => register_ups_backend,
-        "app_logs" => register_app_logs_backend,
-        "tunnel" => register_tunnel_backend,
-        "vpn" => register_vpn_backend,
-        "security" => register_security_backend,
-        "release_host" => register_release_host_backend,
-        "runner_host" => register_runner_host_backend,
-        "change_host" => register_change_host_backend,
-        "host_reclaim" => register_host_reclaim_backend,
-        "guest_exec" => register_guest_exec_backend,
-        "agents" => |def, invoke| {
-            register_agent_provider_backend(def, invoke);
-            Ok(())
-        },
-        "container_runtime" => register_container_runtime_backend,
-        "unit" => register_unit_backend,
-        "web" => register_web_backend,
-        "subprocess_env" => register_subprocess_env_backend,
-        "replication" => register_replication_backend,
-        "mount_table" => |def, invoke| {
-            register_mount_table_backend(def, invoke);
-            Ok(())
-        },
-        "template_kind" => register_template_kind_backend,
-        "account" => register_account_backend,
-        other => EXTRA_DOMAINS
-            .read_now()
-            .get(other)
-            .map(|(register, _, _)| *register)?,
-    };
-    Some(DomainConstructor::Plain(plain))
-}
-
-fn register_subprocess_env_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::subprocess_env::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register subprocess_env backend '{}': {e}", def.name))
-}
-
-fn invoke_with_string_payload<E>(
-    invoke: &BackendInvoke,
-    transport: fn(String) -> E,
-    op: &str,
-    args_json: &str,
-    call: Option<contract::invocation_scope::BackendCall>,
-) -> std::result::Result<String, E> {
-    let args =
-        sj::from_str(args_json).map_err(|e| transport(format!("encode args for '{op}': {e}")))?;
-    match invoke(op, args, call) {
-        Ok(v) => sj::to_string(&v).map_err(|e| transport(format!("decode result for '{op}': {e}"))),
-        Err(v) => Err(transport(contract::render_invoke_error(&v))),
-    }
-}
-
-fn register_replication_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    use plugin_toolkit::storage::{self, StorageError, replication_status};
-    let thunk: storage::InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        invoke_with_string_payload(&invoke, StorageError::Transport, op, &args_json, call)
-    });
-    replication_status::register_from_def(def.name.clone(), thunk)
-        .map_err(|e| anyhow!("register replication backend '{}': {e}", def.name))
-}
-
-fn register_mount_table_backend(def: &BackendDef, invoke: BackendInvoke) {
-    use plugin_toolkit::storage::{self, StorageError, mount_table};
-    let thunk: storage::InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        invoke_with_string_payload(&invoke, StorageError::Transport, op, &args_json, call)
-    });
-    mount_table::register_from_def(def.name.clone(), thunk);
-}
-
-fn register_unit_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::unit::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register unit backend '{}': {e}", def.name))
-}
-
-fn register_web_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    let route = contract::web::WebRoute::from_def_axes(&def.endpoint, &def.capabilities);
-    contract::web::register_from_def(def.name.clone(), route, invoke)
-        .map_err(|e| anyhow!("register web backend '{}': {e}", def.name))
-}
+use contract::seam::SeamDomain;
 
 fn web_path(def: &BackendDef) -> String {
     if def.endpoint.is_empty() {
@@ -292,189 +96,8 @@ fn web_path(def: &BackendDef) -> String {
     }
 }
 
-fn register_container_runtime_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    containers::register_from_def(def.name.clone(), &def.kind, &def.capabilities, invoke)
-        .map_err(|e| anyhow!("register container_runtime backend '{}': {e}", def.name))
-}
-
-fn register_agent_provider_backend(def: &BackendDef, invoke: BackendInvoke) {
-    agents::register_from_def(def.name.clone(), invoke);
-}
-
-fn register_cluster_roster_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::cluster_roster::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register cluster_roster backend '{}': {e}", def.name))
-}
-
-fn register_topology_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::topology::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register topology backend '{}': {e}", def.name))
-}
-
-fn register_host_facts_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::host_facts::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register host_facts backend '{}': {e}", def.name))
-}
-
-fn register_secrets_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::secrets_backend::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register secrets_backend backend '{}': {e}", def.name))
-}
-
-fn register_service_identity_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::service_identity::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register service_identity backend '{}': {e}", def.name))
-}
-
-fn register_diagnostics_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::diagnostics::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register diagnostics backend '{}': {e}", def.name))
-}
-
-fn register_permissions_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::permissions::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register permissions backend '{}': {e}", def.name))
-}
-
-fn register_notification_source_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::notification_source::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register notification_source backend '{}': {e}", def.name))
-}
-
-fn register_ups_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::ups::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register ups backend '{}': {e}", def.name))
-}
-
-fn register_app_logs_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::app_logs::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register app_logs backend '{}': {e}", def.name))
-}
-
-fn register_tunnel_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::tunnel::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register tunnel backend '{}': {e}", def.name))
-}
-
-fn register_vpn_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::vpn::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register vpn backend '{}': {e}", def.name))
-}
-
-fn register_security_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::security::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register security backend '{}': {e}", def.name))
-}
-
-fn register_release_host_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::release_host::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register release_host backend '{}': {e}", def.name))
-}
-
-fn register_runner_host_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::runner_host::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register runner_host backend '{}': {e}", def.name))
-}
-
-fn register_host_reclaim_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::host_reclaim::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register host_reclaim backend '{}': {e}", def.name))
-}
-
-fn register_change_host_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::change_host::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register change_host backend '{}': {e}", def.name))
-}
-
-fn register_template_kind_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::template_kind::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register template_kind backend '{}': {e}", def.name))
-}
-
-fn register_account_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::account::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register account backend '{}': {e}", def.name))
-}
-
-fn register_guest_exec_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    contract::guest_exec::register_from_def(def.name.clone(), invoke)
-        .map_err(|e| anyhow!("register guest_exec backend '{}': {e}", def.name))
-}
-
-fn register_storage_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    use plugin_toolkit::storage::{self, InvokeThunk, StorageError};
-    let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        invoke_with_string_payload(&invoke, StorageError::Transport, op, &args_json, call)
-    });
-    storage::register_from_def_styled(
-        storage::StyledBackendDef {
-            name: def.name.clone(),
-            kind: &def.kind,
-            endpoint: def.endpoint.clone(),
-            capabilities: &def.capabilities,
-            mount_style: &def.mount_style,
-            net_fstypes: &def.net_fstypes,
-            default_source_port: def.default_source_port,
-        },
-        thunk,
-    )
-    .map_err(|e| anyhow!("register storage backend '{}': {e}", def.name))
-}
-
-fn register_media_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    use plugin_toolkit::media::{self, InvokeThunk, MediaError};
-    let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        invoke_with_string_payload(&invoke, MediaError::Transport, op, &args_json, call)
-    });
-    media::register_from_def(
-        def.name.clone(),
-        &def.kind,
-        def.endpoint.clone(),
-        &def.capabilities,
-        thunk,
-    )
-    .map_err(|e| anyhow!("register media backend '{}': {e}", def.name))
-}
-
-fn register_guest_mount_applier(def: &BackendDef, invoke: BackendInvoke) {
-    use plugin_toolkit::storage::{self, InvokeThunk, StorageError};
-    let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        invoke_with_string_payload(&invoke, StorageError::Transport, op, &args_json, call)
-    });
-    storage::register_guest_applier_from_def(def.name.clone(), thunk);
-}
-
-fn register_service_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    use plugin_toolkit::service::{self, InvokeThunk, ServiceError};
-    let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        invoke_with_string_payload(&invoke, ServiceError::Transport, op, &args_json, call)
-    });
-    let backup_spec = (!def.backup_include.is_empty()).then(|| contract::backup::BackupSpec {
-        include: def.backup_include.clone(),
-        exclude: def.backup_exclude.clone(),
-        strategies: vec![contract::backup::BackupStrategy::Paths],
-    });
-    service::register_from_def(
-        service::ServiceSpec {
-            name: def.name.clone(),
-            default_port: &def.kind,
-            runtimes_csv: &def.runtime,
-            endpoint: def.endpoint.clone(),
-            capabilities: &def.capabilities,
-            backup_spec,
-        },
-        thunk,
-    )
-    .map_err(|e| anyhow!("register service backend '{}': {e}", def.name))
-}
-
-fn changes_workloads(op: &str) -> bool {
-    op != plugin_toolkit::deploy_target::OP_STATUS
-}
-
 fn deploy_target_key(def: &BackendDef) -> Result<String> {
-    plugin_toolkit::deploy_target::parse_target_id(&def.name, &def.runtime, &def.kind)
-        .map(|id| id.canonical_key())
+    plugin_toolkit::seam_domains::deploy_target_key(def)
         .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
 }
 
@@ -518,106 +141,24 @@ fn resolve_deploy_target_ids_with(
         .collect()
 }
 
-fn register_deploy_target_backend(
-    def: &BackendDef,
-    invoke: BackendInvoke,
-    ids: &DeployTargetIds,
-) -> Result<()> {
-    use plugin_toolkit::deploy_target::{self, DeployError, InvokeThunk};
-    let invoke: BackendInvoke = Arc::new(move |op, args, call| {
-        let answered = invoke(op, args, call);
-        if changes_workloads(op) {
-            contract::swr::forget_container_listings();
-        }
-        answered
-    });
-    let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        invoke_with_string_payload(&invoke, DeployError::Transport, op, &args_json, call)
-    });
-    let spec = deploy_target::BackendSpec {
-        host: def.name.clone(),
-        runtime: &def.runtime,
-        kind: &def.kind,
-        endpoint: def.endpoint.clone(),
-        capabilities: &def.capabilities,
-        provisioning: def.provisioning.clone(),
-        data_roots: def.data_roots.clone(),
-    };
-    let canonical_key = deploy_target_key(def)?;
-    let uuid = ids.get(&canonical_key).cloned().ok_or_else(|| {
-        anyhow!(
-            "register deploy-target backend '{}': no id was resolved for `{canonical_key}`",
-            def.name
-        )
-    })?;
-    deploy_target::register_from_def(uuid, spec, thunk)
-        .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
-}
-
-fn register_notify_backend(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    use plugin_toolkit::notify::{self, BackendError, InvokeThunk};
-    let thunk: InvokeThunk = Arc::new(move |op: &str, args_json: String, call| {
-        invoke_with_string_payload(&invoke, BackendError::Transport, op, &args_json, call)
-    });
-    notify::register_from_def(def.name.clone(), thunk)
-        .map_err(|e| anyhow!("register notification backend '{}': {e}", def.name))
-}
-
-fn deregister_builtin(domain: &str, name: &str) -> Option<bool> {
-    Some(match domain {
-        "storage" => plugin_toolkit::storage::deregister_backend(name),
-        "media" => plugin_toolkit::media::deregister_backend(name) > 0,
-        "guest_mount" => plugin_toolkit::storage::deregister_guest_applier(name),
-        "deploy_target" => plugin_toolkit::deploy_target::deregister_host(name) > 0,
-        "notifications" => plugin_toolkit::notify::deregister_backend(name),
-        "cluster_roster" => contract::cluster_roster::deregister_backend(name),
-        "topology" => contract::topology::deregister_collector(name),
-        "host_facts" => contract::host_facts::deregister_provider(name),
-        "secrets_backend" => contract::secrets_backend::deregister_provider(name),
-        "service_identity" => contract::service_identity::deregister_backend(name),
-        "diagnostics" => contract::diagnostics::deregister_provider(name),
-        "permissions" => contract::permissions::deregister_provider(name),
-        "notification_source" => contract::notification_source::deregister_source(name),
-        "ups" => contract::ups::deregister_provider(name),
-        "app_logs" => contract::app_logs::deregister_provider(name),
-        "tunnel" => contract::tunnel::deregister_provider(name),
-        "vpn" => contract::vpn::deregister_provider(name),
-        contract::route::DOMAIN => contract::route::REALIZERS.deregister(name),
-        contract::network::NETWORK_DOMAIN => contract::network::NETWORKS.deregister(name),
-        contract::network::RULE_DOMAIN => contract::network::RULES.deregister(name),
-        "security" => contract::security::deregister_scanner(name),
-        "release_host" => contract::release_host::deregister_host(name),
-        "runner_host" => contract::runner_host::deregister_runner_host(name),
-        "change_host" => contract::change_host::deregister_host(name),
-        "host_reclaim" => contract::host_reclaim::deregister_provider(name),
-        "guest_exec" => contract::guest_exec::deregister_provider(name),
-        "agents" => agents::deregister_provider(name),
-        "container_runtime" => containers::deregister_adapter(name),
-        "unit" => contract::unit::deregister_provider(name),
-        "web" => contract::web::deregister_provider(name),
-        "subprocess_env" => contract::subprocess_env::deregister_provider(name),
-        "replication" => plugin_toolkit::storage::deregister_status_provider(name),
-        "mount_table" => plugin_toolkit::storage::deregister_mount_table_provider(name),
-        "template_kind" => contract::template_kind::deregister_provider(name),
-        "account" => contract::account::deregister_provider(name),
-        _ => return None,
-    })
-}
-
 fn domain_deregister(domain: &str, name: &str) {
-    if deregister_builtin(domain, name).is_some() {
+    let Some(seam) = SeamDomain::find(domain) else {
+        tracing::warn!(%domain, %name, "deregister for unknown domain ignored");
         return;
+    };
+    if !seam.deregister(name) {
+        tracing::warn!(%domain, %name, "deregister found no registered backend");
     }
-    let injected = EXTRA_DOMAINS
-        .read_now()
-        .get(domain)
-        .map(|(_, deregister, _)| *deregister);
-    match injected {
-        Some(deregister) => deregister(name),
-        None => {
-            tracing::warn!(%domain, %name, "deregister for unknown domain ignored");
-        }
-    }
+}
+
+#[must_use]
+pub fn unresolved_seam_domains<'a>(expected: &[&'a str]) -> Vec<&'a str> {
+    containers::link()
+        .iter()
+        .chain(expected)
+        .copied()
+        .filter(|domain| SeamDomain::find(domain).is_none())
+        .collect()
 }
 
 fn rollback_domain_backends(software: &str, pairs: &[(String, String)]) {
@@ -657,65 +198,9 @@ impl HandshakeReason {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum NameScope {
-    Own,
-    Agent,
-    Namespaced,
-    Claimed,
-}
-
 fn name_scope(domain: &str) -> NameScope {
-    match domain {
-        "agents" => NameScope::Agent,
-        "security" => NameScope::Namespaced,
-        "notifications" | "deploy_target" => NameScope::Claimed,
-        d if BUILTIN_BACKEND_DOMAINS.contains(&d) => NameScope::Own,
-        other => EXTRA_DOMAINS
-            .read_now()
-            .get(other)
-            .map_or(NameScope::Own, |(_, _, scope)| *scope),
-    }
+    SeamDomain::find(domain).map_or(NameScope::Own, |seam| seam.scope)
 }
-
-const BUILTIN_BACKEND_DOMAINS: &[&str] = &[
-    "storage",
-    "media",
-    "guest_mount",
-    "service",
-    "deploy_target",
-    "notifications",
-    "cluster_roster",
-    "topology",
-    "host_facts",
-    "secrets_backend",
-    "service_identity",
-    "diagnostics",
-    "permissions",
-    "notification_source",
-    "ups",
-    "app_logs",
-    "tunnel",
-    "vpn",
-    contract::route::DOMAIN,
-    contract::network::NETWORK_DOMAIN,
-    contract::network::RULE_DOMAIN,
-    "security",
-    "release_host",
-    "runner_host",
-    "change_host",
-    "host_reclaim",
-    "guest_exec",
-    "agents",
-    "container_runtime",
-    "unit",
-    "web",
-    "subprocess_env",
-    "replication",
-    "mount_table",
-    "template_kind",
-    "account",
-];
 
 type BackendClaims = HashMap<(String, String), String>;
 
@@ -866,7 +351,7 @@ fn register_backends_with(
 ) -> Result<Vec<(String, String)>> {
     let mut registered: Vec<(String, String)> = Vec::new();
     for def in defs {
-        let Some(constructor) = domain_register(&def.domain) else {
+        let Some(seam) = SeamDomain::find(&def.domain) else {
             rollback_domain_backends(software, &registered);
             bail!(
                 "plugin '{software}' backend '{}' targets unknown domain '{}'",
@@ -878,7 +363,7 @@ fn register_backends_with(
             rollback_domain_backends(software, &registered);
             return Err(HandshakeReason::BackendNameRefused.tag(&e));
         }
-        if let Err(e) = constructor.register(software, def, make_invoke(def), deploy_target_ids) {
+        if let Err(e) = seam.register(software, def, make_invoke(def), deploy_target_ids) {
             rollback_domain_backends(software, &registered);
             return Err(e.context(format!("plugin '{software}' backend registration failed")));
         }
@@ -2515,33 +2000,33 @@ mod extra_domain_tests {
         .unwrap();
     }
 
-    fn fake_deregister(_name: &str) {
+    fn fake_deregister(_name: &str) -> bool {
         DEREGISTERED.fetch_add(1, Ordering::SeqCst);
+        true
     }
 
-    #[test]
-    fn injected_domain_dispatches_register_and_deregister() {
-        let domain = "test-extra-domain-xyz";
-        assert!(domain_register(domain).is_none());
-
-        register_domain_constructor(
-            domain,
-            |_, _| {
+    contract::seam::inventory::submit! {
+        SeamDomain::bound(
+            "test-extra-domain-xyz",
+            |_: contract::seam::SeamBinding<'_>| {
                 REGISTERED.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             },
             fake_deregister,
-            NameScope::Own,
-        );
+        )
+    }
 
-        let ctor = domain_register(domain).expect("injected domain resolves");
+    #[test]
+    fn submitted_domain_dispatches_register_and_deregister() {
+        let domain = "test-extra-domain-xyz";
+        let seam = SeamDomain::find(domain).expect("submitted domain resolves");
         let invoke: BackendInvoke =
             Arc::new(|_op: &str, _args: JsonRpcValue, _call| Ok(sj::json!({})));
         let def = BackendDef {
             domain: domain.to_owned(),
             ..Default::default()
         };
-        ctor.register("loader-tests", &def, invoke, &DeployTargetIds::new())
+        seam.register("loader-tests", &def, invoke, &DeployTargetIds::new())
             .unwrap();
         assert_eq!(REGISTERED.load(Ordering::SeqCst), 1);
 
@@ -2558,28 +2043,106 @@ mod loader_tests {
         Arc::new(|_op: &str, _args: JsonRpcValue, _call| Ok(sj::json!({})))
     }
 
-    const BUILTIN_DOMAINS: &[&str] = BUILTIN_BACKEND_DOMAINS;
+    const EXPECTED_DOMAINS: &[&str] = &[
+        "storage",
+        "media",
+        "guest_mount",
+        "service",
+        "deploy_target",
+        "notifications",
+        "cluster_roster",
+        "topology",
+        "host_facts",
+        "secrets_backend",
+        "service_identity",
+        "diagnostics",
+        "permissions",
+        "notification_source",
+        "ups",
+        "app_logs",
+        "tunnel",
+        "vpn",
+        contract::route::DOMAIN,
+        contract::network::NETWORK_DOMAIN,
+        contract::network::RULE_DOMAIN,
+        "security",
+        "release_host",
+        "runner_host",
+        "change_host",
+        "host_reclaim",
+        "guest_exec",
+        "agents",
+        "container_runtime",
+        "unit",
+        "web",
+        "subprocess_env",
+        "replication",
+        "mount_table",
+        "template_kind",
+        "account",
+    ];
+
+    fn register_docker_service(name: &str, invoke: BackendInvoke) {
+        let def = BackendDef {
+            domain: "service".to_owned(),
+            name: name.to_owned(),
+            kind: "8080".to_owned(),
+            runtime: "docker".to_owned(),
+            invoke_prefix: name.to_owned(),
+            ..Default::default()
+        };
+        register_seam("service", &def, invoke, &DeployTargetIds::new()).expect("service register");
+    }
+
+    fn register_seam(
+        domain: &str,
+        def: &BackendDef,
+        invoke: BackendInvoke,
+        ids: &DeployTargetIds,
+    ) -> Result<()> {
+        SeamDomain::find(domain)
+            .ok_or_else(|| anyhow!("{domain} is submitted"))?
+            .register("loader-tests", def, invoke, ids)
+    }
+
+    fn submitted_domains() -> Vec<&'static str> {
+        contract::seam::inventory::iter::<SeamDomain>
+            .into_iter()
+            .map(|seam| seam.name)
+            .collect()
+    }
 
     #[test]
-    fn domain_register_resolves_every_builtin_domain() {
-        for domain in BUILTIN_DOMAINS {
+    fn every_expected_domain_is_submitted() {
+        let submitted = submitted_domains();
+        for domain in EXPECTED_DOMAINS {
             assert!(
-                domain_register(domain).is_some(),
-                "builtin domain '{domain}' must resolve a constructor"
+                submitted.contains(domain),
+                "expected domain '{domain}' must be submitted"
             );
         }
+        assert!(unresolved_seam_domains(EXPECTED_DOMAINS).is_empty());
+    }
+
+    #[test]
+    fn submitted_domain_names_are_unique() {
+        let mut submitted = submitted_domains();
+        let total = submitted.len();
+        submitted.sort_unstable();
+        submitted.dedup();
+        assert_eq!(submitted.len(), total, "duplicate seam domain names");
     }
 
     #[test]
     fn domain_register_rejects_unknown_domain() {
-        assert!(domain_register("no-such-domain-abc123").is_none());
-        assert!(domain_register("").is_none());
+        assert!(SeamDomain::find("no-such-domain-abc123").is_none());
+        assert!(SeamDomain::find("").is_none());
     }
 
     #[test]
     fn each_builtin_domain_registers_and_deregisters() {
-        for domain in BUILTIN_DOMAINS {
-            let ctor = domain_register(domain).expect("builtin resolves");
+        for domain in EXPECTED_DOMAINS {
+            let ctor = SeamDomain::find(domain).expect("builtin resolves");
             let name = format!("loader-test-{domain}");
             let def = BackendDef {
                 domain: (*domain).to_owned(),
@@ -2602,7 +2165,7 @@ mod loader_tests {
             invoke_prefix: name.to_owned(),
             ..Default::default()
         };
-        let ctor = domain_register("template_kind").expect("template_kind resolves");
+        let ctor = SeamDomain::find("template_kind").expect("template_kind resolves");
         ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new())
             .expect("template_kind registers");
         assert!(
@@ -2628,7 +2191,7 @@ mod loader_tests {
             invoke_prefix: name.to_owned(),
             ..Default::default()
         };
-        let ctor = domain_register("account").expect("account resolves");
+        let ctor = SeamDomain::find("account").expect("account resolves");
         ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new())
             .expect("account registers");
         assert!(
@@ -2655,7 +2218,7 @@ mod loader_tests {
                 invoke_prefix: name.to_owned(),
                 ..Default::default()
             };
-            let ctor = domain_register(domain).expect("tunnel domain resolves");
+            let ctor = SeamDomain::find(domain).expect("tunnel domain resolves");
             ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new())
                 .expect("tunnel domain registers");
         }
@@ -2693,7 +2256,7 @@ mod loader_tests {
                 capabilities: vec!["fqdn".to_owned()],
                 ..Default::default()
             };
-            let ctor = domain_register(domain).expect("network domain resolves");
+            let ctor = SeamDomain::find(domain).expect("network domain resolves");
             ctor.register("loader-tests", &def, noop_invoke(), &DeployTargetIds::new())
                 .expect("network domain registers");
             assert_eq!(name_scope(domain), NameScope::Own);
@@ -2756,7 +2319,7 @@ mod loader_tests {
             invoke_prefix: "loader-web-root".to_owned(),
             ..Default::default()
         };
-        register_web_backend(&def, noop_invoke()).expect("web registers");
+        register_seam("web", &def, noop_invoke(), &DeployTargetIds::new()).expect("web registers");
 
         let def2 = BackendDef {
             domain: "web".to_owned(),
@@ -2766,7 +2329,7 @@ mod loader_tests {
             invoke_prefix: "loader-web-app".to_owned(),
             ..Default::default()
         };
-        register_web_backend(&def2, noop_invoke()).expect("web registers");
+        register_seam("web", &def2, noop_invoke(), &DeployTargetIds::new()).expect("web registers");
 
         domain_deregister("web", "loader-web-root");
         domain_deregister("web", "loader-web-app");
@@ -2811,8 +2374,13 @@ mod loader_tests {
     #[test]
     fn taken_web_path_fails_the_load() {
         let path = "/plugins/webtaken-a/ui";
-        register_web_backend(&web_def("webtaken-squatter", path), noop_invoke())
-            .expect("first claim registers");
+        register_seam(
+            "web",
+            &web_def("webtaken-squatter", path),
+            noop_invoke(),
+            &DeployTargetIds::new(),
+        )
+        .expect("first claim registers");
         let err = register_backends_with(
             "webtaken-a",
             &[web_def("webtaken-a", path)],
@@ -2839,7 +2407,7 @@ mod loader_tests {
             ("topology".to_owned(), "loader-rollback-topo".to_owned()),
         ];
         for (domain, name) in &pairs {
-            let ctor = domain_register(domain).expect("resolves");
+            let ctor = SeamDomain::find(domain).expect("resolves");
             let def = BackendDef {
                 domain: domain.clone(),
                 name: name.clone(),
@@ -2863,7 +2431,7 @@ mod loader_tests {
 
     #[test]
     fn own_name_domains_refuse_another_plugins_name() {
-        for domain in BUILTIN_DOMAINS {
+        for domain in EXPECTED_DOMAINS {
             if name_scope(domain) == NameScope::Claimed {
                 continue;
             }
@@ -2925,7 +2493,7 @@ mod loader_tests {
 
     #[test]
     fn no_two_plugins_share_a_domain_name_pair() {
-        for domain in BUILTIN_DOMAINS {
+        for domain in EXPECTED_DOMAINS {
             let names = match name_scope(domain) {
                 NameScope::Agent => vec!["dup-a".to_owned(), "acme/dup-a".to_owned()],
                 NameScope::Namespaced => vec!["dup-a/item".to_owned()],
@@ -2951,7 +2519,7 @@ mod loader_tests {
 
     #[test]
     fn reserved_names_are_refused_in_every_domain() {
-        for domain in BUILTIN_DOMAINS {
+        for domain in EXPECTED_DOMAINS {
             let err = register_backends_with(
                 "orca",
                 &[def(domain, "orca")],
@@ -3122,19 +2690,10 @@ mod loader_tests {
     }
 
     #[test]
-    fn injected_domains_take_their_declared_scope() {
-        fn dereg(_: &str) {}
-        register_domain_constructor(
-            "scope-test-claimed",
-            |_, _| Ok(()),
-            dereg,
-            NameScope::Claimed,
-        );
-        register_domain_constructor("scope-test-own", |_, _| Ok(()), dereg, NameScope::Own);
-        assert_eq!(name_scope("scope-test-claimed"), NameScope::Claimed);
-        assert_eq!(name_scope("scope-test-own"), NameScope::Own);
+    fn submitted_domains_take_their_declared_scope() {
         assert_eq!(name_scope("scope-test-unregistered"), NameScope::Own);
         assert_eq!(name_scope("deploy_target"), NameScope::Claimed);
+        assert_eq!(name_scope("notifications"), NameScope::Claimed);
         assert_eq!(name_scope("agents"), NameScope::Agent);
         assert_eq!(name_scope("secrets_backend"), NameScope::Own);
     }
@@ -3338,7 +2897,8 @@ mod loader_tests {
             invoke_prefix: name.to_owned(),
             ..Default::default()
         };
-        register_notify_backend(&def, invoke).expect("notify register");
+        register_seam("notifications", &def, invoke, &DeployTargetIds::new())
+            .expect("notify register");
 
         let event = Event::new(EventClass::Alert, Severity::Info, "hi", "loader-test");
         let outcomes = notify::emit(&event).await;
@@ -3365,7 +2925,8 @@ mod loader_tests {
             invoke_prefix: name.to_owned(),
             ..Default::default()
         };
-        register_notify_backend(&def, invoke).expect("notify register");
+        register_seam("notifications", &def, invoke, &DeployTargetIds::new())
+            .expect("notify register");
 
         let event = Event::new(EventClass::Alert, Severity::Error, "boom", "loader-test");
         let outcomes = notify::emit(&event).await;
@@ -3394,7 +2955,7 @@ mod loader_tests {
             invoke_prefix: name.to_owned(),
             ..Default::default()
         };
-        register_storage_backend(&def, invoke).expect("storage register");
+        register_seam("storage", &def, invoke, &DeployTargetIds::new()).expect("storage register");
 
         let backend = storage::backend(name).expect("backend is registered");
         let out = storage::dispatch_op(&*backend, "list_shares", sj::json!({}))
@@ -3420,7 +2981,7 @@ mod loader_tests {
             invoke_prefix: name.to_owned(),
             ..Default::default()
         };
-        register_storage_backend(&def, invoke).expect("storage register");
+        register_seam("storage", &def, invoke, &DeployTargetIds::new()).expect("storage register");
 
         let backend = storage::backend(name).expect("backend is registered");
         let err = storage::dispatch_op(&*backend, "list_shares", sj::json!({}))
@@ -3448,7 +3009,8 @@ mod loader_tests {
             invoke_prefix: kind.to_owned(),
             ..Default::default()
         };
-        register_secrets_backend(&def, invoke).expect("secrets register");
+        register_seam("secrets_backend", &def, invoke, &DeployTargetIds::new())
+            .expect("secrets register");
 
         let value = contract::secrets_backend::resolve(kind, "op://vault/item")
             .await
@@ -3472,7 +3034,8 @@ mod loader_tests {
             invoke_prefix: kind.to_owned(),
             ..Default::default()
         };
-        register_secrets_backend(&def, invoke).expect("secrets register");
+        register_seam("secrets_backend", &def, invoke, &DeployTargetIds::new())
+            .expect("secrets register");
 
         let err = contract::secrets_backend::resolve(kind, "ref")
             .await
@@ -3494,15 +3057,7 @@ mod loader_tests {
             assert_eq!(op, "status");
             Ok(sj::json!({ "healthy": true, "detail": "all-green" }))
         });
-        let def = BackendDef {
-            domain: "service".to_owned(),
-            name: name.to_owned(),
-            kind: "8080".to_owned(),
-            runtime: "docker".to_owned(),
-            invoke_prefix: name.to_owned(),
-            ..Default::default()
-        };
-        register_service_backend(&def, invoke).expect("service register");
+        register_docker_service(name, invoke);
 
         let backend = service::backend(name).expect("backend is registered");
         let status = backend
@@ -3527,15 +3082,7 @@ mod loader_tests {
         let invoke: BackendInvoke = Arc::new(|_op: &str, _args: JsonRpcValue, _call| {
             Err(JsonRpcValue::String("svc-down".into()))
         });
-        let def = BackendDef {
-            domain: "service".to_owned(),
-            name: name.to_owned(),
-            kind: "8080".to_owned(),
-            runtime: "docker".to_owned(),
-            invoke_prefix: name.to_owned(),
-            ..Default::default()
-        };
-        register_service_backend(&def, invoke).expect("service register");
+        register_docker_service(name, invoke);
 
         let backend = service::backend(name).expect("backend is registered");
         let err = backend
@@ -3560,7 +3107,7 @@ mod loader_tests {
             invoke_prefix: "loader-service-badport".to_owned(),
             ..Default::default()
         };
-        let err = register_service_backend(&def, noop_invoke())
+        let err = register_seam("service", &def, noop_invoke(), &DeployTargetIds::new())
             .expect_err("bad default_port must be rejected");
         assert!(
             err.to_string().contains("loader-service-badport"),
@@ -3617,7 +3164,7 @@ mod loader_tests {
             backup_include: vec!["/config".to_owned()],
             ..Default::default()
         };
-        register_service_backend(&def, invoke).expect("service register");
+        register_seam("service", &def, invoke, &DeployTargetIds::new()).expect("service register");
 
         let backend = service::backend(name).expect("backend is registered");
         let art = backend
@@ -3644,7 +3191,7 @@ mod loader_tests {
         let ids =
             resolve_deploy_target_ids_with(std::slice::from_ref(&def), resolve_test_target_id)
                 .expect("deploy-target id");
-        register_deploy_target_backend(&def, invoke, &ids).expect("deploy-target register");
+        register_seam(DEPLOY_TARGET_DOMAIN, &def, invoke, &ids).expect("deploy-target register");
         plugin_toolkit::deploy_target::target_by_triple(&docker_cli_id(host))
             .expect("target is registered")
     }
@@ -3680,8 +3227,13 @@ mod loader_tests {
             resolve_deploy_target_ids_with(std::slice::from_ref(&def), |_| Err(anyhow!("db down")))
                 .expect_err("a failed id lookup must refuse the target");
         assert!(err.to_string().contains("db down"), "{err}");
-        let err = register_deploy_target_backend(&def, noop_invoke(), &DeployTargetIds::new())
-            .expect_err("a target without a resolved id is refused");
+        let err = register_seam(
+            DEPLOY_TARGET_DOMAIN,
+            &def,
+            noop_invoke(),
+            &DeployTargetIds::new(),
+        )
+        .expect_err("a target without a resolved id is refused");
         assert!(err.to_string().contains("no id was resolved"), "{err}");
         assert!(plugin_toolkit::deploy_target::target_by_triple(&docker_cli_id(host)).is_none());
     }
@@ -3805,7 +3357,7 @@ mod loader_tests {
         };
         let ids =
             resolve_deploy_target_ids_with(std::slice::from_ref(&def), resolve_test_target_id)?;
-        register_deploy_target_backend(&def, invoke, &ids)?;
+        register_seam(DEPLOY_TARGET_DOMAIN, &def, invoke, &ids)?;
         let target = deploy_target::target_by_triple(&TargetId {
             host: host.to_owned(),
             runtime: Runtime::Docker,
@@ -3817,12 +3369,6 @@ mod loader_tests {
         assert!(LISTING.peek("deploy-stop").is_some_and(|c| c.stale));
         domain_deregister("deploy_target", host);
         Ok(())
-    }
-
-    #[test]
-    fn a_status_read_does_not_change_workloads() {
-        assert!(!changes_workloads(plugin_toolkit::deploy_target::OP_STATUS));
-        assert!(changes_workloads("stop"));
     }
 
     #[tokio::test]

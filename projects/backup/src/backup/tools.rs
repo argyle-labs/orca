@@ -1730,7 +1730,6 @@ pub fn register_builtin_providers() {
     provider::register_provider(Arc::new(HostBackupProvider::new()));
     provider::register_provider(Arc::new(ServiceKindProvider::new()));
     target::register_target(Arc::new(LocalTarget::new()));
-    super::proxy::install();
 }
 
 #[cfg(test)]

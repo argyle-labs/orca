@@ -17,16 +17,9 @@ use serde::de::DeserializeOwned;
 
 use crate::register_entry;
 
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            serde_json::Value,
-            Option<contract::invocation_scope::BackendCall>,
-        ) -> Result<serde_json::Value, serde_json::Value>
-        + Send
-        + Sync
-        + 'static,
->;
+pub const DOMAIN: &str = "container_runtime";
+
+pub use contract::seam::InvokeThunk;
 
 struct ContainerRuntimeProxy {
     kind: RuntimeKind,
@@ -47,8 +40,7 @@ impl ContainerRuntimeProxy {
         let args = serde_json::to_value(&args)
             .map_err(|e| AdapterError::Malformed(format!("encode {op} args: {e}")))?;
         let invoke = Arc::clone(&self.invoke);
-        let call =
-            utils::invocation_scope::capture("container_runtime", &format!("{:?}", self.kind));
+        let call = utils::invocation_scope::capture(DOMAIN, &format!("{:?}", self.kind));
         let out = utils::task::blocking(
             || op.to_owned(),
             move || {
@@ -203,6 +195,22 @@ pub fn register_from_def(
         }),
     );
     Ok(())
+}
+
+contract::seam::inventory::submit! {
+    contract::seam::SeamDomain::bound(
+        DOMAIN,
+        |binding: contract::seam::SeamBinding<'_>| {
+            register_from_def(
+                binding.def.name.clone(),
+                &binding.def.kind,
+                &binding.def.capabilities,
+                binding.invoke,
+            )
+            .map_err(anyhow::Error::msg)
+        },
+        crate::deregister_adapter,
+    )
 }
 
 #[cfg(test)]

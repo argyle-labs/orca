@@ -45,7 +45,9 @@ pub struct ChangeRequest {
     pub status: ChangeStatus,
 }
 
+#[derive::orca_seam(domain = "change_host", register = register_host, deregister = deregister_host)]
 pub trait ChangeHost: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn open(&self, proposal: ChangeProposal) -> BoxFuture<'_, Result<ChangeRequest>>;
@@ -81,21 +83,18 @@ pub fn select_host(name: Option<&str>) -> Result<Arc<dyn ChangeHost>> {
     GLOBAL.select(name)
 }
 
-pub const OPEN_OP: &str = "open";
-pub const STATUS_OP: &str = "status";
-
 pub async fn dispatch_op(
     host: &dyn ChangeHost,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        OPEN_OP => {
+        ChangeHostOp::OPEN => {
             let req: ChangeProposal = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             encode_reply(&host.open(req).await.map_err(op_failed)?)
         }
-        STATUS_OP => {
+        ChangeHostOp::STATUS => {
             let req: ChangeRef = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             encode_reply(&host.status(req).await.map_err(op_failed)?)
@@ -106,50 +105,6 @@ pub async fn dispatch_op(
 
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_host(Arc::new(ChangeHostProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct ChangeHostProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl ChangeHostProxy {
-    fn call<A: serde::Serialize, R: serde::de::DeserializeOwned + Send + 'static>(
-        &self,
-        op: &'static str,
-        args: &A,
-    ) -> BoxFuture<'static, Result<R>> {
-        crate::backend_thunk::call_backend(
-            &self.invoke,
-            "change_host",
-            &self.name,
-            op,
-            serde_json::to_value(args),
-        )
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl ChangeHost for ChangeHostProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn open(&self, proposal: ChangeProposal) -> BoxFuture<'_, Result<ChangeRequest>> {
-        self.call(OPEN_OP, &proposal)
-    }
-
-    fn status(&self, change: ChangeRef) -> BoxFuture<'_, Result<ChangeRequest>> {
-        self.call(STATUS_OP, &change)
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -190,7 +145,7 @@ mod tests {
     async fn open_and_status_round_trip_through_the_op_wire() {
         let opened = dispatch_op(
             &Fixed("ch-wire"),
-            OPEN_OP,
+            ChangeHostOp::OPEN,
             serde_json::json!({ "repoUrl": "https://g/o/r", "head": "orca/x", "base": "main", "title": "t", "body": "b" }),
         )
         .await
@@ -200,7 +155,7 @@ mod tests {
         assert_eq!(opened.status, ChangeStatus::Open);
         let status = dispatch_op(
             &Fixed("ch-wire"),
-            STATUS_OP,
+            ChangeHostOp::STATUS,
             serde_json::json!({ "repoUrl": "https://g/o/r", "number": 7 }),
         )
         .await

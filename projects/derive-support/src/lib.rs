@@ -3,6 +3,7 @@ use syn::{Expr, ExprLit, Lit, LitStr};
 
 pub mod listing;
 pub mod orca_error;
+pub mod orca_seam;
 pub mod patching;
 pub mod plugin_struct;
 pub mod snake_aliases;

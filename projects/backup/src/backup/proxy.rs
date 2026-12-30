@@ -17,19 +17,29 @@ use super::provider::{self, BackupOutcome, BackupProvider};
 use super::store::BackupStore;
 use super::target::{self, BackupTargetProvider, TargetLocation};
 
-pub fn install() {
-    plugin_loader::register_domain_constructor(
+#[must_use]
+pub const fn link() -> &'static [&'static str] {
+    &[DOMAIN_KIND, DOMAIN_TARGET]
+}
+
+contract::seam::inventory::submit! {
+    contract::seam::SeamDomain::bound(
         DOMAIN_KIND,
-        register_kind_from_def,
-        deregister_kind,
-        plugin_loader::NameScope::Claimed,
-    );
-    plugin_loader::register_domain_constructor(
+        |binding: contract::seam::SeamBinding<'_>| register_kind_from_def(binding.def, binding.invoke),
+        provider::deregister_provider,
+    )
+    .scoped(contract::seam::NameScope::Claimed)
+}
+
+contract::seam::inventory::submit! {
+    contract::seam::SeamDomain::bound(
         DOMAIN_TARGET,
-        register_target_from_def,
-        deregister_target_by_kind,
-        plugin_loader::NameScope::Claimed,
-    );
+        |binding: contract::seam::SeamBinding<'_>| {
+            register_target_from_def(binding.def, binding.invoke)
+        },
+        target::deregister_target,
+    )
+    .scoped(contract::seam::NameScope::Claimed)
 }
 
 fn refuse_taken(domain: &str, kind: &str, taken: bool) -> Result<()> {
@@ -66,10 +76,6 @@ pub fn register_kind_from_def(def: &BackendDef, invoke: BackendInvoke) -> Result
         invoke,
     }));
     Ok(())
-}
-
-fn deregister_kind(kind: &str) {
-    provider::deregister_provider(kind);
 }
 
 fn call_sync<A: Serialize, T: for<'de> Deserialize<'de>>(
@@ -230,10 +236,6 @@ pub fn register_target_from_def(def: &BackendDef, invoke: BackendInvoke) -> Resu
         invoke,
     }));
     Ok(())
-}
-
-fn deregister_target_by_kind(kind: &str) {
-    target::deregister_target(kind);
 }
 
 struct BackupTargetProxy {
@@ -501,7 +503,7 @@ mod tests {
         };
         register_kind_from_def(&def, thunk(HashMap::default(), seen))
             .expect("name == kind is accepted");
-        deregister_kind("acc-kind");
+        provider::deregister_provider("acc-kind");
     }
 
     #[test]
@@ -509,13 +511,13 @@ mod tests {
         let plain = kind_def("sync-plain-kind", "sync.plain");
         register_kind_from_def(&plain, thunk(HashMap::default(), Arc::default())).unwrap();
         assert!(!provider::provider("sync-plain-kind").unwrap().syncable());
-        deregister_kind("sync-plain-kind");
+        provider::deregister_provider("sync-plain-kind");
 
         let mut opted = kind_def("sync-opted-kind", "sync.opted");
         opted.capabilities.push(CAP_SYNCABLE.to_owned());
         register_kind_from_def(&opted, thunk(HashMap::default(), Arc::default())).unwrap();
         assert!(provider::provider("sync-opted-kind").unwrap().syncable());
-        deregister_kind("sync-opted-kind");
+        provider::deregister_provider("sync-opted-kind");
     }
 
     fn kind_def(kind: &str, owner: &str) -> BackendDef {
@@ -545,7 +547,7 @@ mod tests {
         .expect_err("second registration of the same kind must be rejected");
         assert!(err.to_string().contains("already registered"), "{err}");
 
-        deregister_kind("dupvm");
+        provider::deregister_provider("dupvm");
     }
 
     #[test]
@@ -933,7 +935,7 @@ mod tests {
         )
         .expect("name == kind accepted");
         assert!(target::target("acc-target").is_some());
-        deregister_target_by_kind("acc-target");
+        target::deregister_target("acc-target");
         assert!(target::target("acc-target").is_none());
     }
 
@@ -954,7 +956,7 @@ mod tests {
         .expect_err("second plugin on same kind rejected");
         assert!(err.to_string().contains("already registered"), "{err}");
 
-        deregister_target_by_kind("duptgt");
+        target::deregister_target("duptgt");
     }
 
     #[tokio::test]
@@ -1074,6 +1076,6 @@ mod tests {
             .expect("registration succeeds");
         let prov = provider::provider("titled-kind").expect("registered");
         assert_eq!(prov.title(), "Titled Kind");
-        deregister_kind("titled-kind");
+        provider::deregister_provider("titled-kind");
     }
 }

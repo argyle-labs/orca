@@ -29,9 +29,13 @@ pub struct PermCandidate {
     pub sample_paths: Vec<String>,
 }
 
+#[derive::orca_seam(domain = "permissions", register = register_provider, deregister = deregister_provider)]
 pub trait PermissionsProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
+    #[orca_seam(or_default)]
     fn read(&self, path: &str) -> BoxFuture<'_, Option<PermInfo>>;
+    #[orca_seam(or_default)]
     fn reference_peers(&self, path: &str) -> BoxFuture<'_, Vec<(String, PermInfo)>>;
 }
 
@@ -178,9 +182,6 @@ pub fn rank_owner_candidates(
     candidates
 }
 
-pub const READ_OP: &str = "read";
-pub const REFERENCE_PEERS_OP: &str = "reference_peers";
-
 pub async fn dispatch_op(
     provider: &dyn PermissionsProvider,
     op: &str,
@@ -189,11 +190,11 @@ pub async fn dispatch_op(
     let path: String =
         serde_json::from_value(args).map_err(|e| op_error(format!("decode {op} path arg: {e}")))?;
     match op {
-        READ_OP => {
+        PermissionsProviderOp::READ => {
             let out = provider.read(&path).await;
             encode_reply(&out)
         }
-        REFERENCE_PEERS_OP => {
+        PermissionsProviderOp::REFERENCE_PEERS => {
             let out = provider.reference_peers(&path).await;
             encode_reply(&out)
         }
@@ -202,72 +203,7 @@ pub async fn dispatch_op(
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> anyhow::Result<()> {
-    register_provider(Arc::new(PermissionsProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct PermissionsProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl PermissionsProxy {
-    fn call<T: for<'de> serde::Deserialize<'de> + Default + Send + 'static>(
-        &self,
-        op: &'static str,
-        path: &str,
-    ) -> BoxFuture<'_, T> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let args = JsonRpcValue::String(path.to_owned());
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("permissions", &name);
-            let result = tokio::task::spawn_blocking(move || invoke(op, args, call)).await;
-            match result {
-                Ok(Ok(out)) => serde_json::from_value(out).unwrap_or_default(),
-                Ok(Err(e)) => {
-                    tracing::debug!(
-                        "permissions '{name}' {op} failed: {}",
-                        crate::render_invoke_error(&e)
-                    );
-                    T::default()
-                }
-                Err(e) => {
-                    tracing::debug!("permissions '{name}' {op} task panicked: {e}");
-                    T::default()
-                }
-            }
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl PermissionsProvider for PermissionsProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn read(&self, path: &str) -> BoxFuture<'_, Option<PermInfo>> {
-        self.call(READ_OP, path)
-    }
-    fn reference_peers(&self, path: &str) -> BoxFuture<'_, Vec<(String, PermInfo)>> {
-        self.call(REFERENCE_PEERS_OP, path)
-    }
-}
+pub use crate::backend_thunk::InvokeThunk;
 
 #[cfg(test)]
 mod tests {

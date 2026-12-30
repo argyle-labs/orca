@@ -182,12 +182,14 @@ impl std::fmt::Debug for WriteFileRequest {
     }
 }
 
+#[derive::orca_seam(domain = "guest_exec", register = register_provider, deregister = deregister_provider)]
 pub trait GuestExec: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
-    fn exec(&self, guest: GuestRef, req: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>>;
+    fn exec(&self, guest: GuestRef, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>>;
 
-    fn write_file(&self, guest: GuestRef, req: WriteFileRequest) -> BoxFuture<'_, Result<()>>;
+    fn write_file(&self, guest: GuestRef, request: WriteFileRequest) -> BoxFuture<'_, Result<()>>;
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn GuestExec>>>> =
@@ -253,19 +255,7 @@ pub struct WriteFileArgs {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-pub const EXEC_OP: &str = "exec";
-pub const WRITE_FILE_OP: &str = "write_file";
+pub use crate::backend_thunk::InvokeThunk;
 
 pub async fn dispatch_op(
     provider: &dyn GuestExec,
@@ -273,12 +263,12 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        EXEC_OP => {
+        GuestExecOp::EXEC => {
             let a: ExecArgs = decode_args(op, args)?;
             let out = provider.exec(a.guest, a.request).await.map_err(op_failed)?;
             encode_reply(&out)
         }
-        WRITE_FILE_OP => {
+        GuestExecOp::WRITE_FILE => {
             let a: WriteFileArgs = decode_args(op, args)?;
             provider
                 .write_file(a.guest, a.request)
@@ -287,71 +277,6 @@ pub async fn dispatch_op(
             Ok(JsonRpcValue::Null)
         }
         other => Err(op_error(format!("unknown guest_exec op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(GuestExecProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct GuestExecProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl GuestExecProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: JsonRpcValue,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("guest_exec", &name);
-            let out = utils::task::blocking(
-                || format!("guest_exec '{name}' {op}"),
-                move || invoke(op, args, call),
-            )
-            .await?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "guest_exec '{name}' {op} failed: {}",
-                    crate::render_invoke_error(&e)
-                )
-            })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("guest_exec '{name}' {op} returned invalid JSON: {e}"))
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl GuestExec for GuestExecProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn exec(&self, guest: GuestRef, req: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>> {
-        let args = serde_json::to_value(ExecArgs {
-            guest,
-            request: req,
-        })
-        .unwrap_or_else(|_| serde_json::json!({}));
-        self.call(EXEC_OP, args)
-    }
-
-    fn write_file(&self, guest: GuestRef, req: WriteFileRequest) -> BoxFuture<'_, Result<()>> {
-        let args = serde_json::to_value(WriteFileArgs {
-            guest,
-            request: req,
-        })
-        .unwrap_or_else(|_| serde_json::json!({}));
-        self.call(WRITE_FILE_OP, args)
     }
 }
 
@@ -461,7 +386,7 @@ mod tests {
         };
         let out = dispatch_op(
             &g,
-            EXEC_OP,
+            GuestExecOp::EXEC,
             serde_json::json!({
                 "guest": {"id": "200"},
                 "request": {"command": ["true"]}
@@ -473,7 +398,7 @@ mod tests {
 
         let w = dispatch_op(
             &g,
-            WRITE_FILE_OP,
+            GuestExecOp::WRITE_FILE,
             serde_json::json!({
                 "guest": {"id": "200"},
                 "request": {"path": "/tmp/x", "contents": [104, 105]}

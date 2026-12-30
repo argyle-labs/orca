@@ -51,7 +51,9 @@ pub struct AppLogLevelOutcome {
     pub message: String,
 }
 
+#[derive::orca_seam(domain = "app_logs", register = register_provider, deregister = deregister_provider)]
 pub trait AppLogProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn sources(&self) -> BoxFuture<'_, Result<Vec<AppLogSource>>>;
@@ -105,17 +107,14 @@ pub async fn set_level(provider: &str, args: AppLogLevelArgs) -> Result<AppLogLe
     p.set_level(args).await
 }
 
-pub const SOURCES_OP: &str = "sources";
-pub const SET_LEVEL_OP: &str = "set_level";
-
 pub async fn dispatch_op(
     provider: &dyn AppLogProvider,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        SOURCES_OP => encode_reply(&provider.sources().await.map_err(op_failed)?),
-        SET_LEVEL_OP => {
+        AppLogProviderOp::SOURCES => encode_reply(&provider.sources().await.map_err(op_failed)?),
+        AppLogProviderOp::SET_LEVEL => {
             let out = provider
                 .set_level(decode_args(op, args)?)
                 .await
@@ -123,62 +122,6 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown app_logs op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: crate::ups::InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(AppLogProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct AppLogProxy {
-    name: String,
-    invoke: crate::ups::InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl AppLogProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: JsonRpcValue,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("app_logs", &name);
-            let out = utils::task::blocking(
-                || format!("app_logs '{name}' {op}"),
-                move || invoke(op, args, call),
-            )
-            .await?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "app_logs '{name}' {op} failed: {}",
-                    crate::render_invoke_error(&e)
-                )
-            })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("app_logs '{name}' {op} returned invalid JSON: {e}"))
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl AppLogProvider for AppLogProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn sources(&self) -> BoxFuture<'_, Result<Vec<AppLogSource>>> {
-        self.call(SOURCES_OP, serde_json::json!({}))
-    }
-
-    fn set_level(&self, args: AppLogLevelArgs) -> BoxFuture<'_, Result<AppLogLevelOutcome>> {
-        let args = serde_json::to_value(&args).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(SET_LEVEL_OP, args)
     }
 }
 

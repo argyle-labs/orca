@@ -75,21 +75,32 @@ pub enum RouteError {
     Other(String),
 }
 
+#[derive::orca_seam(
+    domain = DOMAIN,
+    register = register_realizer,
+    deregister = deregister_realizer,
+    software,
+    state(kinds: Vec<String> = binding_kinds)
+)]
 pub trait RouteRealizer: Send + Sync {
+    #[orca_seam(name)]
     fn provider(&self) -> &str;
 
+    #[orca_seam(field = kinds)]
     fn kinds(&self) -> Vec<String>;
 
     fn handles(&self, route: &Route) -> bool {
         self.kinds().iter().any(|k| k == &route.kind)
     }
 
+    #[orca_seam(map_err = realize_failed)]
     fn realize<'a>(
         &'a self,
         route: &'a Route,
         target: &'a RealizeTarget,
     ) -> BoxFuture<'a, Result<(), RouteError>>;
 
+    #[orca_seam(map_err = withdraw_failed)]
     fn withdraw<'a>(&'a self, route: &'a Route) -> BoxFuture<'a, Result<(), RouteError>>;
 }
 
@@ -159,8 +170,6 @@ fn outcome_of<E: std::fmt::Display>(
 }
 
 pub const DOMAIN: &str = "route";
-pub const REALIZE_OP: &str = "realize";
-pub const WITHDRAW_OP: &str = "withdraw";
 
 #[derive::orca_struct(
     verbatim,
@@ -177,12 +186,12 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        REALIZE_OP => {
+        RouteRealizerOp::REALIZE => {
             let RealizeArgs { route, target } = decode_args(op, args)?;
             realizer.realize(&route, &target).await.map_err(op_failed)?;
             encode_reply(&())
         }
-        WITHDRAW_OP => {
+        RouteRealizerOp::WITHDRAW => {
             let route: Route = decode_args(op, args)?;
             realizer.withdraw(&route).await.map_err(op_failed)?;
             encode_reply(&())
@@ -192,73 +201,35 @@ pub async fn dispatch_op(
 }
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(
+fn register_realizer(
     owner: &str,
-    name: String,
-    kinds: Vec<String>,
-    invoke: crate::backend_thunk::InvokeThunk,
+    realizer: Arc<dyn RouteRealizer>,
 ) -> Result<(), crate::provider_registry::ProviderRegistryError> {
-    REALIZERS.register(
-        owner,
-        Arc::new(RealizerProxy {
-            name,
-            kinds,
-            invoke,
-        }),
-    )
+    REALIZERS.register(owner, realizer)
 }
 
 #[cfg(feature = "in-process")]
-struct RealizerProxy {
-    name: String,
-    kinds: Vec<String>,
-    invoke: crate::backend_thunk::InvokeThunk,
+fn deregister_realizer(name: &str) -> bool {
+    REALIZERS.deregister(name)
 }
 
 #[cfg(feature = "in-process")]
-impl RealizerProxy {
-    fn call(
-        &self,
-        op: &'static str,
-        args: serde_json::Result<JsonRpcValue>,
-    ) -> BoxFuture<'static, Result<(), RouteError>> {
-        let reply =
-            crate::backend_thunk::call_backend::<()>(&self.invoke, DOMAIN, &self.name, op, args);
-        Box::pin(async move {
-            reply
-                .await
-                .map_err(|e| RouteError::Transport(e.to_string()))
-        })
-    }
+fn binding_kinds(binding: &crate::seam::SeamBinding<'_>) -> Vec<String> {
+    binding.def.capabilities.clone()
 }
 
 #[cfg(feature = "in-process")]
-impl RouteRealizer for RealizerProxy {
-    fn provider(&self) -> &str {
-        &self.name
-    }
+fn realize_failed(
+    err: crate::seam::SeamCallError,
+    _route: &Route,
+    _target: &RealizeTarget,
+) -> RouteError {
+    RouteError::Transport(err.to_string())
+}
 
-    fn kinds(&self) -> Vec<String> {
-        self.kinds.clone()
-    }
-
-    fn realize<'a>(
-        &'a self,
-        route: &'a Route,
-        target: &'a RealizeTarget,
-    ) -> BoxFuture<'a, Result<(), RouteError>> {
-        self.call(
-            REALIZE_OP,
-            serde_json::to_value(RealizeArgs {
-                route: route.clone(),
-                target: target.clone(),
-            }),
-        )
-    }
-
-    fn withdraw<'a>(&'a self, route: &'a Route) -> BoxFuture<'a, Result<(), RouteError>> {
-        self.call(WITHDRAW_OP, serde_json::to_value(route))
-    }
+#[cfg(feature = "in-process")]
+fn withdraw_failed(err: crate::seam::SeamCallError, _route: &Route) -> RouteError {
+    RouteError::Transport(err.to_string())
 }
 
 #[cfg(test)]

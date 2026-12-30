@@ -1,5 +1,5 @@
 #[cfg(not(test))]
-use derive_support::{orca_error, plugin_struct, snake_aliases};
+use derive_support::{orca_error, orca_seam, plugin_struct, snake_aliases};
 #[cfg(not(test))]
 use proc_macro::TokenStream;
 #[cfg(not(test))]
@@ -42,6 +42,12 @@ pub fn orca_struct(attr: TokenStream, item: TokenStream) -> TokenStream {
 pub fn orca_error(_attr: TokenStream, item: TokenStream) -> TokenStream {
     let item = parse_macro_input!(item as DeriveInput);
     orca_error::expand(item).into()
+}
+
+#[cfg(not(test))]
+#[proc_macro_attribute]
+pub fn orca_seam(attr: TokenStream, item: TokenStream) -> TokenStream {
+    orca_seam::expand(attr.into(), item.into()).into()
 }
 
 #[cfg(test)]

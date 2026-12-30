@@ -26,8 +26,10 @@ impl HostFacts {
     }
 }
 
+#[derive::orca_seam(domain = "host_facts", register = register_provider, deregister = deregister_provider)]
 #[async_trait::async_trait]
 pub trait HostFactsProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     async fn get_facts(&self) -> Result<HostFacts>;
@@ -73,18 +75,7 @@ pub async fn collect() -> HostFacts {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-pub const FACTS_OP: &str = "get_facts";
+pub use crate::backend_thunk::InvokeThunk;
 
 pub async fn dispatch_op(
     provider: &dyn HostFactsProvider,
@@ -92,50 +83,10 @@ pub async fn dispatch_op(
     _args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        FACTS_OP => {
+        HostFactsProviderOp::GET_FACTS => {
             let facts = provider.get_facts().await.map_err(op_failed)?;
             encode_reply(&facts)
         }
         other => Err(op_error(format!("unknown host_facts op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(HostFactsProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct HostFactsProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-#[async_trait::async_trait]
-impl HostFactsProvider for HostFactsProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn get_facts(&self) -> Result<HostFacts> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let call = crate::invocation_scope::capture("host_facts", &name);
-        let out = utils::task::blocking(
-            || format!("host_facts '{name}' invoke"),
-            move || invoke(FACTS_OP, serde_json::json!({}), call),
-        )
-        .await?
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "host_facts '{name}' invoke failed: {}",
-                crate::render_invoke_error(&e)
-            )
-        })?;
-        let facts: HostFacts = serde_json::from_value(out)
-            .map_err(|e| anyhow::anyhow!("host_facts '{name}' returned invalid JSON: {e}"))?;
-        Ok(facts)
     }
 }

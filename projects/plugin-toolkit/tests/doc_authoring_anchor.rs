@@ -66,7 +66,10 @@ fn documented_symbols_exist() {
     let _: fn(&dyn contract::unit::UnitProvider, &str) -> plugin_toolkit::abi::BackendDef =
         plugin_toolkit::backend_def::unit_backend_def;
 
-    assert_eq!(contract::secrets_backend::RESOLVE_OP, "resolve");
+    assert_eq!(
+        contract::secrets_backend::SecretsBackendOp::RESOLVE,
+        "resolve"
+    );
 
     let _client = plugin_toolkit::client::Client::new();
 }

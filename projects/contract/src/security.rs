@@ -4,8 +4,6 @@ use utils::op_wire::{encode_reply, op_error, op_failed};
 use utils::sync::RwLockExt;
 
 use anyhow::Result;
-#[cfg(feature = "in-process")]
-use anyhow::anyhow;
 use utils::id::Id;
 
 use crate::BoxFuture;
@@ -88,7 +86,9 @@ pub struct ScanRequest {
     pub unit_id: Id,
 }
 
+#[derive::orca_seam(domain = "security", register = register_scanner, deregister = deregister_scanner, scope = Namespaced)]
 pub trait SecurityScanner: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn scan(&self, request: ScanRequest) -> BoxFuture<'_, Result<ScanReport>>;
@@ -157,62 +157,19 @@ pub fn deregister_scanner(name: &str) -> bool {
 #[cfg(feature = "in-process")]
 pub use crate::backend_thunk::InvokeThunk;
 
-pub const SCAN_OP: &str = "scan";
-
 pub async fn dispatch_op(
     scanner: &dyn SecurityScanner,
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        SCAN_OP => {
+        SecurityScannerOp::SCAN => {
             let req: ScanRequest = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             let out = scanner.scan(req).await.map_err(op_failed)?;
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown security op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_scanner(Arc::new(ScannerProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct ScannerProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl SecurityScanner for ScannerProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn scan(&self, request: ScanRequest) -> BoxFuture<'_, Result<ScanReport>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let args = serde_json::to_value(&request)?;
-            let call = crate::invocation_scope::capture("security", &name);
-            let out = utils::task::blocking(
-                || format!("security '{name}' scan"),
-                move || invoke(SCAN_OP, args, call),
-            )
-            .await?
-            .map_err(|e| {
-                anyhow!(
-                    "security '{name}' scan failed: {}",
-                    crate::render_invoke_error(&e)
-                )
-            })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow!("security '{name}' scan returned invalid JSON: {e}"))
-        })
     }
 }
 
@@ -278,15 +235,23 @@ mod tests {
     #[tokio::test]
     async fn dispatch_op_round_trips_scan_and_rejects_bad_ids() {
         let unit = utils::id::new();
-        let out = dispatch_op(&Fake, SCAN_OP, serde_json::json!({ "unitId": unit }))
-            .await
-            .unwrap();
+        let out = dispatch_op(
+            &Fake,
+            SecurityScannerOp::SCAN,
+            serde_json::json!({ "unitId": unit }),
+        )
+        .await
+        .unwrap();
         let r: ScanReport = serde_json::from_value(out).unwrap();
         assert_eq!(r.findings[0].id, format!("CVE-{unit}"));
         assert!(
-            dispatch_op(&Fake, SCAN_OP, serde_json::json!({ "unitId": "node-17" }))
-                .await
-                .is_err()
+            dispatch_op(
+                &Fake,
+                SecurityScannerOp::SCAN,
+                serde_json::json!({ "unitId": "node-17" })
+            )
+            .await
+            .is_err()
         );
         assert!(
             dispatch_op(&Fake, "nope", serde_json::json!({}))
