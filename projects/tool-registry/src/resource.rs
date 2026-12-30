@@ -1134,14 +1134,16 @@ mod tests {
             let mut plans = PLANS.lock().map_err(|e| anyhow::anyhow!("{e}"))?;
             let found = plans
                 .iter()
-                .position(|p| p.id == id && p.resource == resource && p.owner == owner);
-            Ok(found.map(|at| {
-                if consume {
-                    plans.remove(at)
-                } else {
-                    plans[at].clone()
-                }
-            }))
+                .position(|p| p.id == id && p.resource == resource && p.owner == owner)
+                .map(|at| {
+                    if consume {
+                        plans.remove(at)
+                    } else {
+                        plans[at].clone()
+                    }
+                });
+            drop(plans);
+            Ok(found)
         })
     }
 
@@ -1166,19 +1168,19 @@ mod tests {
     }
 
     #[derive::orca_struct(description = "A test lamp.")]
-    pub struct Lamp {
-        pub id: String,
-        pub on: bool,
+    pub(super) struct Lamp {
+        pub(super) id: String,
+        pub(super) on: bool,
     }
 
     #[derive::orca_struct(args, default, description = "Filter lamps.")]
-    pub struct LampFilter {
+    pub(super) struct LampFilter {
         #[arg(long)]
         #[orca(optional)]
-        pub room: Option<String>,
+        pub(super) room: Option<String>,
         #[arg(long)]
         #[orca(optional)]
-        pub on: Option<bool>,
+        pub(super) on: Option<bool>,
     }
 
     impl IsEmpty for LampFilter {
@@ -1188,23 +1190,23 @@ mod tests {
     }
 
     #[derive::orca_struct(args, description = "Address a lamp.")]
-    pub struct LampKey {
+    pub(super) struct LampKey {
         #[arg(long)]
-        pub id: String,
+        pub(super) id: String,
     }
 
     #[derive::orca_struct(args, description = "Change a lamp.")]
-    pub struct LampChanges {
+    pub(super) struct LampChanges {
         #[arg(long)]
         #[orca(optional)]
-        pub on: Option<bool>,
+        pub(super) on: Option<bool>,
         #[arg(long)]
         #[orca(optional)]
-        pub fail: Option<String>,
+        pub(super) fail: Option<String>,
         #[arg(long)]
         #[orca(optional)]
         #[schemars(extend("x-orca-secret" = true))]
-        pub pin: Option<String>,
+        pub(super) pin: Option<String>,
     }
 
     crate::orca_resource!(collection Lamp = "lamp", [list, get, patch]);
@@ -1269,15 +1271,15 @@ mod tests {
     }
 
     #[derive::orca_struct(args, description = "Why a lamp is flashed.")]
-    pub struct LampFlashBody {
+    pub(super) struct LampFlashBody {
         #[arg(long)]
-        pub reason: String,
+        pub(super) reason: String,
     }
 
     #[derive::orca_struct(description = "One flash of a lamp.")]
-    pub struct LampFlash {
-        pub id: String,
-        pub reason: String,
+    pub(super) struct LampFlash {
+        pub(super) id: String,
+        pub(super) reason: String,
     }
 
     crate::orca_subresource!(LampFlash = "lamp" / "flashes");
@@ -1380,12 +1382,12 @@ mod tests {
         }
     }
 
-    fn changes(on: bool, fail: Option<&str>) -> Option<LampChanges> {
-        Some(LampChanges {
+    fn changes(on: bool, fail: Option<&str>) -> LampChanges {
+        LampChanges {
             on: Some(on),
             fail: fail.map(str::to_owned),
             pin: None,
-        })
+        }
     }
 
     fn caller(user: Option<&str>) -> ToolCtx {
@@ -1419,7 +1421,9 @@ mod tests {
     async fn applied(plan: &ExecutionPlan) -> Result<Vec<BulkItem<Lamp>>> {
         match applied_as(plan, &owner()).await? {
             Mutation::Applied { value } => Ok(value.items),
-            other => panic!("expected applied, got {other:?}"),
+            other @ (Mutation::Plan { .. } | Mutation::Unknown) => {
+                panic!("expected applied, got {other:?}")
+            }
         }
     }
 
@@ -1443,7 +1447,7 @@ mod tests {
 
     #[tokio::test]
     async fn an_empty_filter_is_refused_without_all() {
-        let err = bulk_patch::<Lamp>(args(changes(false, None), false), &owner())
+        let err = bulk_patch::<Lamp>(args(Some(changes(false, None)), false), &owner())
             .await
             .err();
         assert_eq!(
@@ -1454,7 +1458,7 @@ mod tests {
 
     #[tokio::test]
     async fn the_plan_freezes_the_matched_ids() {
-        let plan = planned(args(changes(false, None), true)).await;
+        let plan = planned(args(Some(changes(false, None)), true)).await;
         assert!(plan.plan_id.is_some());
         assert!(plan.expires_at_ms.is_some());
         let targets: Vec<_> = plan.changes.iter().map(|c| c.target.as_str()).collect();
@@ -1463,7 +1467,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_bulk_plan_never_carries_secret_values() {
-        let mut request = args(changes(true, None), true);
+        let mut request = args(Some(changes(true, None)), true);
         if let Some(changes) = request.changes.as_mut() {
             changes.pin = Some("1234".to_owned());
         }
@@ -1483,8 +1487,8 @@ mod tests {
 
     fn filled(argv: &[&str], stdin: &[u8]) -> Result<PatchArgs<LampKey, LampChanges>> {
         let m = patch_matches(argv);
-        let args = crate::cli::parse_op_args::<PatchTool<Lamp>>(&m)?;
-        fill_from_stdin::<PatchTool<Lamp>>(&m, args, &mut &stdin[..])
+        let parsed = crate::cli::parse_op_args::<PatchTool<Lamp>>(&m)?;
+        fill_from_stdin::<PatchTool<Lamp>>(&m, parsed, &mut &stdin[..])
     }
 
     #[test]
@@ -1510,7 +1514,7 @@ mod tests {
 
     #[tokio::test]
     async fn applying_runs_waves_in_order_once() {
-        let plan = planned(args(changes(false, None), true)).await;
+        let plan = planned(args(Some(changes(false, None)), true)).await;
         let items = applied(&plan).await.unwrap_or_default();
         let ids: Vec<_> = items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["a", "b", "c", "d"]);
@@ -1528,7 +1532,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_wave_skips_the_waves_after_it() {
-        let plan = planned(args(changes(false, Some("b")), true)).await;
+        let plan = planned(args(Some(changes(false, Some("b"))), true)).await;
         let items = applied(&plan).await.unwrap_or_default();
         assert!(matches!(items[1].result, BulkOutcome::Failed { .. }));
         assert!(matches!(items[2].result, BulkOutcome::Applied { .. }));
@@ -1540,7 +1544,7 @@ mod tests {
 
     #[tokio::test]
     async fn max_concurrent_bounds_each_wave() {
-        let mut request = args(changes(true, None), true);
+        let mut request = args(Some(changes(true, None)), true);
         request.max_concurrent = Some(1);
         let plan = planned(request).await;
         let items = applied(&plan).await.unwrap_or_default();
@@ -1550,7 +1554,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_filter_of_false_and_empty_values_is_not_empty() {
-        let mut request = args(changes(false, None), false);
+        let mut request = args(Some(changes(false, None)), false);
         request.filter.fields = LampFilter {
             room: Some(String::new()),
             on: Some(false),
@@ -1560,7 +1564,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dry_run_with_a_plan_id_leaves_the_plan() {
-        let plan = planned(args(changes(false, None), true)).await;
+        let plan = planned(args(Some(changes(false, None)), true)).await;
         let mut ctx = owner();
         ctx.set_dry_run(true);
         let preview = applied_as(&plan, &ctx).await;
@@ -1573,7 +1577,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_caller_without_an_identity_is_refused() {
-        let err = bulk_patch::<Lamp>(args(changes(false, None), true), &caller(None))
+        let err = bulk_patch::<Lamp>(args(Some(changes(false, None)), true), &caller(None))
             .await
             .err();
         assert_eq!(
@@ -1584,7 +1588,7 @@ mod tests {
 
     #[tokio::test]
     async fn another_owner_cannot_take_the_plan() {
-        let plan = planned(args(changes(false, None), true)).await;
+        let plan = planned(args(Some(changes(false, None)), true)).await;
         let err = applied_as(&plan, &caller(Some("u2"))).await.err();
         assert_eq!(err.as_ref().and_then(code).as_deref(), Some("plan.expired"));
         assert_eq!(applied(&plan).await.unwrap_or_default().len(), 4);
@@ -1592,12 +1596,12 @@ mod tests {
 
     #[tokio::test]
     async fn max_concurrent_defaults_to_and_is_capped_at_eight() {
-        let defaulted = planned(args(changes(false, None), true)).await;
+        let defaulted = planned(args(Some(changes(false, None)), true)).await;
         assert_eq!(
             frozen(&defaulted).and_then(|p| p.max_concurrent),
             Some(MAX_CONCURRENT)
         );
-        let mut request = args(changes(false, None), true);
+        let mut request = args(Some(changes(false, None)), true);
         request.max_concurrent = Some(100);
         let capped = planned(request).await;
         assert_eq!(
@@ -1608,7 +1612,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_chunk_stops_the_rest_of_its_wave() {
-        let mut request = args(changes(false, Some("a")), true);
+        let mut request = args(Some(changes(false, Some("a"))), true);
         request.max_concurrent = Some(1);
         let plan = planned(request).await;
         let items = applied(&plan).await.unwrap_or_default();
@@ -1728,8 +1732,8 @@ mod tests {
             <SubPostTool<LampFlash> as OrcaToolDef>::REQUIRED_ROLE,
             "super-admin"
         );
-        assert!(<SubPostTool<LampFlash> as OrcaToolDef>::SENSITIVE);
-        assert!(!<GetTool<Lamp> as OrcaToolDef>::SENSITIVE);
+        const { assert!(<SubPostTool<LampFlash> as OrcaToolDef>::SENSITIVE) };
+        const { assert!(!<GetTool<Lamp> as OrcaToolDef>::SENSITIVE) };
     }
 
     #[test]
