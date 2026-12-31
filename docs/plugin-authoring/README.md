@@ -47,7 +47,7 @@ how to *write* one.
 The code snippets on these pages are pinned against real source so a renamed or
 removed symbol **fails orca CI**:
 
-- **Compiled anchor** — [`../../projects/plugin-toolkit/tests/doc_authoring_anchor.rs`](../../projects/plugin-toolkit/tests/doc_authoring_anchor.rs)
+- **Compiled anchor** — [`../../projects/plugin-toolkit/tests/integration/doc_authoring_anchor.rs`](../../projects/plugin-toolkit/tests/integration/doc_authoring_anchor.rs)
   applies `#[orca_tool]` and `#[endpoint_resource]` with the documented forms,
   imports the `serve_*_plugin!` family, and coerces every cited toolkit function
   to its documented type. `cargo nextest` compiles it in CI; a rename/removal
