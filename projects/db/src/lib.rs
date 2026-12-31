@@ -1,3 +1,5 @@
+extern crate self as db;
+
 pub mod action_items;
 pub mod approvals;
 pub mod bulk_plans;
@@ -43,6 +45,7 @@ pub mod snapshot;
 pub mod stable_ids;
 #[cfg(feature = "config")]
 pub mod startup;
+pub mod table;
 pub mod tokens;
 pub mod tool_mappings;
 pub mod user_two_factor;

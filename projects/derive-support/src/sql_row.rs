@@ -1,0 +1,106 @@
+use proc_macro2::TokenStream as TokenStream2;
+use quote::quote;
+use syn::{Data, DeriveInput, Fields, LitStr};
+
+struct Table {
+    name: LitStr,
+    key: LitStr,
+}
+
+fn table(input: &DeriveInput) -> syn::Result<Table> {
+    let mut name = None;
+    let mut key = None;
+    for attr in input.attrs.iter().filter(|a| a.path().is_ident("sql")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("table") {
+                name = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("key") {
+                key = Some(meta.value()?.parse()?);
+            } else {
+                return Err(meta.error("expected `table` or `key`"));
+            }
+            Ok(())
+        })?;
+    }
+    match (name, key) {
+        (Some(name), Some(key)) => Ok(Table { name, key }),
+        _ => Err(syn::Error::new_spanned(
+            &input.ident,
+            "SqlRow needs `#[sql(table = \"...\", key = \"...\")]`",
+        )),
+    }
+}
+
+fn read_only(field: &syn::Field) -> syn::Result<bool> {
+    let mut found = false;
+    for attr in field.attrs.iter().filter(|a| a.path().is_ident("sql")) {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("read_only") {
+                found = true;
+                Ok(())
+            } else {
+                Err(meta.error("expected `read_only`"))
+            }
+        })?;
+    }
+    Ok(found)
+}
+
+pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
+    let Table { name, key } = table(input)?;
+    let Data::Struct(data) = &input.data else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "SqlRow needs a struct",
+        ));
+    };
+    let Fields::Named(fields) = &data.fields else {
+        return Err(syn::Error::new_spanned(
+            &input.ident,
+            "SqlRow needs named fields",
+        ));
+    };
+    let mut columns = Vec::new();
+    let mut written = Vec::new();
+    let mut reads = Vec::new();
+    let mut key_field = None;
+    for field in &fields.named {
+        let ident = field
+            .ident
+            .as_ref()
+            .ok_or_else(|| syn::Error::new_spanned(field, "SqlRow needs named fields"))?;
+        let column = ident.to_string();
+        if column == key.value() {
+            key_field = Some(ident.clone());
+        }
+        reads.push(quote! { #ident: row.get(#column)? });
+        if !read_only(field)? {
+            written.push(ident.clone());
+        }
+        columns.push(column);
+    }
+    let key_field = key_field
+        .ok_or_else(|| syn::Error::new_spanned(&key, "the key names no field of the struct"))?;
+    let written_names: Vec<String> = written.iter().map(ToString::to_string).collect();
+    let ident = &input.ident;
+    Ok(quote! {
+        impl ::db::table::Row for #ident {
+            const TABLE: &'static str = #name;
+            const KEY: &'static str = #key;
+            const COLUMNS: &'static [&'static str] = &[#(#columns),*];
+            const WRITTEN: &'static [&'static str] = &[#(#written_names),*];
+
+            fn key(&self) -> ::db::table::sqlite::Result<::db::table::SqlValue> {
+                ::db::table::value(&self.#key_field)
+            }
+
+            fn written(&self) -> ::db::table::sqlite::Result<::std::vec::Vec<::db::table::SqlValue>> {
+                ::std::result::Result::Ok(::std::vec![#(::db::table::value(&self.#written)?),*])
+            }
+
+            fn read(row: &::db::table::SqlRow<'_>) -> ::db::table::sqlite::Result<Self> {
+                ::std::result::Result::Ok(Self { #(#reads),* })
+            }
+        }
+    })
+}

@@ -1,7 +1,9 @@
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension};
 
-#[derive(Debug, Clone)]
+use crate::table::{SqlValue, Table};
+
+#[derive(Debug, Clone, derive::SqlRow)]
+#[sql(table = "models", key = "id")]
 pub struct Model {
     pub uuid: String,
     pub id: String,
@@ -10,120 +12,65 @@ pub struct Model {
     pub model_name: String,
     pub is_default: bool,
     pub enabled: bool,
+    #[sql(read_only)]
     pub created_at: String,
 }
 
-const SELECT_MODEL: &str =
-    "SELECT uuid, id, provider, endpoint, model_name, is_default, enabled, created_at FROM models";
+type Models = Table<Model>;
 
-fn model_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Model> {
-    Ok(Model {
-        uuid: row.get(0)?,
-        id: row.get(1)?,
-        provider: row.get(2)?,
-        endpoint: row.get(3)?,
-        model_name: row.get(4)?,
-        is_default: row.get(5)?,
-        enabled: row.get(6)?,
-        created_at: row.get(7)?,
-    })
+pub fn list() -> Result<Vec<Model>> {
+    let mut all = Models::all()?;
+    all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    Ok(all)
 }
 
-pub fn list(conn: &Connection) -> Result<Vec<Model>> {
-    let mut stmt = conn.prepare(&format!("{SELECT_MODEL} ORDER BY created_at"))?;
-    let rows = stmt.query_map([], model_from_row)?;
-    rows.collect::<rusqlite::Result<Vec<_>>>()
-        .map_err(Into::into)
+pub fn get(id: &str) -> Result<Option<Model>> {
+    Models::get(&id)
 }
 
-pub fn get(conn: &Connection, id: &str) -> Result<Option<Model>> {
-    conn.query_row(
-        &format!("{SELECT_MODEL} WHERE id = ?1"),
-        rusqlite::params![id],
-        model_from_row,
-    )
-    .optional()
-    .map_err(Into::into)
+pub fn exists(id: &str) -> Result<bool> {
+    Ok(get(id)?.is_some())
 }
 
-pub fn exists(conn: &Connection, id: &str) -> Result<bool> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM models WHERE id = ?1",
-        rusqlite::params![id],
-        |r| r.get(0),
-    )?;
-    Ok(n > 0)
+pub fn default() -> Result<Option<Model>> {
+    Ok(Models::matching(&[("is_default", SqlValue::Integer(1))])?
+        .into_iter()
+        .next())
 }
 
-pub fn default(conn: &Connection) -> Result<Option<Model>> {
-    conn.query_row(
-        &format!("{SELECT_MODEL} WHERE is_default = 1 LIMIT 1"),
-        [],
-        model_from_row,
-    )
-    .optional()
-    .map_err(Into::into)
-}
-
-pub fn insert(conn: &Connection, m: &Model) -> Result<()> {
-    if m.is_default {
-        conn.execute("UPDATE models SET is_default = 0 WHERE is_default = 1", [])?;
-    }
-    conn.execute(
-        "INSERT INTO models (uuid, id, provider, endpoint, model_name, is_default, enabled)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-        rusqlite::params![
-            m.uuid,
-            m.id,
-            m.provider,
-            m.endpoint,
-            m.model_name,
-            m.is_default,
-            m.enabled
-        ],
+fn clear_default() -> Result<()> {
+    Models::set(
+        &[("is_default", SqlValue::Integer(0))],
+        &[("is_default", SqlValue::Integer(1))],
     )?;
     Ok(())
 }
 
-pub fn update(conn: &Connection, m: &Model) -> Result<()> {
+pub fn insert(m: &Model) -> Result<()> {
     if m.is_default {
-        conn.execute(
-            "UPDATE models SET is_default = 0 WHERE is_default = 1 AND id != ?1",
-            rusqlite::params![m.id],
-        )?;
+        clear_default()?;
     }
-    let n = conn.execute(
-        "UPDATE models
-            SET provider   = ?2,
-                endpoint   = ?3,
-                model_name = ?4,
-                is_default = ?5,
-                enabled    = ?6
-          WHERE id = ?1",
-        rusqlite::params![
-            m.id,
-            m.provider,
-            m.endpoint,
-            m.model_name,
-            m.is_default,
-            m.enabled
-        ],
-    )?;
-    if n == 0 {
+    Models::insert(m)
+}
+
+pub fn update(m: &Model) -> Result<()> {
+    if !exists(&m.id)? {
         anyhow::bail!("model '{}' not found", m.id);
     }
+    if m.is_default {
+        clear_default()?;
+    }
+    Models::update(m)?;
     Ok(())
 }
 
-pub fn remove(conn: &Connection, id: &str) -> Result<bool> {
-    let n = conn.execute("DELETE FROM models WHERE id = ?1", rusqlite::params![id])?;
-    Ok(n > 0)
+pub fn remove(id: &str) -> Result<bool> {
+    Models::delete(&id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::test_conn;
 
     fn row(id: &str, is_default: bool) -> Model {
         Model {
@@ -140,27 +87,32 @@ mod tests {
 
     #[test]
     fn model_crud() {
-        let conn = test_conn().unwrap();
-        assert!(list(&conn).unwrap().is_empty());
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), model_crud_in);
+    }
 
-        insert(&conn, &row("a", false)).unwrap();
-        assert!(exists(&conn, "a").unwrap());
-        assert!(insert(&conn, &row("a", false)).is_err());
+    fn model_crud_in() {
+        drop(crate::open_default().unwrap());
+        assert!(list().unwrap().is_empty());
 
-        insert(&conn, &row("b", true)).unwrap();
-        let d = default(&conn).unwrap().unwrap();
+        insert(&row("a", false)).unwrap();
+        assert!(exists("a").unwrap());
+        assert!(insert(&row("a", false)).is_err());
+
+        insert(&row("b", true)).unwrap();
+        let d = default().unwrap().unwrap();
         assert_eq!(d.id, "b");
 
         let mut a = row("a", true);
         a.model_name = "llama3:70b".into();
-        update(&conn, &a).unwrap();
-        let d2 = default(&conn).unwrap().unwrap();
+        update(&a).unwrap();
+        let d2 = default().unwrap().unwrap();
         assert_eq!(d2.id, "a");
         assert_eq!(d2.model_name, "llama3:70b");
-        assert!(!get(&conn, "b").unwrap().unwrap().is_default);
+        assert!(!get("b").unwrap().unwrap().is_default);
 
-        assert!(remove(&conn, "a").unwrap());
-        assert!(!exists(&conn, "a").unwrap());
-        assert!(update(&conn, &row("a", false)).is_err());
+        assert!(remove("a").unwrap());
+        assert!(!exists("a").unwrap());
+        assert!(update(&row("a", false)).is_err());
     }
 }

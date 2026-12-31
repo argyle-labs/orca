@@ -1,5 +1,5 @@
 #[cfg(not(test))]
-use derive_support::{orca_error, orca_route, orca_seam, plugin_struct, snake_aliases};
+use derive_support::{orca_error, orca_route, orca_seam, plugin_struct, snake_aliases, sql_row};
 #[cfg(not(test))]
 use proc_macro::TokenStream;
 #[cfg(not(test))]
@@ -54,6 +54,15 @@ pub fn orca_route(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn orca_seam(attr: TokenStream, item: TokenStream) -> TokenStream {
     orca_seam::expand(attr.into(), item.into()).into()
+}
+
+#[cfg(not(test))]
+#[proc_macro_derive(SqlRow, attributes(sql))]
+pub fn sql_row(item: TokenStream) -> TokenStream {
+    let item = parse_macro_input!(item as DeriveInput);
+    sql_row::expand(&item)
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }
 
 #[cfg(test)]

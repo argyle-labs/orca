@@ -258,10 +258,15 @@ fn health(provider: ModelProvider, api_key_masked: Option<&String>) -> Health {
     }
 }
 
-fn item(conn: &rusqlite::Connection, row: db::models::Model) -> anyhow::Result<OrcaModel> {
+fn masked_key(name: &str) -> anyhow::Result<Option<String>> {
+    Ok(db::pool::Db::process()
+        .read(|conn| db::settings::secret_get(conn, &key_name(name)))?
+        .map(|key| db::settings::mask_key(&key)))
+}
+
+fn item(row: db::models::Model) -> anyhow::Result<OrcaModel> {
     let provider = ModelProvider::of_stored(&row.provider);
-    let api_key_masked =
-        db::settings::secret_get(conn, &key_name(&row.id))?.map(|key| db::settings::mask_key(&key));
+    let api_key_masked = masked_key(&row.id)?;
     Ok(OrcaModel {
         id: row.uuid.parse()?,
         health: health(provider, api_key_masked.as_ref()),
@@ -276,15 +281,12 @@ fn item(conn: &rusqlite::Connection, row: db::models::Model) -> anyhow::Result<O
     })
 }
 
-fn all_in(conn: &rusqlite::Connection) -> anyhow::Result<Vec<OrcaModel>> {
-    db::models::list(conn)?
-        .into_iter()
-        .map(|row| item(conn, row))
-        .collect()
+fn all() -> anyhow::Result<Vec<OrcaModel>> {
+    db::models::list()?.into_iter().map(item).collect()
 }
 
-fn row_of(conn: &rusqlite::Connection, id: &Id) -> anyhow::Result<db::models::Model> {
-    db::models::list(conn)?
+fn row_of(id: &Id) -> anyhow::Result<db::models::Model> {
+    db::models::list()?
         .into_iter()
         .find(|row| row.uuid == id.as_str())
         .ok_or_else(|| {
@@ -294,18 +296,22 @@ fn row_of(conn: &rusqlite::Connection, id: &Id) -> anyhow::Result<db::models::Mo
         })
 }
 
-fn named(conn: &rusqlite::Connection, name: &str) -> anyhow::Result<OrcaModel> {
-    let row = db::models::get(conn, name)?
+fn named(name: &str) -> anyhow::Result<OrcaModel> {
+    let row = db::models::get(name)?
         .ok_or_else(|| OrcaError::not_found(format!("no model named `{name}`")))?;
-    item(conn, row)
+    item(row)
 }
 
-fn store_key(conn: &rusqlite::Connection, name: &str, api_key: Option<&str>) -> anyhow::Result<()> {
-    match api_key.map(str::trim) {
+fn store_key(name: &str, api_key: Option<&str>) -> anyhow::Result<()> {
+    db::pool::Db::process().write(|conn| match api_key.map(str::trim) {
         Some("") => db::settings::secret_delete(conn, &key_name(name)).map(|_| ()),
         Some(key) => db::settings::secret_set(conn, &key_name(name), key),
         None => Ok(()),
-    }
+    })
+}
+
+fn forget_key(name: &str) -> anyhow::Result<()> {
+    store_key(name, Some(""))
 }
 
 fn changed(mut row: db::models::Model, changes: &ModelChanges) -> db::models::Model {
@@ -331,12 +337,7 @@ fn changed(mut row: db::models::Model, changes: &ModelChanges) -> db::models::Mo
 
 impl ResourceStore<Self> for OrcaModel {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Listed<Self>>> {
-        Box::pin(async {
-            Ok((
-                db::pool::Db::process().read_async(all_in).await?,
-                Vec::new(),
-            ))
-        })
+        Box::pin(async { Ok((all()?, Vec::new())) })
     }
 }
 
@@ -360,14 +361,7 @@ impl Resource for OrcaModel {
     }
 
     fn get(key: ModelKey, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
-        Box::pin(async move {
-            db::pool::Db::process()
-                .read_async(move |conn| {
-                    let row = row_of(conn, &key.id)?;
-                    item(conn, row)
-                })
-                .await
-        })
+        Box::pin(async move { item(row_of(&key.id)?) })
     }
 
     fn create(draft: ModelDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
@@ -378,8 +372,7 @@ impl Resource for OrcaModel {
             }
             validate(draft.provider, draft.endpoint.as_deref())?;
             let api_key = draft.api_key.as_deref().map(nonblank_key).transpose()?;
-            let store = db::pool::Db::process();
-            if store.read(|conn| db::models::exists(conn, &name))? {
+            if db::models::exists(&name)? {
                 return Err(OrcaError::conflict(format!(
                     "a model named `{name}` already exists; patch it instead"
                 ))
@@ -404,11 +397,9 @@ impl Resource for OrcaModel {
                 enabled: true,
                 created_at: String::new(),
             };
-            let value = store.tx(|tx| {
-                db::models::insert(tx, &row)?;
-                store_key(tx, &name, api_key)?;
-                named(tx, &name)
-            })?;
+            db::models::insert(&row)?;
+            store_key(&name, api_key)?;
+            let value = named(&name)?;
             Ok(Mutation::Applied { value })
         })
     }
@@ -419,8 +410,7 @@ impl Resource for OrcaModel {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
-            let store = db::pool::Db::process();
-            let row = changed(store.read(|conn| row_of(conn, &key.id))?, &changes);
+            let row = changed(row_of(&key.id)?, &changes);
             validate(
                 ModelProvider::of_stored(&row.provider),
                 row.endpoint.as_deref(),
@@ -434,22 +424,16 @@ impl Resource for OrcaModel {
                     "set",
                 ));
             }
-            let value = store.tx(|tx| {
-                db::models::update(tx, &row)?;
-                store_key(tx, &row.id, changes.api_key.as_deref())?;
-                named(tx, &row.id)
-            })?;
+            db::models::update(&row)?;
+            store_key(&row.id, changes.api_key.as_deref())?;
+            let value = named(&row.id)?;
             Ok(Mutation::Applied { value })
         })
     }
 
     fn delete(key: ModelKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
-            let store = db::pool::Db::process();
-            let current = store.read(|conn| {
-                let row = row_of(conn, &key.id)?;
-                item(conn, row)
-            })?;
+            let current = item(row_of(&key.id)?)?;
             if ctx.dry_run() {
                 return Ok(Mutation::planned(
                     Self::TOOLS.delete.name,
@@ -459,10 +443,8 @@ impl Resource for OrcaModel {
                     "delete",
                 ));
             }
-            store.tx(|tx| {
-                db::models::remove(tx, &current.name)?;
-                db::settings::secret_delete(tx, &key_name(&current.name)).map(|_| ())
-            })?;
+            db::models::remove(&current.name)?;
+            forget_key(&current.name)?;
             Ok(Mutation::Applied { value: current })
         })
     }

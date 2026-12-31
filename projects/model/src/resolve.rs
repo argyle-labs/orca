@@ -34,11 +34,11 @@ pub fn get_agent_model(agent: &str) -> Result<Option<String>> {
 pub fn lookup_model_for_agent(agent: &str) -> Result<db::models::Model> {
     let conn = db::open_default()?;
     if let Some(pin) = db::settings::get(&conn, &agent_pin_key(agent))? {
-        return db::models::get(&conn, &pin)?.with_context(|| {
+        return db::models::get(&pin)?.with_context(|| {
             format!("agent '{agent}' pinned to model '{pin}' but that model does not exist")
         });
     }
-    db::models::default(&conn)?
+    db::models::default()?
         .context("no default model installed — run `models create --is-default ...` to install one")
 }
 
@@ -111,8 +111,7 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
         Model::Claude(_) | Model::LMStudio { .. } | Model::Ollama { .. } => {}
     }
 
-    if let Ok(conn) = db::open_default()
-        && let Ok(Some(row)) = db::models::default(&conn)
+    if let Ok(Some(row)) = db::models::default()
         && let Ok(res) = decide(&row)
         && let Resolution::Local(m) | Resolution::ServerClaude(m) = res
     {

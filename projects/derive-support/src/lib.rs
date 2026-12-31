@@ -9,6 +9,7 @@ pub mod orca_seam;
 pub mod patching;
 pub mod plugin_struct;
 pub mod snake_aliases;
+pub mod sql_row;
 
 #[must_use]
 pub fn emit_inventory_submit(inventory: &TokenStream2, entry: &TokenStream2) -> TokenStream2 {
