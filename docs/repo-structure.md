@@ -152,10 +152,12 @@ single crate with `cargo clean -p <crate>`. CI builds with `CARGO_INCREMENTAL=0`
 Version stamping: `Cargo.toml` carries the real version. `[workspace.package]
 `version` is the next release (the tag after the latest one), and every
 internal path dependency pins `=<that version>`. The release workflow refuses a
-tag `vX.Y.Z` unless the workspace version is `X.Y.Z`, then opens a PR on `main`
-bumping it to the next patch version. Version fields are excluded from CI crate
-hashes (`crate-hashes`) and from `scripts/prepush-scope.sh`, so a version-only
-commit rebuilds and retests nothing. Every crate reports `CARGO_PKG_VERSION`;
+tag `vX.Y.Z` unless the workspace version is `X.Y.Z`. On each merge to
+`main`, the release-draft workflow sets it to the next release version and
+pushes a version-only `chore: version X.Y.Z` commit; the release tags that.
+Version fields are excluded from CI crate hashes (`crate-hashes`) and from
+`scripts/prepush-scope.sh`, so a version-only commit rebuilds and retests
+nothing. Every crate reports `CARGO_PKG_VERSION`;
 `orca-server`'s `build.rs` stamps `ORCA_VERSION` and `ORCA_BUILD_KIND` from
 `orca-build-env`. A release build (`ORCA_BUILD_KIND=release`, exported by the
 release actions) reports the plain version. Any other build is a dev build and
