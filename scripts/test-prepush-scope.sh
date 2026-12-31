@@ -7,6 +7,8 @@ trap 'rm -rf "$scratch"' EXIT
 repo="$scratch/repo"
 gdep="$scratch/gdep"
 export CARGO_HOME="$scratch/cargo-home"
+export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@t
+export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 
 commit_all() {
   git add -A
@@ -17,8 +19,6 @@ init_repo() {
   mkdir -p "$1"
   cd "$1"
   git init -q
-  git config user.name t
-  git config user.email t@t
   git config commit.gpgsign false
 }
 
