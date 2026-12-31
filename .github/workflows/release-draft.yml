@@ -8,16 +8,119 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: ${{ github.repository }}-release-draft
+  group: >-
+    ${{ github.repository }}-release-draft-${{
+    startsWith(github.event.head_commit.message, 'chore: version ') && 'self' || 'main' }}
   cancel-in-progress: true
 
 jobs:
+  next:
+    if: "!startsWith(github.event.head_commit.message, 'chore: version ')"
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Next release version
+        id: next
+        shell: bash
+        run: |
+          set -euo pipefail
+          . scripts/release-lib.sh
+          next="$(release_next_version)"
+          [ "$next" = "$(release_version)" ] || echo "version=$next" >> "$GITHUB_OUTPUT"
+
+  version:
+    needs: next
+    if: ${{ needs.next.outputs.version != '' && github.ref == 'refs/heads/main' }}
+    runs-on: ci-large
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+      - name: Load the deploy key
+        env:
+          DEPLOY_KEY: ${{ secrets.ORCA_VERSION_DEPLOY_KEY }}
+          KNOWN_HOSTS: ${{ vars.ORCA_GIT_SSH_KNOWN_HOSTS }}
+          SSH_HOST: ${{ vars.ORCA_GIT_SSH_HOST }}
+          SSH_PORT: ${{ vars.ORCA_GIT_SSH_PORT }}
+        run: |
+          set -euo pipefail
+          [ -n "$KNOWN_HOSTS" ] || { echo "::error::repo var ORCA_GIT_SSH_KNOWN_HOSTS is empty"; exit 1; }
+          git config --global --add safe.directory '*'
+          key="$RUNNER_TEMP/version-deploy-key"
+          known="$RUNNER_TEMP/version-known-hosts"
+          (umask 077; printf '%s\n' "$DEPLOY_KEY" > "$key")
+          printf '%s\n' "$KNOWN_HOSTS" > "$known"
+          alias="${KNOWN_HOSTS%% *}"
+          ssh_opts="-o IdentitiesOnly=yes -o UserKnownHostsFile=$known -o StrictHostKeyChecking=yes"
+          ssh_opts="$ssh_opts -o HostKeyAlias=$alias -o HostName=$SSH_HOST -p $SSH_PORT"
+          {
+            echo "GIT_SSH_COMMAND=ssh -i $key $ssh_opts"
+            echo "VERSION_REMOTE=git@$alias:argyle-labs/orca.git"
+          } >> "$GITHUB_ENV"
+      - name: Write next version
+        uses: argyle-labs/.github/.github/actions/write-release-version@main
+        with:
+          version: ${{ needs.next.outputs.version }}
+      - name: Push the version commit to main
+        id: push
+        continue-on-error: true
+        env:
+          NEXT: ${{ needs.next.outputs.version }}
+        run: |
+          set -euo pipefail
+          git -c user.name=orca-release -c user.email=orca-release@localhost -c commit.gpgsign=false \
+            commit -q -am "chore: version $NEXT"
+          git push -q "$VERSION_REMOTE" HEAD:refs/heads/main
+      - name: Rebase onto the moved main
+        if: ${{ steps.push.outcome == 'failure' }}
+        run: |
+          set -euo pipefail
+          git fetch -q "$VERSION_REMOTE" main
+          git reset -q --hard FETCH_HEAD
+      - name: Write next version on the moved main
+        if: ${{ steps.push.outcome == 'failure' }}
+        uses: argyle-labs/.github/.github/actions/write-release-version@main
+        with:
+          version: ${{ needs.next.outputs.version }}
+      - name: Retry the version commit push
+        if: ${{ steps.push.outcome == 'failure' }}
+        env:
+          NEXT: ${{ needs.next.outputs.version }}
+        run: |
+          set -euo pipefail
+          git diff --quiet || git -c user.name=orca-release -c user.email=orca-release@localhost \
+            -c commit.gpgsign=false commit -q -am "chore: version $NEXT"
+          git push -q "$VERSION_REMOTE" HEAD:refs/heads/main \
+            || { echo "::error::pushing chore: version $NEXT to main failed twice"; exit 1; }
+      - name: Remove the deploy key
+        if: ${{ always() }}
+        run: rm -f "$RUNNER_TEMP/version-deploy-key" "$RUNNER_TEMP/version-known-hosts"
+
   draft:
+    needs: [next, version]
+    if: ${{ !cancelled() && needs.next.result == 'success' && needs.version.result != 'failure' }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
         with:
+          ref: main
           fetch-depth: 0
+          persist-credentials: false
       - name: Draft tag from the workspace version
         id: version
         shell: bash
@@ -25,11 +128,12 @@ jobs:
           set -euo pipefail
           . scripts/release-lib.sh
           echo "tag=$(release_draft_tag)" >> "$GITHUB_OUTPUT"
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
       - name: Draft prerelease
         if: ${{ steps.version.outputs.tag != '' }}
         uses: argyle-labs/.github/.github/actions/release-draft@main
         with:
           release-token: ${{ secrets.ORCA_RELEASE_TOKEN }}
           tag: ${{ steps.version.outputs.tag }}
-          target-commitish: ${{ github.sha }}
+          target-commitish: ${{ steps.version.outputs.sha }}
           prerelease: "true"

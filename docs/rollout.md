@@ -109,7 +109,8 @@ name. The forge's prerelease flag is the channel:
 
 1. A merge to `main` replaces every unpublished draft with a draft prerelease
    tagged with the workspace version from `Cargo.toml`. If that version is
-   already released, the merge drafts nothing until the version bump PR lands.
+   already released, CI first commits `chore: version X.Y.Z` (the next release
+   version) to `main`.
    Drafts have no assets and are never resolved.
 2. Publishing the draft builds it once and attaches the assets. It is now on
    `beta`.
