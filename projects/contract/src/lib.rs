@@ -253,6 +253,7 @@ pub mod security;
 pub mod tunnel;
 pub mod vpn;
 
+pub mod automation;
 pub mod device;
 pub mod network;
 pub mod provider_registry;

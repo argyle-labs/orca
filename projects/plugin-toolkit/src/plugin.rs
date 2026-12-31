@@ -511,6 +511,19 @@ impl Plugin {
     }
 
     #[must_use]
+    pub fn automation_provider<
+        P: contract::network::ProviderSeam<
+                Item = contract::automation::Automation,
+                Write = contract::automation::Automation,
+            > + 'static,
+    >(
+        self,
+        provider: P,
+    ) -> Self {
+        self.provider_facet(contract::automation::AUTOMATION_DOMAIN, provider)
+    }
+
+    #[must_use]
     pub fn provider_facet<S: contract::network::ProviderSeam + 'static>(
         self,
         domain: &str,

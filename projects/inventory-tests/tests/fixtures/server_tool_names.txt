@@ -25,6 +25,12 @@ agent_hook.approve
 agent_hook.list
 auth.trusted_proxies.detail
 auth.trusted_proxies.update
+automations.bulk_patch
+automations.create
+automations.delete
+automations.get
+automations.list
+automations.patch
 backup.audit
 backup.check
 backup.detail

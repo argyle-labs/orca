@@ -314,6 +314,25 @@ Providers are read every minute into a cache, so a list does no provider I/O.
 A patch sets only `claimedBy`; an empty value releases it. Filters: `name`,
 `kind`, `mac`, `ip`, `area`, `claimedBy`.
 
+## Automation
+
+Collection `automations`: `/v1/automations`, `automations_<verb>`, `orca
+automations <verb>`; list, get, create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id` | the automation's UUID |
+| `name` | its unique name |
+| `description` | free text |
+| `enabled` | an automation that is off never runs |
+| `mode` | `single`, `restart`, `queued` or `parallel`: what a trigger does while a run is going |
+| `definition` | its triggers, conditions and actions in the provider's own format |
+
+Automations are read from every automation provider (such as Home Assistant)
+every minute into a cache, so a list does no provider I/O. A write is kept as
+desired state and applied through every provider; one no provider holds carries
+`automations.unrealized`. Filters: `name`, `enabled`, `health`.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as
@@ -326,6 +345,7 @@ as `<domain>.__backend.<provider>.<verb>`.
 | `contract::network::NetworkProvider` | `network_provider` | `network` | `list`, `upsert <NetworkSegment>`, `remove {name}` | Network |
 | `contract::network::RuleProvider` | `rule_provider` | `rule` | `list`, `upsert <ResolvedTrafficRule>`, `remove {name}` | Rule |
 | `ProviderSeam<Item = DeviceReport>` | `device_provider` | `device` | `list` | Device |
+| `ProviderSeam<Item = Automation>` | `automation_provider` | `automation` | `list`, `upsert <Automation>`, `remove {name}` | Automation |
 
 A route realizer declares the route kinds it handles (`fqdn`, `lan_v4`, ...) as
 its capabilities. A network or rule provider lists what it holds and applies
@@ -336,7 +356,7 @@ means any address.
 ### ProviderRegistry
 
 Each seam has one `contract::provider_registry::ProviderRegistry`
-(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`, `device::DEVICES`):
+(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`, `device::DEVICES`, `automation::AUTOMATIONS`):
 
 - A provider name may not contain `.`.
 - A name belongs to the plugin that first registered it. The same plugin
