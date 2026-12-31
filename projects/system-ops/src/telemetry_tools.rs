@@ -97,33 +97,6 @@ fn only_rows_of(id: &str, out: TelemetrySnapshots) -> anyhow::Result<TelemetrySn
     Ok(out)
 }
 
-#[orca::tool(
-    id = "31981f67-600f-7c25-8e03-4cac4bf1115c",
-    domain = "system.telemetry",
-    verb = "list",
-    description = "Per-host snapshot timeseries, newest-first. Latest snapshot is already on `system.list` (each member row enriches its `system` field from the same `host_status` table), so this verb is the timeseries tail behind it."
-)]
-async fn system_telemetry_list(
-    args: SystemTelemetryListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<TelemetrySnapshots> {
-    if let Some(id) = args.id.clone()
-        && !system::host_identity::try_machine_id().is_some_and(|me| id.eq_ignore_ascii_case(me))
-    {
-        let remote = SystemTelemetryListArgs { id: None, ..args };
-        let out = dispatch::cli::exec_remote::<SystemTelemetryList>(&id, remote, ctx)
-            .await
-            .map_err(|e| anyhow::anyhow!("telemetry of system `{id}` is unavailable: {e:#}"))?;
-        return only_rows_of(&id, out);
-    }
-    let system_id = this_system_id()?;
-    let limit = usize::try_from(args.limit.unwrap_or(256)).unwrap_or(usize::MAX);
-    let rows = db::metrics::with_conn(|conn| {
-        hosts::host_status::rows_since(conn, args.since_unix, limit)
-    })?;
-    Ok(TelemetrySnapshots(rows_to_dtos(rows, system_id)))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -297,54 +270,6 @@ mod tests {
 
     fn addressed_to(id: &str) -> SystemTelemetryListArgs {
         serde_json::from_value(serde_json::json!({ "id": id, "limit": 5 })).unwrap()
-    }
-
-    #[tokio::test]
-    async fn an_id_naming_another_system_reads_that_systems_telemetry() {
-        me();
-        let (ctx, calls) = spy_ctx(Some(NODE_14));
-        let out = system_telemetry_list(addressed_to(NODE_14), &ctx)
-            .await
-            .expect("routed read");
-        assert_eq!(out.0.len(), 1);
-        assert_eq!(out.0[0].system_id, NODE_14);
-        let calls = calls.lock().unwrap();
-        assert_eq!(calls.len(), 1, "{calls:?}");
-        assert_eq!(calls[0].0, NODE_14);
-        assert_eq!(calls[0].1, "system.telemetry.list");
-        assert_eq!(calls[0].2, None);
-        assert_eq!(calls[0].3, Some(5));
-        drop(calls);
-    }
-
-    #[tokio::test]
-    async fn a_remote_read_forwards_without_a_host_identity() {
-        let (ctx, calls) = spy_ctx(Some(NODE_14));
-        let out = system_telemetry_list(addressed_to(NODE_14), &ctx)
-            .await
-            .expect("forwarded without a local identity");
-        assert_eq!(out.0[0].system_id, NODE_14);
-        assert_eq!(calls.lock().unwrap().len(), 1);
-    }
-
-    #[tokio::test]
-    async fn an_unreachable_system_is_an_error_not_local_rows() {
-        me();
-        let (ctx, _) = spy_ctx(None);
-        let err = system_telemetry_list(addressed_to(NODE_14), &ctx)
-            .await
-            .expect_err("unreachable target must fail");
-        assert!(err.to_string().contains(NODE_14), "{err}");
-    }
-
-    #[tokio::test]
-    async fn rows_stamped_with_another_system_are_refused() {
-        let me = me();
-        let (ctx, _) = spy_ctx(Some(me));
-        let err = system_telemetry_list(addressed_to(NODE_14), &ctx)
-            .await
-            .expect_err("mislabelled rows must be refused");
-        assert!(err.to_string().contains("refusing"), "{err}");
     }
 
     #[test]

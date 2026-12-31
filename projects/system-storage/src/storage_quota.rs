@@ -2046,28 +2046,6 @@ fn store_list(generation: u64, key: String, out: &StorageQuotaListOutput) {
     }
 }
 
-#[orca::tool(
-    id = "a5c6b426-8219-71c6-94be-9b225cbedcd9",
-    domain = "storage.quota",
-    verb = "list",
-    description = "Usage of each declared path class against its budget, and free space of every volume a root lives on against the free floor. Reads only; results are cached for a minute."
-)]
-async fn storage_quota_list(
-    _args: StorageQuotaListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageQuotaListOutput> {
-    let out = quota_list(ctx.config.env.home.as_deref()).await?;
-    if ctx.owner_cli()
-        || ctx
-            .relay_caller()
-            .is_some_and(|c| c.satisfies(contract::roles::RoleName::Admin.as_str()))
-    {
-        Ok(out)
-    } else {
-        Ok(without_policy(out))
-    }
-}
-
 fn without_policy(out: StorageQuotaListOutput) -> StorageQuotaListOutput {
     StorageQuotaListOutput {
         configured: false,
@@ -2620,26 +2598,6 @@ async fn notify_enforce_outcome(out: &StorageQuotaEnforceOutput) {
     }
 }
 
-#[orca::tool(
-    id = "a0634e73-477a-7da8-bb06-9a57462373b9",
-    domain = "storage.quota",
-    verb = "enforce",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Delete items older than their class's max age, then least-recently-used items in rebuildable path classes (`cargo-target`, `ci-cache`, `sccache`, `tmp`) until every class is within budget, then (bounded by min age and per-run caps) until every volume is above the free floor. Never touches anything outside a declared root, and skips items whose cargo/CI lock is held. With `buildCacheKeepBytes` set, also prunes the build cache of every container runtime that supports it; with `pruneDanglingImages`, removes their dangling images. `dryRun` lists exactly what would be deleted and deletes nothing.\n\nEach directory item is renamed to a tombstone while its cargo/CI locks are held, so a build that starts after that recreates the item fresh rather than writing into the tree being deleted. An item modified after the scan but before its removal begins is skipped; a writer that holds no lock while the item is being removed is not protected. Tombstones left by an interrupted run are deleted on the next executing run."
-)]
-async fn storage_quota_enforce(
-    _args: StorageQuotaEnforceArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageQuotaEnforceOutput> {
-    let home = canonical_home(ctx.config.env.home.as_deref());
-    let loaded = load_config(home.as_deref())?.0.ok_or_else(|| {
-        anyhow::anyhow!("no storage quota configured; set one with storage.quota.config.upsert")
-    })?;
-    enforce(loaded.config, ctx.config.env.home.clone(), ctx.dry_run()).await
-}
-
 #[derive(Debug)]
 struct BaseRefused {
     path: String,
@@ -2749,41 +2707,6 @@ pub struct StorageQuotaConfigUpsertOutput {
     pub scope: String,
     pub config: QuotaConfig,
     pub warning: Option<String>,
-}
-
-#[orca::tool(
-    id = "f07add29-6e28-79d9-9991-cde35314c510",
-    domain = "storage.quota.config",
-    verb = "upsert",
-    role = "admin",
-    description = "Replace the storage quota config at one scope after validating it: bases may not be `/`, `$HOME`, its ancestors or system directories (fleet and class bases are checked for shape only, as existence is per member), the floor is capped at 90%, and every root must be a valid path or glob. Only rows this member wrote count; replicated rows are ignored."
-)]
-fn storage_quota_config_upsert(
-    args: StorageQuotaConfigUpsertArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageQuotaConfigUpsertOutput> {
-    let write = ScopeWrite::resolve(args.scope.as_deref())?;
-    let here = write.scope == Scope::Member(write.local.clone());
-    validate(
-        &args.config,
-        canonical_home(ctx.config.env.home.as_deref()).as_deref(),
-        here,
-    )
-    .map_err(|e| reveal_refusal_in_dev(e, ctx.config.dev_mode))?;
-    let json = serde_json::to_string(&args.config)?;
-    db::pool::with_pooled_or_open(|conn| {
-        write.store(conn, CONFIG_NOUN, &json, ctx)?;
-        if here {
-            db::settings::delete(conn, CONFIG_KEY)?;
-        }
-        Ok(())
-    })?;
-    invalidate_list_cache();
-    Ok(StorageQuotaConfigUpsertOutput {
-        scope: write.scope.token(),
-        config: args.config,
-        warning: write.warning,
-    })
 }
 
 pub(crate) fn max_lease_secs(home: Option<&Path>) -> anyhow::Result<u64> {
@@ -5340,76 +5263,6 @@ mod tests {
         let v = serde_json::to_value(&c).unwrap();
         assert_eq!(v["buildCacheKeepBytes"], 3);
         assert!(v.get("dockerBuildCacheKeepBytes").is_none());
-    }
-
-    #[test]
-    #[serial_test::serial(list_cache)]
-    fn admin_upsert_is_loaded_and_a_planted_fleet_row_is_ignored() {
-        use contract::config::{Config, Model};
-        let dir = tempfile::tempdir().unwrap();
-        system::host_identity::init(dir.path()).ok();
-        db::with_thread_db_path(&dir.path().join("quota.db"), || {
-            let conn = db::open_default().unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-ann",
-                    username: "ann",
-                    password_hash: "x",
-                    role: "admin",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-            let local = system::host_identity::machine_id().to_owned();
-            db::config_store::set(
-                &conn,
-                &local,
-                db::config_store::RowKey {
-                    host_owner: &local,
-                    noun: CONFIG_NOUN,
-                    name: "class:x",
-                },
-                "{}",
-                "u-bob",
-            )
-            .unwrap();
-            let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(Config {
-                lmstudio_url: String::new(),
-                ollama_url: String::new(),
-                default_model: Model::LMStudio {
-                    id: String::new(),
-                    url: String::new(),
-                },
-                app_dir: dir.path().to_path_buf(),
-                memory_root: dir.path().to_path_buf(),
-                db_path: dir.path().join("ctx.db"),
-                ports: contract::config::Ports::default(),
-                env: contract::config::OrcaEnv::default(),
-                dev_mode: contract::config::DevMode::Off,
-            }));
-            ctx.set_verified_caller(Some(contract::CallerIdentity {
-                user_id: "u-ann".into(),
-                username: "ann".into(),
-                role: "admin".into(),
-                can_mutate: true,
-            }));
-            let out = storage_quota_config_upsert(
-                StorageQuotaConfigUpsertArgs {
-                    scope: Some("fleet".into()),
-                    config: QuotaConfig {
-                        enabled: Some(false),
-                        ..QuotaConfig::default()
-                    },
-                },
-                &ctx,
-            )
-            .unwrap();
-            assert!(out.warning.is_some_and(|w| w.contains("#1249")));
-            let (loaded, ignored) = load_config(None).unwrap();
-            assert!(loaded.unwrap().layers.contains(&"fleet".to_owned()));
-            assert_eq!(ignored, vec![format!("class:x@{local}")]);
-        });
     }
 
     #[test]

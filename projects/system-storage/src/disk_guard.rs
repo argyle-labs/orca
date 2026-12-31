@@ -374,31 +374,6 @@ pub struct DiskGuardConfigUpsertOutput {
     pub warning: Option<String>,
 }
 
-#[orca::tool(
-    id = "019b5c6e-0a41-7d2c-9b6e-3f1a8c2d4e51",
-    domain = "disk.guard.config",
-    verb = "upsert",
-    role = "admin",
-    description = "Replace the low-disk monitor and cleanup config at one scope: free-space thresholds, the dev roots searched for build output and worktrees, cache locations and budgets, and whether the safe cleanup classes may run on their own at critical level."
-)]
-fn disk_guard_config_upsert(
-    args: DiskGuardConfigUpsertArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<DiskGuardConfigUpsertOutput> {
-    let write = ScopeWrite::resolve(args.scope.as_deref())?;
-    validate(
-        &args.config,
-        storage_quota::canonical_home(ctx.config.env.home.as_deref()).as_deref(),
-    )?;
-    let json = serde_json::to_string(&args.config)?;
-    db::pool::with_pooled_or_open(|conn| write.store(conn, CONFIG_NOUN, &json, ctx).map(drop))?;
-    Ok(DiskGuardConfigUpsertOutput {
-        scope: write.scope.token(),
-        config: args.config,
-        warning: write.warning,
-    })
-}
-
 #[orca::object(copy, eq, hash, ord, args, rename_all = "kebab-case")]
 pub enum CleanupClass {
     RustTargets,
@@ -1341,38 +1316,6 @@ pub async fn clean(
     refuse_root()?;
     let items = pinned_survey(classes, cfg.clone(), env.clone()).await?;
     execute(items, cfg, env).await
-}
-
-#[orca::tool(
-    id = "019b5c6e-0a41-7d2c-9b6e-3f1a8c2d4e52",
-    domain = "disk",
-    verb = "cleanup",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Plan freeing disk space on this system from rebuildable data only: Rust `target/` output under the dev roots idle for `idleDays` (skipping any whose cargo lock is held, whose checkout a build process works in, or whose checkout has uncommitted changes), CI slots beyond the cache budget oldest first, sccache trimmed oldest first to its budget, the Go build cache, npm's cache and unreferenced pnpm packages, and, only when `worktrees` is named, clean idle worktrees whose branch is merged into the remote default branch. The plan pins every item with its size and last use; `activities.patch` removes only those, re-checking each and skipping any that changed. Without pinned items the verb only plans. Never touches VM disks, user data or anything outside the configured roots, and refuses to run as root."
-)]
-async fn disk_cleanup(
-    args: DiskCleanupArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<DiskCleanupOutput> {
-    refuse_root()?;
-    if !args.items.is_empty() && ctx.dry_run() {
-        return Ok(DiskCleanupOutput::Plan(Box::new(plan(&args)?)));
-    }
-    let env = CleanupEnv::from_ctx(ctx)
-        .ok_or_else(|| anyhow::anyhow!("HOME is not set, so there is nothing to clean"))?;
-    let cfg = tokio::task::spawn_blocking(load).await?;
-    if args.items.is_empty() {
-        let items = pinned_survey(args.selected(), cfg, env).await?;
-        return Ok(DiskCleanupOutput::Plan(Box::new(plan(&DiskCleanupArgs {
-            classes: args.classes,
-            items,
-        })?)));
-    }
-    Ok(DiskCleanupOutput::Report(
-        execute(args.items, cfg, env).await?,
-    ))
 }
 
 #[cfg(test)]

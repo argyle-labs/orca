@@ -156,27 +156,6 @@ pub struct StorageListOutput {
     pub total: Option<u64>,
 }
 
-#[orca::tool(
-    id = "746683d1-ae6a-7700-8768-1fe33e50ea13",
-    domain = "storage",
-    verb = "list",
-    description = "Every storage backend registered with this daemon, with the capabilities each advertises. Empty before any storage adapter has bootstrapped."
-)]
-fn storage_list(args: StorageListArgs, _ctx: &contract::ToolCtx) -> StorageListOutput {
-    let mut providers = storage::providers();
-    providers.sort_by(|a, b| a.name.cmp(&b.name));
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(providers, &params);
-    StorageListOutput {
-        providers: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    }
-}
-
 #[orca::object(no_clone)]
 pub struct StorageBackendError {
     pub provider: String,
@@ -206,36 +185,6 @@ pub struct StorageReplicationDetailOutput {
 fn replication_row(name: &str) -> anyhow::Result<crate::replication::ReplicationRow> {
     crate::replication::endpoint_db::get(name)?
         .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.replication", name))
-}
-
-#[orca::tool(
-    id = "52923f31-71e9-76c9-88ab-d4ab9f88118e",
-    domain = "storage.replication",
-    verb = "detail",
-    description = "Detail for one replication relationship, folding in its observed [`ReplicationStatus`](storage::ReplicationStatus) with per-member mode, connection, state and errors, resolved host-local on read."
-)]
-async fn storage_replication_detail(
-    args: StorageReplicationDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageReplicationDetailOutput> {
-    let row = replication_row(&args.name)?;
-    let status =
-        storage::resolve_replication_status(&row.provider, &row.folder, &row.replication_members())
-            .await;
-    Ok(StorageReplicationDetailOutput {
-        relationship: crate::replication::ReplicationEntry {
-            name: row.name.clone(),
-            id: row.id.clone(),
-            provider: row.provider.clone(),
-            folder: row.folder.clone(),
-            mode: row.mode.clone(),
-            source: row.source.clone(),
-            members: row.members.clone(),
-            routes: row.routes.clone(),
-            enabled: row.enabled,
-        },
-        status,
-    })
 }
 
 pub async fn audit_relationship(
@@ -297,40 +246,6 @@ pub fn register_audit() {
     contract::diagnostics::register_audit(REPLICATION_AUDIT, replication_findings);
 }
 
-#[orca::tool(
-    id = "01a2bb38-2d3b-7ae9-b8b0-dd7dd77549b1",
-    domain = "storage.replication",
-    verb = "reconcile",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Put the provider in the relationship's declared mode: set each member's mode, share the folder with every member and connect them. `dryRun` returns the audit findings reconcile would fix without changing anything."
-)]
-async fn storage_replication_reconcile(
-    args: StorageReplicationDetailArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageReplicationChangeOutput> {
-    let row = replication_row(&args.name)?;
-    let before = audit_relationship(&row).await?;
-    if ctx.dry_run() {
-        return Ok(StorageReplicationChangeOutput {
-            change: None,
-            audit: before,
-        });
-    }
-    let change = storage::reconcile_replication(
-        &row.provider,
-        &row.folder,
-        &row.replication_members(),
-        &before.mode,
-    )
-    .await?;
-    Ok(StorageReplicationChangeOutput {
-        change: Some(change),
-        audit: audit_relationship(&row).await?,
-    })
-}
-
 #[orca::object(args, no_clone, no_default)]
 pub struct StorageReplicationRepairArgs {
     #[arg(long)]
@@ -368,39 +283,6 @@ pub struct StorageReplicationChangeOutput {
     pub audit: storage::ReplicationAudit,
 }
 
-#[orca::tool(
-    id = "01a2bb38-2d3e-71a2-8517-91fac30719ab",
-    domain = "storage.replication",
-    verb = "repair",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Apply one repair to a replicated folder on every member: `rescan`, `clear_errors` (retry and clear pull errors) or `recreate_path` (create a missing folder path). Returns the change and the audit afterwards. `dryRun` returns the current audit without changing anything."
-)]
-async fn storage_replication_repair(
-    args: StorageReplicationRepairArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageReplicationChangeOutput> {
-    let row = replication_row(&args.name)?;
-    if ctx.dry_run() {
-        return Ok(StorageReplicationChangeOutput {
-            change: None,
-            audit: audit_relationship(&row).await?,
-        });
-    }
-    let change = storage::repair_replication(
-        &row.provider,
-        &row.folder,
-        &row.replication_members(),
-        args.action.into(),
-    )
-    .await?;
-    Ok(StorageReplicationChangeOutput {
-        change: Some(change),
-        audit: audit_relationship(&row).await?,
-    })
-}
-
 #[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageExportsArgs {
@@ -430,45 +312,6 @@ pub struct StorageExportsOutput {
         description = "Per-backend enumeration errors (non-fatal), keyed by provider name, so a single unreachable backend doesn't blank the whole listing."
     )]
     pub errors: Vec<StorageBackendError>,
-}
-
-#[orca::tool(
-    id = "7f4a89c9-1f1a-70d7-85f5-cd1e7cbe2036",
-    domain = "storage",
-    verb = "exports",
-    remote_admin = true,
-    description = "What this host *serves* to the network — the NFS/SMB server exports each registered backend publishes, distinct from the shares it mounts. Backends that don't advertise the `exports` capability are skipped; per-backend failures are collected into `errors` rather than failing the whole call. Empty until a backend implements `list_exports` (nfs reading `/etc/exports` / `showmount -e`, unraid reading share config)."
-)]
-async fn storage_exports(
-    args: StorageExportsArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageExportsOutput> {
-    let mut exports = Vec::new();
-    let mut errors = Vec::new();
-    for b in storage::backends() {
-        if let Some(want) = args.provider.as_deref()
-            && b.name() != want
-        {
-            continue;
-        }
-        if !b.supports(StorageCapability::Exports) {
-            continue;
-        }
-        match b.list_exports().await {
-            Ok(found) => exports.extend(found.into_iter().map(|e: ExportEntry| ExportRow {
-                provider: b.name().to_owned(),
-                path: e.path,
-                allowed_clients: e.allowed_clients,
-                options: e.options,
-                fsid: e.fsid,
-            })),
-            Err(e) => errors.push(StorageBackendError {
-                provider: b.name().to_owned(),
-                error: e.to_string(),
-            }),
-        }
-    }
-    Ok(StorageExportsOutput { exports, errors })
 }
 
 #[orca::object(args, no_clone)]
@@ -545,86 +388,6 @@ async fn current_export(
         .into_iter()
         .find(|e| e.path == path)
         .map(|e| export_row(b.name(), e)))
-}
-
-#[orca::tool(
-    id = "fe877334-2f3e-72f1-ab54-d88bf1ca80cc",
-    domain = "storage.export",
-    verb = "update",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Create or replace the export at `path` on `provider`. Clients must be IP addresses or CIDRs no wider than /24 (v4) or /64 (v6) unless `allowUnsafe`; options come from an allowlist. `dryRun` returns the before/after without writing."
-)]
-async fn storage_export_update(
-    args: StorageExportUpdateArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageExportWriteOutput> {
-    let b = export_write_backend(&args.provider)?;
-    let entry = ExportEntry {
-        path: args.path,
-        allowed_clients: args.clients,
-        options: args.options,
-        fsid: args.fsid,
-    };
-    let policy = storage::ExportPolicy {
-        allow_unsafe: args.allow_unsafe,
-    };
-    policy.validate(&entry)?;
-    if let Some(fsid) = &entry.fsid
-        && b.supports(StorageCapability::Exports)
-        && let Some(other) = b
-            .list_exports()
-            .await?
-            .into_iter()
-            .find(|e| e.path != entry.path && e.fsid.as_ref() == Some(fsid))
-    {
-        anyhow::bail!("fsid `{fsid}` is already used by export `{}`", other.path);
-    }
-    let before = current_export(b.as_ref(), &entry.path).await?;
-    let path = entry.path.clone();
-    let dry_run = ctx.dry_run();
-    let after = if dry_run {
-        entry
-    } else {
-        b.upsert_export_checked(&entry, policy).await?
-    };
-    Ok(StorageExportWriteOutput {
-        provider: args.provider,
-        path,
-        dry_run,
-        before,
-        after: Some(export_row(b.name(), after)),
-    })
-}
-
-#[orca::tool(
-    id = "456e9f57-31b6-7b4b-a9fa-ae456d658292",
-    domain = "storage.export",
-    verb = "delete",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Withdraw the export at `path` on `provider`; the data is left untouched. `dryRun` returns the before/after without writing."
-)]
-async fn storage_export_delete(
-    args: StorageExportDeleteArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageExportWriteOutput> {
-    storage::export_policy::validate_path(&args.path)?;
-    let b = export_write_backend(&args.provider)?;
-    let before = current_export(b.as_ref(), &args.path).await?;
-    let dry_run = ctx.dry_run();
-    if !dry_run {
-        b.remove_export(&args.path).await?;
-    }
-    Ok(StorageExportWriteOutput {
-        provider: args.provider,
-        path: args.path,
-        dry_run,
-        before,
-        after: None,
-    })
 }
 
 #[orca::object(no_clone)]
@@ -1125,26 +888,6 @@ async fn mount_unmount_addressed(
     ))
 }
 
-#[orca::tool(
-    id = "edda9b45-5ac2-7c10-ad86-453cfe384657",
-    domain = "storage.mount",
-    verb = "update",
-    description = "Edit a mount placement or drive one of the mount imperatives. `action` omitted → PATCH the `mounts` placement row (CRUD); `apply` / `unmount` / `recover` → the autofs-backed imperatives, byte-for-byte unchanged."
-)]
-async fn storage_mount_update(
-    args: StorageMountUpdateArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageMountUpdateOutput> {
-    match args.action {
-        None => Ok(StorageMountUpdateOutput::Edit(mount_row_edit(&args)?)),
-        Some(StorageMountAction::Apply) => mount_apply_addressed(&args, ctx).await,
-        Some(StorageMountAction::Unmount) => mount_unmount_addressed(&args, ctx).await,
-        Some(StorageMountAction::Recover) => Ok(StorageMountUpdateOutput::Recover(
-            mount_recover(args.health_timeout_secs).await?,
-        )),
-    }
-}
-
 #[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageMountListArgs {
@@ -1214,46 +957,6 @@ async fn authoritative_foreign_views(
     out
 }
 
-#[orca::tool(
-    id = "9c2c2710-8fb8-78bd-aefd-6d937d5b465a",
-    domain = "storage.mount",
-    verb = "list",
-    description = "Every mount placement, oldest-authored order stable by `(host, name)`, as a plain array of the reference-object view. Optionally scoped to one host.\n\nLiveness for a placement is host-LOCAL to its owner and never replicates, so this read answers each foreign owner's own view from a per-system cache that refreshes in the background — an owner not yet heard from, or unreachable, renders `Unknown` rather than a stale column."
-)]
-async fn storage_mount_list(
-    args: StorageMountListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<Vec<MountView>> {
-    let this_host = system::host_identity::machine_id();
-    let mut rows = crate::mounts::endpoint_db::list()?;
-    rows.sort_by(|a, b| (&a.host, &a.name).cmp(&(&b.host, &b.name)));
-    let rows: Vec<_> = rows
-        .into_iter()
-        .filter(|m| args.host.as_deref().is_none_or(|h| m.host == h))
-        .collect();
-    let shares = shares_by_id();
-
-    let foreign_hosts: std::collections::BTreeSet<String> = rows
-        .iter()
-        .filter(|m| m.host != this_host)
-        .map(|m| m.host.clone())
-        .collect();
-    let mut authoritative = authoritative_foreign_views(foreign_hosts, ctx).await;
-
-    Ok(rows
-        .iter()
-        .map(|m| {
-            if m.host == this_host {
-                mount_view(m, shares.get(&m.share_id), true)
-            } else if let Some(v) = authoritative.remove(&m.id) {
-                v
-            } else {
-                mount_view(m, shares.get(&m.share_id), false)
-            }
-        })
-        .collect())
-}
-
 #[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageMountDetailArgs {
@@ -1268,44 +971,6 @@ pub struct StorageMountDetailArgs {
     #[arg(long)]
     #[orca(description = "Per-host `name` label — with `--host`, resolves the placement.")]
     pub name: Option<String>,
-}
-
-#[orca::tool(
-    id = "b0cd196f-e9e4-77e0-ac69-673bbcdafeef",
-    domain = "storage.mount",
-    verb = "detail",
-    description = "A single placement by `id`, or by its per-host `(host, name)` pair.\n\nLiveness is host-LOCAL to the owner; when the placement targets another host this read fetches that owner's authoritative view live over the mesh (default). An unreached owner degrades to `Unknown` rather than reporting a stale column."
-)]
-async fn storage_mount_detail(
-    args: StorageMountDetailArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MountView> {
-    let row = if let Some(id) = args.id.as_deref() {
-        crate::mounts::endpoint_db::get_by_id(id)?
-            .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.mount", id))?
-    } else if let (Some(host), Some(name)) = (args.host.as_deref(), args.name.as_deref()) {
-        crate::mounts::endpoint_db::get_by_host_name(host, name)?
-            .ok_or_else(|| anyhow::anyhow!("no mount placement `{name}` on host `{host}`"))?
-    } else {
-        anyhow::bail!("pass `--id`, or both `--host` and `--name`");
-    };
-    if let system::owner::Answers::Owner(owner) =
-        system::owner::answers_for(&row.host, system::host_identity::machine_id())
-    {
-        let mut got = authoritative_foreign_views(std::iter::once(owner).collect(), ctx).await;
-        if let Some(v) = got.remove(&row.id) {
-            return Ok(v);
-        }
-    }
-    let share = crate::shares::endpoint_db::list()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|s| s.id == row.share_id);
-    let is_local = matches!(
-        system::owner::answers_for(&row.host, system::host_identity::machine_id()),
-        system::owner::Answers::Locally
-    );
-    Ok(mount_view(&row, share.as_ref(), is_local))
 }
 
 #[orca::object(args, no_clone, no_default)]
@@ -1370,72 +1035,6 @@ fn opt_non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String
     }
 }
 
-#[orca::tool(
-    id = "093307af-725e-72c1-88b2-eca435e0238a",
-    domain = "storage.mount",
-    verb = "create",
-    description = "Author a new mount placement. A placement owns no routes — it references a share, whose canonical route set is the failover truth. Errors if the host already has a placement with the same `name` (`UNIQUE(host, name)`), or — the multi-mount guard — a placement already targeting the same `(host, target)`, unless `--force`."
-)]
-fn storage_mount_create(
-    args: StorageMountCreateArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MountView> {
-    for (field, value) in [
-        ("name", Some(&args.name)),
-        ("target", Some(&args.target)),
-        ("guest", args.guest.as_ref()),
-    ] {
-        if value.is_some_and(|v| v.trim().is_empty()) {
-            anyhow::bail!("`{field}` must not be blank");
-        }
-    }
-    if crate::mounts::endpoint_db::get_by_host_name(&args.host, &args.name)?.is_some() {
-        anyhow::bail!(
-            "mount `{}` already exists on host `{}`; use storage.mount.update",
-            args.name,
-            args.host
-        );
-    }
-    if !args.force
-        && let Some(existing) = mount_at_target(&args.host, &args.target)?
-    {
-        anyhow::bail!(
-            "host `{}` already mounts `{}` at `{}`; stacking two mounts at one \
-             target is blocked — pass --force to override",
-            args.host,
-            existing.name,
-            args.target
-        );
-    }
-    let row = crate::mounts::EndpointRow {
-        id: plugin_toolkit::mint_uuidv7(),
-        name: args.name,
-        share_id: args.share_id.into(),
-        host: args.host.into(),
-        target: args.target,
-        guest: args.guest,
-        remount_policy: args
-            .remount_policy
-            .as_deref()
-            .map(parse_remount_policy_arg)
-            .transpose()?
-            .flatten(),
-        health: storage::MountHealth::Missing,
-        active_route: None,
-        active_options: None,
-        drift: crate::mounts::OptionsDrift::InSync,
-        multi_mounted: false,
-        enabled: true,
-    };
-    crate::mounts::endpoint_db::insert(&row)?;
-    let share = crate::shares::endpoint_db::list()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|s| s.id == row.share_id);
-    let local = row.host == system::host_identity::machine_id();
-    Ok(mount_view(&row, share.as_ref(), local))
-}
-
 fn mount_at_target(host: &str, target: &str) -> anyhow::Result<Option<crate::mounts::EndpointRow>> {
     Ok(crate::mounts::endpoint_db::list()?
         .into_iter()
@@ -1454,23 +1053,6 @@ pub struct StorageMountDeleteArgs {
 pub struct StorageMountDeleteOutput {
     pub id: String,
     pub changed: bool,
-}
-
-#[orca::tool(
-    id = "65b3e2b1-4fb9-7c86-b347-2dfa30ae78d9",
-    domain = "storage.mount",
-    verb = "delete",
-    description = "Remove a mount placement by `id`. Idempotent — a missing id reports `changed: false`."
-)]
-fn storage_mount_delete(
-    args: StorageMountDeleteArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageMountDeleteOutput> {
-    let changed = crate::mounts::endpoint_db::remove(&args.id)?;
-    Ok(StorageMountDeleteOutput {
-        id: args.id.into(),
-        changed,
-    })
 }
 
 #[orca::object(
@@ -1499,25 +1081,6 @@ pub struct StorageDetailArgs {
     #[orca(description = "Share/volume id to report on (`s3://bucket/prefix`, …).")]
     #[arg(help = "Share/volume id to report on (`s3://bucket/prefix`, …)")]
     pub id: String,
-}
-
-#[orca::tool(
-    id = "ff65ac04-91d0-72b9-893e-0101a1fd19ba",
-    domain = "storage",
-    verb = "detail",
-    description = "Capacity/usage for a volume on a named backend. Errors if the provider is unknown or does not advertise the `usage` capability. Object stores that cannot report usage return a documented stub from the backend — this view surfaces whatever the backend implements without special-casing any kind."
-)]
-async fn storage_detail(
-    args: StorageDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<Usage> {
-    let StorageDetailView::Usage = args.view;
-    let b = storage::backend(&args.provider)
-        .ok_or_else(|| anyhow::anyhow!("no storage backend named `{}`", args.provider))?;
-    if !b.supports(StorageCapability::Usage) {
-        anyhow::bail!("backend `{}` does not support usage", args.provider);
-    }
-    Ok(b.usage(&args.id).await?)
 }
 
 #[cfg(test)]
@@ -2752,360 +2315,6 @@ mod tests {
         });
     }
 
-    #[test]
-    fn storage_mount_create_inserts_and_returns_view() {
-        with_db("mount_create_ok.db", || {
-            seed_share();
-            let ctx = test_ctx();
-            let args: StorageMountCreateArgs = serde_json::from_str(
-                r#"{"name":"data","shareId":"01900000-0000-7000-8000-0000000000f1","host":"01900000-0000-7000-8000-0000000000a1","target":"/mnt/data"}"#,
-            )
-            .unwrap();
-            let view = storage_mount_create(args, &ctx).expect("create ok");
-            assert_eq!(view.name, "data");
-            assert_eq!(view.target, "/mnt/data");
-            assert_eq!(view.share.id, "01900000-0000-7000-8000-0000000000f1");
-            assert!(
-                crate::mounts::endpoint_db::get_by_host_name(
-                    "01900000-0000-7000-8000-0000000000a1",
-                    "data"
-                )
-                .unwrap()
-                .is_some()
-            );
-        });
-    }
-
-    #[test]
-    fn storage_mount_create_refuses_blank_text_built_without_serde() {
-        with_db("mount_create_blank.db", || {
-            seed_share();
-            let ctx = test_ctx();
-            let args = |name: &str, target: &str, guest: Option<&str>| StorageMountCreateArgs {
-                name: name.into(),
-                share_id: "01900000-0000-7000-8000-0000000000f1".parse().unwrap(),
-                host: "01900000-0000-7000-8000-0000000000a1".parse().unwrap(),
-                target: target.into(),
-                remount_policy: None,
-                guest: guest.map(str::to_owned),
-                force: false,
-            };
-            for (field, a) in [
-                ("name", args(" ", "/mnt/data", None)),
-                ("target", args("data", "", None)),
-                ("guest", args("data", "/mnt/data", Some(""))),
-            ] {
-                let err = storage_mount_create(a, &ctx)
-                    .err()
-                    .unwrap_or_else(|| panic!("blank {field} must be refused"));
-                assert_eq!(err.to_string(), format!("`{field}` must not be blank"));
-            }
-            assert!(crate::mounts::endpoint_db::list().unwrap().is_empty());
-        });
-    }
-
-    #[test]
-    fn storage_mount_create_rejects_duplicate_name_on_host() {
-        with_db("mount_create_dup.db", || {
-            seed_share();
-            let row = crate::mounts::EndpointRow {
-                guest: None,
-                id: "m-existing".into(),
-                name: "dup".into(),
-                share_id: "01900000-0000-7000-8000-0000000000f1".into(),
-                host: "01900000-0000-7000-8000-0000000000a1".into(),
-                target: "/mnt/a".into(),
-                remount_policy: None,
-                health: storage::MountHealth::Ok,
-                active_route: None,
-                active_options: None,
-                drift: crate::mounts::OptionsDrift::InSync,
-                multi_mounted: false,
-                enabled: true,
-            };
-            crate::mounts::endpoint_db::insert(&row).unwrap();
-            let ctx = test_ctx();
-            let args: StorageMountCreateArgs = serde_json::from_str(
-                r#"{"name":"dup","shareId":"01900000-0000-7000-8000-0000000000f1","host":"01900000-0000-7000-8000-0000000000a1","target":"/mnt/b"}"#,
-            )
-            .unwrap();
-            let err = storage_mount_create(args, &ctx).unwrap_err();
-            assert!(err.to_string().contains("already exists"), "{err}");
-        });
-    }
-
-    #[test]
-    fn storage_mount_create_blocks_target_collision_unless_forced() {
-        with_db("mount_create_collision.db", || {
-            seed_share();
-            seed_mount(
-                "occupant",
-                "01900000-0000-7000-8000-0000000000a1",
-                "/mnt/shared",
-            );
-            let ctx = test_ctx();
-            let args: StorageMountCreateArgs = serde_json::from_str(
-                r#"{"name":"newname","shareId":"01900000-0000-7000-8000-0000000000f1","host":"01900000-0000-7000-8000-0000000000a1","target":"/mnt/shared"}"#,
-            )
-            .unwrap();
-            let err = storage_mount_create(args, &ctx).unwrap_err();
-            assert!(
-                err.to_string().contains("stacking two mounts at one"),
-                "{err}"
-            );
-
-            let forced: StorageMountCreateArgs = serde_json::from_str(
-                r#"{"name":"newname","shareId":"01900000-0000-7000-8000-0000000000f1","host":"01900000-0000-7000-8000-0000000000a1","target":"/mnt/shared","force":true}"#,
-            )
-            .unwrap();
-            let view = storage_mount_create(forced, &ctx).expect("force create ok");
-            assert_eq!(view.name, "newname");
-        });
-    }
-
-    #[test]
-    fn storage_mount_delete_is_idempotent() {
-        with_db("mount_delete.db", || {
-            seed_share();
-            seed_mount(
-                "01900000-0000-7000-8000-000000000001",
-                "01900000-0000-7000-8000-0000000000a1",
-                "/mnt/data",
-            );
-            let ctx = test_ctx();
-            let out = storage_mount_delete(
-                StorageMountDeleteArgs {
-                    id: "01900000-0000-7000-8000-000000000001".parse().unwrap(),
-                },
-                &ctx,
-            )
-            .expect("delete ok");
-            assert_eq!(out.id, "01900000-0000-7000-8000-000000000001");
-            assert!(out.changed);
-            let again = storage_mount_delete(
-                StorageMountDeleteArgs {
-                    id: "01900000-0000-7000-8000-000000000001".parse().unwrap(),
-                },
-                &ctx,
-            )
-            .expect("delete ok");
-            assert!(!again.changed);
-        });
-    }
-
-    #[test]
-    fn storage_mount_update_unmount_requires_provider() {
-        with_db("mu_unmount_noprovider.db", || {
-            let ctx = test_ctx();
-            let args: StorageMountUpdateArgs =
-                serde_json::from_str(r#"{"action":"unmount","target":"/mnt/x"}"#).unwrap();
-            let err = rt().block_on(storage_mount_update(args, &ctx)).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("pass `--id`, or both `--provider` and `--target`"),
-                "{err}"
-            );
-        });
-    }
-
-    #[test]
-    fn storage_mount_update_unmount_requires_target() {
-        with_db("mu_unmount_notarget.db", || {
-            let ctx = test_ctx();
-            let args: StorageMountUpdateArgs =
-                serde_json::from_str(r#"{"action":"unmount","provider":"nfs"}"#).unwrap();
-            let err = rt().block_on(storage_mount_update(args, &ctx)).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("pass `--id`, or both `--provider` and `--target`"),
-                "{err}"
-            );
-        });
-    }
-
-    #[test]
-    fn storage_mount_update_unmount_unknown_backend_errors() {
-        with_db("mu_unmount_unknown.db", || {
-            let ctx = test_ctx();
-            let args: StorageMountUpdateArgs = serde_json::from_str(
-                r#"{"action":"unmount","provider":"ghost-backend","target":"/mnt/x"}"#,
-            )
-            .unwrap();
-            let err = rt().block_on(storage_mount_update(args, &ctx)).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("no storage backend named `ghost-backend`"),
-                "{err}"
-            );
-        });
-    }
-
-    #[test]
-    fn storage_detail_unknown_provider_errors() {
-        with_db("detail_unknown.db", || {
-            let ctx = test_ctx();
-            let args = StorageDetailArgs {
-                view: StorageDetailView::Usage,
-                provider: "ghost-backend".into(),
-                id: "s3://b/p".into(),
-            };
-            let err = rt().block_on(storage_detail(args, &ctx)).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("no storage backend named `ghost-backend`"),
-                "{err}"
-            );
-        });
-    }
-
-    #[test]
-    fn storage_mount_detail_requires_a_selector() {
-        with_db("md_noselector.db", || {
-            let ctx = test_ctx();
-            let args = StorageMountDetailArgs::default();
-            let err = rt().block_on(storage_mount_detail(args, &ctx)).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("pass `--id`, or both `--host` and `--name`"),
-                "{err}"
-            );
-        });
-    }
-
-    #[test]
-    fn storage_mount_detail_missing_id_errors() {
-        with_db("md_missing_id.db", || {
-            let ctx = test_ctx();
-            let args = StorageMountDetailArgs {
-                id: Some("01900000-0000-7000-8000-000000000006".parse().unwrap()),
-                ..Default::default()
-            };
-            let err = rt().block_on(storage_mount_detail(args, &ctx)).unwrap_err();
-            assert!(
-                err.to_string()
-                    .to_lowercase()
-                    .contains("01900000-0000-7000-8000-000000000006"),
-                "{err}"
-            );
-        });
-    }
-
-    #[test]
-    fn storage_mount_detail_missing_host_name_errors() {
-        with_db("md_missing_hostname.db", || {
-            let ctx = test_ctx();
-            let args = StorageMountDetailArgs {
-                host: Some("01900000-0000-7000-8000-0000000000a1".parse().unwrap()),
-                name: Some("ghost".into()),
-                ..Default::default()
-            };
-            let err = rt().block_on(storage_mount_detail(args, &ctx)).unwrap_err();
-            assert!(
-                err.to_string().contains(
-                    "no mount placement `ghost` on host `01900000-0000-7000-8000-0000000000a1`"
-                ),
-                "{err}"
-            );
-        });
-    }
-
-    #[test]
-    fn storage_mount_detail_by_id_returns_view() {
-        with_db("md_by_id.db", || {
-            seed_share();
-            seed_mount(
-                "01900000-0000-7000-8000-000000000001",
-                "01900000-0000-7000-8000-0000000000a1",
-                "/mnt/data",
-            );
-            let ctx = test_ctx();
-            let view = rt()
-                .block_on(storage_mount_detail(
-                    StorageMountDetailArgs {
-                        id: Some("01900000-0000-7000-8000-000000000001".parse().unwrap()),
-                        ..Default::default()
-                    },
-                    &ctx,
-                ))
-                .expect("detail ok");
-            assert_eq!(view.id, "01900000-0000-7000-8000-000000000001");
-            assert_eq!(view.target, "/mnt/data");
-            assert_eq!(view.share.id, "01900000-0000-7000-8000-0000000000f1");
-        });
-    }
-
-    #[test]
-    fn storage_mount_list_filters_by_host_and_lists_all() {
-        with_db("ml_filter.db", || {
-            seed_share();
-            seed_mount(
-                "01900000-0000-7000-8000-000000000001",
-                "01900000-0000-7000-8000-0000000000a1",
-                "/mnt/a",
-            );
-            seed_mount("m-2", "01900000-0000-7000-8000-0000000000a2", "/mnt/b");
-            let ctx = test_ctx();
-            let all = rt()
-                .block_on(storage_mount_list(StorageMountListArgs::default(), &ctx))
-                .expect("list ok");
-            assert_eq!(all.len(), 2);
-            let scoped = rt()
-                .block_on(storage_mount_list(
-                    StorageMountListArgs {
-                        host: Some("01900000-0000-7000-8000-0000000000a2".parse().unwrap()),
-                    },
-                    &ctx,
-                ))
-                .expect("list ok");
-            assert_eq!(scoped.len(), 1);
-            assert_eq!(scoped[0].host.id, "01900000-0000-7000-8000-0000000000a2");
-        });
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_list_empty_registry_returns_no_providers() {
-        let ctx = test_ctx();
-        let out = storage_list(StorageListArgs::default(), &ctx);
-        assert!(out.providers.is_empty());
-        assert!(out.next_cursor.is_none());
-        assert_eq!(out.total, Some(0));
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_list_honours_explicit_paging_args() {
-        let ctx = test_ctx();
-        let args: StorageListArgs =
-            serde_json::from_str(r#"{"limit":5,"cursor":"deadbeef"}"#).unwrap();
-        let out = storage_list(args, &ctx);
-        assert!(out.providers.is_empty());
-        assert_eq!(out.total, Some(0));
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_exports_empty_when_no_backends() {
-        let ctx = test_ctx();
-        let out = rt()
-            .block_on(storage_exports(StorageExportsArgs::default(), &ctx))
-            .expect("exports ok");
-        assert!(out.exports.is_empty());
-        assert!(out.errors.is_empty());
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_exports_provider_filter_still_empty() {
-        let ctx = test_ctx();
-        let args: StorageExportsArgs = serde_json::from_str(r#"{"provider":"nfs"}"#).unwrap();
-        let out = rt()
-            .block_on(storage_exports(args, &ctx))
-            .expect("exports ok");
-        assert!(out.exports.is_empty());
-        assert!(out.errors.is_empty());
-    }
-
     fn seed_replication(name: &str, id: &str) {
         use plugin_toolkit::route::Route;
         let rel = crate::replication::ReplicationRow {
@@ -3125,42 +2334,6 @@ mod tests {
             enabled: true,
         };
         crate::replication::endpoint_db::insert(&rel).expect("insert relationship");
-    }
-
-    #[test]
-    fn storage_replication_detail_missing_row_errors() {
-        with_db("repl_detail_missing.db", || {
-            let ctx = test_ctx();
-            let args = StorageReplicationDetailArgs {
-                name: "ghost-rel".into(),
-            };
-            let err = rt()
-                .block_on(storage_replication_detail(args, &ctx))
-                .expect_err("expected a missing-row error");
-            assert!(
-                err.to_string().to_lowercase().contains("ghost-rel"),
-                "{err}"
-            );
-        });
-    }
-
-    #[test]
-    fn storage_replication_detail_present_row_status_none_without_provider() {
-        with_db("repl_detail_present.db", || {
-            seed_replication("media-replica", "rep-1");
-            let ctx = test_ctx();
-            let args = StorageReplicationDetailArgs {
-                name: "media-replica".into(),
-            };
-            let out = rt()
-                .block_on(storage_replication_detail(args, &ctx))
-                .expect("detail ok");
-            assert_eq!(out.relationship.name, "media-replica");
-            assert_eq!(out.relationship.id, "rep-1");
-            assert_eq!(out.relationship.provider, "syncthing");
-            assert_eq!(out.relationship.folder, "folder-1");
-            assert!(out.status.is_none());
-        });
     }
 
     #[test]
@@ -3211,27 +2384,6 @@ mod tests {
             assert!(out.healthy.is_empty());
             assert!(out.errors.is_empty());
             assert!(out.no_stale_found);
-        });
-    }
-
-    #[test]
-    fn storage_mount_update_recover_returns_recover_variant() {
-        with_db("mu_recover.db", || {
-            let ctx = test_ctx();
-            let args: StorageMountUpdateArgs =
-                serde_json::from_str(r#"{"action":"recover","healthTimeoutSecs":1}"#).unwrap();
-            let out = rt()
-                .block_on(storage_mount_update(args, &ctx))
-                .expect("update ok");
-            match out {
-                StorageMountUpdateOutput::Recover(rec) => {
-                    assert!(rec.no_stale_found);
-                    assert!(rec.recovered.is_empty());
-                }
-                StorageMountUpdateOutput::Edit(_)
-                | StorageMountUpdateOutput::Apply(_)
-                | StorageMountUpdateOutput::Unmount(_) => panic!("expected the Recover variant"),
-            }
         });
     }
 
@@ -3317,95 +2469,6 @@ mod tests {
     }
 
     #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_list_surfaces_registered_provider() {
-        use plugin_toolkit::storage::StorageCapability;
-        let ctx = test_ctx();
-        let out = with_backend(
-            "fake-list",
-            &[StorageCapability::List, StorageCapability::Usage],
-            || storage_list(StorageListArgs::default(), &ctx),
-        );
-        assert_eq!(out.providers.len(), 1);
-        assert_eq!(out.providers[0].name, "fake-list");
-        assert_eq!(out.providers[0].endpoint, "fake://fake-list");
-        assert_eq!(out.total, Some(1));
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_detail_reports_usage_from_backend() {
-        use plugin_toolkit::storage::StorageCapability;
-        let ctx = test_ctx();
-        let args: StorageDetailArgs =
-            serde_json::from_str(r#"{"provider":"fake-usage","id":"vol-1"}"#).unwrap();
-        let usage = with_backend("fake-usage", &[StorageCapability::Usage], || {
-            rt().block_on(storage_detail(args, &ctx)).expect("usage ok")
-        });
-        assert_eq!(usage.id, "vol-1");
-        assert_eq!(usage.total_bytes, 100);
-        assert_eq!(usage.used_bytes, 40);
-        assert_eq!(usage.available_bytes, 60);
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_detail_backend_without_usage_capability_errors() {
-        use plugin_toolkit::storage::StorageCapability;
-        let ctx = test_ctx();
-        let args: StorageDetailArgs =
-            serde_json::from_str(r#"{"provider":"fake-nousage","id":"vol-1"}"#).unwrap();
-        let err = with_backend("fake-nousage", &[StorageCapability::List], || {
-            rt().block_on(storage_detail(args, &ctx)).unwrap_err()
-        });
-        assert!(err.to_string().contains("does not support usage"), "{err}");
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_exports_aggregates_backend_entries() {
-        use plugin_toolkit::storage::StorageCapability;
-        let ctx = test_ctx();
-        let out = with_backend("fake-exp", &[StorageCapability::Exports], || {
-            rt().block_on(storage_exports(StorageExportsArgs::default(), &ctx))
-                .expect("exports ok")
-        });
-        assert_eq!(out.exports.len(), 1);
-        assert_eq!(out.exports[0].provider, "fake-exp");
-        assert_eq!(out.exports[0].path, "/srv/data");
-        assert_eq!(out.exports[0].allowed_clients, vec!["10.0.0.0/24"]);
-        assert_eq!(out.exports[0].fsid.as_deref(), Some("7"));
-        assert!(out.errors.is_empty());
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_exports_provider_filter_excludes_other_backends() {
-        use plugin_toolkit::storage::StorageCapability;
-        let ctx = test_ctx();
-        let args: StorageExportsArgs = serde_json::from_str(r#"{"provider":"other"}"#).unwrap();
-        let out = with_backend("fake-exp2", &[StorageCapability::Exports], || {
-            rt().block_on(storage_exports(args, &ctx))
-                .expect("exports ok")
-        });
-        assert!(out.exports.is_empty());
-        assert!(out.errors.is_empty());
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn storage_exports_skips_backend_without_exports_capability() {
-        use plugin_toolkit::storage::StorageCapability;
-        let ctx = test_ctx();
-        let out = with_backend("fake-noexp", &[StorageCapability::List], || {
-            rt().block_on(storage_exports(StorageExportsArgs::default(), &ctx))
-                .expect("exports ok")
-        });
-        assert!(out.exports.is_empty());
-        assert!(out.errors.is_empty());
-    }
-
-    #[test]
     fn export_write_tools_are_admin_and_peer_dispatchable() {
         for t in ["storage.export.update", "storage.export.delete"] {
             assert_eq!(dispatch::required_role(t), Some("admin"), "{t}");
@@ -3422,63 +2485,6 @@ mod tests {
             fsid: Some("7".into()),
             allow_unsafe: false,
         }
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn export_update_dry_run_shows_before_and_after() {
-        use plugin_toolkit::storage::StorageCapability;
-        let mut ctx = test_ctx();
-        ctx.set_dry_run(true);
-        let caps = [StorageCapability::Exports, StorageCapability::ExportWrite];
-        let out = with_backend("fake-exp-w", &caps, || {
-            rt().block_on(storage_export_update(
-                export_update_args(&["10.0.0.13"], &["rw", "sync", "all_squash"]),
-                &ctx,
-            ))
-            .expect("dry run ok")
-        });
-        assert!(out.dry_run);
-        assert_eq!(out.before.unwrap().allowed_clients, vec!["10.0.0.0/24"]);
-        assert_eq!(out.after.unwrap().allowed_clients, vec!["10.0.0.13"]);
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn export_update_rejects_unsafe_export_even_in_dry_run() {
-        use plugin_toolkit::storage::StorageCapability;
-        let mut ctx = test_ctx();
-        ctx.set_dry_run(true);
-        let caps = [StorageCapability::Exports, StorageCapability::ExportWrite];
-        with_backend("fake-exp-w", &caps, || {
-            for (c, o) in [("*", "rw"), ("10.0.0.13", "no_root_squash")] {
-                assert!(
-                    rt().block_on(storage_export_update(export_update_args(&[c], &[o]), &ctx))
-                        .is_err()
-                );
-            }
-        });
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn export_delete_dry_run_keeps_before() {
-        use plugin_toolkit::storage::StorageCapability;
-        let mut ctx = test_ctx();
-        ctx.set_dry_run(true);
-        let caps = [StorageCapability::Exports, StorageCapability::ExportWrite];
-        let out = with_backend("fake-exp-w", &caps, || {
-            rt().block_on(storage_export_delete(
-                StorageExportDeleteArgs {
-                    provider: "fake-exp-w".into(),
-                    path: "/srv/data".into(),
-                },
-                &ctx,
-            ))
-            .expect("dry run ok")
-        });
-        assert!(out.before.is_some());
-        assert!(out.after.is_none());
     }
 
     #[test]
@@ -3525,22 +2531,6 @@ mod tests {
                 .expect("peer accepts forwarded args")
         });
         assert_eq!(out["dryRun"], serde_json::json!(true));
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn export_write_requires_export_write_capability() {
-        use plugin_toolkit::storage::StorageCapability;
-        let ctx = test_ctx();
-        with_backend("fake-exp-w", &[StorageCapability::Exports], || {
-            assert!(
-                rt().block_on(storage_export_update(
-                    export_update_args(&["10.0.0.13"], &["ro"]),
-                    &ctx
-                ))
-                .is_err()
-            );
-        });
     }
 
     #[test]

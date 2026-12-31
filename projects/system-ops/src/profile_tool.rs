@@ -31,84 +31,11 @@ pub struct ProfileOutput {
     pub recipe: String,
 }
 
-#[orca::tool(
-    id = "ec310f9d-be43-7f5b-b5de-7aeb091bc0b0",
-    domain = "system",
-    verb = "profile",
-    description = "Toggle heap profiling for a plugin. Takes effect on the plugin's next spawn."
-)]
-fn system_profile(args: ProfileArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ProfileOutput> {
-    if args.plugin.trim().is_empty() {
-        anyhow::bail!("profile: plugin name is required");
-    }
-    let on = !args.off;
-    plugin_instrument::set_enabled(&args.plugin, on);
-
-    let prof_dir = plugin_instrument::prof_dir(&args.plugin).map(|p| p.display().to_string());
-    let recipe = if on {
-        format!(
-            "instrumentation enabled for '{plugin}'. RESTART the plugin to activate \
-             (jemalloc reads _RJEM_MALLOC_CONF once at start).\n{jeprof}",
-            plugin = args.plugin,
-            jeprof =
-                plugin_instrument::jeprof_recipe(&args.plugin, &format!("<{}-exe>", args.plugin)),
-        )
-    } else {
-        format!(
-            "instrumentation disabled for '{}'. RESTART the plugin to return it to stock.",
-            args.plugin
-        )
-    };
-
-    Ok(ProfileOutput {
-        plugin: args.plugin,
-        enabled: on,
-        prof_dir,
-        respawned: false,
-        recipe,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn test_ctx() -> contract::ToolCtx {
         contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
-    }
-
-    #[tokio::test]
-    async fn enables_then_disables() {
-        let ctx = test_ctx();
-        let out = system_profile(
-            ProfileArgs {
-                plugin: "t-profile-verb".into(),
-                off: false,
-            },
-            &ctx,
-        )
-        .unwrap();
-        assert!(out.enabled);
-        assert!(plugin_instrument::is_enabled("t-profile-verb"));
-        assert!(!out.respawned);
-        assert!(out.recipe.contains("RESTART"));
-
-        let out2 = system_profile(
-            ProfileArgs {
-                plugin: "t-profile-verb".into(),
-                off: true,
-            },
-            &ctx,
-        )
-        .unwrap();
-        assert!(!out2.enabled);
-        assert!(!plugin_instrument::is_enabled("t-profile-verb"));
-    }
-
-    #[tokio::test]
-    async fn empty_plugin_errors() {
-        let ctx = test_ctx();
-        let err = system_profile(ProfileArgs::default(), &ctx).unwrap_err();
-        assert!(err.to_string().contains("plugin name is required"));
     }
 }

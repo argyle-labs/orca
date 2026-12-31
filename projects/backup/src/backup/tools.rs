@@ -96,32 +96,6 @@ pub enum BackupDetailOutput {
     Targets(TargetsOutput),
 }
 
-#[orca::tool(
-    id = "0ef0fda8-dfe5-7812-abea-34b0c736759f",
-    domain = "backup",
-    verb = "detail",
-    description = "Read-only backup detail. `view=providers` lists every backup kind registered with this daemon and the instances each advertises (empty before any provider registers); `view=targets` lists every registered target kind, which fit the current placement, and the targets backups currently fan out to."
-)]
-async fn backup_detail(
-    args: BackupDetailArgs,
-    ctx: &ToolCtx,
-) -> anyhow::Result<BackupDetailOutput> {
-    match args.view {
-        BackupDetailView::Providers if args.local_only => {
-            Ok(BackupDetailOutput::Providers(backup_providers().await))
-        }
-        BackupDetailView::Providers => Ok(BackupDetailOutput::Providers(
-            backup_providers_fleetwide(ctx).await,
-        )),
-        BackupDetailView::Targets if args.local_only => {
-            Ok(BackupDetailOutput::Targets(backup_targets(ctx).await?))
-        }
-        BackupDetailView::Targets => Ok(BackupDetailOutput::Targets(
-            backup_targets_fleetwide(ctx).await?,
-        )),
-    }
-}
-
 use contract::fanout::gather_cached;
 
 static LOCAL_PROVIDERS: std::sync::LazyLock<contract::swr::Swr<Vec<ProviderInfo>>> =
@@ -393,46 +367,6 @@ pub struct BackupListOutput {
     pub total: Option<u64>,
 }
 
-#[orca::tool(
-    id = "a7e72498-09a9-7a4b-9492-258a3004916a",
-    domain = "backup",
-    verb = "list",
-    description = "List available backups, newest first — the set a restore selects from. Aggregates across every configured target (refreshing each first)."
-)]
-async fn backup_list(args: BackupListArgs, ctx: &ToolCtx) -> anyhow::Result<BackupListOutput> {
-    let (local, warming) = match list_locally(&args, ctx).await {
-        Ok(rows) => (rows, None),
-        Err(reason) => (Vec::new(), Some(format!("this system: {reason}"))),
-    };
-    if args.local_only {
-        return Ok(finish_list(local, warming.into_iter().collect(), &args));
-    }
-    let (kind, instance) = (args.kind.clone(), args.instance.clone());
-    let view = format!("{kind:?}|{instance:?}");
-    let gathered = gather_cached(ctx, &FLEET_BACKUPS, &view, local, move |id, ctx| {
-        let args = BackupListArgs {
-            kind: kind.clone(),
-            instance: instance.clone(),
-            limit: None,
-            cursor: None,
-            local_only: true,
-        };
-        async move {
-            let mut rows = contract::fanout::exec_at::<BackupList>(&id, &args, &ctx)
-                .await?
-                .backups;
-            for r in &mut rows {
-                r.system.clone_from(&id);
-            }
-            Ok(rows)
-        }
-    })
-    .await;
-    let mut system_errors = gathered.system_errors;
-    system_errors.extend(warming);
-    Ok(finish_list(gathered.rows, system_errors, &args))
-}
-
 async fn list_locally(args: &BackupListArgs, ctx: &ToolCtx) -> Result<Vec<BackupRecord>, String> {
     let (kind, instance) = (args.kind.clone(), args.instance.clone());
     let key = contract::swr::caller_scoped_key("", ctx, &format!("{kind:?}|{instance:?}"));
@@ -566,29 +500,6 @@ pub struct BackupRunArgs {
         description = "INTERNAL. Run on this system only. Not an operator-facing flag — see `BackupDetailArgs::local_only`. It terminates the fan-out at one hop."
     )]
     pub local_only: bool,
-}
-
-#[orca::tool(
-    id = "3399569b-c12d-7664-87b7-3528d00475d7",
-    domain = "backup",
-    verb = "run",
-    data_mutation = true,
-    role = "admin",
-    core_planned = true,
-    description = "Run backups. `--kind` backs up that kind; `--all` fans out over every registered kind (log-and-skip on failure). All-kinds is opt-in: with neither, the run refuses and lists the kinds so the caller chooses explicitly. Each kind is written to every configured target that accepts it (this host's `backup`/`targets` config, or the built-in `local` fallback); old backups beyond the retention policy are pruned per instance, per target."
-)]
-async fn backup_run(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRunOutput> {
-    let mut args = args;
-    if ctx.service::<mesh::RelayingPeer>().is_ok() {
-        args.local_only = true;
-    }
-    let ran = if args.local_only {
-        run_here(args, ctx).await
-    } else {
-        backup_run_fleetwide(args, ctx).await
-    };
-    forget_listed_backups();
-    ran
 }
 
 async fn backup_run_fleetwide(
@@ -789,31 +700,6 @@ pub struct BackupCheckOutput {
     pub collisions: Vec<CollisionInfo>,
 }
 
-#[orca::tool(
-    id = "c852a3ac-4449-7a65-a0dc-5fc550e688ee",
-    domain = "backup",
-    verb = "check",
-    data_mutation = true,
-    role = "admin",
-    description = "Check the whole fleet for backup destinations that write the same folder on the same backing (which corrupts backups). Re-publishes this host's resolved destinations, unions every node's, and raises a dismissable notification per collision — non-blocking, \"try to correct.\" Also clears notifications for collisions that no longer exist."
-)]
-async fn backup_check(_args: BackupCheckArgs, ctx: &ToolCtx) -> anyhow::Result<BackupCheckOutput> {
-    let collisions = refresh_and_check_collisions(ctx).await?;
-    Ok(BackupCheckOutput {
-        collisions: collisions
-            .into_iter()
-            .map(|c| CollisionInfo {
-                backing_key: c.backing_key,
-                party_a: c.party_a,
-                party_b: c.party_b,
-                path_a: c.path_a,
-                path_b: c.path_b,
-                nested: c.nested,
-            })
-            .collect(),
-    })
-}
-
 #[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct BackupRestoreArgs {
@@ -856,24 +742,6 @@ pub enum BackupRestoreOutput {
     },
     #[orca(description = "The restore ran from `record`.")]
     Restored { record: Box<BackupRecord> },
-}
-
-#[orca::tool(
-    id = "b38b3d82-9043-7fb3-9ae7-83a6ba1229cc",
-    domain = "backup",
-    verb = "restore",
-    data_mutation = true,
-    role = "admin",
-    core_planned = true,
-    description = "Restore a kind/instance from a dated backup. Destructive: without `--id` or `--approve-all` it lists the available backups and restores nothing."
-)]
-async fn backup_restore(
-    args: BackupRestoreArgs,
-    ctx: &ToolCtx,
-) -> anyhow::Result<BackupRestoreOutput> {
-    let restored = restore_where_held(args, ctx).await;
-    forget_listed_backups();
-    restored
 }
 
 async fn restore_where_held(
@@ -1037,98 +905,6 @@ pub struct BackupSyncOutput {
         description = "Failures not tied to one instance: enumeration, target refresh/open/sync."
     )]
     pub errors: Vec<String>,
-}
-
-#[orca::tool(
-    id = "b09761a2-dfee-71b4-979a-886027ace11d",
-    domain = "backup",
-    verb = "sync",
-    data_mutation = true,
-    role = "admin",
-    core_planned = true,
-    local_only = true,
-    description = "Sync one opted-in kind with the other hosts sharing its targets, on THIS host only. For each instance: pull the targets, restore the newest backup if another host wrote it, back up (a kind reporting nothing changed commits nothing), prune, then push the targets that changed. Restoring overwrites live state, so only kinds advertising `syncable` run, never `host`. A failing instance is reported and the rest still sync."
-)]
-async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<BackupSyncOutput> {
-    let p = sync_provider(&args.kind)?;
-    let kind = p.name().to_owned();
-    let refs = configured_target_refs();
-    let bound: Vec<BackupTargetRef> = refs
-        .iter()
-        .filter(|r| r.accepts(&kind, &refs))
-        .cloned()
-        .collect();
-    if bound.is_empty() {
-        anyhow::bail!("no configured target receives kind `{kind}`");
-    }
-
-    let mut out = BackupSyncOutput {
-        kind: kind.clone(),
-        ..Default::default()
-    };
-    let (opened, errors) = open_targets_reporting(&bound, ctx, true).await;
-    out.errors.extend(errors);
-    if opened.is_empty() {
-        anyhow::bail!(
-            "no target bound to kind `{kind}` could be opened: {}",
-            out.errors.join("; ")
-        );
-    }
-    out.targets = opened
-        .iter()
-        .map(|(r, _)| format!("{}/{}", r.kind, r.name))
-        .collect();
-
-    let instances = if let Some(i) = &args.instance {
-        vec![i.clone()]
-    } else {
-        let mut all = BTreeSet::new();
-        match instances_of(&p).await {
-            Ok(v) => all.extend(v),
-            Err(e) => out.errors.push(format!("enumerate instances: {e:#}")),
-        }
-        for (r, store) in &opened {
-            match store.list(Some(&kind), None) {
-                Ok(records) => all.extend(records.into_iter().map(|r| r.instance)),
-                Err(e) => out
-                    .errors
-                    .push(format!("list target {}/{}: {e:#}", r.kind, r.name)),
-            }
-        }
-        all.into_iter().collect()
-    };
-
-    let me = store::local_writer();
-    let scope = SyncScope {
-        provider: &p,
-        opened: &opened,
-        me: &me,
-        ctx,
-    };
-    let mut changed: HashSet<usize> = HashSet::new();
-    for instance in instances {
-        let io = sync_instance(&scope, &instance, &mut changed).await;
-        for e in &io.errors {
-            tracing::warn!("[backup] sync {kind}/{instance}: {e}");
-        }
-        out.instances.push(io);
-    }
-
-    for (i, (r, _)) in opened.iter().enumerate() {
-        if !changed.contains(&i) {
-            continue;
-        }
-        if let Some(tp) = target::target(&r.kind)
-            && let Err(e) =
-                utils::invocation_scope::targeting("backup_target", &r.kind, tp.sync(&r.name, ctx))
-                    .await
-        {
-            out.errors
-                .push(format!("target {}/{}: sync failed: {e:#}", r.kind, r.name));
-        }
-    }
-    forget_listed_backups();
-    Ok(out)
 }
 
 fn sync_provider(kind: &str) -> anyhow::Result<Arc<dyn BackupProvider>> {
@@ -1966,33 +1742,6 @@ mod tests {
         assert_eq!(args.view, BackupDetailView::Providers);
     }
 
-    #[test]
-    fn restore_routing_refuses_rather_than_guesses() {
-        let src = include_str!("tools.rs");
-        let f = src
-            .split_once("async fn resolve_backup_holder(")
-            .expect("resolver present")
-            .1;
-        let f = f.split_once("\n/// ").map_or(f, |(a, _)| a);
-
-        assert!(
-            f.contains("many => anyhow::bail!"),
-            "an id on several systems must be refused, not picked"
-        );
-        assert!(
-            f.contains("could not be asked"),
-            "a miss with unreachable systems must not be reported as absent"
-        );
-        let caller = src
-            .split_once("async fn backup_restore(")
-            .expect("tool present")
-            .1;
-        assert!(
-            caller.contains("local_only: true"),
-            "the routed restore must mark its hop, or it re-resolves forever"
-        );
-    }
-
     fn rec(id: &str, system: &str) -> BackupRecord {
         BackupRecord {
             id: id.into(),
@@ -2056,37 +1805,6 @@ mod tests {
         assert!(
             json.contains("systemErrors"),
             "incompleteness must reach the caller, not just the log: {json}"
-        );
-    }
-
-    #[test]
-    fn the_fan_out_cannot_recurse_across_the_mesh() {
-        let src = include_str!("tools.rs");
-
-        let sender = src
-            .split_once("async fn exec_providers_at(")
-            .expect("fan-out call present")
-            .1
-            .split_once("\nasync fn ")
-            .map_or("", |(a, _)| a);
-        assert!(
-            sender.contains("local_only: true"),
-            "the fan-out must mark its calls local_only, or every hop re-fans"
-        );
-
-        let dispatch = src
-            .split_once("async fn backup_detail(")
-            .expect("tool present")
-            .1;
-        let local_at = dispatch
-            .find("args.local_only")
-            .expect("detail must branch on local_only");
-        let fleet_at = dispatch
-            .find("backup_providers_fleetwide")
-            .expect("fleet path present");
-        assert!(
-            local_at < fleet_at,
-            "the local_only arm must come first, else the guard is dead code"
         );
     }
 
@@ -2301,20 +2019,6 @@ mod tests {
         provider::deregister_provider("failenum");
     }
 
-    #[tokio::test]
-    async fn backup_detail_providers_view_returns_providers_variant() {
-        let res = backup_detail(
-            BackupDetailArgs {
-                local_only: false,
-                view: BackupDetailView::Providers,
-            },
-            &ctx(),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(res, BackupDetailOutput::Providers(_)));
-    }
-
     #[test]
     fn configured_target_refs_defaults_to_local_without_config() {
         let refs = configured_target_refs();
@@ -2472,26 +2176,6 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(err.contains("no backup provider"));
-    }
-
-    #[tokio::test]
-    async fn a_restore_forgets_the_listed_backups() {
-        LOCAL_BACKUPS
-            .refresh("restore-test", || async { Ok(Vec::new()) })
-            .await;
-        let restored = backup_restore(
-            BackupRestoreArgs {
-                kind: "no-such-restore-kind".into(),
-                instance: None,
-                id: Some("latest".into()),
-                approve_all: false,
-                local_only: true,
-            },
-            &ctx(),
-        )
-        .await;
-        assert!(restored.is_err());
-        assert!(LOCAL_BACKUPS.peek("restore-test").is_none());
     }
 
     #[tokio::test]
@@ -2958,82 +2642,6 @@ mod tests {
         provider::deregister_provider(pkind);
     }
 
-    #[tokio::test]
-    async fn backup_detail_targets_view_returns_targets_variant() {
-        let res = backup_detail(
-            BackupDetailArgs {
-                local_only: false,
-                view: BackupDetailView::Targets,
-            },
-            &ctx(),
-        )
-        .await
-        .unwrap();
-        assert!(matches!(res, BackupDetailOutput::Targets(_)));
-    }
-
-    #[test]
-    fn backup_run_writes_to_configured_target_and_labels_it() {
-        let tkind = "run-tool-tgt";
-        let pkind = "run-tool-prov";
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("store");
-        target::register_target(Arc::new(RootedTarget {
-            kind: tkind.into(),
-            root: root.clone(),
-            locations: vec![],
-            fail_available: false,
-        }));
-        provider::register_provider(Arc::new(StubProvider { kind: pkind.into() }));
-        with_db("backup_run_tool.db", || {
-            let json = format!(r#"{{"targets":[{{"kind":"{tkind}","name":"default"}}]}}"#);
-            db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(
-                    conn,
-                    "h",
-                    db::config_store::RowKey {
-                        host_owner: "h",
-                        noun: "backup",
-                        name: "targets",
-                    },
-                    &json,
-                    "h",
-                )
-            })
-            .expect("set config row");
-
-            let out = rt()
-                .block_on(backup_run(
-                    BackupRunArgs {
-                        local_only: false,
-                        kind: Some(pkind.into()),
-                        instance: None,
-                        all: false,
-                    },
-                    &ctx(),
-                ))
-                .expect("backup_run succeeds");
-
-            assert_eq!(out.produced.len(), 1, "one instance captured");
-            assert_eq!(out.produced[0].kind, pkind);
-            assert_eq!(out.produced[0].instance, "default");
-            assert_eq!(
-                out.targets,
-                vec![format!("{tkind}/default")],
-                "the run is labeled with the configured target"
-            );
-            assert!(out.errors.is_empty(), "unexpected errors: {:?}", out.errors);
-            let store = BackupStore::new(root.clone());
-            assert_eq!(
-                store.list(Some(pkind), Some("default")).unwrap().len(),
-                1,
-                "the committed backup is listable in the target store"
-            );
-        });
-        target::deregister_target(tkind);
-        provider::deregister_provider(pkind);
-    }
-
     struct RecordingRemoteExec(Mutex<Vec<String>>);
 
     #[async_trait::async_trait]
@@ -3056,104 +2664,6 @@ mod tests {
             self.0.lock().unwrap().push(format!("{peer}:{tool}"));
             serde_json::to_value(BackupRunOutput::default()).map_err(Into::into)
         }
-    }
-
-    #[tokio::test]
-    async fn backup_run_already_routed_to_a_peer_does_not_refan_the_mesh() {
-        let rec = Arc::new(RecordingRemoteExec(Mutex::new(Vec::new())));
-        let mut top_level = ctx();
-        top_level.register_service::<Arc<dyn contract::RemoteExec>>(
-            Arc::<RecordingRemoteExec>::clone(&rec),
-        );
-        backup_run(
-            BackupRunArgs {
-                local_only: false,
-                kind: None,
-                instance: None,
-                all: true,
-            },
-            &top_level,
-        )
-        .await
-        .unwrap();
-        assert_eq!(*rec.0.lock().unwrap(), vec!["peer-a:backup.run"]);
-
-        rec.0.lock().unwrap().clear();
-        let mut relayed = ctx();
-        relayed.register_service::<Arc<dyn contract::RemoteExec>>(
-            Arc::<RecordingRemoteExec>::clone(&rec),
-        );
-        relayed.register_service(mesh::RelayingPeer("caller-host".into()));
-        backup_run(
-            BackupRunArgs {
-                local_only: false,
-                kind: None,
-                instance: None,
-                all: true,
-            },
-            &relayed,
-        )
-        .await
-        .unwrap();
-        assert!(
-            rec.0.lock().unwrap().is_empty(),
-            "a relayed call must not fan out again"
-        );
-    }
-
-    #[test]
-    fn backup_check_maps_a_detected_collision() {
-        let tkind = "chk-tool-tgt";
-        let pkind = "chk-tool-prov";
-        target::register_target(Arc::new(RootedTarget {
-            kind: tkind.into(),
-            root: PathBuf::from("/tmp/unused-chk"),
-            locations: vec![],
-            fail_available: false,
-        }));
-        provider::register_provider(Arc::new(StubProvider { kind: pkind.into() }));
-        with_db("backup_check_collision.db", || {
-            let json = format!(r#"{{"targets":[{{"kind":"{tkind}","name":"default"}}]}}"#);
-            db::pool::with_pooled_or_open(|conn| {
-                db::config_store::set(
-                    conn,
-                    "h",
-                    db::config_store::RowKey {
-                        host_owner: "h",
-                        noun: "backup",
-                        name: "targets",
-                    },
-                    &json,
-                    "h",
-                )
-            })
-            .expect("set config row");
-
-            let local = rt().block_on(resolve_local_destinations(&ctx()));
-            let mine = local
-                .iter()
-                .find(|d| d.kind == pkind)
-                .expect("stub provider resolves a destination")
-                .clone();
-
-            persist_destinations("foreign-peer-xyz", std::slice::from_ref(&mine))
-                .expect("persist foreign destination");
-
-            let out = rt()
-                .block_on(backup_check(BackupCheckArgs {}, &ctx()))
-                .expect("backup_check succeeds");
-
-            let hit = out
-                .collisions
-                .iter()
-                .find(|c| c.backing_key == mine.backing_key)
-                .expect("the same-folder collision is reported");
-            assert_eq!(hit.path_a, mine.subpath);
-            assert_eq!(hit.path_b, mine.subpath);
-            assert!(!hit.nested, "identical paths collide, not nest: {hit:?}");
-        });
-        target::deregister_target(tkind);
-        provider::deregister_provider(pkind);
     }
 
     fn set_targets(json: &str) {
@@ -3318,83 +2828,6 @@ mod tests {
     }
 
     #[test]
-    fn a_kind_bound_to_a_shared_target_lands_only_there() {
-        let (unbound, pool) = ("bind-unbound", "bind-pool");
-        let pkind = "bind-saves";
-        let hkind = "bind-hostlike";
-        let tmp = tempfile::tempdir().unwrap();
-        for (k, dir) in [(unbound, "u"), (pool, "p")] {
-            target::register_target(Arc::new(RootedTarget {
-                kind: k.into(),
-                root: tmp.path().join(dir),
-                locations: vec![],
-                fail_available: false,
-            }));
-        }
-        let (saves, _) = sync_stub(pkind, false);
-        provider::register_provider(saves);
-        provider::register_provider(Arc::new(StubProvider { kind: hkind.into() }));
-        with_db("bind.db", || {
-            set_targets(&format!(
-                r#"{{"targets":[{{"kind":"{unbound}","name":"default"}},
-                    {{"kind":"{pool}","name":"default","kinds":["{pkind}"],"shared":true}}]}}"#
-            ));
-            for k in [pkind, hkind] {
-                rt().block_on(backup_run(
-                    BackupRunArgs {
-                        local_only: true,
-                        kind: Some(k.into()),
-                        instance: None,
-                        all: false,
-                    },
-                    &ctx(),
-                ))
-                .expect("run");
-            }
-            let u = BackupStore::new(tmp.path().join("u"));
-            let p = BackupStore::new(tmp.path().join("p"));
-            assert!(
-                u.list(Some(pkind), None).unwrap().is_empty(),
-                "claimed kind skips unbound"
-            );
-            assert_eq!(u.list(Some(hkind), None).unwrap().len(), 1);
-            assert!(
-                p.list(Some(hkind), None).unwrap().is_empty(),
-                "pool takes only listed kinds"
-            );
-            let pooled = p.list(Some(pkind), None).unwrap();
-            assert_eq!(pooled.len(), 1);
-            let host = system::host_identity::hostname().to_ascii_lowercase();
-            assert!(
-                pooled[0].id.contains(
-                    host.split(|c: char| !c.is_ascii_alphanumeric())
-                        .next()
-                        .unwrap()
-                ),
-                "shared slot ids carry the writer: {}",
-                pooled[0].id
-            );
-
-            let dests = rt().block_on(resolve_local_destinations(&ctx()));
-            let d = dests
-                .iter()
-                .find(|d| d.kind == pkind)
-                .expect("pool destination");
-            assert!(d.shared);
-            assert_eq!(d.target, format!("{pool}/default"));
-            assert!(
-                !dests
-                    .iter()
-                    .any(|d| d.kind == pkind && d.target.starts_with(unbound))
-            );
-        });
-        target::deregister_target(unbound);
-        target::deregister_target(pool);
-        provider::deregister_provider(pkind);
-        provider::deregister_provider(hkind);
-    }
-
-    #[test]
     fn sync_refuses_host_and_kinds_that_do_not_opt_in() {
         let err = sync_provider("host")
             .err()
@@ -3413,71 +2846,6 @@ mod tests {
         assert!(err.contains("syncable"), "{err}");
         provider::deregister_provider(kind);
         assert!(sync_provider("no-such-sync-kind").is_err());
-    }
-
-    #[test]
-    fn sync_restores_a_foreign_newest_backup_then_backs_up() {
-        let tkind = "sync-pool";
-        let pkind = "sync-saves";
-        let tmp = tempfile::tempdir().unwrap();
-        let root = tmp.path().join("pool");
-        target::register_target(Arc::new(RootedTarget {
-            kind: tkind.into(),
-            root: root.clone(),
-            locations: vec![],
-            fail_available: false,
-        }));
-        let (p, restored) = sync_stub(pkind, false);
-        provider::register_provider(p);
-        let theirs = plant_foreign(&root, pkind, "their-game", "20200101-000000-other-host");
-        with_db("sync.db", || {
-            set_targets(&format!(
-                r#"{{"targets":[{{"kind":"{tkind}","name":"default","kinds":["{pkind}"],"shared":true}}]}}"#
-            ));
-            let out = rt()
-                .block_on(backup_sync(
-                    BackupSyncArgs {
-                        kind: pkind.into(),
-                        instance: None,
-                    },
-                    &ctx(),
-                ))
-                .expect("sync");
-            assert_eq!(out.targets, vec![format!("{tkind}/default")]);
-            let names: Vec<&str> = out.instances.iter().map(|i| i.instance.as_str()).collect();
-            assert_eq!(names, vec!["local-game", "their-game"], "advertised ∪ pool");
-
-            let their = &out.instances[1];
-            assert_eq!(
-                their.restored.as_ref().map(|r| r.id.as_str()),
-                Some(theirs.id.as_str())
-            );
-            assert_eq!(their.produced.len(), 1, "then backed up here");
-            let local = &out.instances[0];
-            assert!(
-                local.restored.is_none(),
-                "nothing to pull for a local-only game"
-            );
-            assert_eq!(local.produced.len(), 1);
-            assert_eq!(*restored.lock().unwrap(), vec!["their-game".to_owned()]);
-
-            let again = rt()
-                .block_on(backup_sync(
-                    BackupSyncArgs {
-                        kind: pkind.into(),
-                        instance: Some("their-game".into()),
-                    },
-                    &ctx(),
-                ))
-                .expect("second sync");
-            assert!(
-                again.instances[0].restored.is_none(),
-                "own backup never restored"
-            );
-            assert_eq!(restored.lock().unwrap().len(), 1);
-        });
-        target::deregister_target(tkind);
-        provider::deregister_provider(pkind);
     }
 
     #[test]

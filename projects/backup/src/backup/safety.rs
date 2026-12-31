@@ -42,47 +42,6 @@ pub struct BackupVerifyOutput {
     pub verified: Vec<BackupVerifyRow>,
 }
 
-#[orca::tool(
-    id = "01a2bb38-2d40-7d3c-8743-c87e8a5d417d",
-    domain = "backup",
-    verb = "verify",
-    role = "admin",
-    core_planned = false,
-    local_only = true,
-    description = "Test-restore the newest backup of every kind/instance on THIS host: copy its payload from each configured target into scratch, compare the copy's digest with the `payloadDigest` recorded at commit, record the result beside the backup and remove the scratch copy. Live state is never touched. Schedule it with a `schedule` row whose job is `backup.verify`; the backup-safety audit raises an alert when it fails."
-)]
-async fn backup_verify(
-    args: BackupSafetyArgs,
-    ctx: &ToolCtx,
-) -> anyhow::Result<BackupVerifyOutput> {
-    let scratch_root = contract::config::state_dir()?.join("backup-scratch");
-    let stores = open_targets(&configured_target_refs(), ctx, true).await;
-    let mut verified = Vec::new();
-    for (kind, instance) in selected(&args).await {
-        for (r, store) in &stores {
-            let scratch = scratch_root.join(utils::id::new());
-            let (store, k, i) = (store.clone(), kind.clone(), instance.clone());
-            let result = utils::task::blocking(
-                || "backup verify".to_owned(),
-                move || store.verify_latest(&k, &i, &scratch),
-            )
-            .await?;
-            let (verification, error) = match result {
-                Ok(v) => (Some(v), None),
-                Err(e) => (None, Some(format!("{e:#}"))),
-            };
-            verified.push(BackupVerifyRow {
-                kind: kind.clone(),
-                instance: instance.clone(),
-                target: format!("{}/{}", r.kind, r.name),
-                verification,
-                error,
-            });
-        }
-    }
-    Ok(BackupVerifyOutput { verified })
-}
-
 #[orca::object(
     copy,
     eq,
