@@ -50,6 +50,18 @@ fi
 export RUSTUP_TOOLCHAIN
 pinned_bin="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$RUSTUP_TOOLCHAIN-$(rustc -vV | sed -n 's/^host: //p')/bin"
 [ -d "$pinned_bin" ] && export PATH="$pinned_bin:$PATH"
+host_triple="$(rustc -vV | sed -n 's/^host: //p')"
+case "$host_triple" in
+  *-linux-gnu)
+    for ld in mold lld; do
+      if command -v clang >/dev/null 2>&1 && command -v "ld.$ld" >/dev/null 2>&1; then
+        triple_var="$(printf '%s' "$host_triple" | tr 'a-z-' 'A-Z_')"
+        export "CARGO_TARGET_${triple_var}_LINKER=clang" "CARGO_TARGET_${triple_var}_RUSTFLAGS=-C link-arg=-fuse-ld=$ld"
+        break
+      fi
+    done
+    ;;
+esac
 . scripts/sccache-env.sh
 export SCCACHE_BASEDIRS="$SRC"
 export CARGO_TARGET_DIR="$GATE_DIR/target"

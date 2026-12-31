@@ -9,6 +9,11 @@ license.workspace = true
 test = false
 doctest = false
 
+[[bin]]
+name = "orca-thin-plugin-fixture"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 plugin-toolkit = { workspace = true, features = ["tools", "db", "containers", "delegated-http", "graphql"] }
 
