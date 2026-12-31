@@ -920,7 +920,7 @@ mod tests {
             file_count: 3,
             checksum: Some("sha256:deadbeef".into()),
             payload_digest: None,
-            note: Some("paths: ~/.claude/memory".into()),
+            note: Some("paths: ~/.orca/memory".into()),
             writer: None,
         }
     }

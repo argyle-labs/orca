@@ -23,7 +23,6 @@ macro_rules! bin_exe {
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    pub anthropic_api_key: Option<String>,
     pub lmstudio_url: String,
     pub ollama_url: String,
     pub default_model: Model,
@@ -65,7 +64,7 @@ impl Ports {
 
 #[derive(Debug, Clone)]
 pub enum Model {
-    Claude(String),
+    Backend { backend: String, id: String },
     LMStudio { id: String, url: String },
     Ollama { id: String, url: String },
 }
@@ -86,11 +85,14 @@ impl Model {
                 url: String::new(),
             };
         }
-        if let Some(m) = s.strip_prefix("claude:") {
-            return Self::Claude(m.to_owned());
-        }
-        if s.starts_with("claude-") {
-            return Self::Claude(s.to_owned());
+        if let Some((backend, id)) = s
+            .strip_prefix("backend:")
+            .and_then(|rest| rest.split_once(':'))
+        {
+            return Self::Backend {
+                backend: backend.to_owned(),
+                id: id.to_owned(),
+            };
         }
         lmstudio(s)
     }
@@ -98,7 +100,7 @@ impl Model {
     #[must_use]
     pub fn id(&self) -> &str {
         match self {
-            Self::Claude(id) | Self::LMStudio { id, .. } | Self::Ollama { id, .. } => id,
+            Self::Backend { id, .. } | Self::LMStudio { id, .. } | Self::Ollama { id, .. } => id,
         }
     }
 }
@@ -112,10 +114,6 @@ impl Config {
         let app_dir = paths::state_dir_for(&home)?;
         let db_path = paths::db_path_from(env.db_path.clone(), &home)?;
         Ok(Self {
-            anthropic_api_key: env
-                .anthropic_api_key
-                .as_ref()
-                .map(|k| k.expose_secret().clone()),
             lmstudio_url: env.lmstudio_url.clone(),
             ollama_url: env.ollama_url.clone(),
             default_model: Model::LMStudio {
@@ -158,7 +156,6 @@ impl Config {
     #[must_use]
     pub fn under(app_dir: &Path) -> Self {
         Self {
-            anthropic_api_key: None,
             lmstudio_url: DEFAULT_LMSTUDIO_URL.to_owned(),
             ollama_url: DEFAULT_OLLAMA_URL.to_owned(),
             default_model: Model::LMStudio {
@@ -216,21 +213,13 @@ mod tests {
     }
 
     #[test]
-    fn parse_claude_colon_prefix() {
-        let m = Model::parse("claude:claude-opus-4-7");
+    fn parse_backend_prefix_names_the_backend_and_model() {
+        let m = Model::parse("backend:remote:big-model");
         assert!(
-            matches!(m, Model::Claude(ref s) if s == "claude-opus-4-7"),
+            matches!(m, Model::Backend { ref backend, ref id } if backend == "remote" && id == "big-model"),
             "got: {m:?}"
         );
-    }
-
-    #[test]
-    fn parse_claude_dash_prefix() {
-        let m = Model::parse("claude-sonnet-4-6");
-        assert!(
-            matches!(m, Model::Claude(ref s) if s == "claude-sonnet-4-6"),
-            "got: {m:?}"
-        );
+        assert_eq!(m.id(), "big-model");
     }
 
     #[test]

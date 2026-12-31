@@ -1,5 +1,5 @@
 use crate::types::{BackendResponse, Message};
-use anyhow::{Context, Result};
+use anyhow::Result;
 use contract::ToolDef;
 use contract::config::{Config, Model};
 use std::future::Future;
@@ -10,16 +10,16 @@ use tokio_util::sync::CancellationToken;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
-pub mod claude;
 pub mod lmstudio;
 pub mod member;
 pub mod ollama;
 mod openai_compat;
+pub mod remote;
 pub mod serialize;
 
-pub use claude::ClaudeBackend;
 pub use lmstudio::LMStudioBackend;
 pub use ollama::OllamaBackend;
+pub use remote::RemoteBackend;
 
 pub type OutputSink = Arc<Mutex<Box<dyn Write + Send>>>;
 
@@ -95,13 +95,11 @@ pub trait ModelBackend: Send + Sync {
 
 pub fn build_backend(config: &Config, model: &Model) -> Result<Box<dyn ModelBackend>> {
     match model {
-        Model::Claude(id) => {
-            let key = config
-                .anthropic_api_key
-                .clone()
-                .context("no API key — run `orca login` to store one")?;
-            Ok(Box::new(ClaudeBackend::new(key, id)))
-        }
+        Model::Backend { backend, id } => Ok(Box::new(RemoteBackend::new(
+            backend,
+            id,
+            crate::models::backend_api_key(backend, id),
+        ))),
         Model::LMStudio { id, url } => {
             let base = if url.is_empty() {
                 &config.lmstudio_url

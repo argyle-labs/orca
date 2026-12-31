@@ -13,7 +13,7 @@ pub fn init(config: &Config) {
 }
 
 pub fn load_config(env: contract::config::OrcaEnv) -> anyhow::Result<Config> {
-    Ok(with_stored_api_key(Config::load(env)?))
+    Config::load(env)
 }
 
 static SHARED: OnceLock<Arc<Config>> = OnceLock::new();
@@ -27,35 +27,6 @@ pub fn shared_config() -> anyhow::Result<Arc<Config>> {
         .get()
         .cloned()
         .ok_or_else(|| anyhow::anyhow!("config is loaded once at startup and was not loaded"))
-}
-
-fn with_stored_api_key(mut config: Config) -> Config {
-    if config.anthropic_api_key.is_none() {
-        config.anthropic_api_key = stored_api_key(
-            config
-                .env
-                .db_path
-                .as_ref()
-                .map(|p| p.to_string_lossy().into_owned()),
-        );
-    }
-    config
-}
-
-fn stored_api_key(env_db_path: Option<String>) -> Option<String> {
-    let exists = crate::default_db_path_from(env_db_path.clone()).is_ok_and(|path| path.exists());
-    if !exists {
-        return None;
-    }
-    match crate::open_default_from(env_db_path)
-        .and_then(|conn| crate::settings::secret_get(&conn, "anthropic_api_key"))
-    {
-        Ok(key) => key,
-        Err(e) => {
-            tracing::debug!("stored anthropic api key unreadable: {e:#}");
-            None
-        }
-    }
 }
 
 fn migrate_toml_servers_to_db(toml_path: &std::path::Path, db_path: &std::path::Path) {
@@ -181,75 +152,4 @@ fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &st
         "migrated {} schema database(s) from orca.toml to orca.db",
         dbs.len()
     );
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use utils::sync::LockExt;
-
-    fn config_with_key(key: Option<&str>) -> Config {
-        let mut config = Config::sandboxed();
-        config.anthropic_api_key = key.map(str::to_owned);
-        config
-    }
-
-    fn with_db_path_locked<R>(db_path: &std::path::Path, f: impl FnOnce() -> R) -> R {
-        let _lock = crate::TEST_ENV_LOCK.locked();
-        crate::with_thread_db_path(db_path, f)
-    }
-
-    fn store_key(db_path: &std::path::Path, key: &str) {
-        let conn = crate::open_unencrypted(db_path).expect("open db");
-        crate::settings::secret_set(&conn, "anthropic_api_key", key).expect("store key");
-    }
-
-    #[test]
-    fn stored_key_fills_missing_env_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        store_key(&db_path, "sk-stored");
-        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
-        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-stored"));
-    }
-
-    #[test]
-    fn env_key_wins_over_stored_key() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        store_key(&db_path, "sk-stored");
-        let config = with_db_path_locked(&db_path, || {
-            with_stored_api_key(config_with_key(Some("sk-env")))
-        });
-        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env"));
-    }
-
-    #[test]
-    fn no_stored_key_is_none() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        crate::open_unencrypted(&db_path).expect("create db");
-        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
-        assert_eq!(config.anthropic_api_key, None);
-    }
-
-    #[test]
-    fn missing_db_is_none_and_not_created() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        let config = with_db_path_locked(&db_path, || with_stored_api_key(config_with_key(None)));
-        assert_eq!(config.anthropic_api_key, None);
-        assert!(!db_path.exists());
-    }
-
-    #[test]
-    fn orca_db_path_env_reads_unencrypted_db() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        store_key(&db_path, "sk-env-path");
-        let mut config = config_with_key(None);
-        config.env.db_path = Some(db_path);
-        let config = with_stored_api_key(config);
-        assert_eq!(config.anthropic_api_key.as_deref(), Some("sk-env-path"));
-    }
 }

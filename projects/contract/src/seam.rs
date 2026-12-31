@@ -19,6 +19,7 @@ use crate::invocation_scope::BackendCall;
 #[inline(never)]
 pub fn link() -> Vec<&'static str> {
     [
+        crate::agent_host::AgentHostOp::link(),
         crate::app_logs::AppLogProviderOp::link(),
         crate::account::AccountProviderOp::link(),
         crate::change_host::ChangeHostOp::link(),
@@ -28,6 +29,7 @@ pub fn link() -> Vec<&'static str> {
         crate::host_facts::HostFactsProviderOp::link(),
         crate::host_reclaim::HostReclaimProviderOp::link(),
         crate::notification_source::NotificationSourceOp::link(),
+        crate::model_backend::ModelBackendProviderOp::link(),
         crate::network::ProviderSeamOp::link(),
         crate::permissions::PermissionsProviderOp::link(),
         crate::release_host::ReleaseHostOp::link(),

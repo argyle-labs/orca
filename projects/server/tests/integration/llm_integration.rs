@@ -1,5 +1,5 @@
 use ::model::{
-    ClaudeBackend, DiscoveredModel, LMStudioBackend, Message, ModelBackend, StopReason, TaskKind,
+    DiscoveredModel, LMStudioBackend, Message, ModelBackend, RemoteBackend, StopReason, TaskKind,
     buffer_sink, classify_model, discover_all, estimate_context_window, resolve_model,
     select_for_task, stdout_sink,
 };
@@ -50,9 +50,6 @@ fn ollama_url() -> String {
 
 fn test_config() -> Config {
     Config {
-        anthropic_api_key: test_env()
-            .anthropic_api_key
-            .map(|k| k.expose_secret().clone()),
         lmstudio_url: lmstudio_url(),
         ollama_url: ollama_url(),
         default_model: Model::LMStudio {
@@ -173,7 +170,7 @@ async fn discover_all_deduplicates_backends() {
 
 #[tokio::test]
 async fn discover_all_excludes_embed_models() {
-    let caps = classify_model("nomic-embed-text-v1", "lmstudio");
+    let caps = classify_model("nomic-embed-text-v1");
     assert!(
         caps.preferred_tasks.is_empty(),
         "embed model should have no preferred tasks"
@@ -216,7 +213,6 @@ async fn resolve_model_errors_when_nothing_available() {
     let config = Config {
         lmstudio_url: "http://localhost:19999".into(),
         ollama_url: "http://localhost:19998".into(),
-        anthropic_api_key: None,
         default_model: Model::LMStudio {
             id: String::new(),
             url: String::new(),
@@ -240,13 +236,13 @@ async fn select_for_task_tool_use_avoids_reasoning_model() {
             id: "deepseek-r1-14b".into(),
             backend: "lmstudio".into(),
             url: String::new(),
-            capabilities: classify_model("deepseek-r1-14b", "lmstudio"),
+            capabilities: classify_model("deepseek-r1-14b"),
         },
         DiscoveredModel {
             id: "qwen/qwen3-14b".into(),
             backend: "lmstudio".into(),
             url: String::new(),
-            capabilities: classify_model("qwen/qwen3-14b", "lmstudio"),
+            capabilities: classify_model("qwen/qwen3-14b"),
         },
     ];
 
@@ -259,7 +255,12 @@ async fn select_for_task_tool_use_avoids_reasoning_model() {
 
 #[tokio::test]
 async fn context_window_estimate_is_sensible() {
-    assert!(estimate_context_window(&Model::Claude("claude-sonnet-4-6".into())) >= 100_000);
+    assert!(
+        estimate_context_window(&Model::Backend {
+            backend: "remote".into(),
+            id: "big".into(),
+        }) > 0
+    );
     assert!(
         estimate_context_window(&Model::LMStudio {
             id: "qwen3-14b".into(),
@@ -454,7 +455,7 @@ async fn lmstudio_tool_call_round_trip() {
         return;
     };
 
-    let caps = classify_model(&model_id, "lmstudio");
+    let caps = classify_model(&model_id);
     if !caps.supports_tools {
         eprintln!("SKIP: {model_id} does not support tools");
         return;
@@ -725,19 +726,11 @@ fn lmstudio_backend_name_and_model_id() {
 }
 
 #[test]
-fn claude_backend_name_and_model_id() {
-    let b = ClaudeBackend::new("sk-ant-fake", "claude-sonnet-4-6");
-    assert_eq!(b.name(), "claude");
-    assert_eq!(b.model_id(), "claude-sonnet-4-6");
-}
-
-#[test]
-fn claude_known_models_non_empty() {
-    let models = ClaudeBackend::known_models();
-    assert!(!models.is_empty());
-    for m in models {
-        assert!(m.starts_with("claude-"), "unexpected model id: {m}");
-    }
+fn remote_backend_name_and_model_id() {
+    let b = RemoteBackend::new("remote", "big", None);
+    assert_eq!(b.name(), "remote");
+    assert_eq!(b.model_id(), "big");
+    assert!(!b.is_local());
 }
 
 #[test]

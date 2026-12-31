@@ -420,9 +420,6 @@ fn unencrypted_override(env_db_path: Option<String>) -> Option<std::path::PathBu
     db_path_override_snapshot().or_else(|| env_db_path.map(std::path::PathBuf::from))
 }
 
-#[cfg(test)]
-pub(crate) static TEST_ENV_LOCK: Mutex<()> = Mutex::new(());
-
 pub fn default_db_path() -> Result<std::path::PathBuf> {
     default_db_path_from(utils::env::var("ORCA_DB_PATH"))
 }

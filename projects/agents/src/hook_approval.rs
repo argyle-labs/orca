@@ -100,7 +100,7 @@ pub struct ApproveHookOutput {
     id = "51f9026e-b681-7a4a-9143-b7f185447403",
     domain = "agent_hook",
     verb = "list",
-    description = "List every plugin-contributed hook with its hash and approval state. Unapproved hooks are never materialized into Claude settings."
+    description = "List every plugin-contributed hook with its hash and approval state. Unapproved hooks are never handed to an agent host."
 )]
 pub fn list_hooks(
     _args: ListHooksArgs,
@@ -127,7 +127,7 @@ pub fn list_hooks(
     verb = "approve",
     role = "admin",
     core_planned = true,
-    description = "Approve a plugin hook so it is materialized into Claude settings. Must name a currently registered `(origin, hash)` pair."
+    description = "Approve a plugin hook so it is handed to agent hosts. Must name a currently registered `(origin, hash)` pair."
 )]
 fn approve_hook(
     args: ApproveHookArgs,

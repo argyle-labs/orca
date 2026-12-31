@@ -2,10 +2,9 @@ use system::system_info_types::TopologyFacts;
 
 use crate::daemon::{self, DaemonRuntimeStatus};
 use crate::diagnostic::{self, DoctorEntry};
-use crate::install_status::{
-    BinaryStatus, ClaudeMdStatus, McpStatus, PkiStatus, VaultStatus, install_status_report,
-};
+use crate::install_status::{BinaryStatus, PkiStatus, VaultStatus, install_status_report};
 use backup::retention_tools::{RetentionListOutput, retention_list_view};
+use contract::agent_host::AgentHostStatus;
 use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
 use derive_tool::orca_tool;
 use system::capability_tools::CapabilityListOutput;
@@ -37,11 +36,9 @@ pub struct StorageReport {
 #[derive::orca_struct(verbatim, no_debug)]
 pub struct SystemStatusReport {
     pub binary: BinaryStatus,
-    pub claude_md: ClaudeMdStatus,
     pub vault: VaultStatus,
-    pub agents: ClaudeMdStatus,
     pub pki: PkiStatus,
-    pub mcp: McpStatus,
+    pub agent_hosts: Vec<AgentHostStatus>,
 
     #[orca(description = "Orca version from `utils::build_info::version()`.")]
     pub version: String,
@@ -235,7 +232,7 @@ static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>
     id = "d695327a-7a78-7d97-94de-4877b011441e",
     domain = "system",
     verb = "detail",
-    description = "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, ~/.claude/CLAUDE.md, vault dir, agents symlink, PKI init, MCP registration, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy. Lean, peer-dispatchable host liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/ interfaces/history) and SVG chart projections live on `system.info.detail`; the paginated logs stay on `workloads.logs.list` and metrics on `system.history`."
+    description = "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, vault dir, PKI init, each agent host's setup, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy. Lean, peer-dispatchable host liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/ interfaces/history) and SVG chart projections live on `system.info.detail`; the paginated logs stay on `workloads.logs.list` and metrics on `system.history`."
 )]
 async fn system_detail(
     args: SystemDetailArgs,
@@ -804,11 +801,9 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
 
     Ok(SystemStatusReport {
         binary: report.binary,
-        claude_md: report.claude_md,
         vault: report.vault,
-        agents: report.agents,
         pki: report.pki,
-        mcp: report.mcp,
+        agent_hosts: report.agent_hosts,
         version: utils::build_info::version().into(),
         target: system::update::build_target().into(),
         frontend,

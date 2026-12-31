@@ -90,7 +90,7 @@ enum Command {
     },
 
     #[command(
-        about = "Handlers invoked by Claude Code hooks (session-start, bash-guard, pii-scan, …)"
+        about = "Handlers invoked by agent host hooks (session-start, bash-guard, pii-scan, …)"
     )]
     Hook {
         #[command(subcommand)]
@@ -1632,7 +1632,6 @@ mod tests {
 
     fn test_config(db_path: PathBuf, memory_root: PathBuf) -> Config {
         Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {

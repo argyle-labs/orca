@@ -46,7 +46,7 @@ pub struct AgentRunArgs {
 #[derive::orca_struct(verbatim, no_clone)]
 pub struct AgentRunOutput {
     #[orca(
-        description = "Raw text returned by the local/server run, OR a JSON envelope `{action:\"delegate_to_claude_code\", agent, agent_prompt, task}` the caller must execute itself."
+        description = "Raw text returned by the local/server run, OR a JSON envelope `{action:\"delegate_to_agent_host\", agent, agent_prompt, task}` the caller must execute itself."
     )]
     pub output: String,
     #[orca(
@@ -83,14 +83,14 @@ async fn agent_run(args: AgentRunArgs, ctx: &ToolCtx) -> Result<AgentRunOutput> 
                 delegated: false,
             })
         }
-        Resolution::ServerClaude(m) => {
+        Resolution::Server(m) => {
             let out = run_session(&full_prompt, config, Some(m)).await?;
             Ok(AgentRunOutput {
                 output: out,
                 delegated: false,
             })
         }
-        Resolution::DelegateToClaudeCode => Ok(AgentRunOutput {
+        Resolution::DelegateToAgentHost => Ok(AgentRunOutput {
             output: delegate_envelope(agent, prompt, config)?,
             delegated: true,
         }),
@@ -119,7 +119,7 @@ fn delegate_envelope(
     let agent_prompt = agents::resolve::load_agent_prompt(agent, config)
         .ok_or_else(|| anyhow::anyhow!("agent not found: {agent}"))?;
     let envelope = json!({
-        "action": "delegate_to_claude_code",
+        "action": "delegate_to_agent_host",
         "agent": agent,
         "agent_prompt": agent_prompt,
         "task": prompt,

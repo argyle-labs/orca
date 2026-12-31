@@ -385,6 +385,39 @@
         ],
         "type": "object"
       },
+      "AgentHostStatus": {
+        "description": "How an agent host is set up on this machine.",
+        "properties": {
+          "agentsDir": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "host": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "instructionsPath": {
+            "description": "Where the global instructions are written; absent until they are.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "mcpRegistered": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "host",
+          "installed",
+          "mcpRegistered"
+        ],
+        "type": "object"
+      },
       "AllowedAction": {
         "additionalProperties": false,
         "properties": {
@@ -838,7 +871,7 @@
         "description": "One probed backend and the models it currently serves.",
         "properties": {
           "backend": {
-            "description": "Backend kind: \"anthropic\" / \"lmstudio\" / \"ollama\".",
+            "description": "Backend kind: \"lmstudio\" / \"ollama\", or the name of a plugin backend.",
             "type": "string"
           },
           "error": {
@@ -860,7 +893,7 @@
             "type": "boolean"
           },
           "url": {
-            "description": "Base URL probed (empty for the Anthropic API).",
+            "description": "Base URL probed (empty for a plugin backend).",
             "type": "string"
           }
         },
@@ -2155,21 +2188,6 @@
         "required": [
           "kind",
           "id"
-        ],
-        "type": "object"
-      },
-      "ClaudeMdStatus": {
-        "properties": {
-          "linked": {
-            "type": "boolean"
-          },
-          "path": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "linked",
-          "path"
         ],
         "type": "object"
       },
@@ -6019,7 +6037,7 @@
         "type": "object"
       },
       "HookEvent": {
-        "description": "The Claude Code lifecycle events a hook can bind to. Typed — never a raw string — so composition can validate and group by event.",
+        "description": "A lifecycle event an agent host runs hooks on.",
         "enum": [
           "PreToolUse",
           "PostToolUse",
@@ -7236,17 +7254,6 @@
         "required": [
           "reason",
           "steps"
-        ],
-        "type": "object"
-      },
-      "McpStatus": {
-        "properties": {
-          "registered": {
-            "type": "boolean"
-          }
-        },
-        "required": [
-          "registered"
         ],
         "type": "object"
       },
@@ -16876,8 +16883,11 @@
               "null"
             ]
           },
-          "agents": {
-            "$ref": "#/components/schemas/ClaudeMdStatus"
+          "agent_hosts": {
+            "items": {
+              "$ref": "#/components/schemas/AgentHostStatus"
+            },
+            "type": "array"
           },
           "alerts": {
             "default": 0,
@@ -16902,9 +16912,6 @@
               "$ref": "#/components/schemas/HostChannel"
             },
             "type": "array"
-          },
-          "claude_md": {
-            "$ref": "#/components/schemas/ClaudeMdStatus"
           },
           "daemon": {
             "allOf": [
@@ -16950,9 +16957,6 @@
           "machine_id": {
             "description": "Stable machine identifier persisted to `~/.orca/machine_id`.",
             "type": "string"
-          },
-          "mcp": {
-            "$ref": "#/components/schemas/McpStatus"
           },
           "mode": {
             "description": "Daemon operating mode: \"daemon\" | \"parked\" | \"dev\". `None` when the state file is absent (binary not running as the registered daemon).",
@@ -17009,11 +17013,9 @@
         },
         "required": [
           "binary",
-          "claude_md",
           "vault",
-          "agents",
           "pki",
-          "mcp",
+          "agent_hosts",
           "version",
           "target",
           "frontend",
@@ -21547,7 +21549,7 @@
     },
     "/api/v1/agent_hook.approve": {
       "post": {
-        "description": "Approve a plugin hook so it is materialized into Claude settings. Must name a currently registered `(origin, hash)` pair.",
+        "description": "Approve a plugin hook so it is handed to agent hosts. Must name a currently registered `(origin, hash)` pair.",
         "operationId": "agentHookApprove",
         "parameters": [
           {
@@ -21680,7 +21682,7 @@
     },
     "/api/v1/agent_hook.list": {
       "post": {
-        "description": "List every plugin-contributed hook with its hash and approval state. Unapproved hooks are never materialized into Claude settings.",
+        "description": "List every plugin-contributed hook with its hash and approval state. Unapproved hooks are never handed to an agent host.",
         "operationId": "agentHookList",
         "requestBody": {
           "content": {
@@ -31519,7 +31521,7 @@
     },
     "/api/v1/model.backends_check": {
       "post": {
-        "description": "Probe every configured LLM backend (DB-registered providers + the `LMSTUDIO_URL` / `OLLAMA_URL` env defaults + the Anthropic API if a key is configured) and report which are reachable and what they serve right now. Availability is dynamic, so this reflects live state at call time, not stored configuration.",
+        "description": "Probe every configured LLM backend (DB-registered providers + the `LMSTUDIO_URL` / `OLLAMA_URL` env defaults + every plugin model backend) and report which are reachable and what they serve right now. Availability is dynamic, so this reflects live state at call time, not stored configuration.",
         "operationId": "modelBackendsCheck",
         "requestBody": {
           "content": {
@@ -47753,7 +47755,7 @@
     },
     "/api/v1/system.detail": {
       "post": {
-        "description": "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, ~/.claude/CLAUDE.md, vault dir, agents symlink, PKI init, MCP registration, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy. Lean, peer-dispatchable host liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/ interfaces/history) and SVG chart projections live on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history`.",
+        "description": "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, vault dir, PKI init, each agent host's setup, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy. Lean, peer-dispatchable host liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/ interfaces/history) and SVG chart projections live on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history`.",
         "operationId": "systemDetail",
         "requestBody": {
           "content": {
@@ -48548,7 +48550,7 @@
     },
     "/api/v1/system.install": {
       "post": {
-        "description": "Create/install orca on this host (`action=install`). Always wires the user-level install (binary, ~/.claude symlinks, MCP registration, PKI). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool. `local_only`: an install is a host-local action, never peer-dispatchable.",
+        "description": "Create/install orca on this host (`action=install`). Always wires the user-level install (binary, PKI, and every registered agent host). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool. `local_only`: an install is a host-local action, never peer-dispatchable.",
         "operationId": "systemInstall",
         "parameters": [
           {
@@ -51525,7 +51527,7 @@
     },
     "/api/v1/system.uninstall": {
       "post": {
-        "description": "Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, MCP registration, CLAUDE.md symlinks, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`). `local_only`: both act on host-local processes/state and are never peer-dispatchable.",
+        "description": "Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, what each agent host set up, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`). `local_only`: both act on host-local processes/state and are never peer-dispatchable.",
         "operationId": "systemUninstall",
         "parameters": [
           {

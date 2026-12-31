@@ -276,7 +276,6 @@ mod tests {
         use contract::config::{Config, Model};
         let dir = std::env::temp_dir().join("orca-telemetry-route-test");
         let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {

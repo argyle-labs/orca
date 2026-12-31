@@ -54,7 +54,7 @@ this file describes the delegation *model*, not a hardcoded agent list — consu
 | Placement auditing (wrong location) | @jackdaw |
 | Scope graduation (project → global) | @magpie |
 | Planning (minimal agent chain, token estimate) | @lynx |
-| Escalation judgment (local vs Claude) | @osprey |
+| Escalation judgment (local vs remote model) | @osprey |
 | Container inspection (running dev containers) | @hawk |
 | Machine process / port inspection | @mole |
 

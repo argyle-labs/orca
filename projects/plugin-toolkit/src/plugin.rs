@@ -644,6 +644,51 @@ impl Plugin {
     }
 
     #[must_use]
+    pub fn agent_host<H: contract::agent_host::AgentHost + 'static>(self, host: H) -> Self {
+        let name = host.name().to_owned();
+        let prefix = format!("agent_host.__backend.{name}");
+        let def = BackendDef {
+            domain: "agent_host".to_owned(),
+            name,
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        };
+        self.backend(
+            def,
+            Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
+                Some(crate::reactor::block_on(contract::agent_host::dispatch_op(
+                    &host, op, args,
+                )))
+            }),
+        )
+    }
+
+    #[must_use]
+    pub fn model_backend<B: contract::model_backend::ModelBackendProvider + 'static>(
+        self,
+        backend: B,
+    ) -> Self {
+        let name = backend.name().to_owned();
+        let prefix = format!("model_backend.__backend.{name}");
+        let def = BackendDef {
+            domain: "model_backend".to_owned(),
+            name,
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        };
+        self.backend(
+            def,
+            Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
+                Some(crate::reactor::block_on(
+                    contract::model_backend::dispatch_op(&backend, op, args),
+                ))
+            }),
+        )
+    }
+
+    #[must_use]
     pub fn host_reclaim<P: contract::host_reclaim::HostReclaimProvider + 'static>(
         self,
         provider: P,

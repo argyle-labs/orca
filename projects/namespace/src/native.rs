@@ -120,7 +120,6 @@ mod tests {
         use contract::config::Model;
         let tmp = tempfile::TempDir::new().unwrap();
         let cfg = Config {
-            anthropic_api_key: None,
             lmstudio_url: "http://localhost:1234".into(),
             ollama_url: "http://localhost:11434".into(),
             default_model: Model::LMStudio {

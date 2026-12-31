@@ -307,7 +307,6 @@ mod tests {
     fn test_ctx(dir: &std::path::Path) -> contract::ToolCtx {
         use contract::config::{Config, Model};
         contract::ToolCtx::new(std::sync::Arc::new(Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {

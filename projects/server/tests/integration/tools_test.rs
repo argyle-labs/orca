@@ -212,15 +212,18 @@ fn test_agent_prompt_loads_from_filesystem() {
 #[test]
 fn test_model_parse() {
     let specs = vec![
-        ("claude-sonnet-4-6", true),
-        ("claude:claude-opus-4-6", true),
+        ("backend:remote:big", true),
         ("lmstudio:qwen3", false),
         ("some-local-model", false),
     ];
 
-    for (spec, is_claude) in specs {
-        let is_claude_result = spec.starts_with("claude-") || spec.starts_with("claude:");
-        assert_eq!(is_claude_result, is_claude, "failed for: {spec}");
+    for (spec, is_backend) in specs {
+        let parsed = contract::config::Model::parse(spec);
+        assert_eq!(
+            matches!(parsed, contract::config::Model::Backend { .. }),
+            is_backend,
+            "failed for: {spec}"
+        );
     }
 }
 
