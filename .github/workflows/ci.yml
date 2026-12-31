@@ -566,42 +566,22 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.pick.outputs.image }}
-      tag: ${{ steps.key.outputs.tag }}
+      tag: ${{ steps.pick.outputs.tag }}
       missing: ${{ steps.pick.outputs.missing }}
+      seed: ${{ steps.pick.outputs.seed }}
+      seed-tag: ${{ steps.pick.outputs.seed-tag }}
     steps:
       - uses: actions/checkout@v4
-      - name: Dependency image key
-        id: key
-        shell: bash
-        run: |
-          set -euo pipefail
-          key=$(git ls-files -s -- Cargo.lock rust-toolchain.toml .cargo/config.toml .github/ci-deps \
-            | { cat; echo ci-rust:1.95.0; } | sha256sum | cut -c1-32)
-          echo "tag=lock-$key" | tee -a "$GITHUB_OUTPUT"
-      - name: Registry login
-        uses: argyle-labs/.github/.github/actions/registry-login@main
+      - name: Pick the dependency image
+        id: pick
+        uses: argyle-labs/.github/.github/actions/deps-image@main
         with:
+          name: argyle-labs/orca-ci-deps
+          extra: ci-rust:1.95.0
           registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
           registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
           username: ${{ secrets.CI_REGISTRY_USER }}
           password: ${{ secrets.CI_REGISTRY_TOKEN }}
-      - name: Pick the image
-        id: pick
-        shell: bash
-        env:
-          REGISTRY: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
-          TAG: ${{ steps.key.outputs.tag }}
-        run: |
-          set -euo pipefail
-          deps="$REGISTRY/argyle-labs/orca-ci-deps:$TAG"
-          echo "image=$deps" >> "$GITHUB_OUTPUT"
-          if docker buildx imagetools inspect "$deps" >/dev/null 2>&1; then
-            echo "missing=false" >> "$GITHUB_OUTPUT"
-            echo "prebuilt dependencies: $deps"
-          else
-            echo "missing=true" >> "$GITHUB_OUTPUT"
-            echo "no $deps yet; deps-image-build publishes it before dependent jobs run"
-          fi
 
   deps-image-build:
     needs: deps-image
@@ -615,9 +595,12 @@ jobs:
         with:
           name: argyle-labs/orca-ci-deps
           tag: ${{ needs.deps-image.outputs.tag }}
+          extra-tags: ${{ needs.deps-image.outputs.seed-tag }}
           file: .github/ci-deps/Dockerfile
           build-args: |
             BASE=${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+            DEPS_TAG=${{ needs.deps-image.outputs.tag }}
+            SEED=${{ needs.deps-image.outputs.seed }}
           registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
           registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
           username: ${{ secrets.CI_REGISTRY_USER }}
