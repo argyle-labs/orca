@@ -113,7 +113,10 @@ async fn binary_handler(State(srv): State<Srv>) -> impl IntoResponse {
     } else {
         let bytes = srv.cache.read().await.bytes.clone();
         (
-            [(axum::http::header::CONTENT_TYPE, "application/octet-stream")],
+            [(
+                axum::http::header::CONTENT_TYPE,
+                utils::mime::ContentType::OctetStream.as_str(),
+            )],
             bytes,
         )
             .into_response()

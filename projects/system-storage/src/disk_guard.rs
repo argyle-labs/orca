@@ -13,7 +13,7 @@ use crate::storage_quota::{
 pub const CONFIG_NOUN: &str = "disk.guard";
 pub const CLEANUP_TOOL: &str = "disk.cleanup";
 
-const GIB: u64 = 1024 * 1024 * 1024;
+const GIB: u64 = 1024 * utils::bytes::MIB;
 const DAY_SECS: u64 = 86_400;
 const MAX_FREE_PCT: u8 = 90;
 const DEFAULT_WARN_FREE_PCT: u8 = 15;

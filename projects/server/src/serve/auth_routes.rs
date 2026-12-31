@@ -1460,7 +1460,10 @@ mod tests {
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .unwrap_or("");
-        assert!(ct.contains("application/json"), "content-type={ct}");
+        assert!(
+            ct.contains(utils::mime::ContentType::Json.as_str()),
+            "content-type={ct}"
+        );
     }
 
     #[tokio::test]
@@ -2075,10 +2078,10 @@ mod tests {
     }
 
     fn decide_request(form: &str, fetch_site: Option<&str>, user_id: Option<&str>) -> Request {
-        let mut builder = Request::builder()
-            .method("POST")
-            .uri("/signin")
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded");
+        let mut builder = Request::builder().method("POST").uri("/signin").header(
+            header::CONTENT_TYPE,
+            utils::mime::ContentType::Form.as_str(),
+        );
         if let Some(site) = fetch_site {
             builder = builder.header("sec-fetch-site", site);
         }

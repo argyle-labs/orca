@@ -12,6 +12,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use utils::json::JsonRpcValue;
+use utils::mime::ContentType;
 
 use anyhow::{Context, Result};
 use axum::Router;
@@ -1380,7 +1381,7 @@ async fn static_handler(req: axum::extract::Request) -> axum::response::Response
     let Some(provider) = contract::web::resolve(req.uri().path()) else {
         return (
             StatusCode::NOT_FOUND,
-            [(axum::http::header::CONTENT_TYPE, "text/plain")],
+            [(axum::http::header::CONTENT_TYPE, ContentType::Text.as_str())],
             Body::from("no web UI plugin registered — install a web provider (e.g. peacock)"),
         )
             .into_response();
@@ -1391,7 +1392,11 @@ async fn static_handler(req: axum::extract::Request) -> axum::response::Response
         .headers()
         .get(axum::http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim_start().to_ascii_lowercase().starts_with("text/html"));
+        .is_some_and(|v| {
+            v.trim_start()
+                .to_ascii_lowercase()
+                .starts_with(ContentType::Html.as_str())
+        });
     if is_html {
         resp.extensions_mut().insert(additions);
     }
@@ -1446,7 +1451,7 @@ fn render_web_response(wr: contract::web::WebResponse) -> axum::response::Respon
         builder = builder.header(k, v);
     }
     if !has_ct {
-        builder = builder.header(header::CONTENT_TYPE, "application/octet-stream");
+        builder = builder.header(header::CONTENT_TYPE, ContentType::OctetStream.as_str());
     }
     let body = utils::encoding::base64_decode(&wr.body_b64).unwrap_or_default();
     builder
@@ -1466,7 +1471,7 @@ async fn render_static(
     if provider.route().prefix == "/" && !ui_enabled() {
         return (
             StatusCode::NOT_FOUND,
-            [(header::CONTENT_TYPE, "text/plain")],
+            [(header::CONTENT_TYPE, ContentType::Text.as_str())],
             Body::from("web UI disabled — set settings.ui.enabled = 'true' and restart"),
         )
             .into_response();
@@ -2477,7 +2482,7 @@ mod tests {
             .unwrap_or_default()
             .to_owned();
         assert!(
-            ct.starts_with("text/plain"),
+            ct.starts_with(ContentType::Text.as_str()),
             "unexpected content-type: {ct}"
         );
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
@@ -2514,7 +2519,7 @@ mod tests {
             .uri("/x")
             .header("host", "example.test")
             .header("connection", "keep-alive")
-            .header("content-type", "application/json")
+            .header(axum::http::header::CONTENT_TYPE, ContentType::Json.as_str())
             .header("x-correlation-id", "abc123")
             .body(axum::body::Body::from(r#"{"k":1}"#))
             .unwrap();
@@ -2706,7 +2711,7 @@ mod tests {
                         + 1;
                     WebResponse {
                         status: 200,
-                        headers: vec![("content-type".into(), "text/plain".into())],
+                        headers: vec![("content-type".into(), ContentType::Text.as_str().into())],
                         body_b64: utils::encoding::base64_encode(format!("v{n}").as_bytes()),
                     }
                 }
@@ -2812,7 +2817,7 @@ mod tests {
             None,
             MockBehavior::Fixed {
                 status: 200,
-                headers: vec![("content-type".into(), "text/html".into())],
+                headers: vec![("content-type".into(), ContentType::Html.as_str().into())],
                 body: b"<html><script>x()</script></html>".to_vec(),
             },
         );
@@ -2908,7 +2913,7 @@ mod tests {
         let no_ct = "/__csp_fixture_no_content_type__";
         for (name, path, ct) in [
             ("csp-html-charset", html, "Text/HTML; charset=utf-8"),
-            ("csp-css", css, "text/css"),
+            ("csp-css", css, ContentType::Css.as_str()),
             ("csp-no-ct", no_ct, ""),
         ] {
             let provider: Arc<dyn contract::web::WebProvider> = Arc::new(MockProvider {
@@ -2953,7 +2958,7 @@ mod tests {
             None,
             MockBehavior::Fixed {
                 status: 200,
-                headers: vec![("content-type".into(), "text/css".into())],
+                headers: vec![("content-type".into(), ContentType::Css.as_str().into())],
                 body: b"body{color:red}".to_vec(),
             },
         );
@@ -2965,7 +2970,7 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        assert_eq!(ct, "text/css");
+        assert_eq!(ct, ContentType::Css.as_str());
         let bytes = axum::body::to_bytes(resp.into_body(), 4096).await.unwrap();
         assert_eq!(&bytes[..], b"body{color:red}");
     }
@@ -2992,7 +2997,7 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        assert_eq!(ct, "application/octet-stream");
+        assert_eq!(ct, ContentType::OctetStream.as_str());
     }
 
     #[tokio::test]
@@ -3045,14 +3050,14 @@ mod tests {
             None,
             MockBehavior::Fixed {
                 status: 200,
-                headers: vec![("content-type".into(), "application/json".into())],
+                headers: vec![("content-type".into(), ContentType::Json.as_str().into())],
                 body: b"{\"ok\":1}".to_vec(),
             },
         );
         let req = axum::extract::Request::builder()
             .method("POST")
             .uri(path)
-            .header("content-type", "application/json")
+            .header(axum::http::header::CONTENT_TYPE, ContentType::Json.as_str())
             .body(axum::body::Body::from(r#"{"in":true}"#))
             .unwrap();
         let resp = static_handler(req).await;

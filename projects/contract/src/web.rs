@@ -704,7 +704,7 @@ mod tests {
             assert_eq!(args["path"], "/hello");
             Ok(serde_json::json!({
                 "status": 200,
-                "headers": [["content-type", "text/plain"]],
+                "headers": [["content-type", utils::mime::ContentType::Text.as_str()]],
                 "body_b64": "aGk="
             }))
         });

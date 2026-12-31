@@ -33,7 +33,7 @@ fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
 }
 
 fn live_target() -> Result<DbTarget> {
-    crate::default_target(utils::env::var("ORCA_DB_PATH"))
+    crate::default_target(utils::env::var(utils::home::ENV_ORCA_DB_PATH))
 }
 
 pub fn classify(path: &Path) -> Result<DbFile> {

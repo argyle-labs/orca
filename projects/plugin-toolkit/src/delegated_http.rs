@@ -304,7 +304,8 @@ pub mod reqwest {
         pub fn json<T: ::serde::Serialize>(mut self, body: &T) -> Self {
             match ::serde_json::to_vec(body) {
                 Ok(b) => {
-                    self.headers.append_str("content-type", "application/json");
+                    self.headers
+                        .append_str("content-type", utils::mime::ContentType::Json.as_str());
                     self.body = b;
                 }
                 Err(e) => self.error = Some(e.to_string()),
@@ -331,7 +332,7 @@ pub mod reqwest {
             match form.to_query_string() {
                 Ok(q) => {
                     self.headers
-                        .append_str("content-type", "application/x-www-form-urlencoded");
+                        .append_str("content-type", utils::mime::ContentType::Form.as_str());
                     self.body = q.into_bytes();
                 }
                 Err(e) => self.error = Some(e),
@@ -1048,7 +1049,7 @@ mod tests {
             .build()
             .unwrap()
             .headers
-            .get("authorization")
+            .get(http::header::AUTHORIZATION)
             .map(|v| v.to_str().unwrap().to_owned())
     }
 
@@ -1215,11 +1216,14 @@ mod tests {
         map.append(super::header::HeaderName::from_static("x-custom"), custom);
         map.append(
             super::header::HeaderName::from_static("accept"),
-            super::header::HeaderValue::from_static("application/json"),
+            super::header::HeaderValue::from_static(utils::mime::ContentType::Json.as_str()),
         );
         let out = format!("{map:?}");
         assert!(!out.contains("hunter2"), "{out}");
-        assert!(out.contains("application/json"), "{out}");
+        assert!(
+            out.contains(utils::mime::ContentType::Json.as_str()),
+            "{out}"
+        );
         let req = super::reqwest::Client::new()
             .get("http://x/")
             .headers(map)

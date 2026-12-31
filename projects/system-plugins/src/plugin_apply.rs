@@ -12,7 +12,7 @@ pub const PLUGIN_APPLY_TIMEOUT: Duration = utils::privileged::PLUGIN_OP_TIMEOUT;
 
 pub const SAFE_PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
 
-const MAX_PLUGIN_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_PLUGIN_BYTES: u64 = 512 * utils::bytes::MIB;
 
 const MAX_SIGNATURE_BYTES: u64 = 4096;
 

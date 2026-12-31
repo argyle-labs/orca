@@ -1,6 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use utils::json::OpenApiDoc;
+use utils::mime::ContentType;
 
 use ::openapi::surface::{
     ApiOp, ApiSurface, Base, FORMAT, OpBody, OpOutput, Param, ParamIn, Policy, ResponseKind,
@@ -386,9 +387,11 @@ fn op_params(item: &OpenApiDoc, op: &OpenApiDoc, components: &OpenApiDoc) -> Res
 fn body_media(content: &Map<String, OpenApiDoc>) -> Option<(&String, &OpenApiDoc)> {
     let pick = |want: &dyn Fn(&str) -> bool| content.iter().find(|(ct, _)| want(ct));
     pick(&|ct| {
-        ct == "application/json" || ct.starts_with("application/json;") || ct.ends_with("+json")
+        ct == ContentType::Json.as_str()
+            || ct.starts_with("application/json;")
+            || ct.ends_with("+json")
     })
-    .or_else(|| pick(&|ct| ct == "application/x-www-form-urlencoded"))
+    .or_else(|| pick(&|ct| ct == ContentType::Form.as_str()))
     .or_else(|| pick(&|ct| ct.starts_with("text/")))
 }
 
@@ -459,7 +462,7 @@ fn success_content<'a>(
 fn json_media(content: &Map<String, OpenApiDoc>) -> Option<&OpenApiDoc> {
     content
         .iter()
-        .find(|(ct, _)| *ct == "application/json" || ct.starts_with("application/json;"))
+        .find(|(ct, _)| *ct == ContentType::Json.as_str() || ct.starts_with("application/json;"))
         .map(|(_, media)| media)
 }
 
@@ -554,7 +557,7 @@ mod tests {
                             {"name": "full-list", "in": "query", "schema": {"type": "boolean"}},
                             {"name": "type", "in": "query", "required": true, "schema": {"type": "string"}}
                         ],
-                        "responses": {"200": {"description": "ok", "content": {"application/json": {
+                        "responses": {"200": {"description": "ok", "content": {ContentType::Json.as_str(): {
                             "schema": {"type": "array", "items": {"$ref": "#/components/schemas/Vm"}}
                         }}}}
                     },
@@ -562,7 +565,7 @@ mod tests {
                         "operationId": "create-vm",
                         "x-orca-user-callable": true,
                         "parameters": [{"name": "node", "in": "path", "required": true, "schema": {"type": "string"}}],
-                        "requestBody": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/NewVm"}}}},
+                        "requestBody": {"content": {ContentType::Json.as_str(): {"schema": {"$ref": "#/components/schemas/NewVm"}}}},
                         "responses": {"200": {"description": "ok"}}
                     }
                 },
@@ -570,19 +573,19 @@ mod tests {
                     "get": {
                         "operationId": "secrets",
                         "x-orca-no-tool": true,
-                        "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object"}}}}}
+                        "responses": {"200": {"description": "ok", "content": {ContentType::Json.as_str(): {"schema": {"type": "object"}}}}}
                     }
                 },
                 "/files": {
                     "get": {
                         "operationId": "download",
-                        "responses": {"200": {"description": "ok", "content": {"application/octet-stream": {"schema": {"type": "string", "format": "binary"}}}}}
+                        "responses": {"200": {"description": "ok", "content": {ContentType::OctetStream.as_str(): {"schema": {"type": "string", "format": "binary"}}}}}
                     }
                 },
                 "/version": {
                     "get": {
                         "operationId": "get",
-                        "responses": {"200": {"description": "ok", "content": {"application/json": {"schema": {"type": "object"}}}}}
+                        "responses": {"200": {"description": "ok", "content": {ContentType::Json.as_str(): {"schema": {"type": "object"}}}}}
                     }
                 }
             },
@@ -617,7 +620,7 @@ mod tests {
         assert_eq!(
             t.find("pve.download").unwrap().response,
             ResponseKind::Binary {
-                content_type: "application/octet-stream".into()
+                content_type: ContentType::OctetStream.as_str().into()
             }
         );
         assert_eq!(t.find("pve.get").unwrap().response, ResponseKind::Json);
@@ -674,12 +677,12 @@ mod tests {
         let version = &t.find("pve.get").unwrap().policy;
         assert_eq!(
             (version.role.as_str(), version.core_planned),
-            ("admin", false)
+            (ToolRole::Admin.as_str(), false)
         );
         let secrets = &t.find("pve.secrets").unwrap().policy;
         assert_eq!(
             (secrets.role.as_str(), secrets.core_planned),
-            ("admin", true)
+            (ToolRole::Admin.as_str(), true)
         );
         assert!(warnings.iter().any(|w| w.contains("gate kept")));
     }
@@ -746,14 +749,17 @@ mod tests {
         };
         let t = one_path(&op(
             json!({
-                "text/plain": {"schema": {"type": "string"}},
-                "application/json": {"schema": {"type": "object"}}
+                ContentType::Text.as_str(): {"schema": {"type": "string"}},
+                ContentType::Json.as_str(): {"schema": {"type": "object"}}
             }),
             false,
         ))
         .unwrap();
         let x = t.find("s.x").unwrap();
-        assert_eq!(x.body.as_ref().unwrap().content_type, "application/json");
+        assert_eq!(
+            x.body.as_ref().unwrap().content_type,
+            ContentType::Json.as_str()
+        );
         assert!(!x.params[0].required);
         let t = one_path(&op(
             json!({"multipart/form-data": {"schema": {"type": "object"}}}),
@@ -767,7 +773,7 @@ mod tests {
     fn text_responses_are_kept_as_text() {
         let t = one_path(&json!({"get": {
             "operationId": "x",
-            "responses": {"200": {"description": "ok", "content": {"text/plain": {"schema": {"type": "string"}}}}}
+            "responses": {"200": {"description": "ok", "content": {ContentType::Text.as_str(): {"schema": {"type": "string"}}}}}
         }}))
         .unwrap();
         assert_eq!(t.find("s.x").unwrap().response, ResponseKind::Text);

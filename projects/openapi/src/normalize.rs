@@ -3,6 +3,7 @@ use openapiv3::{
     SchemaKind, StatusCode, StringFormat, StringType, Type, VariantOrUnknownOrEmpty,
 };
 use std::io::Write;
+use utils::mime::ContentType;
 
 #[derive(Debug, Default, Clone)]
 pub struct NormalizeReport {
@@ -158,8 +159,10 @@ pub fn rewrite_multipart_to_octet_stream(spec: &mut OpenAPI, report: &mut Normal
             return;
         }
         body.content.clear();
-        body.content
-            .insert("application/octet-stream".into(), octet_stream_media_type());
+        body.content.insert(
+            ContentType::OctetStream.as_str().into(),
+            octet_stream_media_type(),
+        );
         report
             .rewrote_multipart
             .push(format!("{} {}", method.to_uppercase(), path));
@@ -221,7 +224,7 @@ fn keep_one_json_media_type(
     }
     let json_key = content
         .keys()
-        .find(|k| *k == "application/json" || k.starts_with("application/json;"))
+        .find(|k| *k == ContentType::Json.as_str() || k.starts_with("application/json;"))
         .or_else(|| content.keys().find(|k| k.contains("json")))
         .cloned()?;
     let surfaced: Vec<String> = content
@@ -386,7 +389,10 @@ fn json_schema(resp: &openapiv3::Response) -> Option<ReferenceOr<Schema>> {
 }
 
 fn set_json_schema(resp: &mut openapiv3::Response, schema: ReferenceOr<Schema>) {
-    let mt = resp.content.entry("application/json".into()).or_default();
+    let mt = resp
+        .content
+        .entry(ContentType::Json.as_str().into())
+        .or_default();
     mt.schema = Some(schema);
 }
 
@@ -413,7 +419,7 @@ fn null_schema() -> Schema {
 
 fn is_json_equivalent(media_type: &str) -> bool {
     let m = media_type.split(';').next().unwrap_or(media_type).trim();
-    m.contains("json") || m == "text/plain"
+    m.contains("json") || m == ContentType::Text.as_str()
 }
 
 fn synth_id(method: &str, path: &str) -> String {
@@ -532,7 +538,7 @@ mod tests {
                 "post": {
                     "requestBody": {
                         "content": {
-                            "multipart/form-data": { "schema": { "type": "object" } }
+                            ContentType::Multipart.as_str(): { "schema": { "type": "object" } }
                         }
                     },
                     "responses": { "200": { "description": "ok" } }
@@ -542,7 +548,7 @@ mod tests {
             "/json": {
                 "post": {
                     "requestBody": {
-                        "content": { "application/json": { "schema": { "type": "object" } } }
+                        "content": { ContentType::Json.as_str(): { "schema": { "type": "object" } } }
                     },
                     "responses": { "200": { "description": "ok" } }
                 }
@@ -562,7 +568,7 @@ mod tests {
         };
         assert_eq!(
             body.content.keys().collect::<Vec<_>>(),
-            vec!["application/octet-stream"]
+            vec![ContentType::OctetStream.as_str()]
         );
     }
 
@@ -575,9 +581,9 @@ mod tests {
                         "200": {
                             "description": "ok",
                             "content": {
-                                "application/json": { "schema": { "type": "object" } },
+                                ContentType::Json.as_str(): { "schema": { "type": "object" } },
                                 "text/json":        { "schema": { "type": "object" } },
-                                "text/plain":       { "schema": { "type": "string" } }
+                                ContentType::Text.as_str():       { "schema": { "type": "string" } }
                             }
                         }
                     }
@@ -589,7 +595,7 @@ mod tests {
         assert!(r.collapsed_responses.is_empty());
 
         let kept = get_a_200_media_types(&s);
-        assert_eq!(kept, vec!["application/json"]);
+        assert_eq!(kept, vec![ContentType::Json.as_str()]);
     }
 
     #[test]
@@ -601,15 +607,15 @@ mod tests {
                         "200": {
                             "description": "ok",
                             "content": {
-                                "application/json": { "schema": { "type": "object" } },
-                                "application/xml":  { "schema": { "type": "object" } }
+                                ContentType::Json.as_str(): { "schema": { "type": "object" } },
+                                ContentType::Xml.as_str():  { "schema": { "type": "object" } }
                             }
                         },
                         "default": {
                             "description": "err",
                             "content": {
-                                "application/json": { "schema": { "type": "object" } },
-                                "application/octet-stream": { "schema": { "type": "string" } }
+                                ContentType::Json.as_str(): { "schema": { "type": "object" } },
+                                ContentType::OctetStream.as_str(): { "schema": { "type": "string" } }
                             }
                         }
                     }
@@ -638,7 +644,7 @@ mod tests {
                             "description": "ok",
                             "content": {
                                 "application/vnd.api+json": { "schema": { "type": "object" } },
-                                "application/xml":          { "schema": { "type": "object" } }
+                                ContentType::Xml.as_str():          { "schema": { "type": "object" } }
                             }
                         }
                     }
@@ -660,8 +666,8 @@ mod tests {
                         "200": {
                             "description": "ok",
                             "content": {
-                                "application/xml":          { "schema": { "type": "object" } },
-                                "application/octet-stream": { "schema": { "type": "string" } }
+                                ContentType::Xml.as_str():          { "schema": { "type": "object" } },
+                                ContentType::OctetStream.as_str(): { "schema": { "type": "string" } }
                             }
                         }
                     }
@@ -682,8 +688,8 @@ mod tests {
                 "post": {
                     "requestBody": {
                         "content": {
-                            "application/json": { "schema": { "type": "object" } },
-                            "application/xml":  { "schema": { "type": "object" } }
+                            ContentType::Json.as_str(): { "schema": { "type": "object" } },
+                            ContentType::Xml.as_str():  { "schema": { "type": "object" } }
                         }
                     },
                     "responses": { "200": { "description": "ok" } }
@@ -701,7 +707,7 @@ mod tests {
         };
         assert_eq!(
             body.content.keys().collect::<Vec<_>>(),
-            vec!["application/json"]
+            vec![ContentType::Json.as_str()]
         );
     }
 
@@ -714,13 +720,13 @@ mod tests {
                         "200": {
                             "description": "ok",
                             "content": {
-                                "application/json": { "schema": { "type": "object", "properties": { "id": { "type": "integer" } } } }
+                                ContentType::Json.as_str(): { "schema": { "type": "object", "properties": { "id": { "type": "integer" } } } }
                             }
                         },
                         "201": {
                             "description": "created",
                             "content": {
-                                "application/json": { "schema": { "type": "string" } }
+                                ContentType::Json.as_str(): { "schema": { "type": "string" } }
                             }
                         }
                     }
@@ -744,7 +750,7 @@ mod tests {
             let ReferenceOr::Item(resp) = resp else {
                 panic!()
             };
-            let mt = resp.content.get("application/json").unwrap();
+            let mt = resp.content.get(ContentType::Json.as_str()).unwrap();
             let ReferenceOr::Item(sch) = mt.schema.as_ref().unwrap() else {
                 panic!()
             };
@@ -761,7 +767,7 @@ mod tests {
                         "200": {
                             "description": "ok",
                             "content": {
-                                "application/json": { "schema": { "type": "object" } }
+                                ContentType::Json.as_str(): { "schema": { "type": "object" } }
                             }
                         },
                         "204": { "description": "no content" }
@@ -784,13 +790,13 @@ mod tests {
                         "200": {
                             "description": "ok",
                             "content": {
-                                "application/json": { "schema": { "type": "object" } }
+                                ContentType::Json.as_str(): { "schema": { "type": "object" } }
                             }
                         },
                         "default": {
                             "description": "fallback",
                             "content": {
-                                "application/json": { "schema": { "type": "string" } }
+                                ContentType::Json.as_str(): { "schema": { "type": "string" } }
                             }
                         }
                     }
@@ -811,7 +817,7 @@ mod tests {
                     "responses": {
                         "200": {
                             "description": "ok",
-                            "content": { "application/json": { "schema": { "type": "object" } } }
+                            "content": { ContentType::Json.as_str(): { "schema": { "type": "object" } } }
                         }
                     }
                 }
@@ -830,11 +836,11 @@ mod tests {
                     "responses": {
                         "200": {
                             "description": "ok",
-                            "content": { "application/json": { "schema": { "type": "object" } } }
+                            "content": { ContentType::Json.as_str(): { "schema": { "type": "object" } } }
                         },
                         "201": {
                             "description": "ok",
-                            "content": { "application/json": { "schema": { "type": "object" } } }
+                            "content": { ContentType::Json.as_str(): { "schema": { "type": "object" } } }
                         }
                     }
                 }
@@ -853,11 +859,11 @@ mod tests {
                     "responses": {
                         "200": {
                             "description": "ok",
-                            "content": { "application/json": { "schema": { "type": "object" } } }
+                            "content": { ContentType::Json.as_str(): { "schema": { "type": "object" } } }
                         },
                         "404": {
                             "description": "missing",
-                            "content": { "application/json": { "schema": { "type": "object" } } }
+                            "content": { ContentType::Json.as_str(): { "schema": { "type": "object" } } }
                         },
                         "500": { "description": "boom" }
                     }
@@ -901,13 +907,13 @@ mod tests {
 
     #[test]
     fn is_json_equivalent_recognizes_common_variants() {
-        assert!(is_json_equivalent("application/json"));
+        assert!(is_json_equivalent(ContentType::Json.as_str()));
         assert!(is_json_equivalent("text/json"));
         assert!(is_json_equivalent("application/vnd.api+json"));
         assert!(is_json_equivalent("application/json; charset=utf-8"));
-        assert!(is_json_equivalent("text/plain"));
-        assert!(!is_json_equivalent("application/xml"));
-        assert!(!is_json_equivalent("application/octet-stream"));
+        assert!(is_json_equivalent(ContentType::Text.as_str()));
+        assert!(!is_json_equivalent(ContentType::Xml.as_str()));
+        assert!(!is_json_equivalent(ContentType::OctetStream.as_str()));
     }
 
     #[test]
@@ -917,21 +923,21 @@ mod tests {
                 "post": {
                     "requestBody": {
                         "content": {
-                            "multipart/form-data": { "schema": { "type": "object" } }
+                            ContentType::Multipart.as_str(): { "schema": { "type": "object" } }
                         }
                     },
                     "responses": {
                         "200": {
                             "description": "ok",
                             "content": {
-                                "application/json": { "schema": { "type": "object" } },
-                                "application/xml":  { "schema": { "type": "object" } }
+                                ContentType::Json.as_str(): { "schema": { "type": "object" } },
+                                ContentType::Xml.as_str():  { "schema": { "type": "object" } }
                             }
                         },
                         "404": { "description": "missing" },
                         "500": {
                             "description": "boom",
-                            "content": { "application/json": { "schema": { "type": "string" } } }
+                            "content": { ContentType::Json.as_str(): { "schema": { "type": "string" } } }
                         }
                     }
                 }
@@ -959,13 +965,13 @@ mod tests {
             rewrote_multipart: vec!["POST /login".into()],
             collapsed_requests: vec![(
                 "POST /a".into(),
-                "application/json".into(),
-                vec!["application/xml".into()],
+                ContentType::Json.as_str().into(),
+                vec![ContentType::Xml.as_str().into()],
             )],
             collapsed_responses: vec![(
                 "GET /a -> 200".into(),
-                "application/json".into(),
-                vec!["application/xml".into()],
+                ContentType::Json.as_str().into(),
+                vec![ContentType::Xml.as_str().into()],
             )],
             merged_success_responses: vec![("POST /a".into(), vec!["200".into(), "201".into()], 2)],
             merged_error_responses: vec![("GET /a".into(), vec!["404".into(), "500".into()], 2)],
@@ -1045,7 +1051,7 @@ mod tests {
                             "200": { "$ref": "#/components/responses/Shared" },
                             "201": {
                                 "description": "ok",
-                                "content": { "application/json": { "schema": { "type": "object" } } }
+                                "content": { ContentType::Json.as_str(): { "schema": { "type": "object" } } }
                             }
                         }
                     }

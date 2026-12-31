@@ -1505,7 +1505,7 @@ fn test_tool_def(name: &str, overrides: &JsonRpcValue) -> ToolDef {
         "description": "",
         "input_schema": { "type": "object" },
         "output_schema": { "type": "object" },
-        "role": "admin",
+        "role": ToolRole::Admin.as_str(),
         "risk": "medium",
         "flags": [],
         "reaches": [],
@@ -1608,7 +1608,7 @@ mod surface_tests {
             surface_tools("floorp", std::slice::from_ref(&surface), &HashMap::new()).unwrap();
         let tool = |n: &str| derived.iter().find(|t| t.name == n).unwrap();
         assert_eq!(tool("floorp.get").policy.role, "read");
-        assert_eq!(tool("floorp.make").policy.role, "admin");
+        assert_eq!(tool("floorp.make").policy.role, ToolRole::Admin.as_str());
         assert!(tool("floorp.make").policy.is_data_mutation());
         assert!(tool("floorp.make").policy.is_local_only());
         let schema = &tool("floorp.get").input_schema;
@@ -1650,7 +1650,7 @@ mod surface_tests {
         let required = dispatch::tool_roles::required_role(&write.name);
         let data_mutation = dispatch::tool_roles::is_data_mutation(&write.name);
         dispatch::tool_roles::remove_plugin_tools([write.name.as_str()]);
-        assert_eq!(required, "admin");
+        assert_eq!(required, ToolRole::Admin.as_str());
         assert!(data_mutation);
         assert!(dispatch::tool_roles::authorize(
             dispatch::tool_roles::CallerGrant::new("member", true),
@@ -1793,9 +1793,9 @@ mod surface_tests {
                 "surface": "main",
                 "kind": "openapi",
                 "ops": [
-                    op("bkv.make", "POST", "/x", "admin"),
+                    op("bkv.make", "POST", "/x", ToolRole::Admin.as_str()),
                     op("bkv.peek", "GET", "/x", "read"),
-                    op("bkv.admin_peek", "GET", "/y", "admin"),
+                    op("bkv.admin_peek", "GET", "/y", ToolRole::Admin.as_str()),
                 ]
             })
             .to_string(),
@@ -1809,7 +1809,7 @@ mod surface_tests {
             contract::invocation_scope::VerbCaller {
                 user_id: "u-ann".into(),
                 username: "ann".into(),
-                role: "admin".into(),
+                role: ToolRole::Admin.as_str().into(),
                 can_mutate: true,
             },
             role,
@@ -1844,16 +1844,20 @@ mod surface_tests {
         let passed =
             |e: &anyhow::Error| !forbidden(e) && format!("{e:#}").contains("invalid arguments");
 
-        let allowed = api("bkv.make", targeted(verb(true, "admin")), &reaches);
+        let allowed = api(
+            "bkv.make",
+            targeted(verb(true, ToolRole::Admin.as_str())),
+            &reaches,
+        );
         assert!(passed(&allowed), "{allowed:#}");
         assert!(forbidden(&api(
             "bkv.make",
-            targeted(verb(true, "admin")),
+            targeted(verb(true, ToolRole::Admin.as_str())),
             &[]
         )));
         assert!(forbidden(&api(
             "bkv.make",
-            targeted(verb(false, "admin")),
+            targeted(verb(false, ToolRole::Admin.as_str())),
             &reaches
         )));
         assert!(forbidden(&api(
@@ -1862,7 +1866,7 @@ mod surface_tests {
             &reaches
         )));
 
-        let (read_a, write_b) = sync_core_verb(verb(true, "admin"), || {
+        let (read_a, write_b) = sync_core_verb(verb(true, ToolRole::Admin.as_str()), || {
             sync_targeting("unit", "b", || (capture("unit", "a"), capture("unit", "b")))
         });
         assert!(!read_a.as_ref().unwrap().targeted());
@@ -1870,7 +1874,9 @@ mod surface_tests {
         assert!(forbidden(&api("bkv.make", read_a, &reaches)));
         assert!(passed(&api("bkv.make", write_b, &reaches)));
 
-        let fan_out = sync_core_verb(verb(true, "admin"), || capture("unit", "c"));
+        let fan_out = sync_core_verb(verb(true, ToolRole::Admin.as_str()), || {
+            capture("unit", "c")
+        });
         assert!(forbidden(&api("bkv.make", fan_out, &reaches)));
 
         let any_verb = || sync_core_verb(verb(false, "any"), || capture("unit", "a"));
@@ -2017,7 +2023,10 @@ mod extra_domain_tests {
             &sj::json!({ "role": "any", "core_planned": true, "dry_run_aware": true }),
         ));
         assert!(dispatch::tool_roles::plugin_dry_run_aware(name));
-        assert_eq!(dispatch::tool_roles::known_role(name), Some("admin"));
+        assert_eq!(
+            dispatch::tool_roles::known_role(name),
+            Some(ToolRole::Admin.as_str())
+        );
         dispatch::tool_roles::remove_plugin_tools([name]);
     }
 
@@ -3589,7 +3598,7 @@ mod loader_tests {
         );
         assert_eq!(
             dispatch::tool_roles::required_role("loaderfakeplugin.ping"),
-            "admin"
+            ToolRole::Admin.as_str()
         );
         assert!(dispatch::tool_roles::is_data_mutation(
             "loaderfakeplugin.ping"
@@ -3802,7 +3811,7 @@ mod loader_tests {
         );
         assert_eq!(
             dispatch::tool_roles::required_role("loaderfakeplugin.ping"),
-            "admin"
+            ToolRole::Admin.as_str()
         );
 
         assert!(unload_plugin("loaderfakeplugin") >= 1);

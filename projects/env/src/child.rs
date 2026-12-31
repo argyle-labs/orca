@@ -86,7 +86,7 @@ impl OrcaEnv {
             .os("RUST_LOG", self.rust_log.as_ref())
             .os("RUST_BACKTRACE", self.rust_backtrace.as_ref())
             .path("ORCA_HOME", self.orca_home.as_ref())
-            .path("ORCA_DB_PATH", self.db_path.as_ref())
+            .path(utils::home::ENV_ORCA_DB_PATH, self.db_path.as_ref())
             .path("ORCA_OP_BIN", self.op_bin.as_ref())
             .path("ORCA_RCLONE_BIN", self.rclone_bin.as_ref())
             .text("ORCA_PBS_IMAGE", self.pbs_image.as_ref())

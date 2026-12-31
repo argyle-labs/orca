@@ -19,7 +19,7 @@ const BASELINE_PLUGIN_INTERVAL: Duration = Duration::from_mins(15);
 
 const BASELINE_PLUGIN_NAME: &str = "peacock";
 
-const GIB: u64 = 1024 * 1024 * 1024;
+const GIB: u64 = 1024 * utils::bytes::MIB;
 const DISK_ALERT_LEVEL_PREFIX: &str = "disk_alert_level:";
 
 const DEFAULT_WEDGE_PREFIX: &str = "GITEA-ACTIONS-TASK-";

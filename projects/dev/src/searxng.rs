@@ -213,7 +213,7 @@ mod tests {
                     {"url":"https://crates.io/crates/ignore","title":"ignore","engine":"brave"},
                     {"url":"https://example.com/c","title":"c","content":"","engine":"e3"}
                 ],"answers":[]}"#,
-                "application/json",
+                utils::mime::ContentType::Json.as_str(),
             ))
             .mount(&server)
             .await;

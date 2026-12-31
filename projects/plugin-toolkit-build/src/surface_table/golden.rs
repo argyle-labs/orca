@@ -213,7 +213,11 @@ fn diff(raw: &str, flavor: &str, lists: Option<&GetLists>) -> (Vec<String>, BTre
         if !existing.contains_key(&op.tool) && !op.internal {
             let allowed = lists.is_some_and(|l| l.allow.contains(&op.path));
             let gated = write || lists.is_none_or(|l| l.gated.contains(&op.path));
-            let role = if allowed { "read" } else { "admin" };
+            let role = if allowed {
+                "read"
+            } else {
+                ToolRole::Admin.as_str()
+            };
             if op.policy.role.as_str() != role || op.policy.core_planned != gated {
                 problems.push(format!("{}: new tool policy {:?}", op.tool, op.policy));
             }

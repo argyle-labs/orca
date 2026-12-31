@@ -186,7 +186,7 @@ pub async fn complete(llm: &LocalLlm, prompt: &str, timeout_ms: u64) -> Option<S
 
     let resp = client
         .post(llm.completions_url())
-        .header("content-type", "application/json")
+        .header("content-type", utils::mime::ContentType::Json.as_str())
         .json(&body)
         .timeout(Duration::from_millis(timeout_ms))
         .send()

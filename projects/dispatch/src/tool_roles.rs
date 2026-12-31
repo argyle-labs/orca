@@ -266,7 +266,7 @@ fn known_role_with(tool: &str, plugin_owns: impl Fn(&str) -> bool) -> Option<&'s
         .or_else(|| crate::unit_surface::unit_policy(tool).map(|(role, _)| role))
         .or_else(|| crate::registry::required_role(tool))
         .or_else(|| fixed_surface_role(tool))
-        .or_else(|| plugin_owns(tool).then_some("admin"))
+        .or_else(|| plugin_owns(tool).then_some(ToolRole::Admin.as_str()))
         .or_else(|| crate::peer_tools::role(tool))
 }
 
@@ -339,10 +339,16 @@ mod tests {
 
     #[test]
     fn role_rank_orders_the_four_tiers_above_any() {
-        let ranks: Vec<u8> = ["any", "read-only", "user", "admin", "super-admin"]
-            .into_iter()
-            .map(role_rank)
-            .collect();
+        let ranks: Vec<u8> = [
+            "any",
+            "read-only",
+            "user",
+            ToolRole::Admin.as_str(),
+            "super-admin",
+        ]
+        .into_iter()
+        .map(role_rank)
+        .collect();
         assert_eq!(ranks, [0, 1, 2, 3, 4]);
         assert_eq!(role_rank("read"), role_rank("read-only"));
         assert_eq!(role_rank("member"), role_rank("user"));
@@ -368,7 +374,7 @@ mod tests {
 
     #[test]
     fn satisfies_any_requirement_passes_every_caller() {
-        assert!(satisfies("admin", "any"));
+        assert!(satisfies(ToolRole::Admin.as_str(), "any"));
         assert!(satisfies("member", "any"));
         assert!(satisfies("", "any"));
     }
@@ -385,21 +391,24 @@ mod tests {
     #[test]
     fn super_admin_requirement_refuses_admin() {
         assert!(satisfies("super-admin", "super-admin"));
-        assert!(!satisfies("admin", "super-admin"));
+        assert!(!satisfies(ToolRole::Admin.as_str(), "super-admin"));
         assert!(!satisfies("member", "super-admin"));
     }
 
     #[test]
     fn satisfies_admin_requirement_passes_admin_and_super_admin() {
-        assert!(satisfies("admin", "admin"));
-        assert!(satisfies("super-admin", "admin"));
-        assert!(!satisfies("member", "admin"));
-        assert!(!satisfies("", "admin"));
+        assert!(satisfies(
+            ToolRole::Admin.as_str(),
+            ToolRole::Admin.as_str()
+        ));
+        assert!(satisfies("super-admin", ToolRole::Admin.as_str()));
+        assert!(!satisfies("member", ToolRole::Admin.as_str()));
+        assert!(!satisfies("", ToolRole::Admin.as_str()));
     }
 
     #[test]
     fn satisfies_read_requirement_passes_read_and_above() {
-        assert!(satisfies("admin", "read"));
+        assert!(satisfies(ToolRole::Admin.as_str(), "read"));
         assert!(satisfies("read", "read"));
         assert!(satisfies("read-only", "read"));
         assert!(satisfies("member", "read"));
@@ -410,15 +419,15 @@ mod tests {
     #[test]
     fn authorize_admin_passes_everything() {
         assert!(authorize(
-            CallerGrant::new("admin", false),
-            ToolRequirement::new("admin", true)
+            CallerGrant::new(ToolRole::Admin.as_str(), false),
+            ToolRequirement::new(ToolRole::Admin.as_str(), true)
         ));
         assert!(authorize(
-            CallerGrant::new("admin", false),
-            ToolRequirement::new("admin", false)
+            CallerGrant::new(ToolRole::Admin.as_str(), false),
+            ToolRequirement::new(ToolRole::Admin.as_str(), false)
         ));
         assert!(authorize(
-            CallerGrant::new("admin", false),
+            CallerGrant::new(ToolRole::Admin.as_str(), false),
             ToolRequirement::new("read", false)
         ));
     }
@@ -439,11 +448,11 @@ mod tests {
     fn authorize_opt_in_unlocks_data_mutation_for_non_admin() {
         assert!(authorize(
             CallerGrant::new("read", true),
-            ToolRequirement::new("admin", true)
+            ToolRequirement::new(ToolRole::Admin.as_str(), true)
         ));
         assert!(authorize(
             CallerGrant::new("member", true),
-            ToolRequirement::new("admin", true)
+            ToolRequirement::new(ToolRole::Admin.as_str(), true)
         ));
     }
 
@@ -451,11 +460,11 @@ mod tests {
     fn authorize_opt_in_never_unlocks_control_plane_admin() {
         assert!(!authorize(
             CallerGrant::new("read", true),
-            ToolRequirement::new("admin", false)
+            ToolRequirement::new(ToolRole::Admin.as_str(), false)
         ));
         assert!(!authorize(
             CallerGrant::new("member", true),
-            ToolRequirement::new("admin", false)
+            ToolRequirement::new(ToolRole::Admin.as_str(), false)
         ));
     }
 
@@ -463,11 +472,11 @@ mod tests {
     fn authorize_opt_in_requires_authenticated_identity() {
         assert!(!authorize(
             CallerGrant::new("", true),
-            ToolRequirement::new("admin", true)
+            ToolRequirement::new(ToolRole::Admin.as_str(), true)
         ));
         assert!(!authorize(
             CallerGrant::new("any", true),
-            ToolRequirement::new("admin", true)
+            ToolRequirement::new(ToolRole::Admin.as_str(), true)
         ));
     }
 
@@ -475,17 +484,17 @@ mod tests {
     fn authorize_without_opt_in_denies_non_admin_mutation() {
         assert!(!authorize(
             CallerGrant::new("read", false),
-            ToolRequirement::new("admin", true)
+            ToolRequirement::new(ToolRole::Admin.as_str(), true)
         ));
         assert!(!authorize(
             CallerGrant::new("member", false),
-            ToolRequirement::new("admin", true)
+            ToolRequirement::new(ToolRole::Admin.as_str(), true)
         ));
     }
 
     #[test]
     fn satisfies_unknown_requirement_fails_closed() {
-        assert!(!satisfies("admin", "wizard"));
+        assert!(!satisfies(ToolRole::Admin.as_str(), "wizard"));
         assert!(!satisfies("member", ""));
     }
 
@@ -509,11 +518,11 @@ mod tests {
         assert_eq!(known_role(crate::ups_surface::CONFIG_TOOL), Some("any"));
         assert_eq!(
             known_role(crate::diagnostics_surface::REPAIR_TOOL),
-            Some("admin")
+            Some(ToolRole::Admin.as_str())
         );
         assert_eq!(
             known_role(crate::ups_surface::CONFIGURE_TOOL),
-            Some("admin")
+            Some(ToolRole::Admin.as_str())
         );
         assert_eq!(known_role("__no_such_tool__"), None);
     }
@@ -533,9 +542,9 @@ mod tests {
     #[test]
     fn dry_run_aware_raises_low_roles_and_keeps_super_admin() {
         let p = |r| PluginToolPolicy::from_manifest(r).dry_run_aware(true).role;
-        assert_eq!(p(ToolRole::Any), "admin");
-        assert_eq!(p(ToolRole::Read), "admin");
-        assert_eq!(p(ToolRole::Admin), "admin");
+        assert_eq!(p(ToolRole::Any), ToolRole::Admin.as_str());
+        assert_eq!(p(ToolRole::Read), ToolRole::Admin.as_str());
+        assert_eq!(p(ToolRole::Admin), ToolRole::Admin.as_str());
         assert_eq!(p(ToolRole::SuperAdmin), "super-admin");
     }
 
@@ -563,14 +572,14 @@ mod tests {
                 .core_planned(true)
                 .data_mutation(true),
         )]);
-        assert_eq!(required_role(name), "admin");
+        assert_eq!(required_role(name), ToolRole::Admin.as_str());
         assert!(is_data_mutation(name));
         assert!(!authorize(
             CallerGrant::new("member", false),
             ToolRequirement::new(required_role(name), true)
         ));
         assert!(authorize(
-            CallerGrant::new("admin", false),
+            CallerGrant::new(ToolRole::Admin.as_str(), false),
             ToolRequirement::new(required_role(name), true)
         ));
         remove_plugin_tools([name]);
@@ -587,7 +596,7 @@ mod tests {
         )]);
         assert_eq!(required_role(name), "super-admin");
         assert!(!authorize(
-            CallerGrant::new("admin", false),
+            CallerGrant::new(ToolRole::Admin.as_str(), false),
             ToolRequirement::new(required_role(name), false)
         ));
         assert!(authorize(
@@ -621,8 +630,14 @@ mod tests {
 
     #[test]
     fn install_seeds_lookup_and_required_role_returns_installed_value() {
-        install([("system.dev_enable", "admin"), ("system.doctor", "any")]);
+        install([
+            ("system.dev_enable", ToolRole::Admin.as_str()),
+            ("system.doctor", "any"),
+        ]);
         let role = required_role("system.dev_enable");
-        assert!(role == "admin" || role == "any", "got {role}");
+        assert!(
+            role == ToolRole::Admin.as_str() || role == "any",
+            "got {role}"
+        );
     }
 }

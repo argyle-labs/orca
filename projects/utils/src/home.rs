@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 pub const ENV_ORCA_HOME: &str = "ORCA_HOME";
+pub const ENV_ORCA_DB_PATH: &str = "ORCA_DB_PATH";
 pub const APP_STATE_DIR: &str = ".orca";
 
 #[derive(Debug, Clone, Default)]

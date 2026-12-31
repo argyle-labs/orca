@@ -41,7 +41,7 @@ pub(super) async fn open_chat_stream(
     endpoint
         .client
         .post(&url)
-        .header("content-type", "application/json")
+        .header("content-type", utils::mime::ContentType::Json.as_str())
         .json(&body)
         .send_stream()
         .await

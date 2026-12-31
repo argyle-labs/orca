@@ -15,7 +15,7 @@ pub const AUDIT_TOOL: &str = "disk.logs.audit";
 pub const REPAIR_TOOL: &str = "disk.logs.repair";
 pub const RUNNER_TASK_PREFIX: &str = "GITEA-ACTIONS-TASK-";
 
-const MIB: u64 = 1024 * 1024;
+const MIB: u64 = utils::bytes::MIB;
 const GIB: u64 = 1024 * MIB;
 const HOUR_SECS: u64 = 3600;
 const DELETED_OPEN_MIN_BYTES: u64 = GIB;

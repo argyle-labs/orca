@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail};
+use utils::mime::ContentType;
 
 use system::release_source::ReleaseSource;
 use system::update;
@@ -143,7 +144,7 @@ async fn download_public(client: &net::http::Client, url: &str) -> Result<Vec<u8
     const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
     let resp = client
         .get(url.to_owned())
-        .header("Accept", "application/octet-stream")
+        .header("Accept", ContentType::OctetStream.as_str())
         .header(
             "User-Agent",
             format!("orca/{}", utils::build_info::version()),
@@ -987,7 +988,7 @@ mod tests {
             let payload = b"\x7fELF-plugin-binary-bytes".to_vec();
             Mock::given(method("GET"))
                 .and(path("/asset.bin"))
-                .and(header("Accept", "application/octet-stream"))
+                .and(header("Accept", ContentType::OctetStream.as_str()))
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(payload.clone()))
                 .mount(&server)
                 .await;

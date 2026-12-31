@@ -6,6 +6,7 @@ use std::fmt::Write as _;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::time::Duration;
+use utils::mime::ContentType;
 
 use crate::auth::say;
 
@@ -94,7 +95,7 @@ pub async fn cmd_oauth_github(env: &contract::config::OrcaEnv) -> Result<()> {
 
     let resp: DeviceCodeResponse = client
         .post("https://github.com/login/device/code")
-        .header("Accept", "application/json")
+        .header("Accept", ContentType::Json.as_str())
         .form(vec![
             ("client_id".into(), client_id.clone()),
             ("scope".into(), "repo".into()),
@@ -123,7 +124,7 @@ pub async fn cmd_oauth_github(env: &contract::config::OrcaEnv) -> Result<()> {
 
         let token_resp: DeviceTokenResponse = client
             .post("https://github.com/login/oauth/access_token")
-            .header("Accept", "application/json")
+            .header("Accept", ContentType::Json.as_str())
             .form(vec![
                 ("client_id".into(), client_id.clone()),
                 ("device_code".into(), resp.device_code.clone()),

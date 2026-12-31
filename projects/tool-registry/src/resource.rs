@@ -874,7 +874,7 @@ impl OpenApiDocument {
     }
 }
 
-const JSON: &str = "application/json";
+const JSON: &str = utils::mime::ContentType::Json.as_str();
 
 fn json_content(schema: Schema) -> BTreeMap<String, OpenApiMedia> {
     BTreeMap::from([(JSON.to_owned(), OpenApiMedia { schema })])
@@ -965,8 +965,7 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
     }
 }
 
-pub const SINCE_EXTENSION: &str = "x-orca-since";
-pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
+pub use utils::extension::{SENSITIVE_EXTENSION, SINCE_EXTENSION};
 const COMPONENTS: &str = "#/components/schemas/";
 const SINCE_BASELINE: &str = include_str!("../spec/since.json");
 

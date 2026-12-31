@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use contract::config::APP_NAME;
 use std::path::PathBuf;
+use utils::mime::ContentType;
 
 use crate::update_state::{Channel, is_dev_build, is_newer_full};
 
@@ -858,7 +859,7 @@ pub async fn download_asset(client: &net::http::Client, url: &str, token: &str) 
     const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
     let req = client
         .get(url)
-        .header("Accept", "application/octet-stream")
+        .header("Accept", ContentType::OctetStream.as_str())
         .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
         .header(
             "User-Agent",
@@ -2459,7 +2460,7 @@ mod tests {
             Mock::given(method("GET"))
                 .and(path("/asset/1"))
                 .and(header("Authorization", "Bearer tok"))
-                .and(header("Accept", "application/octet-stream"))
+                .and(header("Accept", ContentType::OctetStream.as_str()))
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(b"BINARYBYTES".to_vec()))
                 .mount(&server)
                 .await;

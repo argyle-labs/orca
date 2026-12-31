@@ -68,12 +68,10 @@ impl TargetScope {
     }
 }
 
-pub const ROLE_EXTENSION: &str = "x-orca-role";
-pub const RISK_EXTENSION: &str = "x-orca-risk";
-pub const SECOND_FACTOR_EXTENSION: &str = "x-orca-second-factor";
-pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
-pub const MUTATES_EXTENSION: &str = "x-orca-mutates";
-pub const LOCAL_ONLY_EXTENSION: &str = "x-orca-local-only";
+pub use utils::extension::{
+    LOCAL_ONLY_EXTENSION, MUTATES_EXTENSION, RISK_EXTENSION, ROLE_EXTENSION,
+    SECOND_FACTOR_EXTENSION, SENSITIVE_EXTENSION,
+};
 
 impl VerbMeta {
     #[must_use]
@@ -352,7 +350,7 @@ mod tests {
     fn a_secret_field_makes_a_plugin_verb_sensitive_and_never_read_only() {
         let meta = decl(&json!({
             "name": "gizmo.key.get",
-            "role": "admin",
+            "role": ToolRole::Admin.as_str(),
             "flags": ["ungated"],
             "output_schema": { "properties": { "key": { "type": "string", "x-orca-secret": true } } },
         }))
@@ -381,7 +379,7 @@ mod tests {
         let ext = decl(&json!({ "name": "gizmo.a", "role": "admin", "risk": "high" }))
             .meta()
             .openapi_extensions();
-        assert_eq!(ext[ROLE_EXTENSION], "admin");
+        assert_eq!(ext[ROLE_EXTENSION], ToolRole::Admin.as_str());
         assert_eq!(ext[RISK_EXTENSION], "high");
         assert_eq!(ext[MUTATES_EXTENSION], true);
         assert_eq!(ext[LOCAL_ONLY_EXTENSION], true);

@@ -41,7 +41,7 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
             let role = if !mutation && read_shaped {
                 "read"
             } else {
-                "admin"
+                ToolRole::Admin.as_str()
             };
             if op.policy.role.as_str() != role
                 || op.policy.core_planned != (mutation || !read_shaped)

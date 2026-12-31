@@ -248,7 +248,10 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/graphql"))
-            .and(header("Content-Type", "application/json"))
+            .and(header(
+                "Content-Type",
+                utils::mime::ContentType::Json.as_str(),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"ok": true}})))
             .mount(&server)
             .await;

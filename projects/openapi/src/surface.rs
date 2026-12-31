@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use utils::mime::ContentType;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -522,7 +523,7 @@ impl ApiSurface {
             SurfaceKind::Graphql => {
                 parts
                     .headers
-                    .push(("content-type".into(), "application/json".into()));
+                    .push(("content-type".into(), ContentType::Json.as_str().into()));
                 Ok(serde_json::to_vec(&serde_json::json!({
                     "query": op.path,
                     "variables": Value::Object(fields),
@@ -533,7 +534,7 @@ impl ApiSurface {
                 let content_type = op
                     .body
                     .as_ref()
-                    .map_or("application/json", |b| b.content_type.as_str());
+                    .map_or(ContentType::Json.as_str(), |b| b.content_type.as_str());
                 parts
                     .headers
                     .push(("content-type".into(), content_type.to_owned()));
@@ -898,9 +899,9 @@ mod tests {
                             {"name": "roleid", "in": "body", "required": true},
                             {"name": "privs", "in": "body"}
                         ],
-                        "body": {"schema": {"type": "object"}, "content_type": "application/x-www-form-urlencoded"},
+                        "body": {"schema": {"type": "object"}, "content_type": ContentType::Form.as_str()},
                         "output": {"schema": {"type": "object"}},
-                        "policy": {"role": "admin", "core_planned": true, "data_mutation": true, "local_only": false}
+                        "policy": {"role": ToolRole::Admin.as_str(), "core_planned": true, "data_mutation": true, "local_only": false}
                     }
                 ]
             })
@@ -1194,10 +1195,10 @@ mod tests {
             .unwrap();
         assert_eq!(req.method, "POST");
         assert_eq!(req.url, "https://h/api2/json/access/roles");
-        assert!(req.headers.contains(&(
-            "content-type".into(),
-            "application/x-www-form-urlencoded".into()
-        )));
+        assert!(
+            req.headers
+                .contains(&("content-type".into(), ContentType::Form.as_str().into()))
+        );
         assert_eq!(
             String::from_utf8(req.body).unwrap(),
             "roleid=ops&privs=VM.Audit%2CVM.Monitor"
@@ -1215,7 +1216,7 @@ mod tests {
             .unwrap();
         assert!(
             req.headers
-                .contains(&("content-type".into(), "application/json".into()))
+                .contains(&("content-type".into(), ContentType::Json.as_str().into()))
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&req.body).unwrap(),
@@ -1241,14 +1242,14 @@ mod tests {
                         {"name": "body", "in": "body", "required": true}
                     ],
                     "body": {"schema": {"type": "object"}, "param": "body"},
-                    "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+                    "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
                 }, {
                     "tool": "g.render",
                     "method": "POST",
                     "path": "/markdown/raw",
                     "params": [{"name": "body", "in": "body", "required": true}],
-                    "body": {"schema": {"type": "string"}, "content_type": "text/plain", "param": "body"},
-                    "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+                    "body": {"schema": {"type": "string"}, "content_type": ContentType::Text.as_str(), "param": "body"},
+                    "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
                 }]
             })
             .to_string(),
@@ -1283,7 +1284,7 @@ mod tests {
         assert_eq!(raw.body, b"# hi");
         assert!(
             raw.headers
-                .contains(&("content-type".into(), "text/plain".into()))
+                .contains(&("content-type".into(), ContentType::Text.as_str().into()))
         );
     }
 
@@ -1304,7 +1305,7 @@ mod tests {
             one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": "/",
                 "params": [{"name": "h", "wire": wire, "in": "header"}],
-                "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+                "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
             }))
         };
         assert!(header("X-Trace").is_ok());
@@ -1326,7 +1327,7 @@ mod tests {
                 .collect();
             one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": path,
-                "params": params, "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+                "params": params, "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
             }))
         };
         assert!(path("/a/{x}/{y}", &["y", "x"]).is_ok());
@@ -1340,8 +1341,8 @@ mod tests {
         let s = one_op(&json!({
             "tool": "s.t", "method": "POST", "path": "/",
             "params": [{"name": "body", "in": "body"}],
-            "body": {"content_type": "application/x-www-form-urlencoded", "param": "body"},
-            "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+            "body": {"content_type": ContentType::Form.as_str(), "param": "body"},
+            "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
         }))
         .unwrap();
         let op = s.find("s.t").unwrap();
@@ -1359,7 +1360,7 @@ mod tests {
             .is_ok()
         );
         let mut text = op.clone();
-        text.body.as_mut().unwrap().content_type = "text/plain".into();
+        text.body.as_mut().unwrap().content_type = ContentType::Text.as_str().into();
         assert!(
             s.build_request(
                 &text,
@@ -1370,7 +1371,7 @@ mod tests {
             .is_err()
         );
         let mut octet = op.clone();
-        octet.body.as_mut().unwrap().content_type = "application/octet-stream".into();
+        octet.body.as_mut().unwrap().content_type = ContentType::OctetStream.as_str().into();
         assert!(
             s.build_request(&octet, "https://h", &args(&json!({"body": "x"})), Some("k"))
                 .is_err()
@@ -1400,7 +1401,7 @@ mod tests {
     #[test]
     fn writes_and_mutations_are_always_core_planned() {
         let s = one_op(&json!({
-            "tool": "s.t", "method": "DELETE", "path": "/", "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+            "tool": "s.t", "method": "DELETE", "path": "/", "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
         }))
         .unwrap();
         assert!(s.core_planned(&s.ops[0]));

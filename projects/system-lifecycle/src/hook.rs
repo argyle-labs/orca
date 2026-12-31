@@ -1391,7 +1391,7 @@ mod tests {
         ])
         .env(HOOK_CHILD_ENV, test)
         .env("ORCA_HOME", orca_home.path())
-        .env_remove("ORCA_DB_PATH")
+        .env_remove(contract::config::paths::ENV_ORCA_DB_PATH)
         .stdin(std::fs::File::open(tf.path()).unwrap())
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());

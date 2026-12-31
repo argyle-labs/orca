@@ -800,47 +800,27 @@ pub fn register_from_def_styled(
 
 #[cfg(feature = "in-process")]
 fn parse_mount_style(s: &str) -> Result<MountStyle, StorageError> {
-    match s {
-        "" | "kernel_mount" => Ok(MountStyle::KernelMount),
-        "userspace_process" => Ok(MountStyle::UserspaceProcess),
-        other => Err(StorageError::Other(format!(
-            "unknown storage mount_style `{other}`"
-        ))),
+    if s.is_empty() {
+        return Ok(MountStyle::KernelMount);
     }
+    MountStyle::parse(s).map_err(|e| StorageError::Other(e.to_string()))
 }
 
 #[cfg(feature = "in-process")]
 fn parse_kind(s: &str) -> Result<StorageKind, StorageError> {
-    match s {
-        "network_share" => Ok(StorageKind::NetworkShare),
-        "disk_storage" => Ok(StorageKind::DiskStorage),
-        "object" => Ok(StorageKind::Object),
-        other => Err(StorageError::Other(format!(
-            "unknown storage kind `{other}`"
-        ))),
-    }
+    StorageKind::parse(s).map_err(|e| StorageError::Other(e.to_string()))
 }
 
 #[cfg(feature = "in-process")]
 fn parse_capability(s: &str) -> Result<StorageCapability, StorageError> {
-    match s {
-        "list" => Ok(StorageCapability::List),
-        "exports" => Ok(StorageCapability::Exports),
-        "export_write" => Ok(StorageCapability::ExportWrite),
-        "mount" => Ok(StorageCapability::Mount),
-        "unmount" => Ok(StorageCapability::Unmount),
-        "usage" => Ok(StorageCapability::Usage),
-        "create" => Ok(StorageCapability::Create),
-        "remove" => Ok(StorageCapability::Remove),
-        "recover_stale" => Ok(StorageCapability::RecoverStale),
-        other => Err(StorageError::Other(format!(
-            "unknown storage capability `{other}` — this plugin declares a capability \
-             orca {orca} does not implement, which normally means it was built \
-             against a newer orca than this host runs. Install a plugin release built \
-             for this orca, or update orca first (#605).",
+    StorageCapability::parse(s).map_err(|unknown| {
+        StorageError::Other(format!(
+            "{unknown} — this plugin declares a capability orca {orca} does not implement, which \
+             normally means it was built against a newer orca than this host runs. Install a \
+             plugin release built for this orca, or update orca first (#605).",
             orca = utils::build_info::version()
-        ))),
-    }
+        ))
+    })
 }
 
 #[cfg(feature = "in-process")]

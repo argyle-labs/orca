@@ -299,7 +299,10 @@ impl RenderedCatalog {
 pub(super) fn json_body(body: String) -> axum::response::Response {
     use axum::response::IntoResponse;
     (
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        [(
+            axum::http::header::CONTENT_TYPE,
+            utils::mime::ContentType::Json.as_str(),
+        )],
         body,
     )
         .into_response()
@@ -374,7 +377,7 @@ mod tests {
             .collect();
         let catalog = RenderedCatalog::render(&entries);
         let reader = caller("read");
-        let admin = caller("admin");
+        let admin = caller(ToolRole::Admin.as_str());
         let read_listing: OpenApiDoc =
             serde_json::from_str(&catalog.allowed_json_array(Some(&reader))).unwrap();
         assert_eq!(read_listing.as_array().map(Vec::len), Some(1000));
@@ -473,7 +476,12 @@ mod tests {
     fn an_admin_caller_sees_every_plugin_tool() {
         let mut spec = spec_with_plugin_tools();
         let before = spec.clone();
-        retain_paths_for_caller(&mut spec, Some("admin"), false, &plugin_tools());
+        retain_paths_for_caller(
+            &mut spec,
+            Some(ToolRole::Admin.as_str()),
+            false,
+            &plugin_tools(),
+        );
         assert_eq!(spec, before);
     }
 }

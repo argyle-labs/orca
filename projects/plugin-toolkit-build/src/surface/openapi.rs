@@ -129,10 +129,16 @@ fn read_markers(obj: &serde_json::Map<String, OpenApiDoc>, at: &str) -> Result<M
     };
     let mut markers = Markers::default();
     for (key, marker) in [
-        ("x-orca-user-callable", Marker::UserCallable),
-        ("x-orca-admin", Marker::Admin),
-        ("x-orca-no-tool", Marker::NoTool),
-        ("x-orca-data-mutation", Marker::DataMutation),
+        (
+            utils::extension::USER_CALLABLE_EXTENSION,
+            Marker::UserCallable,
+        ),
+        (utils::extension::ADMIN_EXTENSION, Marker::Admin),
+        (utils::extension::NO_TOOL_EXTENSION, Marker::NoTool),
+        (
+            utils::extension::DATA_MUTATION_EXTENSION,
+            Marker::DataMutation,
+        ),
     ] {
         if flag(key)? {
             markers = markers.with(marker);
@@ -162,7 +168,9 @@ pub(crate) fn markers_from_spec_value(v: &OpenApiDoc, out: &mut MarkerMap) -> Re
             };
             if !SUPPORTED_METHODS.contains(&m.as_str()) {
                 if matches!(m.as_str(), "HEAD" | "OPTIONS" | "TRACE")
-                    && op.keys().any(|k| k.starts_with("x-orca-"))
+                    && op
+                        .keys()
+                        .any(|k| k.starts_with(utils::extension::EXTENSION_PREFIX))
                 {
                     bail!("{m} {path}: x-orca-* marker on an unsupported method");
                 }

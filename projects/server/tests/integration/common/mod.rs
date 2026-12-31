@@ -159,7 +159,10 @@ pub(crate) async fn oneshot_with_headers(
         builder = builder.header(*name, value.clone());
     }
     if request.json_body.is_some() {
-        builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
+        builder = builder.header(
+            axum::http::header::CONTENT_TYPE,
+            utils::mime::ContentType::Json.as_str(),
+        );
     }
     let mut req = builder.body(request.json_body.map_or_else(Body::empty, Body::from))?;
     req.extensions_mut().insert(ConnectInfo(peer));

@@ -103,7 +103,9 @@ pub struct PrivilegedResult {
 pub fn render_map(mounts: &[ManagedMount]) -> String {
     let mut lines: Vec<String> = mounts
         .iter()
-        .filter(|m| m.enabled && m.kind == "network_share")
+        .filter(|m| {
+            m.enabled && m.kind == plugin_toolkit::storage::StorageKind::NetworkShare.as_str()
+        })
         .map(map_line)
         .collect();
     lines.sort();
@@ -124,7 +126,9 @@ pub fn master_line() -> String {
 fn managed_targets(mounts: &[ManagedMount]) -> Vec<String> {
     mounts
         .iter()
-        .filter(|m| m.enabled && m.kind == "network_share")
+        .filter(|m| {
+            m.enabled && m.kind == plugin_toolkit::storage::StorageKind::NetworkShare.as_str()
+        })
         .map(|m| m.target.clone())
         .collect()
 }
@@ -142,7 +146,9 @@ pub fn render_map_elected<S: std::hash::BuildHasher>(
 ) -> String {
     let mut lines: Vec<String> = mounts
         .iter()
-        .filter(|m| m.enabled && m.kind == "network_share")
+        .filter(|m| {
+            m.enabled && m.kind == plugin_toolkit::storage::StorageKind::NetworkShare.as_str()
+        })
         .filter_map(|m| elected.get(&m.target).map(|src| map_line_for(m, src)))
         .collect();
     lines.sort();
@@ -1134,7 +1140,9 @@ mod tests {
         ManagedMount {
             name: name.into(),
             backend: "nfs".into(),
-            kind: "network_share".into(),
+            kind: plugin_toolkit::storage::StorageKind::NetworkShare
+                .as_str()
+                .into(),
             source: source.into(),
             failover_sources: failover.map(str::to_owned),
             target: format!("/mnt/{name}"),
@@ -1264,7 +1272,9 @@ mod tests {
         let mut disabled = mount("off", "primary:/o", None);
         disabled.enabled = false;
         let mut disk = mount("disk", "primary:/d", None);
-        disk.kind = "disk_storage".into();
+        disk.kind = plugin_toolkit::storage::StorageKind::DiskStorage
+            .as_str()
+            .into();
         let mounts = vec![
             mount("zeta", "primary:/z", None),
             mount("alpha", "primary:/a", Some("secondary:/a")),
@@ -1682,7 +1692,9 @@ mod tests {
         let mut disabled = mount("off", "primary:/o", None);
         disabled.enabled = false;
         let mut disk = mount("disk", "primary:/d", None);
-        disk.kind = "disk_storage".into();
+        disk.kind = plugin_toolkit::storage::StorageKind::DiskStorage
+            .as_str()
+            .into();
         let mounts = vec![
             mount("alpha", "primary:/a", None),
             mount("beta", "primary:/b", None),
@@ -1696,7 +1708,9 @@ mod tests {
     #[test]
     fn managed_targets_empty_when_nothing_enabled_network() {
         let mut disk = mount("disk", "primary:/d", None);
-        disk.kind = "disk_storage".into();
+        disk.kind = plugin_toolkit::storage::StorageKind::DiskStorage
+            .as_str()
+            .into();
         assert!(managed_targets(&[disk]).is_empty());
     }
 
@@ -1777,7 +1791,9 @@ mod tests {
         let mut disabled = mount("off", "primary:/o", None);
         disabled.enabled = false;
         let mut disk = mount("disk", "primary:/d", None);
-        disk.kind = "disk_storage".into();
+        disk.kind = plugin_toolkit::storage::StorageKind::DiskStorage
+            .as_str()
+            .into();
         let map = render_map_elected(
             &[disabled, disk],
             &elected(&[("/mnt/off", "primary:/o"), ("/mnt/disk", "primary:/d")]),
