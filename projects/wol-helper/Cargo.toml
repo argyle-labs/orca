@@ -1,0 +1,16 @@
+[package]
+name = "orca-wol-helper"
+version.workspace = true
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "orca-wol"
+path = "src/main.rs"
+
+[dependencies]
+wol = { workspace = true }
+
+[lints]
+workspace = true
