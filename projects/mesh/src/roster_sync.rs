@@ -1,5 +1,6 @@
-use crate::{MeshListOutput, MeshMember, MeshPeerDto};
+use crate::{MeshListResult, MeshMember, MeshPeerDto};
 use anyhow::Result;
+use contract::api::Mutation;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
@@ -190,7 +191,7 @@ fn entry_primary_addr(entry: &MeshPeerDto) -> String {
 async fn fetch_roster_multi(peer_id: &str, targets: &[String]) -> Result<Vec<MeshPeerDto>> {
     let (members, mesh) =
         crate::dialer::try_targets_tracked(Some(peer_id), targets, |t| async move {
-            fetch_roster(&t).await
+            fetch_roster(peer_id, &t).await
         })
         .await?;
     if let Some(theirs) = mesh {
@@ -210,10 +211,21 @@ async fn fetch_roster_multi(peer_id: &str, targets: &[String]) -> Result<Vec<Mes
 }
 
 async fn fetch_roster(
+    peer_id: &str,
     addr: &str,
 ) -> Result<(Vec<MeshPeerDto>, Option<crate::discovery::MeshIdentity>)> {
-    let result = super::exec(addr, "system.list", serde_json::json!({})).await?;
-    let list: MeshListOutput = serde_json::from_value(result.result)?;
+    let result = super::exec(
+        addr,
+        "systems.roster.create",
+        serde_json::json!({ "id": peer_id }),
+    )
+    .await?;
+    let Mutation::Applied {
+        value: MeshListResult::List(list),
+    } = serde_json::from_value(result.result)?
+    else {
+        anyhow::bail!("{addr} answered its roster with another shape");
+    };
     let members = list
         .members
         .into_iter()

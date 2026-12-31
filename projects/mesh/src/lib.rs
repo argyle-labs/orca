@@ -720,11 +720,30 @@ pub enum SystemState {
 #[orca::object(
     aliases = camel,
     verbatim,
-    description = "Fully-shaped instance row the frontend systems UI renders directly, in the same camelCase wire form as the rest of the surface so the typed SDK from regen flows through unchanged.",
+    description = "An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes.",
+    filter(name = SystemFilter, description = "Which systems a list returns."),
+    sort(name = SystemSortKey, description = "What a system list is ordered by."),
+    resource = "systems",
+    verbs(list, get, create, patch, watch),
+    sub(
+        roster = systems::Roster,
+        offer = systems::Offer,
+        accept = systems::Accept,
+        join_token = systems::JoinToken,
+        rejoin = systems::Rejoin,
+        recover = systems::Recover,
+        unpin = systems::Unpin,
+        cancel_offer = systems::CancelOffer,
+        sync = systems::Sync,
+        grant = systems::Grant,
+        require_bound = systems::RequireBound,
+    ),
 )]
 pub struct MeshInstance {
+    #[orca(search)]
     pub id: String,
     pub peer_id: String,
+    #[orca(sort(default, ci), search)]
     pub label: String,
     #[orca(
         description = "For the synthetic local row this is emitted as `\"\"` — the frontend overwrites it with `window.location.origin` after fetch since the daemon doesn't know how the browser reached it. Remote rows carry the `addr:port` of the peer."
@@ -753,7 +772,7 @@ pub struct MeshInstance {
     #[orca(skip_if_none)]
     pub update_checked_secs: Option<u64>,
 
-    #[orca(description = "`\"up\"` | `\"down\"` | `\"unknown\"`.")]
+    #[orca(description = "`\"up\"` | `\"down\"` | `\"unknown\"`.", filter)]
     pub health: String,
     #[orca(skip_if_none)]
     pub error: Option<String>,
@@ -780,7 +799,7 @@ pub struct MeshInstance {
     )]
     pub available_versions: Vec<system::update::VersionEntry>,
 
-    #[orca(default)]
+    #[orca(default, filter)]
     pub state: SystemState,
     #[orca(
         optional,
@@ -1690,13 +1709,10 @@ async fn assemble_members() -> Result<Vec<MeshMember>> {
     Ok(members)
 }
 
-#[orca::tool(
-    id = "f3e38b54-7b42-7502-b8d1-e7e429428627",
-    domain = "system",
-    verb = "list",
-    description = "Unified systems roster: joined members + in-flight handshakes + mDNS-discovered candidates, each row tagged by `state`. A \"peer\" is just another system, so this is `system.list` — the canonical roster of systems (local + remote), replacing the old `system.list`."
-)]
-async fn mesh_list(args: MeshListArgs, ctx: &contract::ToolCtx) -> Result<MeshListResult> {
+pub(crate) async fn mesh_list(
+    args: MeshListArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<MeshListResult> {
     let sees_update_state = may_see_update_state(ctx);
     if args.instances {
         return Ok(MeshListResult::Instances(Box::new(
@@ -1904,14 +1920,10 @@ pub async fn collect_mesh_instances() -> Result<MeshInstancesOutput> {
     })
 }
 
-#[orca::tool(
-    id = "2b52cb61-bc17-7782-afe4-c7f5f2d9dd3f",
-    domain = "system",
-    verb = "join",
-    role = "admin",
-    description = "Establish mesh membership. `action` selects the pairing path:\n  - `join`   — dial the inviter DIRECTLY over the bootstrap channel (no mDNS\n    required) and accept in one call (needs `addr` + `token`, optional `port`).\n  - `offer`  — push a membership offer to a joiner discovered via mDNS\n    (needs `addr`, optional `port`); returns a pairing code to show the\n    operator.\n  - `accept` — complete an out-of-band offer by its 6-char code (needs\n    `code`)."
-)]
-async fn mesh_create(args: MeshCreateArgs, _ctx: &contract::ToolCtx) -> Result<MeshCreateOutput> {
+pub(crate) async fn mesh_create(
+    args: MeshCreateArgs,
+    _ctx: &contract::ToolCtx,
+) -> Result<MeshCreateOutput> {
     match args.action {
         MeshCreateAction::Join => {
             let t = candidate_target("join", args.addr, args.id, args.port)?;
@@ -1977,14 +1989,10 @@ fn cancel_offer_target(
     Ok((found, Some(fp)))
 }
 
-#[orca::tool(
-    id = "dabc26ef-efd0-79c2-bd04-fb2a6cec3b35",
-    domain = "system.mesh",
-    verb = "update",
-    role = "admin",
-    description = "Mutate mesh membership state on this host (or a `--peer` target). `action`\nselects the operation:\n  - `settings`     — read this member's tier, or accept a promotion grant\n    (`secure=true` + `grant`). Default.\n  - `sync`         — force a one-shot replication tick (optional `peer`\n    source filter).\n  - `recover`      — clear a stale `departed_at` flag on THIS host (needs\n    `peer_id`). LOCAL-ONLY: rejected for remote callers by the mesh listener.\n  - `cancel_offer` — clear stuck outbound pairing offer(s) for `addr` or `id`.\n  - `unpin`        — drop this host's identity pin for `peer_id`, so it\n    is accepted again with a cert that carries no identity name.\n  - `join_token`   — issue a single-use, short-lived join token.\n\nTrust, promotion and demotion live on `system.mesh.tier.update`."
-)]
-async fn mesh_update(args: MeshUpdateArgs, ctx: &contract::ToolCtx) -> Result<MeshUpdateOutput> {
+pub(crate) async fn mesh_update(
+    args: MeshUpdateArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<MeshUpdateOutput> {
     match args.action {
         MeshUpdateAction::Settings => {
             let secure = settings_secure(args.secure, args.grant.as_ref(), ctx)?;
@@ -2034,16 +2042,10 @@ async fn mesh_update(args: MeshUpdateArgs, ctx: &contract::ToolCtx) -> Result<Me
     }
 }
 
-#[orca::tool(
-    id = "9a6e07f8-cfee-76c6-970d-8b7bc58acb0b",
-    domain = "system.mesh.tier",
-    verb = "update",
-    role = "super-admin",
-    sensitive = true,
-    local_only = true,
-    description = "Change the member tier on this host.\n`action` selects the operation:\n  - `promote` — promote member `id` to secure with a mesh-CA-signed grant;\n    run on a secure member that holds the mesh CA key. Default.\n  - `demote`  — demote this member to insecure; with `id`, revoke member\n    `id` in the secure registry so it is excluded from CA rotations."
-)]
-async fn mesh_tier_update(args: MeshTierArgs, ctx: &contract::ToolCtx) -> Result<MeshTierOutput> {
+pub(crate) async fn mesh_tier_update(
+    args: MeshTierArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<MeshTierOutput> {
     match args.action {
         MeshTierAction::Promote => {
             let target = args.id.ok_or_else(|| {
@@ -2407,6 +2409,7 @@ pub mod scheduler;
 pub mod subscribe;
 pub mod subscribe_demand;
 pub mod subscribe_wire;
+pub mod systems;
 pub mod transport;
 pub(crate) mod trust_registry;
 pub mod wire_compat;

@@ -1,5 +1,7 @@
 # The mesh
 
+Every systems operation is generated: see [`docs/api/`](api/) and [`docs/cli/`](cli/).
+
 The **mesh** is a small group of orca systems that trust each other because
 they are members. Members can ping each other, federate state, and share
 secrets; secure members also hold the mesh CA.
@@ -14,9 +16,9 @@ leave, and the security model.
 | Start a brand-new mesh (one-time, on the "first" host) | `orca system join --action init` |
 | See what's on the network | `orca system list --discovery` |
 | See incoming pairing offers on this host | `orca system list --pending` |
-| Accept an offer | `orca system join --action accept <6-char-code>` |
-| List mesh members | `orca system list` |
-| Promote a member to secure (run on a secure member) | `orca system mesh tier update --action promote --id <system-id>` |
+| Accept an offer | `orca systems accept create --id <this-id> --code <6-char-code>` |
+| List mesh members | `orca systems list` |
+| Promote a member to secure (run on a secure member) | `orca systems patch --id <system-id> --tier secure` |
 | Verify a peer end-to-end | `orca system health --id <system-id>` |
 | Show cert expiry / rotation status | no v1 operation yet ([gap](dev/api-cutover-gaps/storage.md#systemcertslist)) |
 | Rotate the mesh CA (with overlap) | `orca system mesh update --action recover [--overlap-days 14]` |
@@ -25,7 +27,7 @@ leave, and the security model.
 | Leave + factory-reset (everything but binary + bootstrap identity) | `orca system mesh delete --action leave --wipe-all` |
 
 A `<system-id>` is the system's UUID, never its hostname or address. Look one
-up in the `id` column of `orca system list`. To run a verb with no id argument on another system, address the call with the
+up in the `id` column of `orca systems list`. To run a verb with no id argument on another system, address the call with the
 interim selector (`--peer <system-id>` on the CLI, `peer` in MCP arguments, the
 `X-Orca-Peer` header on REST) until verbs address systems by id themselves
 (orca#815).
@@ -61,7 +63,7 @@ The fast path is fully automatic on a shared LAN.
    hash of a 6-character pairing code. The inviter prints the code in its
    daemon log so the user can read it on screen.
 3. **On the joiner, `orca system list --pending`** shows the offer.
-4. **`orca system join --action accept <code>`** dials the inviter (TLS pinned to the
+4. **`orca systems accept create --id <this-id> --code <code>`** dials the inviter (TLS pinned to the
    inviter's bootstrap pubkey from the offer), sends two CSRs (client +
    server) plus the raw code, and receives signed certs back. The joiner
    installs the certs, records the inviter in `mesh` peer rows, and is now a
@@ -70,19 +72,19 @@ The fast path is fully automatic on a shared LAN.
 After this:
 
 * `orca system health --id <inviter-id>` should succeed both directions
-  (`orca system list` shows the inviter's `id`).
-* `orca system list` on both hosts shows the other.
+  (`orca systems list` shows the inviter's `id`).
+* `orca systems list` on both hosts shows the other.
 * The joiner is **insecure** until a secure member promotes it with
-  `orca system mesh tier update --action promote --id <joiner-id>`.
+  `orca systems patch --id <joiner-id> --tier secure`.
 
 ### Manual fallback (no mDNS)
 
 mDNS is link-local. If the joiner is on a different subnet, blocked by a
 firewall, or you just want to be explicit:
 
-* On the joiner: `orca system join --action connect <ip[:port]>` — asks the addressed host
+* On the joiner: `orca systems create --addr <ip[:port]> --token <token>` — asks the addressed host
   whether there's an offer for this joiner.
-* On the inviter: `orca system join --action offer <ip[:port]>` — pushes an offer to a
+* On the inviter: `orca systems offer create --id <candidate-id>` — pushes an offer to a
   specific address.
 
 Both commands take `host`, `ip`, `host:port`, `ip:port`, or
@@ -96,9 +98,9 @@ default installs).
 ## Secrets tiers (secure / insecure)
 
 ```
-orca system mesh tier update --action promote --id <system-id>   # on a secure member holding the mesh CA key
-orca system mesh tier update --action demote                     # demote this member
-orca system mesh update --action settings                        # current tier
+orca systems patch --id <system-id> --tier secure   # on a secure member holding the mesh CA key
+orca systems patch --id <this-id> --tier insecure                     # demote this member
+orca systems get --id <this-id>                        # current tier
 ```
 
 * **insecure** (default for every joiner): stores and resolves only its own
@@ -171,10 +173,10 @@ advertises support, or has sent a bound envelope, is marked in
 `mesh_peers.bound_envelopes`, and from then on its unbound envelopes are
 refused. Unbound envelopes from members that have never advertised support
 are accepted until a CA holder runs
-`orca system mesh update --action require_bound`. That switch is refused
+`orca systems require_bound create --id <this-id>`. That switch is refused
 while any active member has not yet advertised support. Once on, it is a
 CA-signed, replicated, one-way policy, and every unbound envelope is refused.
-Until then, `system.list` still emits `local_secure`/`peer_secure` = true on
+Until then, `systems.list` still emits `local_secure`/`peer_secure` = true on
 joined rows for daemons that predate membership-as-trust; once the switch is
 on, it stops.
 
@@ -189,7 +191,7 @@ replicated copy can never change or delete an existing row.
 - `promote` records a grant. A secure CA holder that the registry does not
   list yet (a founder, or a holder from before the registry) registers itself
   at startup.
-- `orca system mesh tier update --action demote --id <member>` (run on a CA
+- `orca systems patch --id <member> --tier insecure` (run on a CA
   holder) records a revocation. The member does not need to take part. As
   soon as a merge brings in its own revocation, it demotes itself and purges
   its CA key, with no restart needed.
@@ -210,19 +212,19 @@ If the mesh refuses a member (for example, it lost its bootstrap key, or a
 binding change shut it out):
 
 1. On a CA holder, run `orca system mesh delete --action forget --id <member>`.
-2. On the same holder, run `orca system mesh update --action join_token`.
+2. On the same holder, run `orca systems join_token create --id <holder-id>`.
 3. On the locked-out member, run
-   `orca system mesh update --action rejoin --addr <holder> --token <token>`.
+   `orca systems rejoin create --id <this-id> --addr <holder> --token <token>`.
 
 `rejoin` is local-only. It checks the token, drops this member's local mesh
 membership, and joins again through the holder. Joining clears the forget
 tombstone.
 
-`system.mesh.tier.update` (`promote`, `demote`) is super-admin,
+`systems.patch` with `tier` is super-admin,
 sensitive and local-only: it needs a verified second factor (the owner's local
 CLI is exempt), an admin is refused, and a remote peer can never drive it over
 `mesh/exec`. The target of a `promote` receives its grant through
-`system.mesh.update --action settings --secure true`, which is an admin,
+`systems/{id}/grant`, which is an admin,
 remote-callable verb. A grant's issue time tolerates 30 s of clock skew, and a member
 refuses any grant consumed within one grant lifetime (10 min) of its last
 demotion.
@@ -498,7 +500,7 @@ adverts with the same `mesh_id` but different `mesh_fp` are different meshes.
 * A CA-key holder with no valid id derives one from the mesh CA (UUIDv7 from
   the CA's issue time, random bits from the CA fingerprint) and stores it.
   Inviters never send a placeholder.
-* Every `system.list` answer carries the answering member's `mesh` identity.
+* Every `systems/{id}/roster` answer carries the answering member's `mesh` identity.
   Roster sync runs every minute over mTLS; a member whose stored id is missing
   or not a UUID adopts the id from a peer whose `mesh_fp` equals its own. It
   adopts `mesh_name` the same way when it has none. After adoption the mDNS
@@ -539,7 +541,7 @@ public_fqdn = "orca.example.net"
 
 `name` becomes `mesh_name` (it wins over the local `mesh.name` setting).
 `public_fqdn` is recorded as this host's `public_fqdn` route (source
-`fleet_config`), so `system.list` shows it, and it leads
+`fleet_config`), so `systems.list` shows it, and it leads
 the endpoint list. Unknown keys are refused.
 
 ### `GET /api/discovery`
@@ -626,7 +628,7 @@ queries about itself; consumers fetch on demand and cache in memory with a
 short per-datum TTL. Nothing is persisted, and the cache is trimmed as peers
 retire. A host writes only its own `host_status` rows.
 
-Roster sync pulls `system.list` membership from every known peer each tick and
+Roster sync pulls `systems/{id}/roster` membership from every known peer each tick and
 merges joined entries into `mesh_peers`. It needs no CA signing: every paired
 host already holds the CA cert, so any two members can mTLS-dial once they know
 each other's addresses. It never re-pairs, signs certs, or replicates secrets.
@@ -644,10 +646,10 @@ work ends; concurrent work for one member shares one wake.
 **`system list --pending` is empty even though I started the daemon.**
 Verify the daemon log says `[mesh] mDNS responder + discoverer up` and
 `[mesh] auto-offer scheduler armed`. If mDNS is blocked on your LAN
-(some "guest" VLANs do this), use `orca system join --action offer <joiner-addr>` from a
+(some "guest" VLANs do this), use `orca systems offer create --id <candidate-id>` from a
 secure peer.
 
-**`system join --action accept <code>` says "no pending offer matches".**
+**`systems accept create --code <code>` says "no pending offer matches".**
 * Code typo? Codes are case-sensitive and use Crockford-style
   base32 (no I/L/O/U).
 * Code expired? Default TTL is 10 minutes; rerun the discovery cycle
@@ -666,6 +668,6 @@ mDNS TXT carries the actual port the peer is listening on; commands
 that take `<addr>` accept `host:port` so you can override the default.
 
 **Different subnets?**
-Use `system join --action offer <ip[:port]>` from the inviter side. Cross-subnet
+Use `systems offer create --id <candidate-id>` from the inviter side. Cross-subnet
 auto-discovery is on the roadmap (will gossip offers between
 already-paired peers).

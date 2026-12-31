@@ -7,7 +7,7 @@ invasive than the last; stop as soon as the host reports the target version and
 mesh** — SSH is the last resort (see [Mesh-first policy](#mesh-first-policy)).
 
 Throughout, target the host by its **system id**, a UUID shown in the `id`
-column of `orca system list`. Verbs that take `--id` route the call to that
+column of `orca systems list`. Verbs that take `--id` route the call to that
 system themselves; `--id` takes a UUID only and refuses a hostname. A verb with
 no `--id` of its own reports on the system the
 call is addressed to: address it to the host's id with the ambient selector
@@ -26,7 +26,7 @@ Read-only probes:
 - Cert expiry has no v1 operation yet
   ([system.certs.list](dev/api-cutover-gaps/storage.md#systemcertslist)).
   A leaf at `0` days is the cert-expiry deadlock (mesh handshakes fail; see [self-heal](#appendix-cert-expiry-deadlock)).
-- `system.list` / `system.detail --id <id>` — reachability,
+- `systems.list` / `systems.get --id <id>` — reachability,
   `local_secure`/`peer_secure`.
 - Log scan on the host: `database is locked` (identity convergence failing),
   `certificate expired`, `TLS accept failed`.
@@ -77,7 +77,7 @@ roster holds the host under a stale identity, usually because
 `converge_peer_identity` has been failing (look for `database is locked` in the
 caller's log). Repair the identity rather than working around it: fix the
 caller, let convergence complete (or re-pair the host), then read the host's
-current id from `orca system list` and retry with `--id <id>`.
+current id from `orca systems list` and retry with `--id <id>`.
 
 ## Level 5 — SSH force-reinstall (LAST RESORT)
 
@@ -111,7 +111,7 @@ can't reach hosts your key isn't on, and is easy to get wrong (wrong libc).
 ## Verification (run after every level)
 
 - `system_update(id=<id>)` → `current_version == target`, `pending_restart == null`.
-- `system.detail --id <id>` / `system.list` → reachable, mutual-secure.
+- `systems.get --id <id>` / `systems.list` → reachable, mutual-secure.
 - Host log tail is clean (no lock / cert / handshake errors).
 
 ## Appendix: cert-expiry deadlock
@@ -121,3 +121,5 @@ very refresh call that would renew it. rc.18+ self-heals via a bootstrap-channel
 refresh (daily rotation tick). If a host is already deadlocked on an older
 build, get the fixed binary onto it (Level 5 if the mesh can't reach it), then a
 restart triggers the bootstrap refresh and the leaf renews.
+
+Every operation named here is generated: see [`docs/api/`](api/) and [`docs/cli/`](cli/).

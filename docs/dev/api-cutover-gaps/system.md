@@ -132,7 +132,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Unified systems roster: joined members + in-flight handshakes + mDNS-discovered candidates, each row tagged by `state`. A "peer" is just another system, so this is `system.list` — the canonical roster of systems (local + remote), replacing the old `system.list`.
 - **Callers:** `projects/contract/src/ctx.rs`, `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/db_latency_budget.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/exec.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/roster_sync.rs`, `projects/views/src/home.rs`, `projects/views/src/service.rs`, `projects/views/src/source.rs`, `projects/views/src/storage.rs`
-- **Status:** BLOCKER: peers fetch it over mesh exec for roster sync (mesh/src/roster_sync.rs); deleting breaks mesh join
+- **Status:** replaced-by systems.list / systems.get / systems watch; roster wire shape via systems/{id}/roster
 
 ## `system.join`
 
@@ -143,7 +143,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin
 - **What it does:** Establish mesh membership. `action` selects the pairing path:   - `join`   — dial the inviter DIRECTLY over the bootstrap channel (no mDNS     required) and accept in one call (needs `addr` + `token`, optional `port`).   - `offer`  — push a membership offer to a joiner discovered via mDNS     (needs `addr`, optional `port`); returns a pairing code to show the     operator.
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
-- **Status:** BLOCKER: mesh join
+- **Status:** replaced-by systems.create (token join), systems/{id}/offer, systems/{id}/accept
 
 ## `system.mesh.update`
 
@@ -154,7 +154,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin
 - **What it does:** Mutate mesh membership state on this host (or a `--peer` target). `action` selects the operation:   - `settings`     — read this member's tier, or accept a promotion grant     (`secure=true` + `grant`). Default.
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`, `projects/inventory-tests/tests/integration/mesh_relay_caller.rs`, `projects/inventory-tests/tests/integration/mesh_tier_gate.rs`, `projects/mesh/src/exec.rs`, `projects/mesh/src/listener.rs`
-- **Status:** BLOCKER: promotion handshake dispatches `settings` remotely (mesh/src/exec.rs), and join_token/rejoin/recover are mesh join
+- **Status:** replaced-by systems/{id}/join_token, rejoin, recover, unpin, cancel_offer, sync, grant, require_bound
 
 ## `system.mesh.tier.update`
 
@@ -165,7 +165,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=super-admin, sensitive=true, local_only=true
 - **What it does:** Change the member tier on this host. `action` selects the operation:   - `promote` — promote member `id` to secure with a mesh-CA-signed grant;     run on a secure member that holds the mesh CA key. Default.
 - **Callers:** `projects/inventory-tests/tests/integration/mesh_tier_gate.rs`
-- **Status:** BLOCKER: secure-tier promotion/demotion is mesh trust; the only demote path
+- **Status:** replaced-by systems.patch `tier` (secure = promote, insecure = demote)
 
 ## `system.mesh.delete`
 

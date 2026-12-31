@@ -617,17 +617,12 @@ fn remote_role_gate(
 
 fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
     let action = args.get("action").and_then(|v| v.as_str());
-    let demote = args.get("secure") == Some(&Value::Bool(false));
-    let forbidden =
-        matches!(
-            (tool, action),
-            ("system.mesh.update", Some("recover" | "rejoin"))
-        ) || (tool == "system.mesh.update" && matches!(action, None | Some("settings")) && demote);
+    let forbidden = matches!(tool, "systems.recover.create" | "systems.rejoin.create")
+        || (tool == "systems.patch" && args.get("tier").is_some());
     deny_unless!(
         !forbidden,
         tool,
-        "action '{}' is local-only and cannot be invoked by a remote peer",
-        action.unwrap_or_default()
+        "it is local-only and cannot be invoked by a remote peer"
     );
     if tool == "plugin.create" && action == Some("invoke") {
         let inner = args
@@ -1368,20 +1363,18 @@ mod tests {
     }
 
     #[test]
-    fn reject_remote_local_only_action_blocks_mesh_update_recover() {
-        let args = serde_json::json!({ "action": "recover" });
-        let err = reject_remote_local_only_action("system.mesh.update", &args).unwrap_err();
+    fn reject_remote_local_only_action_blocks_systems_recover() {
+        let args = serde_json::json!({ "id": "peer-b" });
+        let err = reject_remote_local_only_action("systems.recover.create", &args).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(DENIED), "got: {msg}");
     }
 
     #[tokio::test]
-    async fn two_tier_remote_demote_is_local_only() {
-        for args in [
-            serde_json::json!({ "action": "settings", "secure": false }),
-            serde_json::json!({ "secure": false }),
-        ] {
-            let params = serde_json::json!({ "tool": "system.mesh.update", "args": args });
+    async fn two_tier_remote_tier_change_is_local_only() {
+        for tier in ["secure", "insecure"] {
+            let args = serde_json::json!({ "id": "peer-b", "tier": tier });
+            let params = serde_json::json!({ "tool": "systems.patch", "args": args });
             let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
                 .await
                 .unwrap_err();
@@ -1391,18 +1384,15 @@ mod tests {
 
     #[test]
     fn two_tier_remote_grant_delivery_stays_remote_dispatchable() {
-        let args = serde_json::json!({ "action": "settings", "secure": true });
-        assert!(reject_remote_local_only_action("system.mesh.update", &args).is_ok());
-        let read = serde_json::json!({ "action": "settings" });
-        assert!(reject_remote_local_only_action("system.mesh.update", &read).is_ok());
+        let args = serde_json::json!({ "id": "peer-b", "grant": {} });
+        assert!(reject_remote_local_only_action("systems.grant.create", &args).is_ok());
     }
 
     #[test]
     fn reject_remote_local_only_action_allows_other_actions() {
-        let args = serde_json::json!({ "action": "list" });
-        assert!(reject_remote_local_only_action("system.mesh.update", &args).is_ok());
-        let recover = serde_json::json!({ "action": "recover" });
-        assert!(reject_remote_local_only_action("other.tool", &recover).is_ok());
+        let args = serde_json::json!({ "id": "peer-b" });
+        assert!(reject_remote_local_only_action("systems.unpin.create", &args).is_ok());
+        assert!(reject_remote_local_only_action("other.tool", &args).is_ok());
     }
 
     #[test]
@@ -1452,7 +1442,7 @@ mod tests {
                 req_no_params(MESH_PING_METHOD),
                 exec("system.detail", serde_json::json!({})),
                 exec("system.update", serde_json::json!({ "self_only": true })),
-                exec("system.list", serde_json::json!({})),
+                exec("systems.roster.create", serde_json::json!({ "id": peer })),
                 req_no_params(MESH_REPLICATE_ROOTS_METHOD),
                 req_with_params(
                     crate::power_state::MESH_POWER_STATE_METHOD,
@@ -1683,8 +1673,8 @@ mod tests {
     #[tokio::test]
     async fn exec_rejects_remote_local_only_action() {
         let params = serde_json::json!({
-            "tool": "system.mesh.update",
-            "args": { "action": "recover" }
+            "tool": "systems.recover.create",
+            "args": { "id": "peer-b" }
         });
         let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
             .await

@@ -924,13 +924,18 @@ pub async fn promote(target: &str, origin: crate::CallOrigin) -> Result<bool> {
     )?;
     let dispatch = exec(
         target,
-        "system.mesh.update",
-        serde_json::json!({ "action": "settings", "secure": true, "grant": grant }),
+        "systems.grant.create",
+        serde_json::json!({ "id": target, "grant": grant }),
         origin,
         None,
     )
     .await?;
-    let out: crate::MeshSettingsOutput = serde_json::from_value(dispatch.result)?;
+    let contract::api::Mutation::Applied {
+        value: crate::MeshUpdateOutput::Settings(out),
+    } = serde_json::from_value(dispatch.result)?
+    else {
+        anyhow::bail!("{target} answered the promotion grant with another shape");
+    };
     if out.secure {
         db::pool::with_pooled_or_open(|conn| {
             crate::trust_registry::grant(conn, &pki_dir(), target)

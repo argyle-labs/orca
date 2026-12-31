@@ -1,0 +1,606 @@
+use std::future::Future;
+
+use anyhow::Result;
+use contract::api::{Mutation, Singleton};
+use contract::resource::{
+    ChangeFeed, Listed, Resource, ResourceStore, SubResource, SubResourceDecl, Watchable,
+};
+use contract::{OrcaError, ToolCtx};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
+use system::system_id::SystemId;
+use utils::BoxFuture;
+
+use crate::{
+    CallOrigin, MeshCreateAction, MeshCreateArgs, MeshCreateOutput, MeshInstance, MeshListArgs,
+    MeshListResult, MeshTierAction, MeshTierArgs, MeshUpdateAction, MeshUpdateArgs,
+    MeshUpdateOutput, PromotionGrant, SystemFilter, SystemSortKey,
+};
+
+#[orca::object(args, no_default, description = "Address a system by its id.")]
+pub struct SystemKey {
+    #[arg(long)]
+    pub id: SystemId,
+}
+
+#[orca::object(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "lowercase",
+    description = "Whether a system holds mesh trust: a `secure` member signs grants and rotates the mesh CA."
+)]
+pub enum SystemTier {
+    Secure,
+    #[default]
+    Insecure,
+}
+
+#[orca::object(
+    args,
+    default,
+    description = "The system fields to set; every omitted field is left as it is."
+)]
+pub struct SystemChanges {
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "`secure` promotes the system with a mesh-CA-signed grant; `insecure` demotes it. Runs on a secure member."
+    )]
+    pub tier: Option<SystemTier>,
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Join this system to a mesh with a join token."
+)]
+pub struct SystemJoin {
+    #[arg(long)]
+    #[orca(description = "The inviter to dial: host or `host:port`.")]
+    pub addr: String,
+    #[arg(long)]
+    #[orca(description = "A single-use token from the inviter's `systems/{id}/join_token`.")]
+    pub token: String,
+    #[arg(long)]
+    #[orca(optional)]
+    pub port: Option<u16>,
+}
+
+#[orca::object(
+    args,
+    default,
+    description = "Push a membership offer to a discovered system."
+)]
+pub struct OfferBody {
+    #[arg(long)]
+    #[orca(optional)]
+    pub port: Option<u16>,
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Complete an out-of-band offer by its code."
+)]
+pub struct AcceptBody {
+    #[arg(long)]
+    #[orca(description = "The 6-character pairing code printed on the inviter.")]
+    pub code: String,
+}
+
+#[orca::object(args, no_default, description = "Rejoin a mesh through a CA holder.")]
+pub struct RejoinBody {
+    #[arg(long)]
+    #[orca(description = "The CA holder that issued `token`.")]
+    pub addr: String,
+    #[arg(long)]
+    pub token: String,
+}
+
+#[orca::object(
+    args,
+    default,
+    description = "Clear stuck outbound offers to a joiner."
+)]
+pub struct CancelOfferBody {
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The joiner's address; the id picks one when several share it."
+    )]
+    pub addr: Option<String>,
+}
+
+#[orca::object(
+    args,
+    default,
+    description = "Accept a mesh-CA-signed promotion grant."
+)]
+pub struct GrantBody {
+    #[arg(skip)]
+    #[orca(optional)]
+    pub grant: Option<PromotionGrant>,
+}
+
+fn is_local(id: &SystemId) -> bool {
+    id.as_str() == system::host_identity::machine_id()
+}
+
+async fn applied<T>(
+    tool: &str,
+    id: &SystemId,
+    summary: String,
+    ctx: &ToolCtx,
+    run: impl Future<Output = Result<T>>,
+) -> Result<Mutation<T>> {
+    if ctx.dry_run() {
+        return Ok(Mutation::planned(
+            tool,
+            MeshInstance::NAME,
+            id.as_str(),
+            summary,
+            "create",
+        ));
+    }
+    Ok(Mutation::Applied { value: run.await? })
+}
+
+async fn on_system<T: DeserializeOwned>(
+    tool: &str,
+    key: SystemKey,
+    body: impl Serialize,
+    summary: String,
+    ctx: &ToolCtx,
+    run: impl Future<Output = Result<T>>,
+) -> Result<Mutation<T>> {
+    if is_local(&key.id) {
+        return applied(tool, &key.id, summary, ctx, run).await;
+    }
+    let mut args = serde_json::to_value(body)?;
+    args["id"] = serde_json::Value::String(key.id.as_str().to_owned());
+    let reply = crate::exec::exec(key.id.as_str(), tool, args, CallOrigin::of(ctx), None).await?;
+    Ok(serde_json::from_value(reply.result)?)
+}
+
+fn update(action: MeshUpdateAction, id: Option<SystemId>) -> MeshUpdateArgs {
+    MeshUpdateArgs {
+        action,
+        id,
+        ..MeshUpdateArgs::default()
+    }
+}
+
+fn find(members: Vec<MeshInstance>, id: &str) -> Result<MeshInstance> {
+    members.into_iter().find(|m| m.id == id).ok_or_else(|| {
+        OrcaError::not_found(format!("no system has the id `{id}`"))
+            .with_code("systems.not_found")
+            .into()
+    })
+}
+
+async fn system(id: &str, ctx: &ToolCtx) -> Result<MeshInstance> {
+    find(crate::systems_roster(ctx).await?.members, id)
+}
+
+impl Watchable for MeshInstance {
+    fn changes() -> Box<dyn ChangeFeed> {
+        db::replicate::changes(&["mesh_peers"])
+    }
+}
+
+impl ResourceStore<Self> for MeshInstance {
+    fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
+        Box::pin(async move { Ok((crate::systems_roster(ctx).await?.members, Vec::new())) })
+    }
+}
+
+impl Resource for MeshInstance {
+    type Item = Self;
+    type Filter = SystemFilter;
+    type SortKey = SystemSortKey;
+    type Store = Self;
+    type Key = SystemKey;
+    type Draft = SystemJoin;
+    type Changes = SystemChanges;
+
+    fn get(key: SystemKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
+        Box::pin(async move { system(key.id.as_str(), ctx).await })
+    }
+
+    fn create(draft: SystemJoin, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let local = SystemId::from(utils::id::Id::from(
+                system::host_identity::machine_id().to_owned(),
+            ));
+            let summary = format!("this system would join the mesh through `{}`", draft.addr);
+            applied(Self::TOOLS.create.name, &local, summary, ctx, async {
+                crate::mesh_create(
+                    MeshCreateArgs {
+                        action: MeshCreateAction::Join,
+                        addr: Some(draft.addr),
+                        port: draft.port,
+                        token: Some(draft.token),
+                        ..MeshCreateArgs::default()
+                    },
+                    ctx,
+                )
+                .await?;
+                system(local.as_str(), ctx).await
+            })
+            .await
+        })
+    }
+
+    fn patch(
+        key: SystemKey,
+        changes: SystemChanges,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let Some(tier) = changes.tier else {
+                return Ok(Mutation::Applied {
+                    value: system(key.id.as_str(), ctx).await?,
+                });
+            };
+            let summary = format!("system `{}` would become {tier:?}", key.id);
+            applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
+                let action = match tier {
+                    SystemTier::Secure => MeshTierAction::Promote,
+                    SystemTier::Insecure => MeshTierAction::Demote,
+                };
+                let id = (tier == SystemTier::Secure || !is_local(&key.id)).then(|| key.id.clone());
+                crate::mesh_tier_update(MeshTierArgs { action, id }, ctx).await?;
+                system(key.id.as_str(), ctx).await
+            })
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Roster;
+
+impl SubResource for Roster {
+    type Of = MeshInstance;
+    type Body = MeshListArgs;
+    type Output = MeshListResult;
+    const REQUIRED_ROLE: &'static str = "any";
+
+    fn post(
+        key: SystemKey,
+        body: MeshListArgs,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshListResult>>> {
+        Box::pin(async move {
+            let summary = format!("system `{}` would report its roster", key.id);
+            let args = serde_json::to_value(&body)?;
+            on_system(
+                Self::TOOL.name,
+                key,
+                args,
+                summary,
+                ctx,
+                crate::mesh_list(body, ctx),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Offer;
+
+impl SubResource for Offer {
+    type Of = MeshInstance;
+    type Body = OfferBody;
+    type Output = MeshCreateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: OfferBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshCreateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("an offer would be pushed to `{}`", key.id);
+            applied(
+                Self::TOOL.name,
+                &key.id,
+                summary,
+                ctx,
+                crate::mesh_create(
+                    MeshCreateArgs {
+                        action: MeshCreateAction::Offer,
+                        id: Some(key.id.clone()),
+                        port: body.port,
+                        ..MeshCreateArgs::default()
+                    },
+                    ctx,
+                ),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Accept;
+
+impl SubResource for Accept {
+    type Of = MeshInstance;
+    type Body = AcceptBody;
+    type Output = MeshCreateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: AcceptBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshCreateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("system `{}` would accept the offer", key.id);
+            on_system(
+                Self::TOOL.name,
+                key,
+                &body,
+                summary,
+                ctx,
+                crate::mesh_create(
+                    MeshCreateArgs {
+                        action: MeshCreateAction::Accept,
+                        code: Some(body.code.clone()),
+                        ..MeshCreateArgs::default()
+                    },
+                    ctx,
+                ),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct JoinToken;
+
+impl SubResource for JoinToken {
+    type Of = MeshInstance;
+    type Body = Singleton;
+    type Output = MeshUpdateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: Singleton,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("system `{}` would issue a join token", key.id);
+            on_system(
+                Self::TOOL.name,
+                key,
+                &body,
+                summary,
+                ctx,
+                crate::mesh_update(update(MeshUpdateAction::JoinToken, None), ctx),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Rejoin;
+
+impl SubResource for Rejoin {
+    type Of = MeshInstance;
+    type Body = RejoinBody;
+    type Output = MeshUpdateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: RejoinBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("system `{}` would rejoin the mesh", key.id);
+            on_system(
+                Self::TOOL.name,
+                key,
+                &body,
+                summary,
+                ctx,
+                crate::mesh_update(
+                    MeshUpdateArgs {
+                        addr: Some(body.addr.clone()),
+                        token: Some(body.token.clone()),
+                        ..update(MeshUpdateAction::Rejoin, None)
+                    },
+                    ctx,
+                ),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Recover;
+
+impl SubResource for Recover {
+    type Of = MeshInstance;
+    type Body = Singleton;
+    type Output = MeshUpdateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: Singleton,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("the departed flag of `{}` would be cleared", key.id);
+            applied(
+                Self::TOOL.name,
+                &key.id,
+                summary,
+                ctx,
+                crate::mesh_update(update(MeshUpdateAction::Recover, Some(key.id.clone())), ctx),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Unpin;
+
+impl SubResource for Unpin {
+    type Of = MeshInstance;
+    type Body = Singleton;
+    type Output = MeshUpdateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: Singleton,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("the identity pin of `{}` would be dropped", key.id);
+            applied(
+                Self::TOOL.name,
+                &key.id,
+                summary,
+                ctx,
+                crate::mesh_update(update(MeshUpdateAction::Unpin, Some(key.id.clone())), ctx),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct CancelOffer;
+
+impl SubResource for CancelOffer {
+    type Of = MeshInstance;
+    type Body = CancelOfferBody;
+    type Output = MeshUpdateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: CancelOfferBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("outbound offers to `{}` would be cleared", key.id);
+            applied(
+                Self::TOOL.name,
+                &key.id,
+                summary,
+                ctx,
+                crate::mesh_update(
+                    MeshUpdateArgs {
+                        addr: body.addr,
+                        ..update(MeshUpdateAction::CancelOffer, Some(key.id.clone()))
+                    },
+                    ctx,
+                ),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Sync;
+
+impl SubResource for Sync {
+    type Of = MeshInstance;
+    type Body = Singleton;
+    type Output = MeshUpdateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: Singleton,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("replication from `{}` would run now", key.id);
+            applied(
+                Self::TOOL.name,
+                &key.id,
+                summary,
+                ctx,
+                crate::mesh_update(
+                    MeshUpdateArgs {
+                        peer: (!is_local(&key.id)).then(|| key.id.to_string()),
+                        ..update(MeshUpdateAction::Sync, None)
+                    },
+                    ctx,
+                ),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct Grant;
+
+impl SubResource for Grant {
+    type Of = MeshInstance;
+    type Body = GrantBody;
+    type Output = MeshUpdateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: GrantBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("system `{}` would accept the promotion grant", key.id);
+            on_system(
+                Self::TOOL.name,
+                key,
+                &body,
+                summary,
+                ctx,
+                crate::mesh_update(
+                    MeshUpdateArgs {
+                        secure: Some(true),
+                        grant: body.grant.clone(),
+                        ..update(MeshUpdateAction::Settings, None)
+                    },
+                    ctx,
+                ),
+            )
+            .await
+        })
+    }
+}
+
+#[derive(Debug)]
+pub struct RequireBound;
+
+impl SubResource for RequireBound {
+    type Of = MeshInstance;
+    type Body = Singleton;
+    type Output = MeshUpdateOutput;
+
+    fn post(
+        key: SystemKey,
+        body: Singleton,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
+        Box::pin(async move {
+            let summary = format!("system `{}` would require identity-bound certs", key.id);
+            on_system(
+                Self::TOOL.name,
+                key,
+                &body,
+                summary,
+                ctx,
+                crate::mesh_update(update(MeshUpdateAction::RequireBound, None), ctx),
+            )
+            .await
+        })
+    }
+}

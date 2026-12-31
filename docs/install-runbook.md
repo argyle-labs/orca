@@ -115,14 +115,13 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
 
 - **Linux only.** Privileged ops exist only on Linux. On macOS (and any other
   OS) every privileged op fails with "… is Linux-only"; orca installs no helper
-  and no sudoers grant there, and `orca identity privilege repair` reports that
-  the drop-in is only managed on Linux.
+  and no sudoers grant there.
 - **The helper must be installed.** If `/usr/local/libexec/orca/orca` is
   missing, every privileged op fails with an error naming it. orca never falls
-  back to the running binary. Fix: `sudo orca identity privilege repair`.
+  back to the running binary. Fix: install the helper, then re-run `sudo orca system install --service-user <user>`, which rewrites the sudoers drop-in.
 - **The helper must be trusted.** The seam elevates only an absolute path that
   is a real file, not a symlink, and that file and every parent directory must
-  be owned by root and not writable by group or other. `repair`, the sudoers
+  be owned by root and not writable by group or other. `orca system install`, the sudoers
   drift check and the seam all use the same check, so they cannot disagree.
   `sudo` itself comes from a fixed list (`/usr/bin/sudo`, `/bin/sudo`,
   `/usr/local/bin/sudo`), never from `PATH`, and must pass the same check.
@@ -131,7 +130,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   filesystem lives in RAM and is rebuilt at every boot, so orca keeps the
   helper and the drop-in on the flash drive
   (`/boot/config/plugins/orca/`) and reinstalls both at boot from a
-  marked block in `/boot/config/go`; `repair` rewrites all three.
+  marked block in `/boot/config/go`; `orca system install` rewrites all three.
 - **Every call has a timeout, on both sides.** The root helper stops itself at
   its own limit; the caller waits a little longer. If the caller's limit fires,
   it sends SIGTERM (which sudo relays to the helper), waits 10 s, then sends
@@ -172,9 +171,9 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
 - **Workstation power grants.** A member is a workstation only when root lists
   `workstation` in `/etc/orca/member-classes` (root-owned, not group- or
   world-writable, one class per line) and logind's `seat0` reports
-  `CAN_GRAPHICAL=1`. On a workstation, `orca identity privilege repair` grants
+  `CAN_GRAPHICAL=1`. On a workstation, `orca system install --service-user <user>` grants
   the service user exactly what wake-on-LAN and idle sleep need. On any other
-  member, `repair` removes the polkit rule, the helper and the sudoers line.
+  member, it removes the polkit rule, the helper and the sudoers line.
   - `/etc/polkit-1/rules.d/50-orca-power.rules` answers `yes` for the service
     user only, for these logind actions only: `org.freedesktop.login1.suspend`
     and `suspend-multiple-sessions` (idle sleep), and
@@ -186,7 +185,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
     `<user> ALL=(root) NOPASSWD: /usr/local/libexec/orca-wol persist`. It reads
     at most eight MACs from stdin, accepts only the MACs of this host's wired
     NICs, and renders a fixed template whose only variable is `MACAddress=`, written atomically with mode `0644`.
-  - The daemon holds no capability. Root installs the helper by hand; `repair`
+  - The daemon holds no capability. Root installs the helper by hand; install
     never copies or downloads it. Each release ships
     `orca-wol-<version>-<target>` with its `.sha256`. Check the sum, then
     install it as `/usr/local/libexec/orca-wol`, owned by root with no group or
@@ -195,12 +194,12 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
     ```sh
     sha256sum -c orca-wol-<version>-<target>.sha256
     sudo install -D -m 0750 -o root -g root orca-wol-<version>-<target> /usr/local/libexec/orca-wol
-    sudo orca identity privilege repair
+    sudo orca system install --service-user <user>
     ```
 
-    `repair` then sets the group to the service user's, mode `0750`, and the
+    Install then sets the group to the service user's, mode `0750`, and the
     file capability `cap_net_admin+ep` and nothing else. Without the helper,
-    `repair` says `orca-wol not installed: wake-on-LAN
+    Install says `orca-wol not installed: wake-on-LAN
     must be armed manually (ethtool -s <iface> wol g)`. The helper takes
     exactly `arm <iface>`, where the interface must be a wired NIC in
     `/sys/class/net`, and sets magic-packet wake-on-LAN. The daemon runs it
@@ -222,13 +221,13 @@ automatic; the full model, security anchors, and manual fallback live in
 ```sh
 orca system list --discovery                 # see candidates + members on the segment
 orca system list --pending                  # (on the joiner) shows an incoming offer + its code
-orca system join --action accept <6-char-code>     # (on the joiner) completes pairing
+orca systems accept create --id <this-id> --code <6-char-code>     # (on the joiner) completes pairing
 ```
 
 If mDNS is blocked or the joiner is on a different subnet, push an offer to a
-specific address from a secure member with `orca system join --action offer <addr>`, or dial the
-inviter from the joiner with `orca system join --action connect <addr>`. A fresh
-joiner is **insecure** (holds only its own plugins' secrets) until a secure member promotes it with `orca system mesh tier update --action promote --id <joiner-id>`.
+specific address from a secure member with `orca systems offer create --id <candidate-id>`, or dial the
+inviter from the joiner with `orca systems create --addr <addr> --token <token>`. A fresh
+joiner is **insecure** (holds only its own plugins' secrets) until a secure member promotes it with `orca systems patch --id <joiner-id> --tier secure`.
 
 ---
 
@@ -237,7 +236,7 @@ joiner is **insecure** (holds only its own plugins' secrets) until a secure memb
 ```sh
 ssh "orca@$HOST" '~/.local/bin/orca system detail'   # reports the running version
 curl -sS "http://$HOST:12000/api/health"             # {"ok":true}
-orca system list                                        # the new host appears, healthy
+orca systems list                                        # the new host appears, healthy
 ```
 
 The daemon listens on HTTP `:12000`, HTTPS `:12443`, and mesh mTLS `:12002`
@@ -312,3 +311,5 @@ binary handles systemd, OpenRC, and Unraid rc scripts.
 - [`fleet-wipe-rejoin-runbook.md`](fleet-wipe-rejoin-runbook.md) — coordinated
   identity collapse + re-pair.
 - [`planned/`](planned/README.md) — install/lifecycle scope (§1.8 host lifecycle).
+
+Every operation named here is generated: see [`docs/api/`](api/) and [`docs/cli/`](cli/).
