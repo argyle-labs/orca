@@ -201,57 +201,6 @@ pub(crate) enum Hold {
     LeasedBy(String),
 }
 
-#[orca::object(omit_empty, args, no_clone)]
-#[orca(default)]
-pub struct StorageLockArgs {
-    #[arg(long)]
-    pub path: String,
-    #[arg(long)]
-    #[orca(description = "Who holds the lease, e.g. a job or user name.")]
-    pub holder: String,
-    #[arg(long)]
-    #[orca(
-        description = "Lease length. Default 1h; capped by the quota config's `maxLeaseSecs` (default 24h)."
-    )]
-    pub ttl_secs: Option<u64>,
-}
-
-#[orca::object(args, no_default)]
-pub struct StorageUnlockArgs {
-    #[arg(long)]
-    #[orca(description = "The lease id, from `storage lock`.")]
-    pub id: utils::id::Id,
-}
-
-#[orca::object(args, copy)]
-#[orca(default)]
-pub struct StorageLockResetArgs {}
-
-#[orca::object(no_clone)]
-pub struct StorageLockResetOutput {
-    #[orca(description = "Where the unreadable lease file now lives.")]
-    pub moved_to: String,
-}
-
-#[orca::object(args, copy)]
-#[orca(default)]
-pub struct StorageLockListArgs {}
-
-#[orca::object(no_clone)]
-pub struct StorageLockListOutput {
-    pub active: Vec<Lease>,
-    #[orca(
-        description = "Leases past their expiry; they protect nothing and are dropped by the next executing quota run."
-    )]
-    pub expired: Vec<Lease>,
-    #[orca(
-        default,
-        skip_if = "Vec::is_empty",
-        description = "Active leases at or above a quota root; they protect nothing. Empty when the quota config cannot be loaded."
-    )]
-    pub covering_root: Vec<Lease>,
-}
-
 #[cfg(test)]
 pub(crate) fn own_store() -> (tempfile::TempDir, LeaseStore) {
     let dir = tempfile::tempdir().unwrap();
@@ -284,19 +233,5 @@ mod tests {
         assert!(store.expired().unwrap().contains(&lease));
         assert!(store.remove_expired().unwrap().contains(&lease));
         assert!(!store.expired().unwrap().contains(&lease));
-    }
-
-    #[test]
-    fn unlock_takes_only_a_v7_lease_id() {
-        let v7 = utils::id::new();
-        let args: StorageUnlockArgs =
-            serde_json::from_str(&format!("{{\"id\":\"{v7}\"}}")).unwrap();
-        assert_eq!(args.id.as_str(), v7);
-        assert!(
-            serde_json::from_str::<StorageUnlockArgs>(
-                "{\"id\":\"f47ac10b-58cc-4372-a567-0e02b2c3d479\"}"
-            )
-            .is_err()
-        );
     }
 }

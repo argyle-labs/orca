@@ -26,7 +26,6 @@ tracing = { workspace = true }
 rusqlite = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["sync"] }
-clap = { workspace = true }
 
 rust-embed = { workspace = true }
 

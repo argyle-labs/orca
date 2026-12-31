@@ -33,21 +33,5 @@ pub struct GpuSeries {
     pub memory: ChartSeries,
 }
 
-#[orca::object(aliases = snake)]
-pub struct SystemChartsView {
-    pub cpu: ChartSeries,
-    pub mem: ChartSeries,
-    #[orca(
-        description = "1-min load average normalised to a 0–100% scale. Empty series until the history ring starts retaining a load field — `SystemHistoryPoint` does not record it today, so the points vector is always empty here."
-    )]
-    pub load: ChartSeries,
-    pub gpus: Vec<GpuSeries>,
-    pub samples_count: usize,
-    #[orca(
-        description = "Time span between earliest and latest sample (seconds). Zero when the series has fewer than 2 points."
-    )]
-    pub window_secs: i64,
-}
-
 #[cfg(test)]
 mod tests {}

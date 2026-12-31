@@ -16,19 +16,16 @@ dispatch = { workspace = true, default-features = true, features = ["core"] }
 plugin-loader = { workspace = true }
 contract = { workspace = true }
 orca = { workspace = true }
-schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }
 db = { workspace = true, default-features = true }
-hosts = { workspace = true }
 secrets = { workspace = true }
 notifications = { workspace = true, default-features = true }
 url = { workspace = true }
 anyhow = { workspace = true }
 num-traits = { workspace = true }
-async-trait = { workspace = true }
 tokio = { workspace = true, features = ["rt", "fs"] }
 tracing = { workspace = true }
 sha2 = { workspace = true }

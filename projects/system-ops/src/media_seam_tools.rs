@@ -27,43 +27,6 @@ pub struct MediaFanOut<T> {
     pub results: Vec<MediaBackendResult<T>>,
 }
 
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct MediaScopeArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose backends are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Scope to one backend-local library/section.")]
-    pub library: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Scope to one filesystem path.")]
-    pub path: Option<String>,
-    #[arg(long = "id")]
-    #[orca(description = "Scope to one item by external id `<source>:<id>`. Repeatable.")]
-    pub ids: Vec<String>,
-    #[arg(long)]
-    #[orca(description = "Scope to one item by title.")]
-    pub title: Option<String>,
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct MediaSeriesArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose backends are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Series name (case-insensitive).")]
-    pub series: Option<String>,
-}
-
 pub const SERIES_AUDIT: &str = contract::diagnostics::audits::MEDIA_SERIES;
 pub const PARITY_AUDIT: &str = contract::diagnostics::audits::MEDIA_PARITY;
 

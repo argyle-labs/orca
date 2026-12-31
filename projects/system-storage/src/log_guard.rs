@@ -945,23 +945,6 @@ pub fn register_audit() {
     contract::diagnostics::register_audit(LOGS_AUDIT, log_findings);
 }
 
-#[orca::object(omit_empty, args, rename_all = "camelCase")]
-#[orca(default)]
-pub struct DiskLogsRepairArgs {
-    #[arg(long = "action", value_parser = parse_action)]
-    #[orca(
-        description = "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `activities.patch` replays them."
-    )]
-    pub actions: Vec<LogAction>,
-}
-
-#[orca::object(verbatim, no_clone)]
-#[orca(untagged)]
-pub enum DiskLogsRepairOutput {
-    Plan(Box<ExecutionPlan>),
-    Report(LogRepairReport),
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

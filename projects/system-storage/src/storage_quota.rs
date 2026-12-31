@@ -1911,10 +1911,6 @@ pub(crate) fn canonical_home(home: Option<&Path>) -> Option<PathBuf> {
     home.and_then(|h| std::fs::canonicalize(h).ok())
 }
 
-#[orca::object(args, copy)]
-#[orca(default)]
-pub struct StorageQuotaListArgs {}
-
 #[orca::object]
 pub struct ClassReport {
     pub class: PathClass,
@@ -1966,10 +1962,6 @@ fn invalidate_list_cache() {
         *g = None;
     }
 }
-
-#[orca::object(args, copy)]
-#[orca(default)]
-pub struct StorageQuotaEnforceArgs {}
 
 #[orca::object(no_clone)]
 pub struct StorageQuotaEnforceOutput {
@@ -2469,26 +2461,6 @@ pub(crate) fn check_base_structure(base: &str, home: Option<&Path>) -> Result<()
         return Err("is or contains a system directory");
     }
     Ok(())
-}
-
-#[orca::object(omit_empty, args, no_clone)]
-#[orca(default)]
-pub struct StorageQuotaConfigUpsertArgs {
-    #[arg(long)]
-    #[orca(
-        description = "`fleet`, `class:<name>` (e.g. `class:ci-runner`) or `member:<id>`; the most specific scope wins per field and per path class. Defaults to this member."
-    )]
-    pub scope: Option<String>,
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub config: QuotaConfig,
-}
-
-#[orca::object(omit_empty, no_clone)]
-pub struct StorageQuotaConfigUpsertOutput {
-    pub scope: String,
-    pub config: QuotaConfig,
-    pub warning: Option<String>,
 }
 
 fn janitor_roots_of(cfg: &QuotaConfig, bases: &[PathBuf], home: Option<&Path>) -> Vec<PathBuf> {
@@ -4742,19 +4714,5 @@ mod tests {
             let w = scope_write_check(&s, "me").unwrap().unwrap();
             assert!(w.contains(&s.token()) && w.contains("#1249"), "{w}");
         }
-    }
-
-    #[test]
-    fn upsert_args_flatten_the_config_beside_the_scope() {
-        let a: StorageQuotaConfigUpsertArgs = serde_json::from_str(
-            r#"{"scope":"class:ci-runner","enabled":true,"buildCacheKeepBytes":5,
-                "budgets":[{"class":"sccache","budgetBytes":1,"roots":["~/.cache/sccache"],"maxAgeSecs":60}]}"#,
-        )
-        .unwrap();
-        assert_eq!(a.scope.as_deref(), Some("class:ci-runner"));
-        assert_eq!(a.config.enabled, Some(true));
-        assert_eq!(a.config.build_cache_keep_bytes, Some(5));
-        assert_eq!(a.config.budgets[0].class, PathClass::Sccache);
-        assert_eq!(a.config.budgets[0].max_age_secs, Some(60));
     }
 }

@@ -12,47 +12,6 @@ use graphql::introspection::{
 };
 use graphql::shopify_proxy::GraphqlProxyResult;
 
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct ListSpecsArgs {
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[orca::object(aliases = snake, no_clone)]
-pub struct ListSpecsOutput {
-    pub specs: Vec<SpecMetaRow>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total rows across all pages.")]
-    pub total: Option<u64>,
-}
-
-#[orca::object(args, verbatim, no_clone, no_default)]
-pub struct RegisterSpecArgs {
-    pub name: String,
-    pub url: String,
-}
-
-#[orca::object(args, verbatim, no_clone, no_default)]
-pub struct UnregisterSpecArgs {
-    pub name: String,
-}
-
-#[orca::object(copy, verbatim)]
-pub struct UnregisterSpecOutput {
-    pub removed: bool,
-}
-
 #[orca::object(verbatim, no_clone)]
 pub struct GraphQlInfoData {
     pub repo: String,
@@ -306,76 +265,6 @@ mod tests {
         assert_eq!(out.repo, "empty");
         assert!(out.queries.is_empty());
         assert!(out.mutations.is_empty());
-    }
-
-    #[test]
-    fn list_specs_args_default_is_empty() {
-        let args = ListSpecsArgs::default();
-        assert!(args.limit.is_none());
-        assert!(args.cursor.is_none());
-    }
-
-    #[test]
-    fn list_specs_args_deserializes_camel_case() {
-        let args: ListSpecsArgs =
-            serde_json::from_str(r#"{"limit":25,"cursor":"abc"}"#).expect("parse");
-        assert_eq!(args.limit, Some(25));
-        assert_eq!(args.cursor.as_deref(), Some("abc"));
-    }
-
-    #[test]
-    fn list_specs_args_deserializes_empty_object() {
-        let args: ListSpecsArgs = serde_json::from_str("{}").expect("parse");
-        assert!(args.limit.is_none());
-        assert!(args.cursor.is_none());
-    }
-
-    #[test]
-    fn list_specs_output_omits_absent_cursor_and_total() {
-        let out = ListSpecsOutput {
-            specs: vec![],
-            next_cursor: None,
-            total: None,
-        };
-        let s = serde_json::to_string(&out).expect("serialize");
-        assert_eq!(s, r#"{"specs":[]}"#);
-    }
-
-    #[test]
-    fn list_specs_output_includes_present_cursor_and_total() {
-        let out = ListSpecsOutput {
-            specs: vec![],
-            next_cursor: Some("next".to_owned()),
-            total: Some(7),
-        };
-        let s = serde_json::to_string(&out).expect("serialize");
-        assert!(s.contains(r#""nextCursor":"next""#));
-        assert!(s.contains(r#""total":7"#));
-    }
-
-    #[test]
-    fn register_spec_args_roundtrip() {
-        let args: RegisterSpecArgs =
-            serde_json::from_str(r#"{"name":"foo","url":"https://x/y.json"}"#).expect("parse");
-        assert_eq!(args.name, "foo");
-        assert_eq!(args.url, "https://x/y.json");
-        let s = serde_json::to_string(&args).expect("serialize");
-        assert!(s.contains(r#""name":"foo""#));
-        assert!(s.contains(r#""url":"https://x/y.json""#));
-    }
-
-    #[test]
-    fn unregister_spec_args_parse() {
-        let args: UnregisterSpecArgs = serde_json::from_str(r#"{"name":"bar"}"#).expect("parse");
-        assert_eq!(args.name, "bar");
-    }
-
-    #[test]
-    fn unregister_spec_output_serializes_bool() {
-        let s = serde_json::to_string(&UnregisterSpecOutput { removed: true }).expect("serialize");
-        assert_eq!(s, r#"{"removed":true}"#);
-        let s = serde_json::to_string(&UnregisterSpecOutput { removed: false }).expect("serialize");
-        assert_eq!(s, r#"{"removed":false}"#);
     }
 
     #[test]

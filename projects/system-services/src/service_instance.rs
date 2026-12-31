@@ -74,19 +74,6 @@ fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
     Ok(out)
 }
 
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct ServiceInstanceListArgs {
-    #[arg(long)]
-    #[orca(description = "Max instances to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
 pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
     let Some((id, name)) = endpoint_db::find_key(key.trim())? else {
         return Ok(false);

@@ -1,17 +1,5 @@
 use plugin_toolkit::service::{BackupArtifact, ServiceProvider};
 
-#[orca::object(no_clone)]
-pub struct ServiceListOutput {
-    pub providers: Vec<ServiceProvider>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total providers across all pages.")]
-    pub total: Option<u64>,
-}
-
 #[orca::object(args, no_debug)]
 #[orca(default)]
 pub struct EndpointArgs {
@@ -65,38 +53,6 @@ impl std::fmt::Debug for EndpointArgs {
     rename_all = "snake_case",
     description = "What a service create does."
 )]
-pub enum ServiceCreateAction {
-    #[orca(description = "Build the backend's `WorkloadSpec` and place it on a deploy target.")]
-    Deploy,
-    #[orca(description = "Snapshot a service instance's config/data into a restorable artifact.")]
-    Backup,
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct ServiceCreateArgs {
-    #[arg(long, value_enum)]
-    #[orca(description = "Which create action to run: `deploy` or `backup`.")]
-    pub action: Option<ServiceCreateAction>,
-    #[command(flatten)]
-    pub endpoint: EndpointArgs,
-    #[arg(long)]
-    #[orca(
-        description = "`deploy`: UUID of the deploy target to launch on. Absent = the single target matching `--host` + `--runtime`."
-    )]
-    pub target_id: Option<utils::id::Id>,
-    #[arg(long)]
-    #[orca(
-        description = "`deploy`: also publish every port on `127.0.0.1`, for same-host clients such as a reverse proxy whose upstream is loopback."
-    )]
-    pub loopback_publish: bool,
-}
-
-#[orca::object(no_clone)]
-pub struct BackupOutput {
-    pub artifact: BackupArtifact,
-}
-
 #[orca::object(
     args,
     copy,
@@ -104,37 +60,6 @@ pub struct BackupOutput {
     rename_all = "snake_case",
     description = "What a service update does."
 )]
-pub enum ServiceUpdateAction {
-    #[orca(description = "Apply service-specific configuration to an instance idempotently.")]
-    Configure,
-    #[orca(description = "Restore a service instance from a backup artifact path.")]
-    Restore,
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct ServiceUpdateArgs {
-    #[arg(long, value_enum)]
-    #[orca(description = "Which update action to run: `configure` or `restore`.")]
-    pub action: Option<ServiceUpdateAction>,
-    #[command(flatten)]
-    pub endpoint: EndpointArgs,
-    #[arg(long, default_value = "{}")]
-    #[orca(default)]
-    #[orca(
-        description = "`configure`: service-specific configuration payload (JSON the backend interprets). Defaults to `{}`."
-    )]
-    pub config: String,
-    #[arg(long)]
-    #[orca(description = "`restore`: path of the backup artifact to restore from.")]
-    pub from: Option<String>,
-}
-
-#[orca::object(copy)]
-pub struct OkOutput {
-    pub ok: bool,
-}
-
 #[orca::object(args, no_clone, no_debug)]
 #[orca(default)]
 pub struct ServiceHealthArgs {
@@ -177,48 +102,9 @@ impl std::fmt::Debug for ServiceHealthArgs {
     }
 }
 
-#[orca::object(
-    omit_empty,
-    no_clone,
-    description = "One backend's projected health in the fleet aggregate."
-)]
-pub struct ServiceHealthRow {
-    pub provider: String,
-    #[orca(
-        description = "Which registered instance this row reports on. `None` when the provider has no registered instance — the row is then a statement about the REGISTRY, not about the software's health (#615)."
-    )]
-    pub instance: Option<String>,
-    pub health: contract::health::Health,
-    pub detail: Option<String>,
-    #[orca(default, description = "What this row needs, and the fixes.")]
-    pub remedies: Vec<contract::Remedy>,
-}
-
-#[orca::object(no_clone)]
-pub struct ServiceHealthOutput {
-    #[orca(
-        default,
-        description = "One row per probed backend, sorted by provider name."
-    )]
-    pub services: Vec<ServiceHealthRow>,
-    #[orca(
-        default,
-        skip_if = "Vec::is_empty",
-        description = "Per-backend probe failures (timeouts, transport errors). Recorded, not fatal — a failing backend still appears in `services` as `unknown`."
-    )]
-    pub errors: Vec<String>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn blank_target_id_fails_to_parse() {
-        let parsed: Result<ServiceCreateArgs, _> =
-            serde_json::from_value(serde_json::json!({ "targetId": "" }));
-        assert!(parsed.is_err());
-    }
 
     #[test]
     fn endpoint_args_deserialize_defaults() {
@@ -231,57 +117,5 @@ mod tests {
         assert!(args.runtime.is_none());
         assert!(args.method.is_none());
         assert_eq!(args.token, "");
-    }
-
-    #[test]
-    fn list_output_serializes_camel_case() {
-        let out = ServiceListOutput {
-            providers: vec![],
-            next_cursor: None,
-            total: None,
-        };
-        let v = serde_json::to_value(&out).unwrap();
-        assert!(v["providers"].as_array().unwrap().is_empty());
-    }
-
-    #[test]
-    fn ok_output_serializes() {
-        let v = serde_json::to_value(OkOutput { ok: true }).unwrap();
-        assert_eq!(v["ok"], true);
-    }
-
-    #[test]
-    fn update_args_nest_endpoint_and_from() {
-        let args: ServiceUpdateArgs = serde_json::from_str(
-            r#"{"action":"restore","endpoint":{"service":"svc","instance":"i"},"from":"/tmp/backup.tar"}"#,
-        )
-        .unwrap();
-        assert_eq!(args.action, Some(ServiceUpdateAction::Restore));
-        assert_eq!(args.endpoint.service, "svc");
-        assert_eq!(args.endpoint.instance, "i");
-        assert_eq!(args.from.as_deref(), Some("/tmp/backup.tar"));
-    }
-
-    #[test]
-    fn update_args_default_config_is_empty() {
-        let args: ServiceUpdateArgs =
-            serde_json::from_str(r#"{"endpoint":{"service":"svc","instance":"i"}}"#).unwrap();
-        assert_eq!(args.config, "");
-        assert_eq!(args.endpoint.service, "svc");
-    }
-
-    #[test]
-    fn backup_output_wraps_artifact() {
-        let out = BackupOutput {
-            artifact: BackupArtifact {
-                service: "svc".into(),
-                instance: "i".into(),
-                path: "/p".into(),
-                ..Default::default()
-            },
-        };
-        let v = serde_json::to_value(&out).unwrap();
-        assert_eq!(v["artifact"]["service"], "svc");
-        assert_eq!(v["artifact"]["path"], "/p");
     }
 }

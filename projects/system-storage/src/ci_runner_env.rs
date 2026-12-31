@@ -128,20 +128,6 @@ pub struct RunnerRestart {
     pub detail: Option<String>,
 }
 
-#[orca::object(eq)]
-pub struct CiRunnerEnvReport {
-    pub config: String,
-    pub changes: Vec<EnvChange>,
-    pub restart: RunnerRestart,
-}
-
-#[orca::object(verbatim, no_clone)]
-#[orca(untagged)]
-pub enum CiRunnerEnvSetOutput {
-    Plan(Box<ExecutionPlan>),
-    Report(CiRunnerEnvReport),
-}
-
 fn valid_key(key: &str) -> bool {
     let mut bytes = key.bytes();
     bytes

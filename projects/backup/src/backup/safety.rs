@@ -23,21 +23,6 @@ pub struct BackupSafetyArgs {
     pub instance: Option<String>,
 }
 
-#[orca::object(omit_empty, no_clone, description = "One test restore that ran.")]
-pub struct BackupVerifyRow {
-    pub kind: String,
-    pub instance: String,
-    #[orca(description = "Target the backup was restored from (`<kind>/<name>`).")]
-    pub target: String,
-    pub verification: Option<BackupVerification>,
-    pub error: Option<String>,
-}
-
-#[orca::object(default, no_clone)]
-pub struct BackupVerifyOutput {
-    pub verified: Vec<BackupVerifyRow>,
-}
-
 #[orca::object(
     copy,
     eq,

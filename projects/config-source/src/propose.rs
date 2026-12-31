@@ -33,32 +33,6 @@ inventory::submit! {
     orca::SchemaFragment { name: "config_source_proposals", sql: PROPOSALS_SQL }
 }
 
-#[orca::object(args, verbatim)]
-pub struct ProposeArgs {
-    #[arg(long)]
-    #[orca(description = "File name under `config/_fleet/`, e.g. `rollout.toml`.")]
-    pub document: String,
-    #[arg(long)]
-    #[orca(description = "The whole new document. It must pass the document's typed validation.")]
-    pub text: String,
-    #[arg(long)]
-    #[orca(
-        description = "The commit the edit was made against; the proposal branch starts there, so a newer change to the document shows as a conflict on the forge."
-    )]
-    pub base: String,
-    #[arg(long)]
-    #[orca(description = "Title of the change request.")]
-    pub title: String,
-    #[arg(long)]
-    #[orca(description = "The setting this change proposes, when a setting asked for it.")]
-    pub setting: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "The value the setting would take once the change is merged and applied."
-    )]
-    pub value: Option<String>,
-}
-
 #[orca::object(eq)]
 pub struct Proposal {
     pub id: String,

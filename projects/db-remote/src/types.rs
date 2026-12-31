@@ -16,67 +16,11 @@ pub struct SchemaDbEntry {
     pub tls: DbTls,
 }
 
-#[orca::object(args, no_clone, crate = ::orca)]
-#[orca(default)]
-pub struct ListSchemasArgs {
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[orca::object(aliases = snake, no_clone)]
-pub struct ListSchemasOutput {
-    pub schemas: Vec<SchemaDbEntry>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total rows across all pages.")]
-    pub total: Option<u64>,
-}
-
-#[orca::object(args, no_clone, no_default)]
-pub struct AddSchemaArgs {
-    pub name: String,
-    pub database: String,
-    pub user: String,
-    #[schemars(extend("x-orca-secret" = true))]
-    pub password: String,
-    #[orca(optional)]
-    pub container: Option<String>,
-    #[orca(optional)]
-    pub host: Option<String>,
-    #[orca(optional)]
-    pub port: Option<u16>,
-    #[orca(optional)]
-    pub domains_file: Option<String>,
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "TLS for the connection: `verify` (default) checks the server against the public root CAs; `ca_pem` trusts only the CA in the given `file`; `disabled` connects in plaintext. CLI: verify | disabled | file:<path>."
-    )]
-    pub tls: Option<DbTls>,
-}
-
 #[orca::object(verbatim, no_clone)]
 pub struct SchemaMutationResult {
     pub name: String,
     pub changed: bool,
 }
-
-#[orca::object(args, verbatim, no_clone, no_default)]
-pub struct RemoveSchemaArgs {
-    pub name: String,
-}
-
-#[orca::object(args, copy, verbatim, no_default)]
-pub struct GetSchemaArgs {}
 
 #[orca::object(verbatim, no_clone, description = "One row in `tabs[*].tables`.")]
 pub struct SchemaTableInfo {
@@ -138,12 +82,4 @@ pub struct GetSchemaOutput {
     pub show_tabs: bool,
     #[orca(optional)]
     pub errors: Option<Vec<String>>,
-}
-
-#[orca::object(args, copy, verbatim, no_default)]
-pub struct GetSchemaDomainsArgs {}
-
-#[orca::object(verbatim, no_clone)]
-pub struct GetSchemaDomainsOutput {
-    pub domains: Vec<SchemaDomain>,
 }

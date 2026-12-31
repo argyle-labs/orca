@@ -4000,7 +4000,6 @@ name = "orca-files"
 version = "0.2.27"
 dependencies = [
  "anyhow",
- "clap",
  "notify",
  "orca",
  "orca-contract",
@@ -4924,14 +4923,12 @@ name = "orca-system-ops"
 version = "0.2.27"
 dependencies = [
  "anyhow",
- "async-trait",
  "num-traits",
  "orca",
  "orca-contract",
  "orca-db",
  "orca-dispatch",
  "orca-files",
- "orca-hosts",
  "orca-notifications",
  "orca-plugin-loader",
  "orca-plugin-toolkit",
@@ -4939,7 +4936,6 @@ dependencies = [
  "orca-system",
  "orca-utils",
  "orca-workspace-hack",
- "schemars 1.2.1",
  "serde",
  "serde_json",
  "sha2 0.11.3",

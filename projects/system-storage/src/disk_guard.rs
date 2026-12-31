@@ -323,26 +323,6 @@ fn check_ci_root(root: &Path, home: Option<&Path>) -> Result<(), &'static str> {
     Ok(())
 }
 
-#[orca::object(omit_empty, args, no_clone)]
-#[orca(default)]
-pub struct DiskGuardConfigUpsertArgs {
-    #[arg(long)]
-    #[orca(
-        description = "`fleet`, `class:<name>` or `member:<id>`; the most specific scope's row applies whole. Defaults to this member."
-    )]
-    pub scope: Option<String>,
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub config: DiskGuardConfig,
-}
-
-#[orca::object(omit_empty, no_clone)]
-pub struct DiskGuardConfigUpsertOutput {
-    pub scope: String,
-    pub config: DiskGuardConfig,
-    pub warning: Option<String>,
-}
-
 #[orca::object(copy, eq, hash, ord, args, rename_all = "kebab-case")]
 pub enum CleanupClass {
     RustTargets,
@@ -454,13 +434,6 @@ pub struct CleanupItem {
 pub struct DiskCleanupReport {
     pub items: Vec<CleanupItem>,
     pub freed_bytes: u64,
-}
-
-#[orca::object(verbatim, no_clone)]
-#[orca(untagged)]
-pub enum DiskCleanupOutput {
-    Plan(Box<ExecutionPlan>),
-    Report(DiskCleanupReport),
 }
 
 #[derive(Clone, Debug)]

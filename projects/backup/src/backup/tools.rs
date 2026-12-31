@@ -85,17 +85,6 @@ pub struct ProvidersOutput {
     pub system_errors: Vec<String>,
 }
 
-#[orca::object(
-    verbatim,
-    no_clone,
-    description = "`backup.detail` payload — one variant per `view`."
-)]
-#[orca(untagged)]
-pub enum BackupDetailOutput {
-    Providers(ProvidersOutput),
-    Targets(TargetsOutput),
-}
-
 async fn backup_providers_live() -> ProvidersOutput {
     let mut providers = Vec::new();
     for p in provider::providers() {
@@ -314,33 +303,6 @@ pub struct BackupRunOutput {
     pub system_errors: Vec<String>,
 }
 
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct BackupRunArgs {
-    #[arg(long)]
-    #[orca(description = "Kind to back up (e.g. `host`).")]
-    pub kind: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Instance to back up. Omit for every instance the kind advertises.")]
-    pub instance: Option<String>,
-    #[arg(long)]
-    #[orca(default)]
-    #[orca(
-        description = "Back up EVERY registered kind. Opt-in: with neither `--kind` nor `--all`, the run refuses and lists the kinds so a caller chooses explicitly."
-    )]
-    pub all: bool,
-    #[arg(skip)]
-    #[orca(default, skip_if = "std::ops::Not::not")]
-    #[orca(
-        description = "INTERNAL. Run on this system only. Not an operator-facing flag — see `BackupDetailArgs::local_only`. It terminates the fan-out at one hop."
-    )]
-    pub local_only: bool,
-}
-
-#[orca::object(args, copy)]
-#[orca(default)]
-pub struct BackupCheckArgs {}
-
 #[orca::object(no_clone)]
 pub struct CollisionInfo {
     pub backing_key: String,
@@ -352,39 +314,6 @@ pub struct CollisionInfo {
         description = "True when one path nests under the other (vs an exact same-folder clash)."
     )]
     pub nested: bool,
-}
-
-#[orca::object(default, no_clone)]
-pub struct BackupCheckOutput {
-    #[orca(description = "Fleet-wide same-folder collisions detected (empty = all clear).")]
-    pub collisions: Vec<CollisionInfo>,
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct BackupRestoreArgs {
-    #[arg(long)]
-    #[orca(description = "Kind to restore (e.g. `host`).")]
-    pub kind: String,
-    #[arg(long)]
-    #[orca(description = "Instance to restore. Defaults to `default`.")]
-    pub instance: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "The backup id to restore (from `backup.list`), or `latest`. REQUIRED for MCP/REST; on the CLI you may instead pass `--approve-all`."
-    )]
-    pub id: Option<String>,
-    #[arg(long, default_value_t = false)]
-    #[orca(
-        description = "Restore the latest backup without naming an id. The explicit acknowledgement that makes a no-`--id` restore run."
-    )]
-    pub approve_all: bool,
-    #[arg(skip)]
-    #[orca(default, skip_if = "std::ops::Not::not")]
-    #[orca(
-        description = "INTERNAL. Restore on this system only — set by the routing hop once the holder has been resolved. Not an operator-facing flag: a restore is addressed by BACKUP ID, and finding its host is orca's problem."
-    )]
-    pub local_only: bool,
 }
 
 #[orca::object(
@@ -407,21 +336,6 @@ pub enum BackupRestoreOutput {
 enum Holder {
     Here,
     On(String),
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct BackupSyncArgs {
-    #[arg(long)]
-    #[orca(
-        description = "Kind to sync (e.g. `game-saves`). Only kinds that advertise `syncable` are accepted; `host` never is."
-    )]
-    pub kind: String,
-    #[arg(long)]
-    #[orca(
-        description = "One instance to sync. Omit for every instance the kind advertises here plus every instance already present in the kind's targets, so a host pulls instances it has never backed up."
-    )]
-    pub instance: Option<String>,
 }
 
 #[orca::object(
@@ -448,20 +362,6 @@ pub struct SyncInstanceOutcome {
         default,
         skip_if = "Vec::is_empty",
         description = "Failures for this instance; the run continued past them."
-    )]
-    pub errors: Vec<String>,
-}
-
-#[orca::object(default, no_clone)]
-pub struct BackupSyncOutput {
-    pub kind: String,
-    #[orca(description = "Targets bound to the kind that were synced (`<kind>/<name>`).")]
-    pub targets: Vec<String>,
-    pub instances: Vec<SyncInstanceOutcome>,
-    #[orca(
-        default,
-        skip_if = "Vec::is_empty",
-        description = "Failures not tied to one instance: enumeration, target refresh/open/sync."
     )]
     pub errors: Vec<String>,
 }
@@ -1295,24 +1195,6 @@ mod tests {
     }
 
     #[test]
-    fn backup_detail_output_providers_is_untagged() {
-        let out = BackupDetailOutput::Providers(ProvidersOutput {
-            system_errors: Vec::new(),
-            providers: vec![ProviderInfo {
-                system: String::new(),
-                kind: "host".into(),
-                title: "Host".into(),
-                instances: vec![],
-            }],
-        });
-        let s = serde_json::to_string(&out).unwrap();
-        assert_eq!(
-            s,
-            r#"{"providers":[{"kind":"host","title":"Host","instances":[]}]}"#
-        );
-    }
-
-    #[test]
     fn target_info_and_output_serialize_camel_case() {
         let info = TargetInfo {
             system: String::new(),
@@ -1390,44 +1272,6 @@ mod tests {
         let s = serde_json::to_string(&out).unwrap();
         assert!(s.contains(r#""nextCursor":"abc""#));
         assert!(s.contains(r#""total":3"#));
-    }
-
-    #[test]
-    fn collision_info_and_check_output_serialize_camel_case() {
-        let ci = CollisionInfo {
-            backing_key: "nfs://nas/b".into(),
-            party_a: "kolvo:host/kolvo".into(),
-            party_b: "mimir:host/mimir".into(),
-            path_a: "hosts/x".into(),
-            path_b: "hosts/x".into(),
-            nested: false,
-        };
-        let s = serde_json::to_string(&ci).unwrap();
-        assert!(s.contains(r#""backingKey":"nfs://nas/b""#));
-        assert!(s.contains(r#""partyA":"kolvo:host/kolvo""#));
-        assert!(s.contains(r#""nested":false"#));
-
-        let empty = BackupCheckOutput::default();
-        assert_eq!(
-            serde_json::to_string(&empty).unwrap(),
-            r#"{"collisions":[]}"#
-        );
-    }
-
-    #[test]
-    fn run_args_all_defaults_false() {
-        let args = BackupRunArgs::default();
-        assert!(args.kind.is_none());
-        assert!(args.instance.is_none());
-        assert!(!args.all);
-    }
-
-    #[test]
-    fn restore_args_default_instance_is_default_const() {
-        let args = BackupRestoreArgs::default();
-        let instance = args.instance.as_deref().unwrap_or(DEFAULT_INSTANCE);
-        assert_eq!(instance, "default");
-        assert!(!args.approve_all);
     }
 
     #[test]
@@ -1654,20 +1498,6 @@ mod tests {
         assert!(args.instance.is_none());
         assert!(args.limit.is_none());
         assert!(args.cursor.is_none());
-    }
-
-    #[test]
-    fn restore_args_explicit_id_and_approve_all_parse() {
-        let args = BackupRestoreArgs {
-            local_only: false,
-            kind: "host".into(),
-            instance: Some("kolvo".into()),
-            id: Some("20260101-000000".into()),
-            approve_all: true,
-        };
-        assert_eq!(args.instance.as_deref(), Some("kolvo"));
-        assert_eq!(args.id.as_deref(), Some("20260101-000000"));
-        assert!(args.approve_all);
     }
 
     #[test]
@@ -2123,23 +1953,6 @@ mod tests {
         }
     }
 
-    fn set_targets(json: &str) {
-        db::pool::with_pooled_or_open(|conn| {
-            db::config_store::set(
-                conn,
-                "h",
-                db::config_store::RowKey {
-                    host_owner: "h",
-                    noun: "backup",
-                    name: "targets",
-                },
-                json,
-                "h",
-            )
-        })
-        .expect("set config row");
-    }
-
     #[test]
     fn another_hosts_target_row_is_never_used() {
         with_db("replica_targets.db", || {
@@ -2223,35 +2036,6 @@ mod tests {
             }),
             restored,
         )
-    }
-
-    fn plant_foreign(root: &Path, kind: &str, instance: &str, id: &str) -> BackupRecord {
-        let slot = root.join(kind).join(instance).join(id);
-        std::fs::create_dir_all(slot.join("payload")).unwrap();
-        std::fs::write(slot.join("payload/data.txt"), b"theirs").unwrap();
-        let rec = BackupRecord {
-            id: id.into(),
-            kind: kind.into(),
-            instance: instance.into(),
-            created_ms: 1,
-            path: "payload".into(),
-            size_bytes: 6,
-            file_count: 1,
-            checksum: None,
-            payload_digest: None,
-            note: None,
-            system: String::new(),
-            writer: Some(BackupWriter {
-                host: "other-host".into(),
-                machine_id: "other-machine".into(),
-            }),
-        };
-        std::fs::write(
-            slot.join("manifest.json"),
-            serde_json::to_string(&rec).unwrap(),
-        )
-        .unwrap();
-        rec
     }
 
     #[tokio::test]
