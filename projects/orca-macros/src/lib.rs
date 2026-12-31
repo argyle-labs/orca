@@ -1,4 +1,4 @@
-use orca_macros_impl::{object, orca_async, orca_route, orca_seam, sql_row, tool};
+use orca_macros_impl::{boxed, object, orca_route, orca_seam, sql_row, tool};
 use proc_macro::TokenStream;
 use syn::{DeriveInput, parse_macro_input};
 
@@ -15,7 +15,7 @@ pub fn tool(attr: TokenStream, item: TokenStream) -> TokenStream {
 #[proc_macro_attribute]
 pub fn seam(attr: TokenStream, item: TokenStream) -> TokenStream {
     if attr.is_empty() {
-        orca_async::expand(item.into()).into()
+        boxed::expand(item.into()).into()
     } else {
         orca_seam::expand(attr.into(), item.into()).into()
     }

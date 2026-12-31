@@ -77,9 +77,7 @@ pub use ::utils;
 pub use ::utils::json;
 
 #[doc(hidden)]
-pub mod clap_in_scope {
-    pub use ::clap;
-}
+pub use ::utils::clap_in_scope;
 
 #[cfg(feature = "tools")]
 pub use ::contract;

@@ -20,9 +20,7 @@ pub use tokio;
 pub use tracing;
 
 #[doc(hidden)]
-pub mod clap_in_scope {
-    pub use ::clap;
-}
+pub use ::utils::clap_in_scope;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SchemaFragment {

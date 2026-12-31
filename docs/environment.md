@@ -146,6 +146,7 @@ explicit list built from `OrcaEnv` fields:
 | `RUSTFLAGS` | `rustflags` | `Option<String>` | UTF-8 text | unset | - |  |
 | `CARGO_BUILD_RUSTFLAGS` | `cargo_build_rustflags` | `Option<String>` | UTF-8 text | unset | - |  |
 | `OUT_DIR` | `out_dir` | `Option<PathBuf>` | a filesystem path | unset | - |  |
+| `TARGET` | `target` | `Option<String>` | UTF-8 text | unset | - |  |
 | `NEXTEST` | `nextest` | `bool` | any value (presence is the signal) | false | - |  |
 | `NEXTEST_RUN_ID` | `nextest_run_id` | `bool` | any value (presence is the signal) | false | - |  |
 | `NEXTEST_BIN_EXE_orca` | `nextest_bin_exe_orca` | `Option<PathBuf>` | a filesystem path | unset | - |  |

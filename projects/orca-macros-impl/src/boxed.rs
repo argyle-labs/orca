@@ -154,7 +154,7 @@ mod tests {
     use quote::quote;
 
     #[test]
-    fn orca_async_rewrites_trait_required_and_provided_methods() {
+    fn boxed_rewrites_trait_required_and_provided_methods() {
         let out = expand(quote! {
             pub trait Backend: Send + Sync {
                 fn name(&self) -> &str;
@@ -173,7 +173,7 @@ mod tests {
     }
 
     #[test]
-    fn orca_async_wraps_impl_bodies_and_leaves_sync_alone() {
+    fn boxed_wraps_impl_bodies_and_leaves_sync_alone() {
         let out = expand(quote! {
             impl Backend for NtfyBackend {
                 fn name(&self) -> &str { &self.name }
@@ -187,7 +187,7 @@ mod tests {
     }
 
     #[test]
-    fn orca_async_threads_elided_refs_in_generic_args_only() {
+    fn boxed_threads_elided_refs_in_generic_args_only() {
         let out = expand(quote! {
             impl<'a> Backend for B<'a> {
                 async fn rm(&self, src: Option<&str>, named: Option<&'a str>) -> bool { true }
@@ -204,7 +204,7 @@ mod tests {
     }
 
     #[test]
-    fn orca_async_rejects_non_trait_non_impl() {
+    fn boxed_rejects_non_trait_non_impl() {
         let out = expand(quote! {
             struct S;
         })

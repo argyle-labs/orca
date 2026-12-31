@@ -169,6 +169,7 @@ orca-macros = { path = "projects/orca-macros", version = "=0.0.0", registry = "g
 orca-macros-impl = { path = "projects/orca-macros-impl", version = "=0.0.0", registry = "gitea" }
 dev = { path = "projects/dev", version = "=0.0.0", registry = "gitea", package = "orca-dev" }
 dispatch = { path = "projects/dispatch", version = "=0.0.0", registry = "gitea", package = "orca-dispatch", default-features = false }
+link-all = { path = "projects/link-all", package = "orca-link-all" }
 build_env = { path = "projects/build-env", version = "=0.0.0", registry = "gitea", package = "orca-build-env" }
 environment = { path = "projects/env", version = "=0.0.0", registry = "gitea", package = "orca-env" }
 files = { path = "projects/files", version = "=0.0.0", registry = "gitea", package = "orca-files" }
@@ -267,6 +268,7 @@ members = [
     "projects/hosts",
     "projects/env",
     "projects/build-env",
+    "projects/link-all",
     "projects/utils",
     "projects/scrub",
     "projects/wire",

@@ -566,9 +566,9 @@ as `<domain>.__backend.<provider>.<verb>`.
 | `contract::route::RouteRealizer` | `route_realizer` | `route` | `realize {route, target}`, `withdraw <route>` | Route |
 | `contract::network::NetworkProvider` | `network_provider` | `network` | `list`, `upsert <NetworkSegment>`, `remove {name}` | Network |
 | `contract::network::RuleProvider` | `rule_provider` | `rule` | `list`, `upsert <ResolvedTrafficRule>`, `remove {name}` | Rule |
-| `ProviderSeam<Item = DeviceReport>` | `device_provider` | `device` | `list` | Device |
-| `ProviderSeam<Item = Automation>` | `automation_provider` | `automation` | `list`, `upsert <Automation>`, `remove {name}` | Automation |
-| `ProviderSeam<Item = Area>` | `area_provider` | `area` | `list`, `upsert <Area>`, `remove {name}` | Area |
+| `contract::network::ItemProvider<Item = DeviceReport>` | `device_provider` | `device` | `list` | Device |
+| `contract::network::ItemProvider<Item = Automation>` | `automation_provider` | `automation` | `list`, `upsert <Automation>`, `remove {name}` | Automation |
+| `contract::network::ItemProvider<Item = Area>` | `area_provider` | `area` | `list`, `upsert <Area>`, `remove {name}` | Area |
 
 A route realizer declares the route kinds it handles (`fqdn`, `lan_v4`, ...) as
 its capabilities. A network or rule provider lists what it holds and applies

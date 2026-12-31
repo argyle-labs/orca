@@ -4256,6 +4256,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-link-all"
+version = "0.0.0"
+dependencies = [
+ "orca-macros-impl",
+ "orca-workspace-hack",
+ "syn 2.0.119",
+ "tempfile",
+ "toml 1.2.3+spec-1.1.0",
+]
+
+[[package]]
 name = "orca-lint-ratchet"
 version = "0.0.0"
 dependencies = [
@@ -4797,35 +4808,48 @@ dependencies = [
  "moka",
  "notify",
  "orca",
+ "orca-acquisition",
  "orca-agents",
  "orca-auth",
  "orca-backup",
  "orca-build-env",
  "orca-config-source",
+ "orca-container-runtime",
  "orca-containers",
  "orca-contract",
  "orca-conversation",
  "orca-db",
+ "orca-db-remote",
+ "orca-deploy-target",
  "orca-dev",
  "orca-dispatch",
  "orca-env",
  "orca-files",
+ "orca-fleet-config",
+ "orca-graphql",
+ "orca-hosts",
  "orca-identities",
  "orca-inventory",
- "orca-macros-impl",
+ "orca-link-all",
  "orca-mcp",
+ "orca-media",
  "orca-mesh",
  "orca-model",
  "orca-namespace",
  "orca-net",
  "orca-notifications",
+ "orca-openapi",
  "orca-pki",
+ "orca-plugin-abi",
  "orca-plugin-loader",
+ "orca-plugin-proto",
  "orca-plugin-toolkit",
  "orca-plugins",
  "orca-rollout",
  "orca-scrub",
+ "orca-service",
  "orca-spec",
+ "orca-storage",
  "orca-system",
  "orca-system-lifecycle",
  "orca-system-ops",
@@ -4851,7 +4875,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite 0.29.0",
  "tokio-util",
- "toml 1.2.3+spec-1.1.0",
  "tower",
  "tower-http",
  "tracing",

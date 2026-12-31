@@ -2,13 +2,13 @@ use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{Expr, ExprLit, Lit, LitStr};
 
+pub mod boxed;
 pub mod endpoint_resource;
 pub mod endpoint_resource_attr;
 pub mod endpoint_tool;
 pub mod enum_strings;
 pub mod listing;
 pub mod object;
-pub mod orca_async;
 pub mod orca_error;
 pub mod orca_route;
 pub mod orca_seam;

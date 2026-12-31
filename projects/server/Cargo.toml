@@ -58,6 +58,19 @@ files = { workspace = true }
 mcp = { workspace = true, features = ["db"] }
 model = { workspace = true }
 conversation = { workspace = true }
+acquisition = { workspace = true }
+container-runtime = { workspace = true }
+db-remote = { workspace = true }
+deploy-target = { workspace = true }
+fleet-config = { workspace = true }
+graphql = { workspace = true }
+hosts = { workspace = true }
+media = { workspace = true }
+openapi = { workspace = true }
+plugin-abi = { workspace = true }
+plugin-proto = { workspace = true }
+service = { workspace = true }
+storage = { workspace = true }
 
 clap = { workspace = true, features = ["default"] }
 
@@ -108,8 +121,7 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 [build-dependencies]
 build_env = { workspace = true }
 environment = { workspace = true }
-orca-macros-impl = { workspace = true }
-toml = { workspace = true }
+link-all = { workspace = true }
 
 [dev-dependencies]
 scrub = { workspace = true, features = ["sink"] }

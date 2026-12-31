@@ -5,7 +5,7 @@
   "layers": [
     ["orca-workspace-hack"],
     ["orca-wol", "orca-db-shared", "orca-macros-impl", "orca-build-env"],
-    ["orca-macros"],
+    ["orca-macros", "orca-link-all"],
     ["orca-plugin-abi"],
     ["orca-plugin-proto"],
     ["orca-utils"],

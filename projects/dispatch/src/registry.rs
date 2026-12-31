@@ -2112,6 +2112,37 @@ mod tests {
         }
     }
 
+    struct RenamedEcho;
+
+    impl OrcaToolDef for RenamedEcho {
+        const ID: &'static str = "019a5c1e-0000-7000-8000-0000000000a1";
+        const NAME: &'static str = "echo.renamed";
+        const DESCRIPTION: &'static str = "Answers to its old name.";
+        const WAS: &'static [&'static str] = &["echo.old"];
+        type Args = EchoArgs;
+        type Output = String;
+    }
+
+    #[async_trait]
+    impl OrcaTool for RenamedEcho {
+        async fn run(args: EchoArgs, _ctx: &ToolCtx) -> Result<String> {
+            Ok(args.message)
+        }
+    }
+
+    #[test]
+    fn a_tools_was_alias_dispatches_to_the_renamed_tool() {
+        let tools: Vec<Box<dyn ErasedTool>> = vec![
+            Box::new(ToolWrapper::<EchoTool>(PhantomData)),
+            Box::new(ToolWrapper::<RenamedEcho>(PhantomData)),
+        ];
+        let names: Vec<_> = tools.iter().map(|t| (t.name(), t.was())).collect();
+        let (by_name, conflicts) = index_names(&names);
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+        let resolved = by_name.get("echo.old").and_then(|&i| tools.get(i));
+        assert_eq!(resolved.map(|t| t.name()), Some("echo.renamed"));
+    }
+
     #[test]
     fn index_ids_names_both_tools_on_a_duplicate_id() {
         let tools: Vec<Box<dyn ErasedTool>> = vec![

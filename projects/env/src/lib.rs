@@ -87,6 +87,8 @@ macro_rules! declare {
         pub struct OrcaEnv {
             $( pub $field: declare!(@ty $kind $(, $default)?), )*
             pub locale: Vec<(String, OsString)>,
+            pub cargo_features: Vec<(String, OsString)>,
+            pub cargo_cfg: Vec<(String, OsString)>,
         }
 
         impl Default for OrcaEnv {
@@ -94,6 +96,8 @@ macro_rules! declare {
                 Self {
                     $( $field: declare!(@absent $($default)?), )*
                     locale: Vec::new(),
+                    cargo_features: Vec::new(),
+                    cargo_cfg: Vec::new(),
                 }
             }
         }
@@ -131,6 +135,8 @@ macro_rules! declare {
                         }
                     }, )*
                     locale: raw.take_prefix("LC_"),
+                    cargo_features: raw.take_prefix("CARGO_FEATURE_"),
+                    cargo_cfg: raw.take_prefix("CARGO_CFG_"),
                 }
             }
         }
@@ -186,6 +192,7 @@ declare! {
     rustflags: Text = "RUSTFLAGS";
     cargo_build_rustflags: Text = "CARGO_BUILD_RUSTFLAGS";
     out_dir: Path = "OUT_DIR";
+    target: Text = "TARGET";
     nextest: Present = "NEXTEST" => false;
     nextest_run_id: Present = "NEXTEST_RUN_ID" => false;
     nextest_bin_exe_orca: Path = "NEXTEST_BIN_EXE_orca";

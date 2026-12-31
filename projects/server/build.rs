@@ -1,6 +1,3 @@
-#[path = "build_link_all.rs"]
-mod link_all;
-
 use std::fs;
 
 use environment::{EntryPoint, OrcaEnv};
@@ -19,13 +16,16 @@ fn main() -> Result<(), String> {
         watch_git_head(&repo_root(manifest));
     }
 
-    let out_dir = OrcaEnv::load(EntryPoint::Tool)
-        .map_err(|report| report.to_string())?
-        .out_dir
-        .ok_or("OUT_DIR is unset")?;
-    link_all::generate(Path::new(manifest), &out_dir).map_err(|e| e.to_string())?;
+    let env = OrcaEnv::load(EntryPoint::Tool).map_err(|report| report.to_string())?;
+    let out_dir = env.out_dir.as_ref().ok_or("OUT_DIR is unset")?;
+    let target = env.target.as_deref().ok_or("TARGET is unset")?;
+    let build = link_all::BuildEnv::from_cargo(&env.cargo_features, &env.cargo_cfg, target)?;
+    let generated = link_all::generate(Path::new(manifest), &build)?;
+    fs::write(out_dir.join("link_all.rs"), generated.source).map_err(|e| e.to_string())?;
+    for path in &generated.watched {
+        println!("cargo:rerun-if-changed={}", path.display());
+    }
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=build_link_all.rs");
     println!("cargo:rerun-if-env-changed={}", build_env::RELEASE_VERSION);
     Ok(())
 }

@@ -484,6 +484,7 @@ mod tests {
 
     fn expanded(attr: TokenStream2, item: TokenStream2) -> String {
         let attr: PluginStructAttr = syn::parse2(attr).unwrap();
+        let attr = crate::plugin_struct::tests::in_toolkit(&attr);
         crate::plugin_struct::expand(&attr, syn::parse2(item).unwrap()).to_string()
     }
 

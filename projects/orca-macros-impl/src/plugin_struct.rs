@@ -25,7 +25,7 @@ pub enum OrcaStructFlag {
     IgnoreCase,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct PluginStructAttr {
     pub flags: std::collections::HashSet<OrcaStructFlag>,
     pub description: Option<syn::LitStr>,
@@ -604,12 +604,23 @@ pub(crate) fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> Depe
     }
 }
 
-fn clap_scope_import(attr: &PluginStructAttr) -> Option<TokenStream2> {
-    if attr.crate_path.is_some() || crate::depends_directly("clap") {
-        return None;
+fn clap_scope_import(attr: &PluginStructAttr, args: bool) -> Result<Option<TokenStream2>, ()> {
+    if !args || attr.crate_path.is_some() || crate::depends_directly("clap") {
+        return Ok(None);
     }
-    let lib = Ident::new(crate::clap_scope_anchor()?, proc_macro2::Span::call_site());
-    Some(quote! { use ::#lib::clap_in_scope::*; })
+    let lib = Ident::new(
+        crate::clap_scope_anchor().ok_or(())?,
+        proc_macro2::Span::call_site(),
+    );
+    Ok(Some(quote! { use ::#lib::clap_in_scope::*; }))
+}
+
+fn clap_scope_error() -> TokenStream2 {
+    syn::Error::new(
+        proc_macro2::Span::call_site(),
+        "add `orca` (or `utils`) as a dependency to use `args`",
+    )
+    .to_compile_error()
 }
 
 fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<()> {
@@ -815,10 +826,11 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
 
     let is_enum = matches!(item.data, Data::Enum(_));
     let mut derives: Vec<TokenStream2> = Vec::new();
-    let mut clap_scope = None;
+    let Ok(clap_scope) = clap_scope_import(attr, args) else {
+        return clap_scope_error();
+    };
     if args {
         let clap = dependency_path(attr, "clap").path;
-        clap_scope = clap_scope_import(attr);
         derives.push(if is_enum {
             quote! { #clap::ValueEnum }
         } else {
@@ -886,11 +898,21 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
+    pub(crate) fn in_toolkit(attr: &PluginStructAttr) -> PluginStructAttr {
+        PluginStructAttr {
+            crate_path: attr
+                .crate_path
+                .clone()
+                .or_else(|| Some(parse_quote!(::plugin_toolkit))),
+            ..attr.clone()
+        }
+    }
+
     fn expand_str(attr: &PluginStructAttr, item: TokenStream2) -> String {
-        expand(attr, syn::parse2(item).unwrap()).to_string()
+        expand(&in_toolkit(attr), syn::parse2(item).unwrap()).to_string()
     }
 
     fn with(flags: &[OrcaStructFlag]) -> PluginStructAttr {
