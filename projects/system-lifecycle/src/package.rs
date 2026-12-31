@@ -1,12 +1,11 @@
 use anyhow::Result;
 use colored::Colorize;
 use contract::ToolCtx;
-use derive_tool::orca_tool;
 use sha2::Digest;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
-#[derive::orca_struct(args, copy, eq, rename_all = "lowercase")]
+#[orca::object(args, copy, eq, rename_all = "lowercase")]
 pub enum PackageFormat {
     #[orca(description = "Debian/Ubuntu — requires dpkg-deb")]
     Deb,
@@ -26,8 +25,7 @@ pub enum PackageFormat {
     Plg,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(aliases = snake, args, no_clone, no_default)]
 pub struct PackageBuildArgs {
     #[arg(long, value_enum)]
     #[orca(
@@ -87,8 +85,7 @@ pub struct PackageBuildArgs {
     pub plg_binary_url: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct PackageBuildOutput {
     pub format: PackageFormat,
     pub version: String,
@@ -96,7 +93,7 @@ pub struct PackageBuildOutput {
     pub out_dir: PathBuf,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "d8a658fd-a2d9-7f6e-b76b-16018ca2ad95",
     domain = "system",
     verb = "build",

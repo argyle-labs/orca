@@ -17,14 +17,14 @@ pub fn host_ledger_path() -> PathBuf {
     Path::new(RUN_DIR).join("mount-attempts.json")
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum AttemptOp {
     Mount,
     Unmount,
     Daemon,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct Leader {
     pub pgid: u32,
     pub start_time: Option<u64>,
@@ -59,7 +59,7 @@ pub fn start_time_of(pid: u32) -> Option<u64> {
     utils::procs::get(pid).ok().flatten()?.start_time
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct Attempt {
     pub id: uuid::Uuid,
     pub target: String,
@@ -68,13 +68,13 @@ pub struct Attempt {
     pub deadline: u64,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca::object(no_schema, copy, eq, verbatim)]
 pub struct DaemonRestart {
     pub at: u64,
     pub count: u32,
 }
 
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[orca::object(no_schema, eq, default, verbatim)]
 pub struct AttemptLedger {
     pub attempts: Vec<Attempt>,
     #[orca(default, skip_if = "BTreeMap::is_empty")]

@@ -2,7 +2,7 @@ use crate::common::with_isolated_env;
 
 #[test]
 fn every_expected_route_is_linked_once() {
-    orca::serve::verify_routes().unwrap();
+    orca_server::serve::verify_routes().unwrap();
     assert!(dispatch::routes::duplicates().is_empty());
 }
 

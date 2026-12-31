@@ -2,11 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use utils::sync::LockExt;
 
-use derive::{orca_async, orca_error};
-
 use crate::process::Command;
 
-#[orca_error]
+#[orca::object(error)]
 pub enum RecoverError {
     #[orca(display = "{tool} failed (exit {code:?}): {stderr}")]
     ToolFailed {
@@ -81,10 +79,10 @@ pub enum ConsumerProbe {
     Stale,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     default,
     verbatim,
-    description = "Structured outcome of a consumer sweep: consumers are categorized so the caller can log and continue. Carries serde + schema derives so a backend can either fold it into the wire `RecoverOutcome`'s `Vec<String>` fields (smb) or nest it directly in its own serialized result type (nfs's `RecoverResult`). (`#[orca_struct]` cannot be used here — it expands to self-referential `plugin_toolkit::` paths that don't resolve inside the toolkit crate — so the derives are spelled out as the sibling `storage` types do.)"
+    description = "Structured outcome of a consumer sweep: consumers are categorized so the caller can log and continue. Carries serde + schema derives so a backend can either fold it into the wire `RecoverOutcome`'s `Vec<String>` fields (smb) or nest it directly in its own serialized result type (nfs's `RecoverResult`)."
 )]
 pub struct ConsumerRecoverResult {
     #[orca(description = "Containers whose bind ROOT probed healthy — nothing to do.")]
@@ -107,7 +105,7 @@ pub struct ConsumerRecoverResult {
     pub no_consumers_found: bool,
 }
 
-#[orca_async]
+#[orca::seam]
 pub trait ContainerRuntime: Send + Sync {
     async fn binds_under(&self, watch: &[String]) -> Result<Vec<ConsumerBind>, RecoverError>;
 
@@ -410,7 +408,7 @@ pub const MAX_START_FAILURES: u32 = 5;
 
 pub const NO_RESTORE_LABEL: &str = "orca.mount_recover.no-restore";
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct StoppedConsumer {
     pub runtime: String,
     pub container_id: String,
@@ -644,7 +642,7 @@ pub struct DockerCli;
 
 const DOCKER_BIND_FORMAT: &str = "{{range .Mounts}}{{if eq .Type \"bind\"}}{{$.Id}}\t{{$.Name}}\t{{.Source}}\t{{.Destination}}\n{{end}}{{end}}";
 
-#[orca_async]
+#[orca::seam]
 impl ContainerRuntime for DockerCli {
     async fn binds_under(&self, watch: &[String]) -> Result<Vec<ConsumerBind>, RecoverError> {
         let stdout = Command::host("docker")?
@@ -854,7 +852,7 @@ async fn pct_start(vmid: &str) -> Result<(), RecoverError> {
         })
 }
 
-#[orca_async]
+#[orca::seam]
 impl ContainerRuntime for PctCli {
     async fn binds_under(&self, watch: &[String]) -> Result<Vec<ConsumerBind>, RecoverError> {
         let mut out = Vec::new();
@@ -1086,7 +1084,7 @@ mod tests {
         restarted: Mutex<Vec<String>>,
     }
 
-    #[orca_async]
+    #[orca::seam]
     impl ContainerRuntime for FakeRuntime {
         async fn binds_under(&self, _watch: &[String]) -> Result<Vec<ConsumerBind>, RecoverError> {
             Ok(self.binds.clone())
@@ -1214,7 +1212,7 @@ mod tests {
         started: Arc<Mutex<Vec<String>>>,
     }
 
-    #[orca_async]
+    #[orca::seam]
     impl ContainerRuntime for StatefulRuntime {
         async fn binds_under(&self, _watch: &[String]) -> Result<Vec<ConsumerBind>, RecoverError> {
             let states = self.states.lock().unwrap();

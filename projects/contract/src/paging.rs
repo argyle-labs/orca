@@ -4,7 +4,7 @@ use crate::resource::{Filterable, Query, Resource, Sortable};
 pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 200;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     omit_empty,
     eq,
     default,
@@ -37,7 +37,7 @@ impl PageParams {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     description = "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page."
 )]
 pub struct Page<T> {
@@ -141,11 +141,11 @@ pub fn admits<R: Resource>(query: &Query<R>, item: &R::Item) -> bool {
     query.filter.matches(item) && search.matches(<R::Filter as Filterable<R::Item>>::searched(item))
 }
 
-#[derive::orca_struct(eq, no_schema, verbatim)]
+#[orca_macros::object(eq, no_schema, verbatim)]
 #[orca(transparent)]
 pub struct SortValue(utils::json::CursorJson);
 
-#[derive::orca_struct(eq, no_schema)]
+#[orca_macros::object(eq, no_schema)]
 pub struct ListCursor {
     pub key: Option<String>,
     pub dir: SortDir,

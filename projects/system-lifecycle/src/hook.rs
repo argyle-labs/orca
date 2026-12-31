@@ -43,7 +43,7 @@ pub fn cmd_hook(action: HookAction, env: &contract::config::OrcaEnv) -> Result<(
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[orca(default)]
 struct HookInput {
     #[orca(deserialize_with = "string_or_none")]
@@ -60,7 +60,7 @@ struct HookInput {
     tool_input: ToolInput,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[orca(default)]
 struct ToolInput {
     #[orca(deserialize_with = "string_or_none")]
@@ -69,7 +69,7 @@ struct ToolInput {
     file_path: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 #[orca(untagged)]
 enum StringOrOther {
     Text(String),
@@ -83,7 +83,7 @@ fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::
     })
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 #[orca(untagged)]
 enum ToolInputOrOther {
     Input(ToolInput),
@@ -113,7 +113,7 @@ fn get_command(input: &HookInput) -> String {
     input.tool_input.command.clone().unwrap_or_default()
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 struct SessionRecord {
     id: String,
     session: String,
@@ -144,7 +144,7 @@ impl SessionRecord {
     }
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 struct StopDecision {
     #[orca(rename = "continue")]
     proceed: bool,
@@ -152,7 +152,7 @@ struct StopDecision {
     stop_reason: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[orca(default)]
 struct TranscriptEntry {
     #[orca(rename = "type", deserialize_with = "string_or_none")]
@@ -160,7 +160,7 @@ struct TranscriptEntry {
     message: Option<TranscriptMessage>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[orca(default)]
 struct TranscriptMessage {
     #[orca(deserialize_with = "string_or_none")]
@@ -168,7 +168,7 @@ struct TranscriptMessage {
     content: Option<Vec<TranscriptBlock>>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[orca(default)]
 struct TranscriptBlock {
     #[orca(rename = "type", deserialize_with = "string_or_none")]
@@ -334,7 +334,7 @@ fn record_is_first_of_session(path: &Path, record: &impl Serialize) -> Result<bo
     Ok(first_event_of_session)
 }
 
-#[derive::orca_struct(
+#[orca::object(
     serialize_only,
     no_schema,
     no_clone,
@@ -346,7 +346,7 @@ struct HookSpecificOutput<'a> {
     additional_context: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     serialize_only,
     no_schema,
     no_clone,

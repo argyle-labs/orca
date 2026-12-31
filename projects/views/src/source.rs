@@ -21,13 +21,13 @@ pub(crate) async fn fetch<A: Serialize + Sync, O: DeserializeOwned>(
     })
 }
 
-#[derive::orca_struct(serialize_only, no_schema, rename_all = "camelCase")]
+#[orca::object(serialize_only, no_schema, rename_all = "camelCase")]
 struct WaitingKinds {
     kind: system_ops::activities::ActivityKind,
     state: contract::ActionState,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, rename_all = "camelCase")]
+#[orca::object(serialize_only, no_schema, rename_all = "camelCase")]
 struct WaitingFilter {
     filter: WaitingKinds,
 }
@@ -53,7 +53,7 @@ pub(crate) trait Paged: DeserializeOwned {
     fn take_page(&mut self) -> (Vec<Self::Item>, Option<String>);
 }
 
-#[derive::orca_struct(serialize_only, no_schema, rename_all = "camelCase")]
+#[orca::object(serialize_only, no_schema, rename_all = "camelCase")]
 struct PageRequest<'a, F> {
     #[orca(flatten)]
     filter: &'a F,
@@ -140,7 +140,7 @@ paged!(
 paged!(
     system_storage::replication::StorageReplicationListOutput,
     endpoints,
-    system_storage::replication::EndpointEntry
+    system_storage::replication::ReplicationEntry
 );
 
 pub(crate) use contract::api::NoFilter;
@@ -178,7 +178,7 @@ pub(crate) fn subject(kind: RefKind, raw_id: &str, name: &str) -> Option<Ref> {
 
 pub(crate) type Member = mesh::MeshInstance;
 
-#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
+#[orca::object(serialize_only, no_schema, copy, verbatim)]
 struct Instances {
     instances: bool,
 }

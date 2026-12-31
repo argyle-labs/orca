@@ -2,13 +2,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::Result;
-use derive_tool::orca_tool;
 
 use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
 
 pub const CONFIG_NOUN: &str = "system.power";
 
-#[derive::orca_struct(omit_empty, args, eq)]
+#[orca::object(omit_empty, args, eq)]
 #[orca(default)]
 pub struct PowerConfig {
     #[arg(long)]
@@ -110,7 +109,7 @@ fn merge_layers(layers: &[(String, PowerConfig)]) -> PowerConfig {
         })
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct ResolvedPolicy {
     pub config: PowerConfig,
     #[orca(description = "Scopes that contributed, broadest first.")]
@@ -137,7 +136,7 @@ pub fn resolve() -> Result<ResolvedPolicy> {
     })
 }
 
-#[derive::orca_struct(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct PowerConfigUpsertArgs {
     #[arg(long)]
@@ -150,14 +149,14 @@ pub struct PowerConfigUpsertArgs {
     pub config: PowerConfig,
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct PowerConfigUpsertOutput {
     pub scope: String,
     pub config: PowerConfig,
     pub warning: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "6f284a52-d82f-70d2-aff3-f49d19dc9709",
     domain = "system.power.config",
     verb = "upsert",

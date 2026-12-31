@@ -1,6 +1,6 @@
 use crate::lxc_exec::ORCA_BIN_ENV;
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim)]
 pub struct LxcPushResult {
     pub ok: bool,
     pub error: String,
@@ -77,7 +77,7 @@ fn helper_result(
 mod tests {
     use super::*;
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct PushOp {
         vmid: u32,
         path: String,

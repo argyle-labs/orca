@@ -5,7 +5,7 @@ use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Facts a plugin reports about its own host. Extensible: fields are additive and optional so a provider fills only what it knows and the merge in the `system` crate takes the first non-empty value per field."
@@ -26,7 +26,11 @@ impl HostFacts {
     }
 }
 
-#[derive::orca_seam(domain = "host_facts", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    domain = "host_facts",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 #[async_trait::async_trait]
 pub trait HostFactsProvider: Send + Sync {
     fn name(&self) -> &str;
@@ -82,7 +86,7 @@ pub async fn dispatch_op(
     _args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        HostFactsProviderOp::GET_FACTS => {
+        HostFactsProviderSeam::GET_FACTS => {
             let facts = provider.get_facts().await.map_err(op_failed)?;
             encode_reply(&facts)
         }

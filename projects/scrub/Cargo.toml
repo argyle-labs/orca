@@ -10,7 +10,7 @@ name = "scrub"
 path = "src/lib.rs"
 
 [dependencies]
-derive = { workspace = true }
+orca-macros = { workspace = true }
 utils = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

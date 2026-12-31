@@ -12,7 +12,7 @@ use tool_registry::ErasedTool;
 
 use crate::tool_roles::PluginToolPolicy;
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     description = "How a verb is gated and what it does, as core enforces it. Every operation in the spec carries these as `x-orca-*` extensions and every catalog entry carries them as fields."
@@ -32,7 +32,7 @@ pub struct VerbMeta {
     pub scope: TargetScope,
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum VerbEffect {
     #[orca(description = "The verb only reads.")]
     Reads,
@@ -42,7 +42,7 @@ pub enum VerbEffect {
     Mutates,
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum TargetScope {
     #[orca(
         description = "The verb runs on any system: name it with `systemId` or `X-Orca-Peer`, or omit both to run it here."
@@ -85,7 +85,7 @@ impl VerbMeta {
                 tool.core_planned()
                     || tool.dry_run_aware()
                     || tool.data_mutation()
-                    || !verb_shape::is_read_shaped(tool.name()),
+                    || !orca_macros_impl::verb_shape::is_read_shaped(tool.name()),
             ),
             scope: TargetScope::of(!tool.remote_ok()),
         }
@@ -134,7 +134,7 @@ impl VerbMeta {
         let mutates = policy.is_core_planned()
             || policy.is_dry_run_aware()
             || policy.is_data_mutation()
-            || !verb_shape::is_read_shaped(&decl.name);
+            || !orca_macros_impl::verb_shape::is_read_shaped(&decl.name);
         Self {
             role: role_of(policy.role),
             risk: decl
@@ -211,7 +211,7 @@ fn role_of(role: &str) -> ToolRole {
     ToolRole::parse(role).unwrap_or(ToolRole::Admin)
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct PluginVerbDecl {
     pub name: String,
     pub id: Option<String>,

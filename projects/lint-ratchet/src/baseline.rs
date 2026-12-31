@@ -15,7 +15,7 @@ pub(crate) struct Baseline {
     platforms: Platforms,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone)]
 #[orca(untagged)]
 enum Layout<T> {
     Flat(T),
@@ -30,7 +30,7 @@ pub(crate) struct BaselineChange {
     pub(crate) now: u64,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone)]
 #[orca(untagged)]
 enum Recorded {
     Count(u64),

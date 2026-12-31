@@ -1,9 +1,8 @@
 use crate::system_detail_view::{DEFAULT_POINTS, SystemChartsView, build_view};
 use crate::system_info::{current_or_collect, history::read_tail};
 use crate::system_info_types::SystemInfoReport;
-use derive_tool::orca_tool;
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "Fat host snapshot plus optional SVG-projected metric charts. The report carries the full hardware/process/interface/GPU/history detail; `charts` is filled only when the caller supplies both chart dimensions (native/UI clients) — CLI/automation callers omit them and read the raw `history` ring on the report or the cursor-paginated `system.history`."
 )]
@@ -17,7 +16,7 @@ pub struct SystemInfoDetailOutput {
     pub charts: Option<SystemChartsView>,
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct SystemInfoDetailArgs {
     #[arg(long)]
@@ -37,7 +36,7 @@ pub struct SystemInfoDetailArgs {
     pub chart_points: Option<usize>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "3f95bbc6-abc2-7279-935f-6220d5bb973e",
     domain = "system.info",
     verb = "detail",
@@ -58,7 +57,7 @@ fn system_info_detail(
     SystemInfoDetailOutput { host, charts }
 }
 
-#[derive::orca_struct(description = "One page of a host's topology claims.")]
+#[orca::object(description = "One page of a host's topology claims.")]
 pub struct SystemInfoClaimsOutput {
     #[orca(description = "Claims on this page (VMs/containers/LXCs this host runs).")]
     pub claims: Vec<contract::TopologyClaim>,
@@ -71,7 +70,7 @@ pub struct SystemInfoClaimsOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct SystemInfoClaimsArgs {
     #[arg(long)]
@@ -84,7 +83,7 @@ pub struct SystemInfoClaimsArgs {
     pub cursor: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "f5f47679-9317-7d9d-952e-7568e64f2200",
     domain = "system.info.claims",
     verb = "list",

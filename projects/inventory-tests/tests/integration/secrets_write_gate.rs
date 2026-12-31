@@ -3,7 +3,7 @@ use crate::support::caller_ctx as ctx;
 const PROBE: &str = "orca-gate-probe";
 const UNKNOWN_ID: &str = "0190c5a8-0000-7000-8000-000000000001";
 
-#[derive::orca_struct(deserialize_only, no_schema)]
+#[orca::object(deserialize_only, no_schema)]
 struct Outcome {
     kind: String,
 }

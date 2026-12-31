@@ -6,7 +6,7 @@ const COMMIT_MSG_GUARD: &str = include_str!("templates/commit_msg_block_coauthor
 
 const PRE_PUSH_GATE: &str = include_str!("templates/pre_push_ci_gate.sh");
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct InstallReport {
     pub done: Vec<String>,
     pub skipped: Vec<String>,

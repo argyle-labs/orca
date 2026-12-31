@@ -14,7 +14,7 @@ use ::mcp::client::McpPool;
     info(
         title = "orca API",
         version = "0.1.0",
-        description = "orca — typed tool dispatch via #[orca_tool]; auth is the only hand-written REST surface"
+        description = "orca — typed tool dispatch via #[orca::tool]; auth is the only hand-written REST surface"
     ),
     paths(auth_routes::native_signin_start, auth_routes::native_signin_decide),
     components(schemas(
@@ -132,7 +132,7 @@ fn event_streams() -> Vec<dispatch::openapi::PushStream> {
     ]
 }
 
-#[derive::orca_route("/docs.json", auth = Session)]
+#[orca::route("/docs.json", auth = Session)]
 pub async fn openapi_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> impl axum::response::IntoResponse {
@@ -311,7 +311,7 @@ pub(super) fn json_body(body: String) -> axum::response::Response {
 static UNIT_CATALOG: contract::catalog_generation::GenerationCache<RenderedCatalog> =
     contract::catalog_generation::GenerationCache::new();
 
-#[derive::orca_route("/api/catalog", auth = Session)]
+#[orca::route("/api/catalog", auth = Session)]
 pub async fn unit_catalog_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> axum::response::Response {
@@ -322,7 +322,7 @@ pub async fn unit_catalog_handler(
     json_body(catalog.allowed_json_array(auth.as_deref()))
 }
 
-#[derive::orca_route("/api/catalog/version", auth = Session)]
+#[orca::route("/api/catalog/version", auth = Session)]
 pub async fn catalog_version_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> axum::Json<dispatch::catalog_cache::CatalogVersion> {

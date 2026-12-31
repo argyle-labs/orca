@@ -21,7 +21,7 @@ pub use erased::{invalid_message, test_ctx};
 use contract::config::DevMode;
 use contract::roles::satisfies;
 
-#[derive::orca_struct(args, copy, eq, default, verbatim)]
+#[orca_macros::object(args, copy, eq, default, verbatim)]
 pub struct NoArgs {}
 
 #[derive(Debug, Clone, Copy)]

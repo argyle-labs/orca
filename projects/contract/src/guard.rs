@@ -1,4 +1,4 @@
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,
@@ -25,7 +25,7 @@ pub struct UnitGuard {
     pub require_update_command: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -49,7 +49,7 @@ pub struct UnitFacts {
     pub has_update_command: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",

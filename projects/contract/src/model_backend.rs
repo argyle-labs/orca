@@ -7,7 +7,7 @@ use anyhow::Result;
 use crate::BoxFuture;
 use crate::types::{ToolCall, ToolDef, ToolResult};
 
-#[derive::orca_struct(copy, eq, hash, no_schema, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, hash, no_schema, rename_all = "snake_case")]
 pub enum TaskKind {
     Coding,
     Reasoning,
@@ -16,7 +16,7 @@ pub enum TaskKind {
     Chat,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct ModelOffer {
     pub id: String,
     pub supports_tools: bool,
@@ -26,10 +26,10 @@ pub struct ModelOffer {
     pub rank: u8,
 }
 
-#[derive::orca_struct(copy, no_schema, verbatim, default)]
+#[orca_macros::object(copy, no_schema, verbatim, default)]
 pub struct CatalogQuery {}
 
-#[derive::orca_struct(no_schema, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, rename_all = "snake_case")]
 #[orca(tag = "role")]
 pub enum PromptMessage {
     User {
@@ -44,7 +44,7 @@ pub enum PromptMessage {
     },
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_debug)]
 pub struct PromptRequest {
     pub model: String,
     pub api_key: Option<String>,
@@ -64,7 +64,7 @@ impl std::fmt::Debug for PromptRequest {
     }
 }
 
-#[derive::orca_struct(copy, eq, default, no_schema, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, default, no_schema, rename_all = "snake_case")]
 pub enum ChatStop {
     #[default]
     EndTurn,
@@ -72,7 +72,7 @@ pub enum ChatStop {
     MaxTokens,
 }
 
-#[derive::orca_struct(no_schema, verbatim, default)]
+#[orca_macros::object(no_schema, verbatim, default)]
 pub struct ChatReply {
     pub text: String,
     pub tool_calls: Vec<ToolCall>,
@@ -81,7 +81,11 @@ pub struct ChatReply {
     pub stop: ChatStop,
 }
 
-#[derive::orca_seam(domain = "model_backend", register = register_backend, deregister = deregister_backend)]
+#[orca_macros::seam(
+    domain = "model_backend",
+    register = register_backend,
+    deregister = deregister_backend,
+)]
 pub trait ModelBackendProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -125,11 +129,11 @@ pub async fn dispatch_op(
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     let decode_err = |e: serde_json::Error| op_error(format!("decode {op} args: {e}"));
     match op {
-        ModelBackendProviderOp::CATALOG => {
+        ModelBackendProviderSeam::CATALOG => {
             let query: CatalogQuery = serde_json::from_value(args).map_err(decode_err)?;
             encode_reply(&backend.catalog(query).await.map_err(op_failed)?)
         }
-        ModelBackendProviderOp::CHAT => {
+        ModelBackendProviderSeam::CHAT => {
             let request: PromptRequest = serde_json::from_value(args).map_err(decode_err)?;
             encode_reply(&backend.chat(request).await.map_err(op_failed)?)
         }
@@ -177,7 +181,7 @@ mod tests {
         let offers: Vec<ModelOffer> = serde_json::from_value(
             dispatch_op(
                 &backend,
-                ModelBackendProviderOp::CATALOG,
+                ModelBackendProviderSeam::CATALOG,
                 serde_json::json!({}),
             )
             .await
@@ -188,7 +192,7 @@ mod tests {
         let reply: ChatReply = serde_json::from_value(
             dispatch_op(
                 &backend,
-                ModelBackendProviderOp::CHAT,
+                ModelBackendProviderSeam::CHAT,
                 serde_json::json!({
                     "model": "m1",
                     "api_key": null,

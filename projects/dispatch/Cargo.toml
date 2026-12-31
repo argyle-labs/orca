@@ -19,10 +19,10 @@ server = ["dep:axum", "dep:tower"]
 
 [dependencies]
 contract = { workspace = true }
-derive = { workspace = true }
+orca = { workspace = true }
 tool-registry = { workspace = true }
 plugin-abi = { workspace = true }
-verb-shape = { workspace = true }
+orca-macros-impl = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 scrub = { workspace = true }
 anyhow = { workspace = true }

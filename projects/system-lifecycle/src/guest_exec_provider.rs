@@ -6,7 +6,6 @@ use contract::guest_exec::{
     ExecOutput, ExecRequest, GuestExec, GuestRef, WriteFileRequest, register_provider,
 };
 use contract::{BoxFuture, ToolCtx};
-use derive_tool::orca_tool;
 
 use crate::lxc_exec::{
     LxcExecOp, LxcExecResult, LxcPushOp, run_privileged_lxc, run_privileged_lxc_push,
@@ -142,7 +141,7 @@ impl GuestExec for ProxmoxGuestExec {
     }
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct GuestExecArgs {
     #[arg(long)]
@@ -170,7 +169,7 @@ pub struct GuestExecArgs {
     pub node: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "ec2a58fc-7278-7eaa-a73d-eff6bfea6001",
     domain = "guest",
     verb = "exec",
@@ -209,7 +208,7 @@ const PACKAGE_SOURCES: &[&[&str]] = &[
     &["rpm", "-qa", "--qf", crate::lxc_exec::RPM_QA_FORMAT],
 ];
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct GuestReadPackagesArgs {
     #[arg(long)]
@@ -225,7 +224,7 @@ pub struct GuestReadPackagesArgs {
     pub node: Option<String>,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct GuestPackagesOutput {
     pub os_release: Option<String>,
     pub dpkg_status: Option<String>,
@@ -234,7 +233,7 @@ pub struct GuestPackagesOutput {
     pub truncated: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "5ed8a9ca-0eb7-71e5-a04c-b49b0a7e321c",
     domain = "guest",
     verb = "read_packages",
@@ -288,7 +287,7 @@ async fn guest_read_packages(
     })
 }
 
-#[derive::orca_struct(args, no_clone, no_debug)]
+#[orca::object(args, no_clone, no_debug)]
 #[orca(default)]
 pub struct GuestWriteFileArgs {
     #[arg(long)]
@@ -357,7 +356,7 @@ fn check_contents_parse(path: &str, contents: &[u8], allow_unparseable: bool) ->
     Ok(())
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "777df7a5-1d80-7141-85fd-416559aa9d9e",
     domain = "guest",
     verb = "write_file",

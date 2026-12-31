@@ -39,7 +39,12 @@ impl IsolatedEnv {
     pub(crate) fn scoped_router(&self, dev: bool) -> anyhow::Result<Router> {
         let db_path = self.db_path.clone();
         let router = db::with_thread_db_path(&self.db_path, || {
-            orca::serve::build_router_with(dev, &self.db_path, self.config(), &self.specs_dir())
+            orca_server::serve::build_router_with(
+                dev,
+                &self.db_path,
+                self.config(),
+                &self.specs_dir(),
+            )
         })?;
         Ok(router.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {

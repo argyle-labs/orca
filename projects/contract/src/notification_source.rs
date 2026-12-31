@@ -4,7 +4,7 @@ use utils::sync::RwLockExt;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "lowercase",
@@ -17,7 +17,7 @@ pub enum Severity {
     Critical,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     description = "A remediation link carried by an ingested notification. All fields optional; an all-`None` link means \"no fix\". Maps onto the store's `Fix`."
@@ -47,7 +47,7 @@ pub struct FixLink {
     pub action: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One notification pulled from an external source by [`NotificationSource::poll`]."
 )]
@@ -69,13 +69,17 @@ pub struct Ingested {
     pub fix: Option<FixLink>,
 }
 
-#[derive::orca_seam(domain = "notification_source", register = register_source, deregister = deregister_source)]
+#[orca_macros::seam(
+    domain = "notification_source",
+    register = register_source,
+    deregister = deregister_source,
+)]
 pub trait NotificationSource: Send + Sync {
     fn name(&self) -> &str;
 
     fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>>;
 
-    #[orca_seam(named)]
+    #[orca(named)]
     fn dismiss_at_source(&self, _source_ref: &str) -> BoxFuture<'_, Result<()>> {
         Box::pin(async { Ok(()) })
     }

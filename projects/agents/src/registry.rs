@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
 use utils::sync::RwLockExt;
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "A subagent contributed by a provider. `body` is the full markdown file (YAML frontmatter + prompt), parsed into the agent host roster and the internal-chat roster."
 )]
@@ -18,7 +18,7 @@ pub struct AgentDef {
 
 pub use contract::agent_host::HookEvent;
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "A hook contributed by a provider, handed to every agent host."
 )]
@@ -34,7 +34,7 @@ pub struct HookDef {
     pub origin: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "A global-instructions fragment contributed by a provider, composed under its own heading."
 )]
@@ -44,7 +44,7 @@ pub struct PromptFragment {
     pub origin: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "One file inside a skill bundle. `path` is relative to the skill's own directory (e.g. `SKILL.md`, `scripts/run.sh`, `reference/api.md`)."
 )]
@@ -53,7 +53,7 @@ pub struct SkillFile {
     pub contents: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "A skill contributed by a provider: a directory bundle with `SKILL.md` + supporting files."
 )]
@@ -65,7 +65,7 @@ pub struct SkillDef {
     pub origin: String,
 }
 
-#[derive::orca_struct(verbatim, description = "A slash command contributed by a provider.")]
+#[orca::object(verbatim, description = "A slash command contributed by a provider.")]
 pub struct CommandDef {
     #[orca(description = "Command name (invoked as `/<name>`).")]
     pub name: String,

@@ -15,7 +15,7 @@ const MAX_PAGES: usize = 20;
 const RELEASE_CONCURRENCY: usize = 8;
 const DECLARED_NAME_TOPIC_PREFIX: &str = "plugin-";
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct OrgRepo {
     pub name: String,
     pub full_name: String,
@@ -27,7 +27,7 @@ pub struct OrgRepo {
     pub homepage: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct DiscoveredRelease {
     pub tag_name: String,
     #[orca(default)]
@@ -36,7 +36,7 @@ pub struct DiscoveredRelease {
     pub assets: Vec<DiscoveredAsset>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct DiscoveredAsset {
     pub name: String,
 }

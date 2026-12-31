@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use contract::plan::{ExecutionPlan, PlannedChange};
-use derive_tool::orca_tool;
 
 use container_runtime::{
     ContainerLogFile, ContainerState, EngineLogPolicySetArg, ListFilter, RuntimeAdapter,
@@ -20,7 +19,7 @@ const HOUR_SECS: u64 = 3600;
 const DELETED_OPEN_MIN_BYTES: u64 = GIB;
 const VERBOSE_LEVELS: &[&str] = &["debug", "trace", "verbose", "all"];
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "A container log file a runtime adapter named, for the root survey to size."
 )]
@@ -29,13 +28,13 @@ pub struct ContainerLogRef {
     pub file: ContainerLogFile,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct AppLogPath {
     pub app: String,
     pub path: String,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 #[orca(default)]
 pub struct LogSurveyRequest {
     pub container_logs: Vec<ContainerLogRef>,
@@ -45,14 +44,14 @@ pub struct LogSurveyRequest {
     pub unrotated_min_bytes: u64,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct EngineSurvey {
     pub runtime: RuntimeKind,
     pub bounded: bool,
     pub detail: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct ContainerLog {
     pub runtime: RuntimeKind,
     pub id: String,
@@ -62,21 +61,21 @@ pub struct ContainerLog {
     pub bounded: bool,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct JournalSurvey {
     pub bytes: u64,
     #[orca(optional)]
     pub max_use: Option<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct SizedPath {
     pub label: String,
     pub path: String,
     pub bytes: u64,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct DeletedOpen {
     pub pid: u32,
     pub process: String,
@@ -86,14 +85,14 @@ pub struct DeletedOpen {
     pub bytes: u64,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct StaleCache {
     pub dir: String,
     pub bytes: u64,
     pub files: u64,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     default,
     description = "What the root-side survey saw on this host."
@@ -111,7 +110,7 @@ pub struct LogSurvey {
     pub recreatable: Vec<RuntimeKind>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     rename_all = "kebab-case",
     description = "One repair a plan pinned; executing re-checks it first."
@@ -273,7 +272,7 @@ fn parse_action(s: &str) -> Result<LogAction, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid action JSON: {e}"))
 }
 
-#[derive::orca_struct(copy, eq, hash, ord, rename_all = "kebab-case")]
+#[orca::object(copy, eq, hash, ord, rename_all = "kebab-case")]
 pub enum LogFindingKind {
     EngineLogDefaultsMissing,
     ContainerLogLarge,
@@ -304,7 +303,7 @@ impl LogFindingKind {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One log or disk-growth problem, its cause and the repairs that fix it."
 )]
@@ -349,7 +348,7 @@ impl LogFinding {
     }
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct LogAudit {
     pub host: String,
     pub findings: Vec<LogFinding>,
@@ -357,14 +356,14 @@ pub struct LogAudit {
     pub errors: Vec<String>,
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum LogRepairOutcome {
     Done,
     Skipped,
     Failed,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct LogRepairItem {
     pub action: LogAction,
     pub outcome: LogRepairOutcome,
@@ -372,7 +371,7 @@ pub struct LogRepairItem {
     pub detail: String,
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct LogRepairReport {
     pub items: Vec<LogRepairItem>,
     pub freed_bytes: u64,
@@ -1036,7 +1035,7 @@ pub fn register_audit() {
     contract::diagnostics::register_audit(LOGS_AUDIT, log_findings);
 }
 
-#[derive::orca_struct(omit_empty, args, rename_all = "camelCase")]
+#[orca::object(omit_empty, args, rename_all = "camelCase")]
 #[orca(default)]
 pub struct DiskLogsRepairArgs {
     #[arg(long = "action", value_parser = parse_action)]
@@ -1046,7 +1045,7 @@ pub struct DiskLogsRepairArgs {
     pub actions: Vec<LogAction>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 #[orca(untagged)]
 pub enum DiskLogsRepairOutput {
     Plan(Box<ExecutionPlan>),
@@ -1070,7 +1069,7 @@ fn plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
     .replaying(inputs))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2b640-afaa-7b92-b438-400de492c954",
     domain = "disk.logs",
     verb = "repair",

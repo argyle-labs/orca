@@ -13,7 +13,7 @@ use crate::provider_registry::{NamedProvider, ProviderRegistry, ProviderRegistry
 pub const NETWORK_DOMAIN: &str = "network";
 pub const RULE_DOMAIN: &str = "rule";
 
-#[derive::orca_struct(eq, description = "The Wi-Fi broadcast onto a network.")]
+#[orca_macros::object(eq, description = "The Wi-Fi broadcast onto a network.")]
 pub struct WifiBroadcast {
     #[orca(description = "The SSID clients join.")]
     pub ssid: String,
@@ -33,7 +33,7 @@ impl crate::patch::Trim for WifiBroadcast {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A network: its VLAN, its subnet and the Wi-Fi broadcast onto it.",
     patch(
@@ -44,7 +44,7 @@ impl crate::patch::Trim for WifiBroadcast {
     draft(
         name = NetworkDraft,
         description = "A new network: its name, VLAN, subnet and Wi-Fi."
-    )
+    ),
 )]
 pub struct NetworkSegment {
     #[orca(
@@ -90,7 +90,7 @@ pub struct NetworkSegment {
     pub wifi: Option<WifiBroadcast>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     copy,
     eq,
@@ -109,7 +109,7 @@ pub enum TrafficRuleKind {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     copy,
     eq,
@@ -126,7 +126,7 @@ pub enum PeerKind {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     description = "One side of a rule, by name: a workload, a network, or the internet."
@@ -145,7 +145,7 @@ pub struct TrafficRulePeer {
     pub id: Option<utils::id::Id>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     description = "A firewall or NAT rule between two named peers.",
@@ -156,7 +156,7 @@ pub struct TrafficRulePeer {
     draft(
         name = RuleDraft,
         description = "A new rule: its name, what it does, its peers and its ports."
-    )
+    ),
 )]
 pub struct TrafficRule {
     #[orca(
@@ -189,7 +189,7 @@ pub struct TrafficRule {
     pub ports: Vec<u16>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A rule as a provider receives it: each side resolved by core to addresses. An empty side means any address."
 )]
@@ -201,7 +201,7 @@ pub struct ResolvedTrafficRule {
     pub to_addresses: Vec<String>,
 }
 
-#[derive::orca_struct(verbatim, description = "The arguments of a remove call.")]
+#[orca_macros::object(verbatim, description = "The arguments of a remove call.")]
 pub struct RemoveArgs {
     pub name: String,
 }
@@ -210,7 +210,7 @@ pub trait ProviderWire: Serialize + DeserializeOwned + Clone + Send + Sync + 'st
 
 impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {}
 
-#[derive::orca_seam(
+#[orca_macros::seam(
     software,
     bind(
         domain = NETWORK_DOMAIN,
@@ -246,9 +246,9 @@ impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send 
         deregister = crate::area::deregister_area,
         Item = crate::area::Area,
         Write = crate::area::Area
-    )
+    ),
 )]
-pub trait ProviderSeam: Send + Sync {
+pub trait ItemProvider: Send + Sync {
     type Item: ProviderWire;
     type Write: ProviderWire;
 
@@ -258,28 +258,28 @@ pub trait ProviderSeam: Send + Sync {
 
     fn upsert<'a>(&'a self, write: &'a Self::Write) -> BoxFuture<'a, Result<()>>;
 
-    #[orca_seam(named)]
+    #[orca(named)]
     fn remove<'a>(&'a self, name: &'a str) -> BoxFuture<'a, Result<()>>;
 }
 
-pub trait NetworkProvider: ProviderSeam<Item = NetworkSegment, Write = NetworkSegment> {}
+pub trait NetworkProvider: ItemProvider<Item = NetworkSegment, Write = NetworkSegment> {}
 
-impl<T: ProviderSeam<Item = NetworkSegment, Write = NetworkSegment> + ?Sized> NetworkProvider
+impl<T: ItemProvider<Item = NetworkSegment, Write = NetworkSegment> + ?Sized> NetworkProvider
     for T
 {
 }
 
-pub trait RuleProvider: ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule> {}
+pub trait RuleProvider: ItemProvider<Item = TrafficRule, Write = ResolvedTrafficRule> {}
 
-impl<T: ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule> + ?Sized> RuleProvider for T {}
+impl<T: ItemProvider<Item = TrafficRule, Write = ResolvedTrafficRule> + ?Sized> RuleProvider for T {}
 
-pub type SharedSeam<I, W> = Arc<dyn ProviderSeam<Item = I, Write = W>>;
+pub type SharedSeam<I, W> = Arc<dyn ItemProvider<Item = I, Write = W>>;
 
 pub static NETWORKS: ProviderRegistry<
-    dyn ProviderSeam<Item = NetworkSegment, Write = NetworkSegment>,
+    dyn ItemProvider<Item = NetworkSegment, Write = NetworkSegment>,
 > = ProviderRegistry::empty();
 pub static RULES: ProviderRegistry<
-    dyn ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule>,
+    dyn ItemProvider<Item = TrafficRule, Write = ResolvedTrafficRule>,
 > = ProviderRegistry::empty();
 
 #[cfg(feature = "in-process")]
@@ -308,25 +308,25 @@ fn deregister_rule(name: &str) -> bool {
     RULES.deregister(name)
 }
 
-impl<I: ProviderWire, W: ProviderWire> NamedProvider for dyn ProviderSeam<Item = I, Write = W> {
+impl<I: ProviderWire, W: ProviderWire> NamedProvider for dyn ItemProvider<Item = I, Write = W> {
     fn provider_name(&self) -> &str {
         self.name()
     }
 }
 
-pub async fn dispatch_op<S: ProviderSeam + ?Sized>(
+pub async fn dispatch_op<S: ItemProvider + ?Sized>(
     seam: &S,
     op: &str,
     args: JsonRpcValue,
 ) -> Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        ProviderSeamOp::LIST => encode_reply(&seam.list().await.map_err(op_failed)?),
-        ProviderSeamOp::UPSERT => {
+        ItemProviderSeam::LIST => encode_reply(&seam.list().await.map_err(op_failed)?),
+        ItemProviderSeam::UPSERT => {
             let write: S::Write = decode_args(op, args)?;
             seam.upsert(&write).await.map_err(op_failed)?;
             encode_reply(&())
         }
-        ProviderSeamOp::REMOVE => {
+        ItemProviderSeam::REMOVE => {
             let RemoveArgs { name } = decode_args(op, args)?;
             seam.remove(&name).await.map_err(op_failed)?;
             encode_reply(&())
@@ -382,10 +382,10 @@ mod tests {
             ..FakeNetworks::default()
         };
         let network = serde_json::to_value(iot()).unwrap();
-        dispatch_op(&seam, ProviderSeamOp::UPSERT, network)
+        dispatch_op(&seam, ItemProviderSeam::UPSERT, network)
             .await
             .unwrap();
-        let listed = dispatch_op(&seam, ProviderSeamOp::LIST, serde_json::json!({}))
+        let listed = dispatch_op(&seam, ItemProviderSeam::LIST, serde_json::json!({}))
             .await
             .unwrap();
         assert_eq!(
@@ -394,7 +394,7 @@ mod tests {
         );
         dispatch_op(
             &seam,
-            ProviderSeamOp::REMOVE,
+            ItemProviderSeam::REMOVE,
             serde_json::json!({ "name": "iot" }),
         )
         .await
@@ -430,7 +430,7 @@ mod tests {
         let invoke: crate::backend_thunk::InvokeThunk = Arc::new(move |op: &str, args, _call| {
             tokio::runtime::Handle::current().block_on(dispatch_op(served.as_ref(), op, args))
         });
-        let proxy = ProviderSeamProxy::<NetworkSegment, NetworkSegment> {
+        let proxy = ItemProviderProxy::<NetworkSegment, NetworkSegment> {
             name: "router".into(),
             invoke,
             domain: NETWORK_DOMAIN,

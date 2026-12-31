@@ -6,7 +6,7 @@ use system::update;
 
 const GITHUB_API_VERSION: &str = "2022-11-28";
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginRelease {
     tag_name: String,
     #[orca(default)]
@@ -17,7 +17,7 @@ struct PluginRelease {
     assets: Vec<PluginAsset>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginAsset {
     name: String,
     #[orca(default)]
@@ -37,7 +37,7 @@ pub struct FetchedPlugin {
 
 pub const SIGNATURE_POLICY_KEY: &str = "plugin_signature_policy";
 
-#[derive::orca_struct(copy, eq, no_schema, ignore_case, rename_all = "lowercase")]
+#[orca::object(copy, eq, no_schema, ignore_case, rename_all = "lowercase")]
 pub enum SignaturePolicy {
     Enforce,
     Warn,
@@ -157,7 +157,7 @@ async fn download_public(client: &net::http::Client, url: &str) -> Result<Vec<u8
     Ok(resp.body)
 }
 
-#[derive::orca_struct(copy, eq, default, args, rename_all = "snake_case")]
+#[orca::object(copy, eq, default, args, rename_all = "snake_case")]
 pub enum Prereleases {
     #[default]
     Exclude,
@@ -171,7 +171,7 @@ impl Prereleases {
     }
 }
 
-#[derive::orca_struct(copy, eq, default, args, rename_all = "snake_case")]
+#[orca::object(copy, eq, default, args, rename_all = "snake_case")]
 pub enum Unsigned {
     #[default]
     Refuse,
@@ -451,7 +451,7 @@ pub struct FetchedFile {
     pub blob_sha: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ContentsFile {
     content: String,
     #[orca(default)]

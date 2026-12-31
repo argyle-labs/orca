@@ -11,10 +11,8 @@ path = "src/lib.rs"
 
 [dependencies]
 clap = { workspace = true }
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 contract = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
 serde_json = { workspace = true }
 utils = { workspace = true }
 

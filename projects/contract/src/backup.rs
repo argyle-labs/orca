@@ -1,4 +1,4 @@
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -20,7 +20,7 @@ pub enum BackupStrategy {
     Definition,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A unit kind's declaration of its minimal, restore-sufficient state.\n\nThe generalization of the `service` crate's `ServiceBackend::data_paths()` from the service domain to every managed unit."
@@ -64,7 +64,7 @@ impl BackupSpec {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     hash,
     default,
@@ -101,7 +101,7 @@ impl BackupSchedule {
 
 pub const ONE_GIB: u64 = 1_073_741_824;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -171,7 +171,7 @@ impl Retention {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -200,7 +200,7 @@ impl BackupGate {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -270,7 +270,7 @@ pub fn resolve_schedule(
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A unit's complete backup policy, stored in the unit's metadata: whether backups are active, pre-mutation gating, an optional method hint, the schedule timezone, and the list of targets backups fan out to. Each target binding carries its own schedule/retention; resolution falls back to the storage default then the built-in default ([`resolve_retention`] / [`resolve_schedule`]). Deliberately a struct (not an enum) so the settings can grow additively without breaking callers."
@@ -312,7 +312,7 @@ impl Default for BackupPolicy {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A stable reference to a produced backup, used to restore.\n\nDeliberately lighter than the `service` crate's `BackupArtifact` so this crate stays free of backup-machinery deps; the two are reconciled when backup/restore are folded onto the managed-unit surface (RFC increment 1b)."
@@ -330,7 +330,7 @@ pub struct BackupRef {
     pub checksum: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A produced, listable backup — the unit a restore selects by date.\n\nCarries the identity a caller needs to *list* a kind's backups and *pick one by date*, which the `backup.*` tool surface returns. Timestamps are Unix **milliseconds** ([[time-values-in-milliseconds]])."
 )]
@@ -384,7 +384,7 @@ pub struct BackupRecord {
     pub writer: Option<BackupWriter>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     hash,
     description = "The host that produced a backup. Distinguishes writers sharing one pool."
@@ -429,7 +429,7 @@ impl BackupRecord {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "Which backup a restore targets within a `(kind, instance)`.\n\nKept deliberately small: a caller either names an explicit backup `id` (the date-selected restore that MCP/REST require) or asks for the most recent."
@@ -453,7 +453,7 @@ impl BackupSelector {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "Payload for a `Update { action: \"restore\" }` on a managed unit."
@@ -468,7 +468,7 @@ pub struct RestorePayload {
     pub component: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     hash,
     description = "A reference to a configured backup TARGET — the WHERE axis, orthogonal to the provider KIND (the WHAT). A target is named by its `kind` (a target kind in the target-provider registry) plus a `name` that disambiguates multiple targets of the same kind. The target kind's plugin owns the target's typed settings; this ref names the kind and instance, and the target provider resolves it to concrete storage ([[orca-core-generic-plugins-expose-functionality]], [[no-kind-owned-by-plugin]])."
@@ -535,7 +535,7 @@ impl Default for BackupTargetRef {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A target bound into a policy with its OWN schedule and retention. Each binding is independent: one target keeps 7 daily, another 4 weekly, a third 12 monthly, each on its own cadence, and pruning one never touches another's payloads ([[backup-target-independent-retention-schedule]]). `schedule` and `retention` are per-target overrides; absent, the binding inherits the policy-level defaults (see [`BackupPolicy::schedule_for`] / [`BackupPolicy::retention_for`])."
 )]
@@ -578,7 +578,7 @@ impl BackupTargetBinding {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     description = "A set of opaque placement labels describing where a workload runs, consulted by a target's `fits()` to decide whether to offer that target ([[topology-must-model-guest-services]]). It informs which targets are offered; it never gates a user's explicit choice.\n\nA plugin that manages a platform assigns the label it owns (e.g. the Proxmox plugin tags a host `\"proxmox\"`), and that plugin's target `fits()` is the code that interprets it. Labels are meaningful only to the `fits()` that checks for them ([[orca-core-generic-plugins-expose-functionality]])."
@@ -612,7 +612,7 @@ impl Placement {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Provider-supplied metadata about a completed backup, folded into the [`BackupRecord`] the store writes.\n\nLives in `contract` (not the `system` daemon crate) so an out-of-process backup-KIND plugin can name and return it across the JSON-proxy boundary — a plugin cannot depend on `system`."
@@ -645,7 +645,7 @@ impl BackupOutcome {
 
 pub const STAGE_LOCK_FILE: &str = ".orca-stage.lock";
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A concrete storage location a target kind exposes for selection — the \"point a target\" surface. A storage plugin (smb/nfs) enumerates the mounts/shares it manages; the backup-create flow lists these so the user picks the ROOT (e.g. the smb `/backups` mount). The sub-path beneath is the provider-declared taxonomy by default.\n\nLives in `contract` so an out-of-process backup-TARGET plugin can return it across the JSON-proxy boundary."
 )]
@@ -689,28 +689,28 @@ pub mod wire {
 
     pub const CAP_SYNCABLE: &str = "syncable";
 
-    #[derive::orca_struct(no_schema, verbatim)]
+    #[orca_macros::object(no_schema, verbatim)]
     pub struct InstanceArgs {
         pub instance: String,
     }
 
-    #[derive::orca_struct(no_schema, verbatim)]
+    #[orca_macros::object(no_schema, verbatim)]
     pub struct PayloadArgs {
         pub payload_dir: String,
         pub instance: String,
     }
 
-    #[derive::orca_struct(no_schema, verbatim)]
+    #[orca_macros::object(no_schema, verbatim)]
     pub struct NameArgs {
         pub name: String,
     }
 
-    #[derive::orca_struct(no_schema, verbatim)]
+    #[orca_macros::object(no_schema, verbatim)]
     pub struct FitsArgs {
         pub placement: Placement,
     }
 
-    #[derive::orca_struct(no_schema, verbatim)]
+    #[orca_macros::object(no_schema, verbatim)]
     pub struct OpenReply {
         pub root: String,
     }

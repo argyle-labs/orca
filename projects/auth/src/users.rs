@@ -13,7 +13,7 @@ use utils::id::{Id, StoredId};
 
 use crate::invites::{DeviceAccess, InviteStatus, SendTo};
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -31,7 +31,7 @@ pub enum UserState {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "kebab-case",
@@ -45,21 +45,21 @@ pub enum ProfileAccess {
     Unknown,
 }
 
-#[derive::orca_struct(eq, description = "A profile the user owns or was given access to.")]
+#[orca::object(eq, description = "A profile the user owns or was given access to.")]
 pub struct UserProfile {
     pub profile_id: String,
     pub name: String,
     pub access: ProfileAccess,
 }
 
-#[derive::orca_struct(eq, description = "Access to a profile given to a user.")]
+#[orca::object(eq, description = "Access to a profile given to a user.")]
 pub struct UserProfileGrant {
     pub profile_id: Id,
     #[orca(description = "`collaborator` or `viewer`.")]
     pub access: ProfileAccess,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "An API token of the user. Its secret is never listed."
 )]
@@ -76,7 +76,7 @@ pub struct UserToken {
     pub can_mutate: bool,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_debug,
     description = "The terms of an invite nobody has accepted yet."
 )]
@@ -114,10 +114,13 @@ impl std::fmt::Debug for UserInvite {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A person who signs in to orca: their role, state, tokens and profiles. An invite is a user in the `invited` state.",
     filter(name = UserFilter, description = "Which users a list returns."),
-    sort(name = UserSortKey, description = "What a user list is ordered by.")
+    sort(name = UserSortKey, description = "What a user list is ordered by."),
+    resource = "users",
+    verbs(list, get, create, patch, delete),
+    sub(tokens = UserTokenSecret),
 )]
 pub struct OrcaUser {
     pub id: Id,
@@ -144,13 +147,13 @@ pub struct OrcaUser {
     pub invite: Option<UserInvite>,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a user by id.")]
+#[orca::object(args, no_default, description = "Address a user by id.")]
 pub struct UserKey {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     no_debug,
     no_default,
@@ -214,7 +217,7 @@ impl std::fmt::Debug for UserDraft {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     default,
     description = "The user fields to set; every omitted field is left as it is."
@@ -243,7 +246,7 @@ pub struct UserChanges {
     pub profiles: Option<Vec<UserProfileGrant>>,
 }
 
-#[derive::orca_struct(args, no_default, description = "A new API token for the user.")]
+#[orca::object(args, no_default, description = "A new API token for the user.")]
 pub struct UserTokenBody {
     #[arg(long)]
     #[orca(description = "A label unique on this host, e.g. `ci-runner`.")]
@@ -262,7 +265,7 @@ pub struct UserTokenBody {
     pub can_mutate: bool,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_debug,
     description = "A minted token and its secret, returned once."
 )]
@@ -282,9 +285,6 @@ impl std::fmt::Debug for UserTokenSecret {
             .finish()
     }
 }
-
-tool_registry::orca_resource!(collection OrcaUser = "users", [list, get, create, patch, delete]);
-tool_registry::orca_subresource!(UserTokenSecret = "users" / "tokens");
 
 fn not_found(id: &str) -> anyhow::Error {
     OrcaError::not_found(format!("no user has the id `{id}`"))

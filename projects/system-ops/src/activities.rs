@@ -7,7 +7,7 @@ use dispatch::plan_store::RecordedPlanView;
 use utils::BoxFuture;
 use utils::id::Id;
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -23,7 +23,7 @@ pub enum ActivityKind {
     Plan,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -39,10 +39,12 @@ pub enum ActivityTransition {
     Dismissed,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Something waiting on a person: an action a blocked call raised, or a plan a dry run recorded.",
     filter(name = ActivityFilter, description = "Which activities a list returns."),
-    sort(name = ActivitySortKey, description = "What an activity list is ordered by.")
+    sort(name = ActivitySortKey, description = "What an activity list is ordered by."),
+    resource = "activities",
+    verbs(list, get, patch),
 )]
 pub struct ActivityItem {
     pub id: Id,
@@ -83,13 +85,13 @@ pub struct ActivityItem {
     pub health: Health,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address an activity by id.")]
+#[orca::object(args, no_default, description = "Address an activity by id.")]
 pub struct ActivityKey {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     default,
     no_debug,
@@ -130,8 +132,6 @@ impl std::fmt::Debug for ActivityChanges {
             .finish()
     }
 }
-
-tool_registry::orca_resource!(collection ActivityItem = "activities", [list, get, patch]);
 
 const fn calm() -> Health {
     Health {

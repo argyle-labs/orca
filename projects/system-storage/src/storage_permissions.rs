@@ -41,7 +41,7 @@ fn scan() -> Vec<Finding> {
     let Ok(placements) = mounts::endpoint_db::list() else {
         return Vec::new();
     };
-    let shares: HashMap<String, shares::EndpointRow> = shares::endpoint_db::list()
+    let shares: HashMap<String, shares::ShareRow> = shares::endpoint_db::list()
         .unwrap_or_default()
         .into_iter()
         .map(|s| (s.id.clone(), s))
@@ -66,7 +66,7 @@ fn scan() -> Vec<Finding> {
 
 fn resolve_server_path(
     ep: &mounts::EndpointRow,
-    share: Option<&shares::EndpointRow>,
+    share: Option<&shares::ShareRow>,
 ) -> (String, Option<String>) {
     let Some(share) = share else {
         return ("unknown".to_owned(), None);

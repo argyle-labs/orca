@@ -7,15 +7,13 @@ use anyhow::{Context, Result, anyhow, bail};
 use contract::backup::{BackupRecord, BackupSelector, BackupWriter, Retention, STAGE_LOCK_FILE};
 use utils::time::Timestamp;
 
-#[derive::orca_struct(
-    description = "One backup a prune selected for removal but could not remove."
-)]
+#[orca::object(description = "One backup a prune selected for removal but could not remove.")]
 pub struct PruneFailure {
     pub id: String,
     pub path: String,
     pub error: String,
 }
-#[derive::orca_struct(
+#[orca::object(
     default,
     description = "What a prune INTENDED versus what it achieved.\n\nA prune that selects 107 snapshots and removes none is a total failure, but reported as a count of warnings it is indistinguishable from partial success — that is exactly how a fleet-wide retention policy looked applied for weeks while every snapshot stayed on disk (#610). Carrying both numbers makes the difference impossible to lose: `selected` is the intent, `removed` is the outcome, and anything short of equality is a failure, never a warning."
 )]
@@ -47,7 +45,7 @@ const VERIFICATION: &str = ".orca-verification.json";
 const LOCK_TIMEOUT: Duration = Duration::from_mins(10);
 const LOCK_POLL: Duration = Duration::from_millis(250);
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "Result of the last test restore of one backup: its payload was copied into scratch and the copy's digest compared with the `payload_digest` recorded at commit."
 )]

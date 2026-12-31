@@ -25,8 +25,11 @@ fn is_iana_timezone(name: &str) -> bool {
     Tz::parse(name).is_some()
 }
 
-#[derive::orca_struct(
-    description = "The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record."
+#[orca::object(
+    description = "The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record.",
+    resource = "settings",
+    singleton,
+    verbs(get, patch)
 )]
 pub struct Settings {
     #[orca(
@@ -58,7 +61,7 @@ pub struct Settings {
     pub allowed_refs: BTreeMap<String, Vec<String>>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     default,
     description = "The settings fields to set; every omitted field is left as it is."
@@ -92,8 +95,6 @@ pub struct SettingsChanges {
     )]
     pub allowed_refs: Option<BTreeMap<String, Vec<String>>>,
 }
-
-tool_registry::orca_resource!(singleton Settings = "settings", [get, patch]);
 
 inventory::submit! {
     InheritedSettingsSource { load: workload_defaults }

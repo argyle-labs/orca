@@ -1,4 +1,4 @@
-#[derive::orca_struct(no_schema, copy, eq, hash)]
+#[orca_macros::object(no_schema, copy, eq, hash)]
 pub enum ContentType {
     #[orca(rename = "application/json")]
     Json,

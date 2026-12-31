@@ -1,19 +1,18 @@
 use anyhow::{Result, bail};
 use contract::ToolCtx;
-use derive_tool::orca_tool;
 use std::time::Duration;
 
 const DEV_PASSTHROUGH_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub const DEV_PASSTHROUGH_ALLOWLIST: &[&str] = &["/dev/net/tun"];
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct LxcDevPassthroughOp {
     pub vmid: u32,
     pub dev_path: String,
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim)]
 pub struct LxcDevPassthroughResult {
     pub ok: bool,
     pub error: String,
@@ -128,7 +127,7 @@ pub async fn execute_privileged_dev_passthrough(
     }
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct LxcDevPassthroughArgs {
     #[arg(long)]
@@ -141,7 +140,7 @@ pub struct LxcDevPassthroughArgs {
     pub dev_path: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "73d1c69f-b638-7cbe-a1f9-661ecf4f78d3",
     domain = "lxc",
     verb = "dev_passthrough",

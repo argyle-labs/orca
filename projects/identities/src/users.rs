@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct User {
     pub id: String,
     pub username: String,
@@ -22,9 +22,12 @@ pub struct UserAuth {
     pub disabled: bool,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[derive(derive_resource::Replicated)]
-#[replicate(crate = ::macro_runtime, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete, verify = peer_row_username_is_valid)]
+#[orca::object(
+    no_schema,
+    eq,
+    verbatim,
+    replicate(crate = ::orca, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete, verify = peer_row_username_is_valid),
+)]
 pub struct ReplicaUser {
     pub id: String,
     pub username: String,
@@ -456,8 +459,8 @@ mod tests {
     )]
     fn peer_bundle(
         src: &Connection,
-        edit: impl Fn(&mut macro_runtime::serde_json::Map<String, macro_runtime::serde_json::Value>),
-    ) -> std::collections::BTreeMap<String, macro_runtime::serde_json::Value> {
+        edit: impl Fn(&mut orca::serde_json::Map<String, orca::serde_json::Value>),
+    ) -> std::collections::BTreeMap<String, orca::serde_json::Value> {
         let mut bundle = db::replicate::export_all(src).unwrap();
         for row in bundle.get_mut("users").unwrap().as_array_mut().unwrap() {
             edit(row.as_object_mut().unwrap());

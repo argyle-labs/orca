@@ -1,8 +1,7 @@
-use derive_tool::orca_tool;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-#[derive::orca_struct(description = "One parsed privilege rule, from either sudoers or doas.")]
+#[orca::object(description = "One parsed privilege rule, from either sudoers or doas.")]
 pub struct PrivilegeRule {
     #[orca(description = "File the rule came from.")]
     pub source: String,
@@ -24,7 +23,7 @@ pub struct PrivilegeRule {
     pub raw: String,
 }
 
-#[derive::orca_struct(description = "A finding worth acting on.")]
+#[orca::object(description = "A finding worth acting on.")]
 pub struct PrivilegeFinding {
     #[orca(
         description = "Machine-readable class: `dangling_target`, `sole_grant`, `nopasswd_all`, or `no_group_grant`."
@@ -40,7 +39,7 @@ pub struct PrivilegeFinding {
     pub detail: String,
 }
 
-#[derive::orca_struct(default, description = "Result of an audit on one host.")]
+#[orca::object(default, description = "Result of an audit on one host.")]
 pub struct PrivilegeAudit {
     pub host: String,
     #[orca(description = "Every rule parsed, in discovery order.")]
@@ -413,7 +412,7 @@ pub fn register_audit() {
     contract::diagnostics::register_audit(AUDIT, audit_findings);
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct IdentityPrivilegeRepairArgs {
     #[arg(long)]
@@ -422,7 +421,7 @@ pub struct IdentityPrivilegeRepairArgs {
 
 const fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
 
-#[orca_tool(
+#[orca::tool(
     id = "cd0ddf68-e6da-7ccd-b0f1-0ae5e3332788",
     domain = "identity.privilege",
     verb = "repair",

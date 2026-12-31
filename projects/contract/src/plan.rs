@@ -2,7 +2,7 @@ use crate::json_any::JsonAny;
 use crate::risk::Risk;
 use utils::json::JsonRpcValue;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One thing a verb would do. `target` is the addressable thing being changed (a host, a container, a datastore path), `action` what would happen to it."
 )]
@@ -36,7 +36,7 @@ impl PlannedChange {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     description = "What the operator must do before `activities.patch` runs the plan."
@@ -52,7 +52,7 @@ pub enum Confirmation {
     Typed { phrase: String },
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Why part of a plan cannot be applied. A plan with refusals can be shown but `activities.patch` refuses it."
 )]
@@ -62,7 +62,7 @@ pub struct PlanRefusal {
     pub reason: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     omit_empty,
     description = "What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run.\n\n`dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes."
 )]

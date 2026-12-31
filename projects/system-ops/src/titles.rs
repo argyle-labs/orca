@@ -22,10 +22,12 @@ const KEY: &str = "titles";
 static CACHE: LazyLock<Swr<Vec<TitleItem>>> =
     LazyLock::new(|| Swr::new(Duration::from_mins(5)).kept_while_idle());
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A title: one work across every media backend, with what each holds, serves and wants of it.",
     filter(name = TitleFilter, description = "Which titles a list returns."),
-    sort(name = TitleSortKey, description = "What a title list is ordered by.")
+    sort(name = TitleSortKey, description = "What a title list is ordered by."),
+    resource = "titles",
+    verbs(list, get, create, patch, delete),
 )]
 pub struct TitleItem {
     pub id: Id,
@@ -57,13 +59,13 @@ pub struct TitleItem {
     pub health: Health,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a title by id.")]
+#[orca::object(args, no_default, description = "Address a title by id.")]
 pub struct TitleKey {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     no_default,
     description = "A title to request: every acquirer of its media type is asked to want it."
@@ -91,13 +93,13 @@ pub struct TitleDraft {
     pub search_now: bool,
 }
 
-#[derive::orca_struct(description = "One metadata field to set.")]
+#[orca::object(description = "One metadata field to set.")]
 pub struct MetadataField {
     pub key: String,
     pub value: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     default,
     description = "The title changes to make; every omitted field is left as it is."
@@ -158,8 +160,6 @@ pub struct TitleChanges {
     )]
     pub collections: Option<Vec<String>>,
 }
-
-tool_registry::orca_resource!(collection TitleItem = "titles", [list, get, create, patch, delete]);
 
 fn metadata_field(raw: &str) -> Result<MetadataField, String> {
     raw.split_once('=')

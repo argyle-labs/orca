@@ -18,7 +18,7 @@ const MESH_REQUEST_OFFER_METHOD: &str = "mesh/request-offer";
 const MESH_REFRESH_CERT_BOOTSTRAP_METHOD: &str = "mesh/refresh-cert-bootstrap";
 pub(crate) const MESH_CA_ATTEST_METHOD: &str = "mesh/ca-attest";
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 struct RequestOfferBody {
     joiner_peer_id: String,
     joiner_hostname: String,
@@ -32,7 +32,7 @@ fn dialable_joiner_port(reported: Option<u16>) -> u16 {
     pdb::dialable_port(reported.unwrap_or_default(), db::ports::mesh_port())
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 struct RequestOfferResult {
     inviter_pubkey_fp: String,
     inviter_peer_id: String,
@@ -50,7 +50,7 @@ struct RequestOfferResult {
     inviter_addrs: Vec<String>,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 struct OfferBody {
     inviter_peer_id: String,
     inviter_hostname: String,
@@ -66,12 +66,12 @@ struct OfferBody {
     inviter_addrs: Vec<String>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 struct OfferAck {
     code_hint: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 struct JoinConfirmBody {
     code: String,
     joiner_hostname: String,
@@ -80,7 +80,7 @@ struct JoinConfirmBody {
     joiner_display_name: Option<String>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 struct JoinConfirmResult {
     client_cert_pem: String,
     server_cert_pem: String,
@@ -316,14 +316,14 @@ fn refuse_taken_joiner_id(
     Ok(())
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct RefreshCertBootstrapBody {
     joiner_hostname: String,
     csr_client_pem: String,
     csr_server_pem: String,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 struct RefreshCertBootstrapResult {
     #[orca(rename = "client_cert_pem")]
     client: String,
@@ -434,7 +434,7 @@ fn handle_refresh_cert_bootstrap(
     })
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 pub(crate) struct CaAttestResult {
     pub(crate) mesh_ca_cert_pem: String,
     pub(crate) attestation_b64: String,

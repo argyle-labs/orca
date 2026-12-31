@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use contract::{JsonAny, OrcaError, ToolCtx};
-use derive_tool::orca_tool;
 use rollout::policy::UpdateMode;
 use rollout::tools::PolicyView;
 use serde::Serialize;
@@ -22,7 +21,7 @@ const ORCA_KEY: &str = "orca";
 const PLUGIN_PREFIX: &str = "plugin/";
 const MAX_KEY_LEN: usize = 96;
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct UpdatesContribution {
     pub items: Vec<QuickItemRequest>,
@@ -116,7 +115,7 @@ impl UpdateTarget {
     }
 }
 
-#[derive::orca_struct(args, eq)]
+#[orca::object(args, eq)]
 #[orca(default)]
 pub struct UpdateApplyArgs {
     #[arg(long = "target")]
@@ -126,24 +125,24 @@ pub struct UpdateApplyArgs {
     pub targets: Vec<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct UpdateApplyResult {
     pub target: String,
     pub ok: bool,
     pub note: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct UpdateApplyOutput {
     pub results: Vec<UpdateApplyResult>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct OrcaUpdateCall<'a> {
     version: &'a str,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     serialize_only,
     no_schema,
     no_clone,
@@ -175,7 +174,7 @@ async fn apply_one(target: &UpdateTarget, ctx: &ToolCtx) -> UpdateApplyResult {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f7c32-5d4b-7e9f-8a21-3b4c5d6e7f82",
     domain = "quick.update",
     verb = "apply",
@@ -197,19 +196,19 @@ async fn update_apply(args: UpdateApplyArgs, ctx: &ToolCtx) -> anyhow::Result<Up
     Ok(UpdateApplyOutput { results })
 }
 
-#[derive::orca_struct(args, eq)]
+#[orca::object(args, eq)]
 pub struct UpdateSkipArgs {
     #[arg(long)]
     #[orca(description = "The version to stop offering, as `<target>@<version>`.")]
     pub target: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct UpdateSkipOutput {
     pub skipped: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f7c32-5d4b-7e9f-8a21-3b4c5d6e7f83",
     domain = "quick.update",
     verb = "skip",

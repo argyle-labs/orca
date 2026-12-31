@@ -2,7 +2,6 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use contract::plan::{ExecutionPlan, PlannedChange};
-use derive_tool::orca_tool;
 use system::host::DiskTone;
 use system::policy_scope::ScopeWrite;
 
@@ -65,7 +64,7 @@ mod defaults {
 
 const NPM_CACHE: &str = "~/.npm/_cacache";
 
-#[derive::orca_struct(omit_empty, args, eq)]
+#[orca::object(omit_empty, args, eq)]
 #[orca(default)]
 pub struct DiskGuardConfig {
     #[arg(long)]
@@ -355,7 +354,7 @@ fn validate(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct DiskGuardConfigUpsertArgs {
     #[arg(long)]
@@ -368,14 +367,14 @@ pub struct DiskGuardConfigUpsertArgs {
     pub config: DiskGuardConfig,
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct DiskGuardConfigUpsertOutput {
     pub scope: String,
     pub config: DiskGuardConfig,
     pub warning: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b5c6e-0a41-7d2c-9b6e-3f1a8c2d4e51",
     domain = "disk.guard.config",
     verb = "upsert",
@@ -400,7 +399,7 @@ fn disk_guard_config_upsert(
     })
 }
 
-#[derive::orca_struct(copy, eq, hash, ord, args, rename_all = "kebab-case")]
+#[orca::object(copy, eq, hash, ord, args, rename_all = "kebab-case")]
 pub enum CleanupClass {
     RustTargets,
     CiCache,
@@ -449,7 +448,7 @@ impl CleanupClass {
     }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca::object(copy, eq, rename_all = "kebab-case")]
 pub enum ItemKind {
     BuildOutput,
     GoCache,
@@ -470,7 +469,7 @@ impl ItemKind {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One removal a dry run pinned; executing re-checks it first."
 )]
@@ -493,7 +492,7 @@ fn parse_item(s: &str) -> Result<PinnedItem, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid item JSON: {e}"))
 }
 
-#[derive::orca_struct(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct DiskCleanupArgs {
     #[arg(long = "class", value_enum)]
@@ -521,14 +520,14 @@ impl DiskCleanupArgs {
     }
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum CleanupOutcome {
     Removed,
     Skipped,
     Failed,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct CleanupItem {
     pub class: CleanupClass,
     pub path: String,
@@ -539,13 +538,13 @@ pub struct CleanupItem {
     pub detail: Option<String>,
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct DiskCleanupReport {
     pub items: Vec<CleanupItem>,
     pub freed_bytes: u64,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 #[orca(untagged)]
 pub enum DiskCleanupOutput {
     Plan(Box<ExecutionPlan>),
@@ -1344,7 +1343,7 @@ pub async fn clean(
     execute(items, cfg, env).await
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b5c6e-0a41-7d2c-9b6e-3f1a8c2d4e52",
     domain = "disk",
     verb = "cleanup",

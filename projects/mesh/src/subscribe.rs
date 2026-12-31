@@ -41,7 +41,7 @@ pub struct FleetUpdateEvent {
     pub payload: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "One text frame on `/api/subscribe/fleet-update`: a fleet roll's progress as it lands."
 )]
 #[orca(tag = "type")]
@@ -63,7 +63,7 @@ pub enum FleetUpdateFrame {
     },
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "One text frame on `/api/subscribe/systems`, sent whenever the roster the caller may see changes."
 )]

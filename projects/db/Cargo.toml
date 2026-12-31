@@ -17,15 +17,13 @@ test-util = []
 
 [dependencies]
 fleet-config = { workspace = true, optional = true }
-macro-runtime = { workspace = true, features = ["replication"] }
+orca = { workspace = true, features = ["replication"] }
 replicate = { workspace = true }
 plugin-abi = { workspace = true }
 utils = { workspace = true, features = ["rt", "sqlite"] }
 pki = { workspace = true }
 net = { workspace = true, optional = true }
 contract = { workspace = true, default-features = true }
-derive = { workspace = true }
-derive-resource = { workspace = true }
 
 anyhow = { workspace = true }
 tracing = { workspace = true }

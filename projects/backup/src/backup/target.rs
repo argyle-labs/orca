@@ -10,7 +10,7 @@ use super::store::BackupStore;
 
 pub use contract::backup::TargetLocation;
 
-#[derive::orca_seam(
+#[orca::seam(
     path = contract::seam,
     domain = DOMAIN_TARGET,
     register = register_target,
@@ -26,59 +26,59 @@ pub trait BackupTargetProvider: Send + Sync {
         self.name()
     }
 
-    #[orca_seam(named, after = super::proxy::open_store)]
+    #[orca(named, after = super::proxy::open_store)]
     fn open<'a>(
         &'a self,
         name: &'a str,
-        #[orca_seam(skip)] ctx: &'a ToolCtx,
+        #[orca(skip)] ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<BackupStore>>;
 
-    #[orca_seam(named)]
+    #[orca(named)]
     fn sync<'a>(
         &'a self,
         _name: &'a str,
-        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+        #[orca(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
 
-    #[orca_seam(named)]
+    #[orca(named)]
     fn refresh<'a>(
         &'a self,
         _name: &'a str,
-        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+        #[orca(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>> {
         Box::pin(async { Ok(()) })
     }
 
-    #[orca_seam(named, or_else = super::proxy::fits_by_default)]
+    #[orca(named, or_else = super::proxy::fits_by_default)]
     fn fits(&self, _placement: &Placement) -> bool {
         true
     }
 
-    #[orca_seam(named, or_else = super::proxy::policy_default)]
+    #[orca(named, or_else = super::proxy::policy_default)]
     fn default_retention(&self, _name: &str) -> Option<Retention> {
         None
     }
 
-    #[orca_seam(named, or_else = super::proxy::policy_default)]
+    #[orca(named, or_else = super::proxy::policy_default)]
     fn default_schedule(&self, _name: &str) -> Option<BackupSchedule> {
         None
     }
 
-    #[orca_seam(proxy)]
+    #[orca(proxy)]
     fn available<'a>(
         &'a self,
-        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+        #[orca(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<Vec<TargetLocation>>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
-    #[orca_seam(named)]
+    #[orca(named)]
     fn backing_key<'a>(
         &'a self,
         name: &'a str,
-        #[orca_seam(skip)] _ctx: &'a ToolCtx,
+        #[orca(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<String>> {
         let key = format!("{}://{}", self.name(), name);
         Box::pin(async move { Ok(key) })
@@ -86,7 +86,7 @@ pub trait BackupTargetProvider: Send + Sync {
 }
 
 pub(crate) fn placement() -> Placement {
-    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct PlacementRow {
         host: Option<String>,
         #[orca(default)]

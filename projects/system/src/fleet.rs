@@ -1,4 +1,4 @@
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     default,
@@ -23,7 +23,7 @@ pub enum UpdateRowStatus {
     Unknown,
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct FleetSystemResult {
     #[orca(description = "Display hostname of the host.")]
     pub host: String,
@@ -45,7 +45,7 @@ pub struct FleetSystemResult {
     pub reason: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct FleetPluginResult {
     #[orca(description = "Display hostname of the host.")]
     pub host: String,
@@ -67,7 +67,7 @@ pub struct FleetPluginResult {
     pub reason: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct FleetUpdateOutput {
     #[orca(description = "True when nothing was applied (a `dryRun`/`--dry-run` preview).")]
     pub dry_run: bool,
@@ -137,7 +137,7 @@ pub struct PluginFleetRequest {
     pub prerelease: bool,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct PluginFleetOutput {
     #[orca(description = "One row per (system, plugin), in the order the systems were visited.")]
     pub rows: Vec<FleetPluginResult>,
@@ -162,12 +162,12 @@ pub fn register_fleet_update(ctx: &mut contract::ToolCtx, p: &impl ProvideFleetU
     ctx.register_service(p.fleet_update());
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
     no_clone,
-    description = "Result of a `system.update` call.\n\nEvery field carries `#[serde(default)]` so a controller running rc.N can decode a response from a peer running rc.N-1 even when the older peer omits a field that was added later. Without this, a single missing field would fail the entire decode and the controller would report failure for a call that actually applied successfully on the peer. See [[project-update-path-fix-plan-2026-06-01]] fix #1."
+    description = "Result of a `system.update` call.\n\nEvery field carries `#[serde(default)]` so a controller running rc.N can decode a response from a peer running rc.N-1 even when the older peer omits a field that was added later. Without this, a single missing field would fail the entire decode and the controller would report failure for a call that actually applied successfully on the peer. See [[project-update-path-fix-plan-2026-06-01]] fix #1.",
 )]
 #[orca(default)]
 pub struct SystemUpdateOutput {
@@ -218,8 +218,7 @@ pub struct SystemUpdateOutput {
     pub fetch_blocked_reason: Option<String>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(default, verbatim)]
+#[orca::object(aliases = camel, default, verbatim)]
 #[orca(default)]
 pub struct PendingRestart {
     pub target: String,

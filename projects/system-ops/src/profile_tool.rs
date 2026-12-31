@@ -1,7 +1,6 @@
 use contract::plugin_instrument;
-use derive_tool::orca_tool;
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct ProfileArgs {
     #[arg(value_name = "PLUGIN")]
@@ -14,7 +13,7 @@ pub struct ProfileArgs {
     pub off: bool,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ProfileOutput {
     #[orca(description = "The plugin the flag was set for.")]
     pub plugin: String,
@@ -32,7 +31,7 @@ pub struct ProfileOutput {
     pub recipe: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "ec310f9d-be43-7f5b-b5de-7aeb091bc0b0",
     domain = "system",
     verb = "profile",

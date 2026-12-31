@@ -6,7 +6,7 @@ use utils::sync::LockExt;
 use crate::install_guard::{self, InstallOrigin};
 use contract::RemoteExec;
 use contract::config::{Config, OrcaEnv};
-use plugin_toolkit::prelude::{Context, Result, ToolCtx, bail, orca_tool};
+use plugin_toolkit::prelude::{Context, Result, ToolCtx, bail};
 use plugin_toolkit::serde_json;
 
 static INSTALLED_PLUGINS_CHANGED: tokio::sync::Notify = tokio::sync::Notify::const_new();
@@ -15,7 +15,7 @@ pub async fn installed_plugins_changed() {
     INSTALLED_PLUGINS_CHANGED.notified().await;
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct CatalogEntry {
     pub name: String,
     pub target_software: String,
@@ -714,7 +714,7 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
     }
 }
 
-#[derive::orca_struct(copy, eq, description = "Why an installed plugin did not load.")]
+#[orca::object(copy, eq, description = "Why an installed plugin did not load.")]
 pub enum PluginLoadFailure {
     #[orca(description = "The plugin registered a backend under a name it does not own.")]
     BackendNameRefused,
@@ -754,7 +754,7 @@ impl PluginLoadFailure {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "The last load failure of an installed plugin on this system."
 )]
@@ -897,7 +897,7 @@ fn raise_plugin_finding(software: &str, code: &str, detail: &str, steps: &contra
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     description = "Per-plugin load status reported by `plugin.list`."
@@ -913,7 +913,7 @@ pub enum PluginLoadStatus {
     InstalledNotLoaded,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     verbatim,
     description = "A tool a loaded plugin contributes; `id` is its committed UUIDv7 when the plugin declares one."
@@ -936,7 +936,7 @@ fn tool_refs(live: Option<&plugin_loader::LoadedPluginInfo>) -> Vec<PluginToolRe
     .unwrap_or_default()
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Full per-plugin record returned by `plugin.detail` — the heavy shape, incl. the plugin's full `tools` list and compat ranges. `plugin.list` returns the thin [`PluginListRow`] instead; call `plugin.detail <name>` for this."
 )]
 pub struct PluginDetailOutput {
@@ -974,7 +974,7 @@ pub struct PluginDetailOutput {
     pub remedy: Option<contract::Remedy>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "One thin row in `plugin.list`: identity + status + a tool COUNT (never the full tool array — that lives on `plugin.detail`, keeping list thin + fast)."
 )]
 pub struct PluginListRow {
@@ -1023,7 +1023,7 @@ impl PluginListRow {
     }
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct PluginListArgs {
     #[arg(long)]
@@ -1036,7 +1036,7 @@ pub struct PluginListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginListOutput {
     #[orca(
         description = "Thin rows for this page (catalog joined with installed + loaded state)."
@@ -1054,7 +1054,7 @@ pub struct PluginListOutput {
     pub total: Option<u64>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "8ce5360c-ab9d-7d84-9677-e472c4859035",
     domain = "plugin",
     verb = "list",
@@ -1075,14 +1075,14 @@ async fn plugin_list(args: PluginListArgs, ctx: &ToolCtx) -> PluginListOutput {
     }
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct PluginDetailArgs {
     #[orca(description = "Plugin / target-software name to inspect.")]
     #[arg(help = "Plugin / target-software name to inspect")]
     pub name: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "7e678b5b-76bb-70ad-af32-a8ff63e7aef8",
     domain = "plugin",
     verb = "detail",
@@ -1274,7 +1274,7 @@ fn installed_software_in(dir: &Path) -> Vec<String> {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -1288,7 +1288,7 @@ pub enum PluginCreateAction {
     Invoke,
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct PluginCreateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which create action to run: `install` or `invoke`.")]
@@ -1361,7 +1361,7 @@ pub struct PluginCreateArgs {
     pub args: JsonRpcValue,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "`plugin.create` payload — one variant per `action`."
@@ -1386,14 +1386,14 @@ fn neutralize_plugin_create(args: &mut PluginCreateArgs) {
     mark_invoke_dry_run(&mut args.args);
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "18542d87-6fff-78a8-aab9-af965a7d2699",
     domain = "plugin",
     verb = "create",
     core_planned = false,
     dry_run_aware = true,
     dry_run_neutralize = neutralize_plugin_create,
-    description = "Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`. `dryRun` returns an ExecutionPlan for `install` and forwards `dryRun` to the invoked verb."
+    description = "Create a plugin artifact. `action=install` sideloads (`--file`) or catalog-installs (`--name`) a plugin, registering its tools live. `action=invoke` runs a loaded plugin verb by name — the static `remote_ok` core seam that makes any peer's dynamically-loaded plugin verbs reachable over the mesh: call it with `peer: <host>` and the universal peer-dispatch stanza relays it to the peer, which dispatches the named verb through its own loaded-plugin registry. Discover verb names with `plugin.detail`/`plugin.list`. `dryRun` returns an ExecutionPlan for `install` and forwards `dryRun` to the invoked verb.",
 )]
 async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCreateOutput> {
     match args.action {
@@ -1434,7 +1434,7 @@ async fn plugin_create(args: PluginCreateArgs, ctx: &ToolCtx) -> Result<PluginCr
     }
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct PluginInvokeArgs {
     #[orca(
         description = "Fully-qualified verb of a loaded plugin, e.g. `proxmox.put_set_timezone`."
@@ -1460,7 +1460,7 @@ fn parse_json_object(s: &str) -> std::result::Result<JsonRpcValue, String> {
     Ok(v)
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginInvokeOutput {
     #[orca(description = "The verb that was invoked.")]
     pub tool: String,
@@ -1485,7 +1485,7 @@ async fn plugin_invoke(args: PluginInvokeArgs, ctx: &ToolCtx) -> Result<PluginIn
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct PluginInstallArgs {
     #[arg(long)]
@@ -1520,7 +1520,7 @@ pub struct PluginInstallArgs {
     pub unsigned: crate::plugin_fetch::Unsigned,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginInstallOutput {
     #[orca(description = "The installed plugin's `target_software`.")]
     pub software: String,
@@ -1965,7 +1965,7 @@ async fn activate_candidate(
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct PluginUpdateArgs {
     #[orca(
@@ -2003,7 +2003,7 @@ pub struct PluginUpdateArgs {
     pub expected_digests: Vec<system::update::AssetDigest>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginUpdateOutput {
     #[orca(description = "The plugin's `target_software`.")]
     pub name: String,
@@ -2222,14 +2222,14 @@ fn fleet_note(rows: &[system::fleet::FleetPluginResult]) -> String {
 
 const fn neutralize_plugin_update(_args: &mut PluginUpdateArgs) {}
 
-#[orca_tool(
+#[orca::tool(
     id = "70cc8d12-ff1c-7b7d-b877-6ed9ab64c208",
     domain = "plugin",
     verb = "update",
     core_planned = false,
     dry_run_aware = true,
     dry_run_neutralize = neutralize_plugin_update,
-    description = "Update ONE installed plugin to the newest release (or a pinned `--version`). Installs by default; `dryRun` resolves installed→target and reports whether an update is available without touching disk. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses."
+    description = "Update ONE installed plugin to the newest release (or a pinned `--version`). Installs by default; `dryRun` resolves installed→target and reports whether an update is available without touching disk. Peer-dispatchable: call with `peer: <host>` to update the plugin on that host. The install path is the same catalog-fetch `plugin.install` uses.",
 )]
 async fn plugin_update(args: PluginUpdateArgs, ctx: &ToolCtx) -> Result<PluginUpdateOutput> {
     if args.name.is_none() && args.version.is_some() {
@@ -2353,12 +2353,12 @@ async fn update_one(
     })
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     args,
     verbatim,
     no_clone,
-    description = "Args for [`plugin_serve_asset`]."
+    description = "Args for [`plugin_serve_asset`].",
 )]
 pub struct PluginServeAssetArgs {
     #[arg(long)]
@@ -2384,12 +2384,12 @@ pub struct PluginServeAssetArgs {
     pub prerelease: bool,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
     no_clone,
-    description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing)."
+    description = "Result of [`plugin_serve_asset`]. `asset_b64` is base64-STANDARD of the raw plugin executable; `sha256` is the hex digest the holder verified (callers MUST re-verify after decode before installing).",
 )]
 pub struct PluginServeAssetOutput {
     pub asset_b64: String,
@@ -2402,7 +2402,7 @@ pub struct PluginServeAssetOutput {
     pub minisig: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "38b2ecf7-9e53-7898-ba43-32ca7430878b",
     domain = "plugin",
     verb = "serve_asset",
@@ -2516,7 +2516,7 @@ fn asset_label(name: &str, triple: &str) -> String {
     format!("{name}-<peer-served>-{triple}")
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -2530,7 +2530,7 @@ pub enum PluginDeleteAction {
     Uninstall,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct PluginUninstallArgs {
     #[arg(long, value_enum, default_value = "uninstall")]
@@ -2542,7 +2542,7 @@ pub struct PluginUninstallArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginUninstallOutput {
     #[orca(description = "The plugin removed.")]
     pub software: String,
@@ -2562,7 +2562,7 @@ pub struct PluginUninstallOutput {
     pub dropped_tables: Vec<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "cc066324-da54-7e17-a089-c2c9d919cc0e",
     domain = "plugin",
     verb = "delete",
@@ -2642,7 +2642,7 @@ fn purge_plugin_data(
     Ok((revoked, dropped))
 }
 
-#[derive::orca_struct(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct PluginFileFetchArgs {
     #[arg(long)]
@@ -2659,7 +2659,7 @@ pub struct PluginFileFetchArgs {
     pub ref_: Option<String>,
 }
 
-#[derive::orca_struct(omit_empty, default, no_clone)]
+#[orca::object(omit_empty, default, no_clone)]
 pub struct PluginFileFetchOutput {
     #[orca(description = "The file's content, decoded to UTF-8.")]
     pub content: String,
@@ -2673,7 +2673,7 @@ pub struct PluginFileFetchOutput {
     pub blob_sha: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "0fa90759-6f38-7d69-b36f-791640de04b8",
     domain = "plugin",
     verb = "file_fetch",

@@ -1,8 +1,7 @@
-use derive_tool::orca_tool;
 use system::system_info::history::SERIES;
 use system::system_info_types::SystemHistoryPoint;
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct SystemHistoryArgs {
     #[arg(long)]
@@ -20,7 +19,7 @@ pub struct SystemHistoryArgs {
     pub since: Option<i64>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct SystemHistoryOutput {
     #[orca(description = "Samples, newest-first.")]
     pub points: Vec<SystemHistoryPoint>,
@@ -31,7 +30,7 @@ pub struct SystemHistoryOutput {
     pub next_cursor: Option<i64>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "c8a78dec-de4f-7ebe-9420-3d08fc4bc6a1",
     domain = "system",
     verb = "history",

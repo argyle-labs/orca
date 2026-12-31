@@ -1,5 +1,4 @@
 use anyhow::Result;
-use derive_tool::orca_tool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Init {
@@ -10,7 +9,7 @@ pub enum Init {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     verbatim,
     description = "One service the init system considers broken."
@@ -170,7 +169,7 @@ fn run_step(argv: &[String]) -> Option<String> {
     }
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct ServiceRestartArgs {
     #[arg(long)]
     #[orca(description = "Service name as the init system spells it (e.g. `act_runner`).")]
@@ -178,7 +177,7 @@ pub struct ServiceRestartArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct ServiceRestartOutput {
     pub name: String,
     #[orca(description = "Service manager that ran the restart.")]
@@ -190,7 +189,7 @@ pub struct ServiceRestartOutput {
     pub error: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "66e095c1-b042-7630-bd94-2a436417d35f",
     domain = "system",
     verb = "service.restart",

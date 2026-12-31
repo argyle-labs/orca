@@ -1,20 +1,19 @@
-use derive_tool::orca_tool;
 use fleet_config::LintReport;
 
-#[derive::orca_struct(args, verbatim, no_default)]
+#[orca::object(args, verbatim, no_default)]
 pub struct ConfigLintArgs {
     #[orca(description = "Root of the fleet config tree to lint.")]
     pub path: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019d6a41-7c3e-7b52-9a1f-5e2d8c4b7a10",
     domain = "config",
     verb = "lint",
     role = "admin",
     local_only = true,
     cli = manual,
-    description = "Load a fleet config tree and report every structural problem at once: unclaimed files, TOML syntax, unknown keys, closed-set values, malformed routes and secret refs, and plain strings that look like secrets. Each problem names its file, line and column. Reads only the tree; changes nothing."
+    description = "Load a fleet config tree and report every structural problem at once: unclaimed files, TOML syntax, unknown keys, closed-set values, malformed routes and secret refs, and plain strings that look like secrets. Each problem names its file, line and column. Reads only the tree; changes nothing.",
 )]
 fn config_lint(
     ConfigLintArgs { path }: ConfigLintArgs,
@@ -47,7 +46,7 @@ fn render(report: &LintReport, json: bool) -> anyhow::Result<()> {
 
 const _: () = {
     use ::contract::{OrcaTool, OrcaToolDef};
-    use macro_runtime::tool_registry::cli::{CliOp, CliRunFuture};
+    use orca::tool_registry::cli::{CliOp, CliRunFuture};
 
     fn build() -> ::clap::Command {
         let cmd = ::clap::Command::new("lint")
@@ -64,11 +63,11 @@ const _: () = {
     fn run(
         m: &::clap::ArgMatches,
         ctx: ::std::sync::Arc<::contract::ToolCtx>,
-        _dispatcher: &'static macro_runtime::tool_registry::ToolDispatcher,
+        _dispatcher: &'static orca::tool_registry::ToolDispatcher,
     ) -> CliRunFuture {
         let m = m.clone();
         Box::pin(async move {
-            let args = macro_runtime::tool_registry::cli::parse_op_args::<ConfigLint>(&m)?;
+            let args = orca::tool_registry::cli::parse_op_args::<ConfigLint>(&m)?;
             let report = <ConfigLint as OrcaTool>::run(args, &ctx).await?;
             render(&report, m.get_flag(JSON_FLAG))
         })

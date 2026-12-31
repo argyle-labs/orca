@@ -1,4 +1,3 @@
-use derive_tool::orca_tool;
 use plugin_toolkit::storage::{
     self, ExportEntry, MountOutcome, StorageCapability, StorageProvider, Usage,
 };
@@ -6,14 +5,14 @@ use utils::id::Id;
 
 use system::system_id::SystemId;
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A reference to another table's row — a field that points at `<table>.id` carries the id nested under the table's name, never a bare `shareId`/`hostId` ([[no-top-level-urls-use-addresses-array]] sibling: reference-object rule)."
 )]
 pub struct MountRef {
     pub id: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A `mounts` placement projected for the API: the true PK `id`, the per-host `name` label, and `share` / `host` as nested id references."
 )]
 pub struct MountView {
@@ -39,7 +38,7 @@ pub struct MountView {
     pub enabled: bool,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     description = "One of a share's canonical routes, projected onto a placement with its live state. The addressing fields (`kind`/`value`/`port`/`path`/`enabled`) come from `shares.routes`; `active` is this host's tick-observed reality for the route currently mounted at the target."
 )]
@@ -55,7 +54,7 @@ pub struct MountRoute {
     pub active: Option<ActiveRouteState>,
 }
 
-#[derive::orca_struct(omit_empty, eq)]
+#[orca::object(omit_empty, eq)]
 pub struct ActiveRouteState {
     #[orca(
         description = "Comma-joined live `-o` option tokens the kernel reports (the STORED value the tick observed, so an operator sees hard-vs-soft per host without SSHing in)."
@@ -69,7 +68,7 @@ pub struct ActiveRouteState {
 
 fn mount_view(
     row: &crate::mounts::EndpointRow,
-    share: Option<&crate::shares::EndpointRow>,
+    share: Option<&crate::shares::ShareRow>,
     local: bool,
 ) -> MountView {
     let routes = share
@@ -99,7 +98,7 @@ fn mount_view(
 
 fn mount_routes(
     row: &crate::mounts::EndpointRow,
-    share: &crate::shares::EndpointRow,
+    share: &crate::shares::ShareRow,
     local: bool,
 ) -> Vec<MountRoute> {
     let active_src = row.active_route.as_deref();
@@ -124,7 +123,7 @@ fn mount_routes(
         .collect()
 }
 
-fn shares_by_id() -> std::collections::HashMap<String, crate::shares::EndpointRow> {
+fn shares_by_id() -> std::collections::HashMap<String, crate::shares::ShareRow> {
     crate::shares::endpoint_db::list()
         .unwrap_or_default()
         .into_iter()
@@ -132,7 +131,7 @@ fn shares_by_id() -> std::collections::HashMap<String, crate::shares::EndpointRo
         .collect()
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageListArgs {
     #[arg(long)]
@@ -145,7 +144,7 @@ pub struct StorageListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageListOutput {
     pub providers: Vec<StorageProvider>,
     #[orca(
@@ -157,7 +156,7 @@ pub struct StorageListOutput {
     pub total: Option<u64>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "746683d1-ae6a-7700-8768-1fe33e50ea13",
     domain = "storage",
     verb = "list",
@@ -178,13 +177,13 @@ fn storage_list(args: StorageListArgs, _ctx: &contract::ToolCtx) -> StorageListO
     }
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageBackendError {
     pub provider: String,
     pub error: String,
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct StorageReplicationDetailArgs {
     #[arg(long)]
     #[orca(description = "The relationship's role label (the `replications` PK).")]
@@ -192,24 +191,24 @@ pub struct StorageReplicationDetailArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct StorageReplicationDetailOutput {
     #[orca(
         description = "The relationship config row — provider/folder, mode, members and routes."
     )]
-    pub relationship: crate::replication::EndpointEntry,
+    pub relationship: crate::replication::ReplicationEntry,
     #[orca(
         description = "Observed sync health with per-member detail, resolved on read. `None` = unknown (no provider registered, or the relationship's provider has no adapter loaded)."
     )]
     pub status: Option<storage::ReplicationStatus>,
 }
 
-fn replication_row(name: &str) -> anyhow::Result<crate::replication::EndpointRow> {
+fn replication_row(name: &str) -> anyhow::Result<crate::replication::ReplicationRow> {
     crate::replication::endpoint_db::get(name)?
         .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.replication", name))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "52923f31-71e9-76c9-88ab-d4ab9f88118e",
     domain = "storage.replication",
     verb = "detail",
@@ -224,7 +223,7 @@ async fn storage_replication_detail(
         storage::resolve_replication_status(&row.provider, &row.folder, &row.replication_members())
             .await;
     Ok(StorageReplicationDetailOutput {
-        relationship: crate::replication::EndpointEntry {
+        relationship: crate::replication::ReplicationEntry {
             name: row.name.clone(),
             id: row.id.clone(),
             provider: row.provider.clone(),
@@ -240,7 +239,7 @@ async fn storage_replication_detail(
 }
 
 pub async fn audit_relationship(
-    row: &crate::replication::EndpointRow,
+    row: &crate::replication::ReplicationRow,
 ) -> anyhow::Result<storage::ReplicationAudit> {
     let mode = row.replication_mode()?;
     let members = row.replication_members();
@@ -298,7 +297,7 @@ pub fn register_audit() {
     contract::diagnostics::register_audit(REPLICATION_AUDIT, replication_findings);
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bb38-2d3b-7ae9-b8b0-dd7dd77549b1",
     domain = "storage.replication",
     verb = "reconcile",
@@ -332,7 +331,7 @@ async fn storage_replication_reconcile(
     })
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct StorageReplicationRepairArgs {
     #[arg(long)]
     #[orca(description = "The relationship's role label (the `replications` PK).")]
@@ -344,7 +343,7 @@ pub struct StorageReplicationRepairArgs {
     pub action: StorageReplicationRepairAction,
 }
 
-#[derive::orca_struct(args, copy, eq, rename_all = "snake_case")]
+#[orca::object(args, copy, eq, rename_all = "snake_case")]
 pub enum StorageReplicationRepairAction {
     Rescan,
     ClearErrors,
@@ -361,7 +360,7 @@ impl From<StorageReplicationRepairAction> for storage::RepairAction {
     }
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct StorageReplicationChangeOutput {
     #[orca(description = "What the provider changed. Absent on a dry run.")]
     pub change: Option<storage::ReplicationChange>,
@@ -369,7 +368,7 @@ pub struct StorageReplicationChangeOutput {
     pub audit: storage::ReplicationAudit,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bb38-2d3e-71a2-8517-91fac30719ab",
     domain = "storage.replication",
     verb = "repair",
@@ -402,7 +401,7 @@ async fn storage_replication_repair(
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageExportsArgs {
     #[arg(long)]
@@ -412,7 +411,7 @@ pub struct StorageExportsArgs {
     pub provider: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "An export a host serves, tagged with the backend that publishes it. Flat projection of [`plugin_toolkit::storage::ExportEntry`]."
 )]
@@ -424,7 +423,7 @@ pub struct ExportRow {
     pub fsid: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageExportsOutput {
     pub exports: Vec<ExportRow>,
     #[orca(
@@ -433,7 +432,7 @@ pub struct StorageExportsOutput {
     pub errors: Vec<StorageBackendError>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "7f4a89c9-1f1a-70d7-85f5-cd1e7cbe2036",
     domain = "storage",
     verb = "exports",
@@ -472,7 +471,7 @@ async fn storage_exports(
     Ok(StorageExportsOutput { exports, errors })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageExportUpdateArgs {
     #[arg(long)]
@@ -492,7 +491,7 @@ pub struct StorageExportUpdateArgs {
     pub allow_unsafe: bool,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageExportDeleteArgs {
     #[arg(long)]
@@ -501,7 +500,7 @@ pub struct StorageExportDeleteArgs {
     pub path: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageExportWriteOutput {
     pub provider: String,
     pub path: String,
@@ -548,7 +547,7 @@ async fn current_export(
         .map(|e| export_row(b.name(), e)))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "fe877334-2f3e-72f1-ab54-d88bf1ca80cc",
     domain = "storage.export",
     verb = "update",
@@ -599,7 +598,7 @@ async fn storage_export_update(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "456e9f57-31b6-7b4b-a9fa-ae456d658292",
     domain = "storage.export",
     verb = "delete",
@@ -628,7 +627,7 @@ async fn storage_export_delete(
     })
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageMountOutput {
     #[orca(description = "Number of enabled network-share mounts rendered into the autofs map.")]
     pub rendered: usize,
@@ -842,7 +841,7 @@ pub async fn recover_via_backends(
     merged
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageRecoverOutput {
     pub recovered: Vec<String>,
     pub still_stale: Vec<String>,
@@ -882,7 +881,7 @@ async fn mount_unmount(provider: &str, target: &str) -> anyhow::Result<MountOutc
     Ok(utils::invocation_scope::targeting("storage", provider, b.unmount(target)).await?)
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -899,7 +898,7 @@ pub enum StorageMountAction {
     Recover,
 }
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct StorageMountUpdateArgs {
     #[arg(long, value_enum)]
@@ -951,7 +950,7 @@ pub struct StorageMountUpdateArgs {
     pub health_timeout_secs: Option<u64>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "The updated `mounts` placement returned by the CRUD branch."
 )]
@@ -960,7 +959,7 @@ pub struct StorageMountEditOutput {
     pub applied: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "`storage.mount.update` result — one variant per branch. Untagged: the CRUD edit returns `{endpoint, applied}`; each imperative returns its own shape."
 )]
@@ -1126,7 +1125,7 @@ async fn mount_unmount_addressed(
     ))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "edda9b45-5ac2-7c10-ad86-453cfe384657",
     domain = "storage.mount",
     verb = "update",
@@ -1146,7 +1145,7 @@ async fn storage_mount_update(
     }
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageMountListArgs {
     #[arg(long)]
@@ -1215,7 +1214,7 @@ async fn authoritative_foreign_views(
     out
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "9c2c2710-8fb8-78bd-aefd-6d937d5b465a",
     domain = "storage.mount",
     verb = "list",
@@ -1255,7 +1254,7 @@ async fn storage_mount_list(
         .collect())
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageMountDetailArgs {
     #[arg(long)]
@@ -1271,7 +1270,7 @@ pub struct StorageMountDetailArgs {
     pub name: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "b0cd196f-e9e4-77e0-ac69-673bbcdafeef",
     domain = "storage.mount",
     verb = "detail",
@@ -1309,7 +1308,7 @@ async fn storage_mount_detail(
     Ok(mount_view(&row, share.as_ref(), is_local))
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct StorageMountCreateArgs {
     #[arg(long)]
     #[orca(deserialize_with = "non_blank")]
@@ -1371,7 +1370,7 @@ fn opt_non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "093307af-725e-72c1-88b2-eca435e0238a",
     domain = "storage.mount",
     verb = "create",
@@ -1443,7 +1442,7 @@ fn mount_at_target(host: &str, target: &str) -> anyhow::Result<Option<crate::mou
         .find(|m| m.enabled && m.host == host && m.target == target))
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct StorageMountDeleteArgs {
     #[arg(long)]
     #[orca(description = "Placement uuidv7 `id` to remove.")]
@@ -1451,13 +1450,13 @@ pub struct StorageMountDeleteArgs {
     pub id: Id,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageMountDeleteOutput {
     pub id: String,
     pub changed: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "65b3e2b1-4fb9-7c86-b347-2dfa30ae78d9",
     domain = "storage.mount",
     verb = "delete",
@@ -1474,7 +1473,7 @@ fn storage_mount_delete(
     })
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -1486,7 +1485,7 @@ pub enum StorageDetailView {
     Usage,
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct StorageDetailArgs {
     #[arg(long, value_enum, default_value = "usage")]
     #[orca(default, description = "Which facet to report. Defaults to `usage`.")]
@@ -1502,7 +1501,7 @@ pub struct StorageDetailArgs {
     pub id: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "ff65ac04-91d0-72b9-893e-0101a1fd19ba",
     domain = "storage",
     verb = "detail",
@@ -1747,7 +1746,7 @@ mod tests {
         assert_eq!(v["noStaleFound"], false);
     }
 
-    fn share_row(routes: Vec<plugin_toolkit::route::Route>) -> crate::shares::EndpointRow {
+    fn share_row(routes: Vec<plugin_toolkit::route::Route>) -> crate::shares::ShareRow {
         crate::test_storage::nfs_share_row("share-1", "data", routes)
     }
 
@@ -2422,7 +2421,7 @@ mod tests {
     #[test]
     fn replication_detail_output_omits_none_status() {
         let out = StorageReplicationDetailOutput {
-            relationship: crate::replication::EndpointEntry {
+            relationship: crate::replication::ReplicationEntry {
                 name: "repl".into(),
                 id: "r1".into(),
                 provider: "zfs".into(),
@@ -2469,8 +2468,8 @@ mod tests {
         });
     }
 
-    fn seed_share() -> crate::shares::EndpointRow {
-        let row = crate::shares::EndpointRow {
+    fn seed_share() -> crate::shares::ShareRow {
+        let row = crate::shares::ShareRow {
             id: "01900000-0000-7000-8000-0000000000f1".into(),
             name: "data".into(),
             backend: "nfs".into(),
@@ -2709,7 +2708,7 @@ mod tests {
     #[test]
     fn unmount_derives_the_backend_from_the_addressed_placements_share() {
         with_db("mount_unmount_backend.db", || {
-            let share = crate::shares::EndpointRow {
+            let share = crate::shares::ShareRow {
                 id: "sh-odd".into(),
                 name: "odd".into(),
                 backend: "not-a-real-backend".into(),
@@ -3109,7 +3108,7 @@ mod tests {
 
     fn seed_replication(name: &str, id: &str) {
         use plugin_toolkit::route::Route;
-        let rel = crate::replication::EndpointRow {
+        let rel = crate::replication::ReplicationRow {
             id: id.into(),
             name: name.into(),
             provider: "syncthing".into(),
@@ -3241,7 +3240,7 @@ mod tests {
         caps: Vec<StorageCapability>,
     }
 
-    #[derive::orca_async]
+    #[orca::seam]
     impl storage::StorageBackend for FakeBackend {
         fn name(&self) -> &str {
             &self.name

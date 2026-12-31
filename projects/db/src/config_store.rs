@@ -8,7 +8,7 @@ use utils::sync::LockExt;
 
 pub const PEER_WRITABLE_NOUNS: &[&str] = &["display", "graphics", "host_status"];
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct ConfigRow {
     pub id: String,
     pub host_owner: String,
@@ -20,7 +20,7 @@ pub struct ConfigRow {
     pub updated_by: String,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct ConfigSchema {
     pub noun: String,
     pub schema_json: String,
@@ -28,7 +28,7 @@ pub struct ConfigSchema {
     pub registered_at: String,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct ConfigHistoryEntry {
     pub id: i64,
     pub row_id: String,
@@ -940,7 +940,7 @@ mod tests {
 
     #[test]
     fn set_get_round_trip() {
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Stored {
             runtime: String,
         }

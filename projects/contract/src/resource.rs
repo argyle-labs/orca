@@ -63,7 +63,7 @@ impl Method {
     }
 }
 
-#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
+#[orca_macros::object(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum HttpMethod {
     Get,
     Post,
@@ -148,7 +148,7 @@ pub struct StdinField {
     pub flag: &'static str,
 }
 
-#[derive::orca_struct(partial_eq, no_schema, verbatim)]
+#[orca_macros::object(partial_eq, no_schema, verbatim)]
 #[orca(untagged)]
 pub enum ColumnValue {
     Null,
@@ -283,7 +283,7 @@ impl<T> ResourceStore<T> for NoStore {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     description = "What happened to a watched row: it changed, it was deleted, it stopped matching the query, or the watcher fell behind and every row follows again."
@@ -295,7 +295,7 @@ pub enum ChangeOp {
     Resync,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     description = "One frame of a `watch`: what happened to one row, in `cursor` order."
 )]
 #[schemars(rename = "Change_for_{T}")]
@@ -628,7 +628,7 @@ pub struct SubResourceAudit {
     pub at_ms: i64,
 }
 
-#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
+#[orca_macros::object(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum RevealOutcome {
     Allowed,
     Denied,

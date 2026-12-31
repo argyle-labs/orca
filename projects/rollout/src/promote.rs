@@ -1,8 +1,7 @@
 use anyhow::{Context, Result};
 use contract::release_host::{ForgeRelease, ReleaseHost, ReleaseState, SetPrerelease};
-use derive_tool::orca_tool;
 
-#[derive::orca_struct(args, verbatim)]
+#[orca::object(args, verbatim)]
 pub struct ReleasePromoteArgs {
     #[arg(long)]
     #[orca(description = "Plain version to promote, e.g. `0.3.1` (leading `v` optional).")]
@@ -21,7 +20,7 @@ pub struct ReleasePromoteArgs {
     pub host: Option<String>,
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum PromoteAction {
     #[orca(description = "The prerelease flag is cleared; the release ships to stable.")]
     Promote,
@@ -29,7 +28,7 @@ pub enum PromoteAction {
     AlreadyStable,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct PromoteStep {
     pub artifact: String,
     pub repo_url: String,
@@ -37,7 +36,7 @@ pub struct PromoteStep {
     pub action: PromoteAction,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ReleasePromoteOutput {
     pub tag: String,
     pub host: String,
@@ -145,7 +144,7 @@ async fn targets(ctx: &contract::ToolCtx, plugins: &[String]) -> Result<Vec<Prom
     Ok(out)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b5c3e-6a41-7d2e-9f0b-3c8e1a4d7b62",
     domain = "release",
     verb = "promote",

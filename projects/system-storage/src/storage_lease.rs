@@ -1,7 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use derive_tool::orca_tool;
-
 use crate::storage_quota::now_unix;
 
 pub const DEFAULT_LEASE_TTL_SECS: u64 = 3600;
@@ -9,7 +7,7 @@ pub const DEFAULT_MAX_LEASE_SECS: u64 = 24 * 3600;
 const LEASES_FILE: &str = "storage_leases.json";
 const LEASES_LOCK_FILE: &str = "storage_leases.lock";
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct Lease {
     pub id: utils::id::Id,
     pub path: String,
@@ -272,7 +270,7 @@ pub(crate) fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow:
     }
 }
 
-#[derive::orca_struct(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct StorageLockArgs {
     #[arg(long)]
@@ -287,7 +285,7 @@ pub struct StorageLockArgs {
     pub ttl_secs: Option<u64>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "621150d1-a3be-7c2f-b5d1-cae334483184",
     domain = "storage",
     verb = "lock",
@@ -308,14 +306,14 @@ async fn storage_lock(args: StorageLockArgs, ctx: &contract::ToolCtx) -> anyhow:
     .await?
 }
 
-#[derive::orca_struct(args, no_default)]
+#[orca::object(args, no_default)]
 pub struct StorageUnlockArgs {
     #[arg(long)]
     #[orca(description = "The lease id, from `storage lock`.")]
     pub id: utils::id::Id,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "88403315-1d1b-7b54-91ba-dab093f0eb53",
     domain = "storage",
     verb = "unlock",
@@ -329,17 +327,17 @@ async fn storage_unlock(
     tokio::task::spawn_blocking(move || LeaseStore::local()?.release(&args.id)).await?
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct StorageLockResetArgs {}
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageLockResetOutput {
     #[orca(description = "Where the unreadable lease file now lives.")]
     pub moved_to: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "53f7d38b-c2cc-7af2-b312-f5bcd4dd7e71",
     domain = "storage.lock",
     verb = "reset",
@@ -357,11 +355,11 @@ async fn storage_lock_reset(
     })
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct StorageLockListArgs {}
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageLockListOutput {
     pub active: Vec<Lease>,
     #[orca(
@@ -391,7 +389,7 @@ fn listing(leases: Vec<Lease>, now: u64, janitor_roots: &[PathBuf]) -> StorageLo
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "3bb02849-a534-719b-9c2e-0b7df66b408a",
     domain = "storage.lock",
     verb = "list",

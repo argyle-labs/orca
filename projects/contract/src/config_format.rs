@@ -8,7 +8,7 @@ pub const AUTHORITY_KEY: &str = "x-orca-authority";
 
 pub const SECRET_REF_KEY: &str = "x-orca-secret-ref";
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -46,12 +46,12 @@ impl RequiredAuthority {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
     hash,
     ord,
-    description = "The identity of one declared object: the system that owns it, its noun and its name."
+    description = "The identity of one declared object: the system that owns it, its noun and its name.",
 )]
 pub struct ObjectKey {
     #[orca(description = "Id of the owning system.")]
@@ -73,7 +73,7 @@ pub struct DeclaredObject {
     pub path: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One problem found in the config repo. Every problem is reported; nothing applies while any remain."
 )]

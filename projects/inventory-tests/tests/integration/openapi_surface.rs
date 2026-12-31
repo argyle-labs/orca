@@ -226,13 +226,17 @@ fn the_spec_has_no_boolean_schemas() {
         }
     }
     let mut found = Vec::new();
-    walk(&orca::serve::openapi::orca_spec_json(), "", &mut found);
+    walk(
+        &orca_server::serve::openapi::orca_spec_json(),
+        "",
+        &mut found,
+    );
     assert!(found.is_empty(), "boolean schemas in the spec: {found:?}");
 }
 
 #[test]
 fn no_tool_schema_name_clashes_with_a_registered_component() {
-    let spec = orca::serve::openapi::orca_spec_json();
+    let spec = orca_server::serve::openapi::orca_spec_json();
     let components = spec["components"]["schemas"]
         .as_object()
         .cloned()

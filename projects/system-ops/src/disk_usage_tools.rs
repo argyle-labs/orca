@@ -1,5 +1,4 @@
 use anyhow::Context;
-use derive_tool::orca_tool;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -11,7 +10,7 @@ const DEFAULT_MAX_SECS: u64 = 20;
 const MIN_MAX_SECS: u64 = 1;
 const MAX_MAX_SECS: u64 = 120;
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct DiskUsageArgs {
     #[arg(long)]
@@ -23,7 +22,7 @@ pub struct DiskUsageArgs {
     pub max_secs: Option<u64>,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct DiskUsageEntry {
     pub name: String,
     pub path: String,
@@ -31,7 +30,7 @@ pub struct DiskUsageEntry {
     pub is_dir: bool,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct DiskUsageOutput {
     pub path: String,
     pub entries: Vec<DiskUsageEntry>,
@@ -109,7 +108,7 @@ fn breakdown(path: &Path, limit: usize, max_secs: u64) -> (Vec<DiskUsageEntry>, 
     (entries, truncated)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "94f181d2-0032-755b-a3d8-6ec0418c1be2",
     domain = "system",
     verb = "disk_usage",

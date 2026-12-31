@@ -41,11 +41,11 @@ fn transport() -> Option<Arc<dyn ReplicationTransport>> {
     TRANSPORT.get().cloned()
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     omit_empty,
     verbatim,
-    description = "Per-peer outcome of a single sync (push or pull). `orca system mesh update --action sync` returns these directly so operators see exactly what happened."
+    description = "Per-peer outcome of a single sync (push or pull). `orca system mesh update --action sync` returns these directly so operators see exactly what happened.",
 )]
 pub struct PeerSyncReport {
     pub peer_id: String,

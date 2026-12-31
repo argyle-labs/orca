@@ -1,4 +1,4 @@
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One reachable path to an addressable thing.\n\nThe URL is reconstructed at resolve time as `scheme://value[:port]` — the pieces are stored separately so there is no scalar URL to drift, and so a per-plugin scheme (a websocket `ws://`, a unix socket) is data, not hardcoded logic."
 )]
@@ -130,7 +130,7 @@ impl Route {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -145,7 +145,7 @@ pub enum RouteReach {
     Local,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -206,7 +206,7 @@ impl RouteKind {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,

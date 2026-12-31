@@ -5,14 +5,13 @@ pub(crate) const DEFAULT_POINTS: usize = 720;
 
 const GAP_THRESHOLD_SECS: i64 = 8;
 
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(copy, verbatim)]
 pub struct ChartPoint {
     pub x: f32,
     pub y: f32,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct]
+#[orca::object(aliases = snake)]
 pub struct ChartSeries {
     #[orca(description = "Pre-scaled SVG-space points, ordered oldest → newest.")]
     pub points: Vec<ChartPoint>,
@@ -34,15 +33,14 @@ pub struct ChartSeries {
     pub last_value: Option<f32>,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca::object(verbatim)]
 pub struct GpuSeries {
     pub name: String,
     pub utilization: ChartSeries,
     pub memory: ChartSeries,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct]
+#[orca::object(aliases = snake)]
 pub struct SystemChartsView {
     pub cpu: ChartSeries,
     pub mem: ChartSeries,

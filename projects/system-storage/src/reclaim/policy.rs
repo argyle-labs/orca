@@ -21,7 +21,7 @@ const DEFAULT_WARN_RECLAIMABLE_GIB: u64 = 20;
 const MAX_FREE_PCT: u8 = 90;
 const RESERVED_LABEL_PREFIX: &str = "orca.";
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     args,
     eq,
@@ -88,7 +88,7 @@ pub struct ReclaimPolicy {
     pub warn_reclaimable_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     hash,
@@ -105,7 +105,7 @@ pub enum ReclaimRule {
     UnusedNetwork,
 }
 
-#[derive::orca_struct(eq, description = "One resource and what the policy decided for it.")]
+#[orca::object(eq, description = "One resource and what the policy decided for it.")]
 pub struct Classified {
     pub kind: ResourceKind,
     pub id: String,

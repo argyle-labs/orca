@@ -1,4 +1,3 @@
-use derive_tool::orca_tool;
 use plugin_toolkit::deploy_target::{
     self, DeployCapability, DeployOutcome, DeployTarget, Runtime, TargetKind,
     publish::RoutesPublish,
@@ -8,7 +7,7 @@ use plugin_toolkit::service::{
 };
 use std::sync::Arc;
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct ServiceListArgs {
     #[arg(long)]
@@ -21,7 +20,7 @@ pub struct ServiceListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ServiceListOutput {
     pub providers: Vec<ServiceProvider>,
     #[orca(
@@ -33,7 +32,7 @@ pub struct ServiceListOutput {
     pub total: Option<u64>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "5c1cc694-bf9a-738a-9187-4fe603f458c1",
     domain = "service",
     verb = "list",
@@ -54,7 +53,7 @@ fn service_list(args: ServiceListArgs, _ctx: &contract::ToolCtx) -> ServiceListO
     }
 }
 
-#[derive::orca_struct(args, no_debug)]
+#[orca::object(args, no_debug)]
 #[orca(default)]
 pub struct EndpointArgs {
     #[arg(long)]
@@ -157,7 +156,7 @@ fn backend_for(name: &str) -> anyhow::Result<Arc<dyn service::ServiceBackend>> {
     service::backend(name).ok_or_else(|| anyhow::anyhow!("no service backend named `{name}`"))
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -171,7 +170,7 @@ pub enum ServiceCreateAction {
     Backup,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct ServiceCreateArgs {
     #[arg(long, value_enum)]
@@ -337,12 +336,12 @@ fn select_deploy_target(
     }
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct BackupOutput {
     pub artifact: BackupArtifact,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "Untagged so each variant serializes as its bare payload."
@@ -353,7 +352,7 @@ pub enum ServiceCreateOutput {
     Backup(BackupOutput),
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "da671f4d-9949-7bba-aa51-cbfaa837777d",
     domain = "service",
     verb = "create",
@@ -436,11 +435,11 @@ async fn service_create(
     .await
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct DeployListArgs {}
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct DeployTargetRow {
     pub id: utils::id::Id,
     pub host: String,
@@ -451,12 +450,12 @@ pub struct DeployTargetRow {
     pub data_roots: Vec<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct DeployListOutput {
     pub targets: Vec<DeployTargetRow>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "3fcae783-38ba-7838-bdf6-1d69632d00c9",
     domain = "deploy",
     verb = "list",
@@ -482,7 +481,7 @@ fn deploy_list(_args: DeployListArgs, _ctx: &contract::ToolCtx) -> DeployListOut
     DeployListOutput { targets }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -496,7 +495,7 @@ pub enum ServiceUpdateAction {
     Restore,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct ServiceUpdateArgs {
     #[arg(long, value_enum)]
@@ -515,12 +514,12 @@ pub struct ServiceUpdateArgs {
     pub from: Option<String>,
 }
 
-#[derive::orca_struct(copy)]
+#[orca::object(copy)]
 pub struct OkOutput {
     pub ok: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "9216d9be-0c8a-7b67-93b0-d440f3cd07d4",
     domain = "service",
     verb = "update",
@@ -573,7 +572,7 @@ async fn service_update(
     .await
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -585,7 +584,7 @@ pub enum ServiceDetailView {
     Status,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct ServiceDetailArgs {
     #[arg(long, value_enum, default_value = "status")]
@@ -596,7 +595,7 @@ pub struct ServiceDetailArgs {
     pub endpoint: EndpointArgs,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "4f81a65e-323f-78bf-9baa-b6b10ab51174",
     domain = "service",
     verb = "detail",
@@ -620,7 +619,7 @@ async fn service_detail(
 
 const HEALTH_PROBE_DEFAULT_MS: u64 = 1000;
 
-#[derive::orca_struct(args, no_clone, no_debug)]
+#[orca::object(args, no_clone, no_debug)]
 #[orca(default)]
 pub struct ServiceHealthArgs {
     #[arg(long)]
@@ -662,7 +661,7 @@ impl std::fmt::Debug for ServiceHealthArgs {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     no_clone,
     description = "One backend's projected health in the fleet aggregate."
@@ -679,7 +678,7 @@ pub struct ServiceHealthRow {
     pub remedies: Vec<contract::Remedy>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ServiceHealthOutput {
     #[orca(
         default,
@@ -723,7 +722,7 @@ async fn probe(
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "9664f304-75e3-76dc-b26d-40c4f21bad4f",
     domain = "service",
     verb = "health",

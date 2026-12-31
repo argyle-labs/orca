@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Live state of one UPS, as read from a provider."
 )]
@@ -53,7 +53,7 @@ pub struct UpsState {
     pub low_battery: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Power/shutdown configuration of one UPS. A superset covering both NUT (`upsmon`) and Unraid apcupsd (`configureUps`) knobs; a provider fills the fields it supports and ignores the rest."
@@ -88,7 +88,7 @@ pub struct UpsConfig {
     pub shutdown_cmd: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, description = "Result of a [`UpsProvider::config_set`].")]
+#[orca_macros::object(verbatim, description = "Result of a [`UpsProvider::config_set`].")]
 pub struct UpsConfigOutcome {
     #[orca(description = "UPS id the config was applied to.")]
     pub id: String,
@@ -105,7 +105,7 @@ pub struct UpsConfigOutcome {
     pub restart_required: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Filter for a `state` / `config_get` fan-out. Empty = every provider + UPS."
@@ -123,7 +123,7 @@ pub struct UpsQueryArgs {
     pub id: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Arguments to apply a UPS config, routed to the named provider."
 )]
@@ -134,7 +134,7 @@ pub struct UpsConfigSetArgs {
     pub config: UpsConfig,
 }
 
-#[derive::orca_seam(domain = "ups", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(domain = "ups", register = register_provider, deregister = deregister_provider)]
 pub trait UpsProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -216,21 +216,21 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        UpsProviderOp::STATE => {
+        UpsProviderSeam::STATE => {
             let out = provider
                 .state(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        UpsProviderOp::CONFIG_GET => {
+        UpsProviderSeam::CONFIG_GET => {
             let out = provider
                 .config_get(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        UpsProviderOp::CONFIG_SET => {
+        UpsProviderSeam::CONFIG_SET => {
             let out = provider
                 .config_set(decode_args(op, args)?)
                 .await

@@ -40,11 +40,11 @@ async fn defaults(ctx: &ToolCtx) -> Result<InheritedSettings> {
     (source.load)(ctx).await
 }
 
-#[derive::orca_struct(eq, ord, description = "The id of a workload.")]
+#[orca::object(eq, ord, description = "The id of a workload.")]
 #[orca(transparent)]
 pub struct WorkloadId(pub StoredId);
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -70,7 +70,7 @@ pub enum WorkloadKind {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -89,21 +89,21 @@ pub enum WorkloadState {
     Unknown,
 }
 
-#[derive::orca_struct(eq, description = "A share mounted into a workload.")]
+#[orca::object(eq, description = "A share mounted into a workload.")]
 pub struct WorkloadMount {
     pub source: String,
     pub target: String,
     pub read_only: bool,
 }
 
-#[derive::orca_struct(eq, description = "A disk attached to a workload.")]
+#[orca::object(eq, description = "A disk attached to a workload.")]
 pub struct WorkloadDisk {
     pub name: String,
     #[orca(optional)]
     pub size_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(eq, default, copy, description = "The compute a workload has.")]
+#[orca::object(eq, default, copy, description = "The compute a workload has.")]
 pub struct WorkloadHardware {
     #[orca(optional)]
     pub cpus: Option<u32>,
@@ -111,7 +111,7 @@ pub struct WorkloadHardware {
     pub memory_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(eq, description = "What sort of host device is passed through.")]
+#[orca::object(eq, description = "What sort of host device is passed through.")]
 pub enum PassthroughKind {
     Usb,
     Pci,
@@ -123,16 +123,18 @@ pub enum PassthroughKind {
     Other(String),
 }
 
-#[derive::orca_struct(eq, description = "A host device passed through to a workload.")]
+#[orca::object(eq, description = "A host device passed through to a workload.")]
 pub struct WorkloadPassthrough {
     pub device: String,
     pub kind: PassthroughKind,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Anything orca runs or uses, in one tree linked by `parent`: machines, guests, containers, cloud and external services.",
     filter(name = WorkloadFilter, description = "Which workloads a list returns."),
-    sort(name = WorkloadSortKey, description = "What a workload list is ordered by.")
+    sort(name = WorkloadSortKey, description = "What a workload list is ordered by."),
+    resource = "workloads",
+    verbs(list, get, watch),
 )]
 pub struct Workload {
     #[orca(search)]
@@ -222,14 +224,11 @@ impl SearchText for WorkloadId {
     }
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a workload by id.")]
+#[orca::object(args, no_default, description = "Address a workload by id.")]
 pub struct WorkloadKey {
     #[arg(long)]
     pub id: Id,
 }
-
-tool_registry::orca_resource!(collection Workload = "workloads", [list, get]);
-tool_registry::orca_watch!(Workload = "workloads");
 
 impl Watchable for Workload {
     fn changes() -> Box<dyn ChangeFeed> {

@@ -1,5 +1,3 @@
-use derive_tool::orca_tool;
-
 mod manager;
 mod native;
 pub mod profile_creds;
@@ -7,8 +5,7 @@ pub mod profiles;
 
 pub use manager::{Access, Credential, Grant, Namespace, NamespaceEdit, NamespaceManager, Role};
 
-#[derive::snake_aliases]
-#[derive::orca_struct]
+#[orca::object(aliases = snake)]
 pub struct NamespaceSummary {
     pub id: String,
     pub name: String,
@@ -16,8 +13,7 @@ pub struct NamespaceSummary {
     pub is_active: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct]
+#[orca::object(aliases = snake)]
 pub struct NamespaceDetail {
     pub id: String,
     pub name: String,
@@ -29,8 +25,7 @@ pub struct NamespaceDetail {
     pub access: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct NamespaceListReport {
     pub namespaces: Vec<NamespaceSummary>,
     #[orca(
@@ -42,14 +37,14 @@ pub struct NamespaceListReport {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct NamespaceMutationResult {
     pub id: String,
     pub name: String,
     pub changed: bool,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct NamespaceListArgs {
     #[arg(long)]
@@ -62,7 +57,7 @@ pub struct NamespaceListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct NamespaceShowArgs {
     #[orca(
         optional,
@@ -72,21 +67,21 @@ pub struct NamespaceShowArgs {
     pub spec: Option<String>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct NamespaceCreateArgs {
     pub name: String,
     #[orca(optional)]
     pub description: Option<String>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct NamespaceSpecArgs {
     #[orca(description = "Namespace id or name.")]
     #[arg(help = "Namespace id or name")]
     pub spec: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "84f3b634-f3cc-7326-94ad-c7a04accf2f1",
     domain = "namespace",
     verb = "list",
@@ -109,7 +104,7 @@ fn namespace_list(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "d9d09447-f7a0-753b-ac53-0215cdc20b84",
     domain = "namespace",
     verb = "detail",
@@ -123,7 +118,7 @@ fn namespace_show(
     native::show(&ctx.config, spec.as_deref())
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "4301ff86-47ea-797e-957a-f77585f86ead",
     domain = "namespace",
     verb = "create",
@@ -137,7 +132,7 @@ fn namespace_create(
     native::create(&ctx.config, &name, description.as_deref())
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "cf4fa389-80b5-7cd5-bc8f-63db84d3501a",
     domain = "namespace",
     verb = "delete",
@@ -151,7 +146,7 @@ fn namespace_delete(
     native::delete(&ctx.config, &spec)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "a7138f6f-3d83-74cd-a19a-0977f165bd04",
     domain = "namespace",
     verb = "use",

@@ -63,12 +63,6 @@ pub mod mount_recover;
 
 pub mod path;
 
-pub use derive::orca_async;
-#[cfg(feature = "endpoints")]
-pub use derive_resource::endpoint_resource;
-#[cfg(feature = "tools")]
-pub use derive_tool::endpoint_tool;
-
 pub use ::anyhow;
 pub use ::async_trait;
 pub use ::clap;
@@ -86,11 +80,6 @@ pub use ::utils::json;
 pub use ::contract;
 #[cfg(feature = "db-incore")]
 pub use ::db;
-pub use ::derive;
-#[cfg(feature = "endpoints")]
-pub use ::derive_resource;
-#[cfg(feature = "tools")]
-pub use ::derive_tool;
 #[cfg(feature = "db-incore")]
 pub use ::rusqlite;
 #[cfg(feature = "tools")]
@@ -114,15 +103,15 @@ pub use ::regress;
 pub use delegated_http::{api_client, progenitor_client, reqwest};
 
 #[cfg(feature = "db-incore")]
-pub use ::macro_runtime::ReplicatedRegistration;
+pub use ::orca::ReplicatedRegistration;
 #[cfg(feature = "endpoints")]
-pub use ::macro_runtime::SchemaFragment;
+pub use ::orca::SchemaFragment;
 #[cfg(feature = "endpoints")]
-pub use ::macro_runtime::SharedEndpointProvider;
+pub use ::orca::SharedEndpointProvider;
 #[cfg(feature = "db-incore")]
-pub use ::macro_runtime::allow_peer_delete;
+pub use ::orca::allow_peer_delete;
 #[cfg(feature = "db-incore")]
-pub use ::macro_runtime::replicate_table;
+pub use ::orca::replicate_table;
 pub use ::tracing;
 
 #[cfg(feature = "mcp")]

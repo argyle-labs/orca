@@ -1,6 +1,4 @@
-use derive_tool::orca_tool;
-
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -48,15 +46,15 @@ pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
         .unwrap_or_default())
 }
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct RemediationGetArgs {}
 
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(copy, verbatim)]
 pub struct RemediationGetOutput {
     pub policy: RemediationPolicy,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "b7e71eb6-6728-7e9d-9709-e37a45822dee",
     domain = "system",
     verb = "remediation.get",
@@ -74,7 +72,7 @@ fn remediation_get(
     })
 }
 
-#[derive::orca_struct(args, copy, verbatim, no_default)]
+#[orca::object(args, copy, verbatim, no_default)]
 pub struct RemediationSetArgs {
     #[arg(long, value_enum)]
     #[orca(description = "New remediation policy for this host.")]
@@ -82,12 +80,12 @@ pub struct RemediationSetArgs {
     pub policy: RemediationPolicy,
 }
 
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(copy, verbatim)]
 pub struct RemediationSetOutput {
     pub policy: RemediationPolicy,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "09eaeab6-0466-7df1-bf16-bf7a80790e72",
     domain = "system",
     verb = "remediation.set",

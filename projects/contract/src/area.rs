@@ -1,9 +1,9 @@
-use crate::network::ProviderSeam;
+use crate::network::ItemProvider;
 use crate::provider_registry::ProviderRegistry;
 
 pub const AREA_DOMAIN: &str = "area";
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     copy,
     eq,
@@ -21,7 +21,7 @@ pub enum AreaKind {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A place: a home, a floor or a room, inside its parent.",
     patch(
@@ -32,7 +32,7 @@ pub enum AreaKind {
     draft(
         name = AreaDraft,
         description = "A new area: its name, kind and the area it is in."
-    )
+    ),
 )]
 pub struct Area {
     #[orca(
@@ -57,7 +57,7 @@ pub struct Area {
     pub parent: Option<String>,
 }
 
-pub static AREAS: ProviderRegistry<dyn ProviderSeam<Item = Area, Write = Area>> =
+pub static AREAS: ProviderRegistry<dyn ItemProvider<Item = Area, Write = Area>> =
     ProviderRegistry::empty();
 
 #[cfg(feature = "in-process")]

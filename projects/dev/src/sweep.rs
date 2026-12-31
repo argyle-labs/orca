@@ -1,12 +1,12 @@
 use std::path::PathBuf;
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct SweepOrganizationArgs {
     #[orca(description = "Cargo workspace root. Defaults to `cargo locate-project --workspace`.")]
     pub workspace_root: Option<PathBuf>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct SweepOrganizationOutput {
     pub workspace_root: String,
     pub machete: MacheteReport,
@@ -15,7 +15,7 @@ pub struct SweepOrganizationOutput {
     pub duration_ms: u64,
 }
 
-#[derive::orca_struct(copy, rename_all = "snake_case")]
+#[orca::object(copy, rename_all = "snake_case")]
 pub enum ToolStatus {
     #[orca(description = "Tool ran successfully.")]
     Ok,
@@ -25,14 +25,14 @@ pub enum ToolStatus {
     Errored,
 }
 
-#[derive::orca_struct(copy, rename_all = "snake_case")]
+#[orca::object(copy, rename_all = "snake_case")]
 pub enum DependencyKind {
     Normal,
     Dev,
     Build,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct UnusedDependency {
     #[orca(description = "Workspace crate that declared the unused dep.")]
     pub crate_name: String,
@@ -40,21 +40,21 @@ pub struct UnusedDependency {
     pub kind: DependencyKind,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct MacheteReport {
     pub status: ToolStatus,
     pub findings: Vec<UnusedDependency>,
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct UdepsReport {
     pub status: ToolStatus,
     pub findings: Vec<UnusedDependency>,
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(copy, rename_all = "snake_case")]
+#[orca::object(copy, rename_all = "snake_case")]
 pub enum AdvisorySeverity {
     Critical,
     High,
@@ -63,7 +63,7 @@ pub enum AdvisorySeverity {
     None,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct DenyAdvisory {
     pub id: String,
     pub package: String,
@@ -73,7 +73,7 @@ pub struct DenyAdvisory {
     pub url: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct DenyReport {
     pub status: ToolStatus,
     pub advisories: Vec<DenyAdvisory>,
@@ -248,11 +248,11 @@ mod native {
     }
 
     fn parse_deny_output(stderr: &str) -> Vec<DenyAdvisory> {
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Line {
             fields: Option<Fields>,
         }
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Fields {
             advisory: Option<AdvisoryFields>,
             severity: Option<String>,
@@ -260,12 +260,12 @@ mod native {
             #[orca(default)]
             labels: Vec<Label>,
         }
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct AdvisoryFields {
             id: String,
             url: Option<String>,
         }
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Label {
             message: Option<String>,
         }

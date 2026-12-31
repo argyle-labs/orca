@@ -22,14 +22,14 @@ fn parse_caller_uid(raw: Option<&str>) -> Option<u32> {
     raw?.parse().ok()
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
+#[orca::object(omit_empty, no_schema, eq, verbatim)]
 pub struct PrivilegedReply {
     pub ok: bool,
     pub detail: Option<String>,
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct Request<'a> {
     plugin: &'a str,
     op: &'a str,
@@ -132,7 +132,7 @@ impl std::fmt::Debug for PrivilegedOps {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct Incoming {
     op: String,
     #[orca(default)]
@@ -217,7 +217,7 @@ impl PrivilegedOps {
 mod tests {
     use super::*;
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Autostart {
         name: String,
         on: bool,
@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn the_request_matches_the_seam_shape() {
-        #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct P {
             name: &'static str,
         }

@@ -8,7 +8,6 @@ use crate::install::{InstallReport, cmd_install_report, cmd_uninstall_report};
 use crate::sysadmin::{SystemKillOutput, kill_stale};
 use backup::retention_tools::{RetentionSetArgs, RetentionSetOutput, apply_retention_set};
 use contract::RemoteExec;
-use derive_tool::orca_tool;
 use std::sync::Arc;
 use system::capability_tools::CapabilityRow;
 use system::fleet::{PendingRestart, SystemUpdateOutput};
@@ -19,7 +18,7 @@ use system::update::{
 };
 use system::update_state::{Channel, read_channel_marker, write_channel_marker};
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -33,11 +32,11 @@ pub enum SystemCreateAction {
     Install,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     args,
     no_clone,
-    description = "Args for [`system_create`]. `action` defaults to `install`; the rest do the user-level install. Pass `service_user` (and optional `home_dir` / `admin_pubkey`) to also provision a system service user with SSH access (Linux, root)."
+    description = "Args for [`system_create`]. `action` defaults to `install`; the rest do the user-level install. Pass `service_user` (and optional `home_dir` / `admin_pubkey`) to also provision a system service user with SSH access (Linux, root).",
 )]
 pub struct SystemInstallArgs {
     #[orca(default)]
@@ -70,7 +69,7 @@ pub struct SystemInstallArgs {
     pub port: Option<u16>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "24e64726-4e2b-796d-aea5-d1ff5b3e6ba6",
     domain = "system",
     verb = "install",
@@ -106,7 +105,7 @@ fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallRep
     report
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -122,7 +121,7 @@ pub enum SystemDeleteAction {
     Kill,
 }
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct SystemDeleteArgs {
     #[orca(default)]
     #[arg(long, value_enum, default_value = "remove")]
@@ -130,7 +129,7 @@ pub struct SystemDeleteArgs {
     pub action: SystemDeleteAction,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "Untagged so each variant serializes as its bare payload."
@@ -141,7 +140,7 @@ pub enum SystemDeleteOutput {
     Kill(SystemKillOutput),
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "e17ce6a4-395d-7590-8796-030a670dec73",
     domain = "system",
     verb = "uninstall",
@@ -164,7 +163,7 @@ fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDelet
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     verbatim,
     no_clone,
@@ -190,12 +189,12 @@ pub struct FetchReleaseAssetArgs {
     pub channel: Option<String>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
     no_clone,
-    description = "Result of [`system_fetch_release_asset`]. `asset_b64` is base64-STANDARD of the raw binary bytes; `sha256` is the hex digest the holder verified against the release `.sha256` blob (callers MUST re-verify after decode before swapping)."
+    description = "Result of [`system_fetch_release_asset`]. `asset_b64` is base64-STANDARD of the raw binary bytes; `sha256` is the hex digest the holder verified against the release `.sha256` blob (callers MUST re-verify after decode before swapping).",
 )]
 pub struct FetchReleaseAssetOutput {
     pub asset_b64: String,
@@ -203,7 +202,7 @@ pub struct FetchReleaseAssetOutput {
     pub version: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "ce50cc3a-8b02-7573-9fc4-3ce4728cba70",
     domain = "system",
     verb = "serve_release",
@@ -272,13 +271,13 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
         .collect()
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     omit_empty,
     args,
     verbatim,
     no_clone,
-    description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`"
+    description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`",
 )]
 pub struct SystemUpdateArgs {
     #[orca(optional)]
@@ -455,7 +454,7 @@ pub struct SystemUpdateArgs {
     pub retention: RetentionSetArgs,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -477,7 +476,7 @@ pub enum FleetOption {
     DaemonsOnly,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -497,7 +496,7 @@ pub enum HostAction {
     ClearDevSource,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -583,7 +582,7 @@ fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     .find_map(|(name, present)| present.then_some(name))
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -601,7 +600,7 @@ pub enum SystemUpdateAction {
     SetRetention,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "Untagged so the default (`action` omitted) `Update` variant serializes as a bare `SystemUpdateOutput` — preserving every existing wire decoder (the mesh `peer_update_state` cache decodes `SystemUpdateOutput` straight from a `{}` call)."
@@ -617,7 +616,7 @@ pub enum SystemUpdateResult {
     Retention(RetentionSetOutput),
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "1a7874cf-8e97-741f-bb79-e9abe23bf2ae",
     domain = "system",
     verb = "update",

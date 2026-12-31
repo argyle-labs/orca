@@ -1,7 +1,6 @@
 use anyhow::{Context, Result};
 use contract::change_host::{ChangeProposal, ChangeRef, ChangeRequest, ChangeStatus};
 use contract::plan::{ExecutionPlan, PlannedChange};
-use derive_tool::orca_tool;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::fleet_docs::{self, FleetDocument};
@@ -65,10 +64,10 @@ const PROPOSALS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_proposals 
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_proposals", sql: PROPOSALS_SQL }
+    orca::SchemaFragment { name: "config_source_proposals", sql: PROPOSALS_SQL }
 }
 
-#[derive::orca_struct(args, verbatim)]
+#[orca::object(args, verbatim)]
 pub struct ProposeArgs {
     #[arg(long)]
     #[orca(description = "File name under `config/_fleet/`, e.g. `rollout.toml`.")]
@@ -94,7 +93,7 @@ pub struct ProposeArgs {
     pub value: Option<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct Proposal {
     pub id: String,
     pub document: String,
@@ -109,7 +108,7 @@ pub struct Proposal {
     pub value: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 #[orca(untagged)]
 pub enum ProposeOutput {
     Plan(Box<ExecutionPlan>),
@@ -342,7 +341,7 @@ pub async fn refresh_open() -> Result<()> {
     Ok(())
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f8d43-6e5c-7f0a-9b32-4c5d6e7f8093",
     domain = "config.source",
     verb = "propose",

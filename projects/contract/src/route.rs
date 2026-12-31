@@ -10,7 +10,7 @@ use crate::provider_registry::{NamedProvider, ProviderRegistry};
 pub use utils::BoxFuture;
 pub use utils::route::{Route, Routes};
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,
@@ -33,7 +33,7 @@ pub struct RealizeTarget {
     pub scheme: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "One realizer's result within a [`register`]/[`withdraw`] fan-out. A single provider's failure is reported here, not fatal to the pass (contrast [`RouteError::Unavailable`], which is a whole-call refusal)."
@@ -45,7 +45,7 @@ pub struct RealizeOutcome {
     pub detail: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,
@@ -82,12 +82,12 @@ impl From<crate::seam::SeamCallError> for RouteError {
     }
 }
 
-#[derive::orca_seam(
+#[orca_macros::seam(
     domain = DOMAIN,
     register = register_realizer,
     deregister = deregister_realizer,
     software,
-    state(kinds: Vec<String> = binding_kinds)
+    state(kinds: Vec<String> = binding_kinds),
 )]
 pub trait RouteRealizer: Send + Sync {
     fn name(&self) -> &str;
@@ -174,7 +174,7 @@ fn outcome_of<E: std::fmt::Display>(
 
 pub const DOMAIN: &str = "route";
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "The arguments of a realize call: the route and where it points."
 )]
@@ -189,12 +189,12 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        RouteRealizerOp::REALIZE => {
+        RouteRealizerSeam::REALIZE => {
             let RealizeArgs { route, target } = decode_args(op, args)?;
             realizer.realize(&route, &target).await.map_err(op_failed)?;
             encode_reply(&())
         }
-        RouteRealizerOp::WITHDRAW => {
+        RouteRealizerSeam::WITHDRAW => {
             let route: Route = decode_args(op, args)?;
             realizer.withdraw(&route).await.map_err(op_failed)?;
             encode_reply(&())

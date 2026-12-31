@@ -5,25 +5,25 @@ use std::path::PathBuf;
 
 use crate::install::{InstallEnv, install_bin_path};
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 pub struct BinaryStatus {
     pub installed: bool,
     pub path: PathBuf,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 pub struct VaultStatus {
     pub exists: bool,
     pub path: PathBuf,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 pub struct PkiStatus {
     pub initialized: bool,
     pub path: PathBuf,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     verbatim,
     description = "Machine-readable install status — fully typed install state.\n\nReused directly by `system.detail` (consolidation pass dedups the parallel `PathInstalled`/`PathLinked`/... structs that previously lived in `system::system`)."

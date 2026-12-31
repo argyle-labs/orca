@@ -13,7 +13,7 @@ pub struct SearxngConfig {
     base_url: Url,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, no_clone, rename_all = "camelCase")]
+#[orca::object(deserialize_only, no_schema, no_clone, rename_all = "camelCase")]
 #[orca(deny_unknown_fields)]
 struct SearxngRow {
     base_url: String,
@@ -60,12 +60,12 @@ impl SearxngConfig {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct SearxngResponse {
     results: Vec<SearxngResult>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct SearxngResult {
     url: String,
     title: String,

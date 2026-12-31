@@ -9,12 +9,12 @@ use contract::config::{APP_DAEMON_STDERR_FILE, APP_LOGS_SUBDIR, APP_NAME, APP_ST
 use contract::config::{APP_SYSTEMD_SERVICE, APP_SYSTEMD_SERVICE_LEGACY};
 use utils::state::DaemonMode;
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     copy,
     default,
     verbatim,
-    description = "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here."
+    description = "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here.",
 )]
 pub struct DaemonRuntimeStatus {
     pub running: bool,

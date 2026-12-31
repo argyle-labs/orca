@@ -84,14 +84,14 @@ pub fn compute_gaps(expected: &[MediaIdentity], owned: &[MediaIdentity]) -> Vec<
         .collect()
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum SkipReason {
     BudgetExhausted,
     Unrequestable,
     DeadlineReached,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct GapAction {
     pub identity: MediaIdentity,
     #[orca(default)]
@@ -113,7 +113,7 @@ impl GapAction {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct ReconcileOutcome {
     pub media_type: MediaType,
     pub server: String,
@@ -264,7 +264,6 @@ mod tests {
     use crate::seam::{Collection, LibraryEntry, LibraryState, Metadata, RequestState};
     use crate::search_driver::SearchPolicy;
     use crate::{ExternalId, MediaMutation, SeriesRef};
-    use derive::orca_async;
 
     fn isbn(title: &str, isbn: &str) -> MediaIdentity {
         MediaIdentity {
@@ -331,7 +330,7 @@ mod tests {
     struct Srv {
         owned: Vec<MediaIdentity>,
     }
-    #[orca_async]
+    #[orca_macros::seam]
     impl LibraryServer for Srv {
         fn name(&self) -> &'static str {
             "calibre"
@@ -395,7 +394,7 @@ mod tests {
             unrequestable: None,
         }
     }
-    #[orca_async]
+    #[orca_macros::seam]
     impl Requester for Req {
         fn name(&self) -> &'static str {
             "lazylibrarian"

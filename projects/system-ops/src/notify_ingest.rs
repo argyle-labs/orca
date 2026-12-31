@@ -42,7 +42,7 @@ fn raise_input_for(source: &str, ing: Ingested) -> RaiseInput {
     }
 }
 
-#[derive::orca_struct(eq, default, no_clone, description = "Per-source ingestion outcome.")]
+#[orca::object(eq, default, no_clone, description = "Per-source ingestion outcome.")]
 pub struct SourceIngestReport {
     pub source: String,
     #[orca(description = "Keys raised (created/reactivated) this pass.")]
@@ -56,7 +56,7 @@ pub struct SourceIngestReport {
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(eq, default, no_clone)]
+#[orca::object(eq, default, no_clone)]
 pub struct IngestReport {
     pub sources: Vec<SourceIngestReport>,
 }

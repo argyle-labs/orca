@@ -11,7 +11,6 @@ pub mod wake_on_demand;
 use std::sync::Arc;
 
 use anyhow::Result;
-use derive_tool::orca_tool;
 
 use crate::power_state::{self, AnnounceResult, PowerState, WakeTarget};
 use provider::{ArmReport, NicWol, PowerProvider};
@@ -171,7 +170,7 @@ pub(crate) async fn sleep_with_wake_target(
     })
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct PowerWakeArgs {
     #[arg(long)]
     #[orca(description = "The system to wake.")]
@@ -179,14 +178,14 @@ pub struct PowerWakeArgs {
     pub id: system::system_id::SystemId,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PowerWakeOutput {
     pub id: String,
     #[orca(flatten)]
     pub sent: magic_packet::WakeSent,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "aa0d08f8-96c6-780b-b524-c4bc800270aa",
     domain = "system.power",
     verb = "wake",
@@ -223,7 +222,7 @@ async fn system_power_wake(
     Ok(PowerWakeOutput { id, sent })
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct PowerForgetAsleepArgs {
     #[arg(long)]
     #[orca(description = "The system to stop treating as asleep.")]
@@ -231,13 +230,13 @@ pub struct PowerForgetAsleepArgs {
     pub id: system::system_id::SystemId,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PowerForgetAsleepOutput {
     pub id: String,
     pub was_asleep: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "cc0f5760-270e-76dd-8373-fe01cb03dfea",
     domain = "system.power",
     verb = "forget_asleep",
@@ -256,7 +255,7 @@ fn system_power_forget_asleep(
     Ok(PowerForgetAsleepOutput { id, was_asleep })
 }
 
-#[derive::orca_struct(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct PowerArmArgs {
     #[arg(long)]
@@ -264,12 +263,12 @@ pub struct PowerArmArgs {
     pub iface: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PowerArmOutput {
     pub interfaces: Vec<ArmReport>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "7729d7b4-4cc9-7fcb-a5d5-9435abbb6c8c",
     domain = "system.power",
     verb = "arm",
@@ -283,7 +282,7 @@ async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Resul
     Ok(PowerArmOutput { interfaces })
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct PowerSleepArgs {
     #[arg(long)]
@@ -291,7 +290,7 @@ pub struct PowerSleepArgs {
     pub force: bool,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PowerSleepOutput {
     pub announced_to: Vec<AnnounceResult>,
     #[orca(
@@ -306,7 +305,7 @@ pub struct PowerSleepOutput {
     pub no_wake_path: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "db5f886a-d654-7f2e-a767-c1b7e049b45d",
     domain = "system.power",
     verb = "sleep",
@@ -322,11 +321,11 @@ async fn system_power_sleep(
     go_to_sleep(provider.as_ref(), args.force).await
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct PowerStatusArgs {}
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct AsleepSystem {
     pub id: String,
     pub hostname: String,
@@ -335,7 +334,7 @@ pub struct AsleepSystem {
     pub wake_macs: Vec<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PowerStatusOutput {
     pub id: String,
     pub supported: bool,
@@ -350,7 +349,7 @@ pub struct PowerStatusOutput {
     pub policy: policy::ResolvedPolicy,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "f091cb7b-235f-75bd-852a-a86303c7b924",
     domain = "system.power",
     verb = "status",

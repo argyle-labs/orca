@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use contract::ToolCtx;
 use contract::backup::BackupRecord;
-use derive_tool::orca_tool;
 use plugin_toolkit::storage::ReplicationAudit;
 
 use super::provider::{self, BackupProvider};
@@ -13,7 +12,7 @@ use super::tools::{configured_target_refs, instances_of, open_targets};
 const MIN_COPIES: usize = 3;
 const MIN_MEDIA: usize = 2;
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct BackupSafetyArgs {
     #[arg(long)]
@@ -24,7 +23,7 @@ pub struct BackupSafetyArgs {
     pub instance: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     no_clone,
     description = "One test restore `backup.verify` ran."
@@ -38,12 +37,12 @@ pub struct BackupVerifyRow {
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct BackupVerifyOutput {
     pub verified: Vec<BackupVerifyRow>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bb38-2d40-7d3c-8743-c87e8a5d417d",
     domain = "backup",
     verb = "verify",
@@ -84,7 +83,7 @@ async fn backup_verify(
     Ok(BackupVerifyOutput { verified })
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -96,7 +95,7 @@ pub enum SafetyState {
     Gap,
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct SafetyCheck {
     pub state: SafetyState,
     pub detail: Option<String>,
@@ -133,7 +132,7 @@ impl SafetyCheck {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "Backup safety of one kind/instance across every target configured on this host."
 )]

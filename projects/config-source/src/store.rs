@@ -53,28 +53,28 @@ CREATE TABLE IF NOT EXISTS config_source_retries (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_state", sql: STATE_SQL }
+    orca::SchemaFragment { name: "config_source_state", sql: STATE_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_retries", sql: RETRIES_SQL }
+    orca::SchemaFragment { name: "config_source_retries", sql: RETRIES_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_events", sql: EVENTS_SQL }
+    orca::SchemaFragment { name: "config_source_events", sql: EVENTS_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_objects", sql: OBJECTS_SQL }
+    orca::SchemaFragment { name: "config_source_objects", sql: OBJECTS_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_grants", sql: APPROVALS_SQL }
+    orca::SchemaFragment { name: "config_source_grants", sql: APPROVALS_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_deliveries", sql: DELIVERIES_SQL }
+    orca::SchemaFragment { name: "config_source_deliveries", sql: DELIVERIES_SQL }
 }
 
 const EVENT_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const DELIVERY_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -105,8 +105,7 @@ pub enum PipelineStep {
     Reset,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq, description = "One audited step of the config repo pipeline.")]
+#[orca::object(aliases = snake, eq, description = "One audited step of the config repo pipeline.")]
 pub struct SourceEvent {
     #[orca(description = "UUIDv7.")]
     pub id: String,
@@ -120,10 +119,10 @@ pub struct SourceEvent {
     pub detail: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "Where a live object was declared: the file and the commit that applied it."
+    description = "Where a live object was declared: the file and the commit that applied it.",
 )]
 pub struct ObjectSource {
     #[orca(flatten)]

@@ -10,7 +10,7 @@ name = "fleet_config"
 path = "src/lib.rs"
 
 [dependencies]
-derive = { workspace = true }
+orca-macros = { workspace = true }
 utils = { workspace = true }
 scrub = { workspace = true }
 toml = { workspace = true }

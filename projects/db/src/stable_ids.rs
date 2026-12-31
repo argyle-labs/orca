@@ -15,7 +15,7 @@ const IDS_SQL: &str = "CREATE TABLE IF NOT EXISTS provided_ids (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "provided_ids", sql: IDS_SQL }
+    orca::SchemaFragment { name: "provided_ids", sql: IDS_SQL }
 }
 
 pub fn known(kind: &str) -> Result<HashMap<String, Id>> {

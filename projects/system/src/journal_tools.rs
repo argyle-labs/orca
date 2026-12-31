@@ -12,7 +12,7 @@ const JOURNALCTL_BUDGET: Duration = Duration::from_secs(10);
 const UNREADABLE: &str = "the system journal is not readable by orca on this host";
 const NO_JOURNAL: &str = "this host has no systemd journal (journalctl is not installed)";
 
-#[derive::orca_struct(args, copy, eq, rename_all = "lowercase")]
+#[orca::object(args, copy, eq, rename_all = "lowercase")]
 pub enum Priority {
     Emerg,
     Alert,
@@ -40,7 +40,7 @@ impl Priority {
     }
 }
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct JournalReadArgs {
     #[arg(long)]
@@ -69,7 +69,7 @@ pub struct JournalReadArgs {
     pub kernel: bool,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct JournalEntry {
     #[orca(description = "Microseconds since the Unix epoch.")]
     pub realtime_usec: u64,
@@ -79,7 +79,7 @@ pub struct JournalEntry {
     pub message: String,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct JournalReadOutput {
     #[orca(description = "Oldest first.")]
     pub entries: Vec<JournalEntry>,
@@ -147,7 +147,7 @@ pub fn journalctl_args(args: &JournalReadArgs) -> anyhow::Result<Vec<String>> {
     Ok(flags)
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ExportRecord {
     #[orca(rename = "__REALTIME_TIMESTAMP")]
     realtime: Option<String>,
@@ -161,7 +161,7 @@ struct ExportRecord {
     message: Option<ExportMessage>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 #[orca(untagged)]
 enum ExportMessage {
     Text(String),

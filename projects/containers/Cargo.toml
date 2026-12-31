@@ -10,7 +10,7 @@ name = "containers"
 path = "src/lib.rs"
 
 [dependencies]
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 container-runtime = { workspace = true, features = ["in-process"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -22,8 +22,6 @@ utils = { workspace = true, features = ["reactor"] }
 deploy-target = { workspace = true }
 
 contract = { workspace = true, features = ["in-process"] }
-derive = { workspace = true }
-derive-tool = { workspace = true }
 
 notifications = { workspace = true }
 

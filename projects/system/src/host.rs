@@ -1,5 +1,4 @@
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct HostChannel {
     pub kind: String,
     pub value: String,
@@ -55,7 +54,7 @@ pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "lowercase",
@@ -67,8 +66,7 @@ pub enum DiskTone {
     Critical,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(eq, verbatim, description = "The fullest volume on a system.")]
+#[orca::object(aliases = camel, eq, verbatim, description = "The fullest volume on a system.")]
 pub struct DiskPressure {
     #[orca(description = "Mount point of the fullest volume.")]
     pub path: String,

@@ -8,7 +8,6 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::runner_host::{RunnerActivity, RunnerStatusRequest};
-use derive_tool::orca_tool;
 use system::supervisor::Init;
 
 use crate::autofs::{PrivilegedOp, PrivilegedResult};
@@ -30,7 +29,7 @@ pub const ALLOWED_KEYS: &[&str] = &["CARGO_INCREMENTAL", "RUST_BACKTRACE", "RUST
 pub const SECRET_KEY_MARKERS: &[&str] = &["TOKEN", "SECRET", "KEY", "PASSWORD", "CREDENTIAL"];
 const UNSAFE_MODE_BITS: u32 = 0o6022;
 
-#[derive::orca_struct(eq, description = "One `KEY=VALUE` to write into `runner.envs`.")]
+#[orca::object(eq, description = "One `KEY=VALUE` to write into `runner.envs`.")]
 pub struct EnvAssignment {
     pub key: String,
     pub value: String,
@@ -46,7 +45,7 @@ fn parse_assignment(s: &str) -> Result<EnvAssignment, String> {
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct CiRunnerEnvSetArgs {
     #[arg(long = "set", value_parser = parse_assignment)]
@@ -95,7 +94,7 @@ impl CiRunnerEnvSetArgs {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One key to write into `runner.envs`, or to remove when `value` is absent."
 )]
@@ -105,7 +104,7 @@ pub struct EnvEdit {
     pub value: Option<String>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum EnvChangeKind {
     #[orca(description = "The key is new.")]
     Set,
@@ -125,7 +124,7 @@ impl EnvChangeKind {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One key that changes in `runner.envs`. Values are never reported."
 )]
@@ -140,7 +139,7 @@ impl EnvChange {
     }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RestartState {
     #[orca(description = "Nothing changed, so the runner keeps running.")]
     NotNeeded,
@@ -154,7 +153,7 @@ pub enum RestartState {
     Failed,
 }
 
-#[derive::orca_struct(omit_empty, eq)]
+#[orca::object(omit_empty, eq)]
 pub struct RunnerRestart {
     pub state: RestartState,
     #[orca(optional)]
@@ -165,14 +164,14 @@ pub struct RunnerRestart {
     pub detail: Option<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct CiRunnerEnvReport {
     pub config: String,
     pub changes: Vec<EnvChange>,
     pub restart: RunnerRestart,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 #[orca(untagged)]
 pub enum CiRunnerEnvSetOutput {
     Plan(Box<ExecutionPlan>),
@@ -857,7 +856,7 @@ fn plan(
     ))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2b997-1dcf-749d-b386-20d6cec0cb44",
     domain = "ci.runner.env",
     verb = "set",

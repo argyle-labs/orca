@@ -1,5 +1,4 @@
 use contract::ToolCtx;
-use derive_tool::orca_tool;
 use mesh::SystemState;
 use orca_inventory::{
     ClaimNode, InventoryCluster, InventoryNode, MeshTopologyOutput, NodeSource, RunState,
@@ -446,7 +445,7 @@ async fn topology(ctx: &ToolCtx) -> anyhow::Result<MeshTopologyOutput> {
     fetch("system.topology", &NoFilter {}, ctx).await
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b57f1-364f-77b5-b27b-e28753c2bcaa",
     domain = "topology",
     verb = "view",
@@ -454,13 +453,13 @@ async fn topology(ctx: &ToolCtx) -> anyhow::Result<MeshTopologyOutput> {
     core_planned = false,
     data_mutation = false,
     tool_calls = ["system.topology"],
-    description = "The fleet as one tree: clusters, systems and what each runs, filtered to any system, with what needs attention in the part shown."
+    description = "The fleet as one tree: clusters, systems and what each runs, filtered to any system, with what needs attention in the part shown.",
 )]
 async fn topology_view_verb(args: FilterArgs, ctx: &ToolCtx) -> anyhow::Result<TopologyView> {
     Ok(view(&topology(ctx).await?, args.filter_id, ctx))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b57e2-2c0d-77dc-b486-8ac55afb847f",
     domain = "topology",
     verb = "node",
@@ -468,14 +467,14 @@ async fn topology_view_verb(args: FilterArgs, ctx: &ToolCtx) -> anyhow::Result<T
     core_planned = false,
     data_mutation = false,
     tool_calls = ["system.topology"],
-    description = "One system or workload in the topology: its details and where to go from it."
+    description = "One system or workload in the topology: its details and where to go from it.",
 )]
 async fn topology_node_verb(args: NodeArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     node_page(&topology(ctx).await?, args.node_id)
         .ok_or_else(|| contract::OrcaError::not_found("This node is not in the topology").into())
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b57f6-cf9a-7c11-8958-57055deb971a",
     domain = "workload",
     verb = "overview",
@@ -483,13 +482,13 @@ async fn topology_node_verb(args: NodeArgs, ctx: &ToolCtx) -> anyhow::Result<Sea
     core_planned = false,
     data_mutation = false,
     tool_calls = ["system.topology"],
-    description = "Every VM, LXC, container and stack the fleet reports, grouped by the system that runs it, with counts by state and provider."
+    description = "Every VM, LXC, container and stack the fleet reports, grouped by the system that runs it, with counts by state and provider.",
 )]
 async fn workload_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(workloads(&topology(ctx).await?, args.scope_id))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b57cb-cb26-75b5-83ea-db4956a2abfa",
     domain = "workload",
     verb = "view",
@@ -497,7 +496,7 @@ async fn workload_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Resul
     core_planned = false,
     data_mutation = false,
     tool_calls = ["system.topology"],
-    description = "One workload: where it runs, as what, from which image, and its state."
+    description = "One workload: where it runs, as what, from which image, and its state.",
 )]
 async fn workload_view_verb(args: WorkloadIdArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     workload(&topology(ctx).await?, args.workload_id)

@@ -4,18 +4,17 @@ use contract::remediation::ManualSteps;
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
 use notifications::dismissable::OpenAudits;
-use plugin_toolkit::endpoint_resource;
 use plugin_toolkit::route::{Route, Routes};
 use plugin_toolkit::storage::MountHealth;
 use utils::BoxFuture;
 use utils::id::Id;
 
-#[endpoint_resource(
+#[orca::object(table(
     plugin = "storage.share",
     table = "shares",
     lww = "updated_at",
     skip = "list,detail,create,update,delete"
-)]
+))]
 pub struct Share {
     pub id: String,
     pub backend: String,
@@ -40,7 +39,7 @@ pub fn encode_sync_targets(targets: &[SyncTargetSpec]) -> String {
     serde_json::to_string(targets).unwrap_or_else(|_| "[]".to_owned())
 }
 
-#[derive::orca_struct(description = "A placement of the share on a system.")]
+#[orca::object(description = "A placement of the share on a system.")]
 pub struct ShareMount {
     pub id: String,
     pub host: String,
@@ -48,10 +47,12 @@ pub struct ShareMount {
     pub enabled: bool,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A share: what it serves, how it is reached, where it is mounted, whether it is exported to the fleet and the replication that gates its failover.",
     filter(name = ShareFilter, description = "Which shares a list returns."),
-    sort(name = ShareSortKey, description = "What a share list is ordered by.")
+    sort(name = ShareSortKey, description = "What a share list is ordered by."),
+    resource = "shares",
+    verbs(list, get, create, patch, delete),
 )]
 pub struct ShareItem {
     pub id: Id,
@@ -97,13 +98,13 @@ pub struct ShareItem {
     pub health: Health,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a share by id.")]
+#[orca::object(args, no_default, description = "Address a share by id.")]
 pub struct ShareKey {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive::orca_struct(args, no_debug, no_default, description = "A new share.")]
+#[orca::object(args, no_debug, no_default, description = "A new share.")]
 pub struct ShareDraft {
     #[arg(long)]
     pub name: String,
@@ -135,7 +136,7 @@ pub struct ShareDraft {
     pub routes: Vec<Route>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     default,
     no_debug,
@@ -217,9 +218,7 @@ impl std::fmt::Debug for ShareChanges {
     }
 }
 
-tool_registry::orca_resource!(collection ShareItem = "shares", [list, get, create, patch, delete]);
-
-fn health(row: &EndpointRow, mounts: &[crate::mounts::EndpointRow], audits: &OpenAudits) -> Health {
+fn health(row: &ShareRow, mounts: &[crate::mounts::EndpointRow], audits: &OpenAudits) -> Health {
     let me = system::host_identity::machine_id();
     let findings: Vec<Finding> = mounts
         .iter()
@@ -262,7 +261,7 @@ fn audits() -> anyhow::Result<OpenAudits> {
 }
 
 fn item(
-    row: EndpointRow,
+    row: ShareRow,
     mounts: &[crate::mounts::EndpointRow],
     audits: &OpenAudits,
 ) -> anyhow::Result<ShareItem> {
@@ -302,7 +301,7 @@ fn listed() -> anyhow::Result<Vec<ShareItem>> {
         .collect()
 }
 
-fn row_of(id: &Id) -> anyhow::Result<EndpointRow> {
+fn row_of(id: &Id) -> anyhow::Result<ShareRow> {
     endpoint_db::list()?
         .into_iter()
         .find(|row| row.id == id.as_str())
@@ -313,7 +312,7 @@ fn row_of(id: &Id) -> anyhow::Result<EndpointRow> {
         })
 }
 
-fn current(row: EndpointRow) -> anyhow::Result<ShareItem> {
+fn current(row: ShareRow) -> anyhow::Result<ShareItem> {
     item(row, &crate::mounts::endpoint_db::list()?, &audits()?)
 }
 
@@ -325,7 +324,7 @@ fn nonblank(value: Option<String>) -> Option<String> {
     value.filter(|v| !v.trim().is_empty())
 }
 
-fn changed(mut row: EndpointRow, changes: &ShareChanges) -> EndpointRow {
+fn changed(mut row: ShareRow, changes: &ShareChanges) -> ShareRow {
     if let Some(backend) = &changes.backend {
         row.backend.clone_from(backend);
     }
@@ -356,7 +355,7 @@ fn changed(mut row: EndpointRow, changes: &ShareChanges) -> EndpointRow {
     row
 }
 
-fn drained(before: &EndpointRow, after: &EndpointRow) -> bool {
+fn drained(before: &ShareRow, after: &ShareRow) -> bool {
     after.routes.iter().any(|r| {
         !r.enabled
             && before
@@ -420,7 +419,7 @@ async fn repair_path(path: &str) -> Vec<String> {
     errors
 }
 
-async fn repair(row: &EndpointRow) -> anyhow::Result<()> {
+async fn repair(row: &ShareRow) -> anyhow::Result<()> {
     let mut errors = Vec::new();
     for path in row
         .routes
@@ -491,7 +490,7 @@ impl Resource for ShareItem {
                     "create",
                 ));
             }
-            let row = EndpointRow {
+            let row = ShareRow {
                 name: name.clone(),
                 id: utils::id::new(),
                 backend: draft.backend,

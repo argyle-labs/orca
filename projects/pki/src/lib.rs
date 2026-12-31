@@ -216,7 +216,7 @@ fn set_validity_days(params: &mut CertificateParams, days: i64) {
     params.not_after = now + time::Duration::days(days);
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum Capability {
     General,
     Sensitive,
@@ -1003,8 +1003,7 @@ pub fn should_rotate(cert_pem: &str, threshold_days: i64) -> Result<bool> {
     Ok(cert_days_remaining(cert_pem)? <= threshold_days)
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(default, description = "One cert's expiry summary.")]
+#[orca_macros::object(aliases = snake, default, description = "One cert's expiry summary.")]
 pub struct CertInfo {
     pub cn: String,
     pub fingerprint: String,
@@ -1013,11 +1012,11 @@ pub struct CertInfo {
     pub days_remaining: i64,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     omit_empty,
     default,
-    description = "Mesh cert + trust status for a host: founder/member flags, each mesh cert's days-remaining, and the running orca version."
+    description = "Mesh cert + trust status for a host: founder/member flags, each mesh cert's days-remaining, and the running orca version.",
 )]
 pub struct MeshCertStatus {
     #[orca(flatten)]
@@ -1039,7 +1038,7 @@ pub struct MeshCertStatus {
     pub bootstrap: Option<CertInfo>,
 }
 
-#[derive::orca_struct(copy, default, verbatim)]
+#[orca_macros::object(copy, default, verbatim)]
 pub struct MeshMembership {
     pub founder: bool,
     pub member: bool,
@@ -1907,7 +1906,7 @@ fn ed25519_key_of(cert_der: &[u8]) -> Result<ed25519_dalek::VerifyingKey> {
     ed25519_dalek::VerifyingKey::from_bytes(&pk).context("parse Ed25519 pubkey")
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct MemberSignature {
     pub member_cert_pem: String,
@@ -1959,7 +1958,7 @@ pub fn verify_member_signature(
     .context("member signature did not verify")
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct BootstrapSignature {
     pub pubkey_b64: String,
@@ -2120,7 +2119,7 @@ pub fn spki_fingerprint_der(cert_der: &[u8]) -> Result<String> {
     Ok(hex_prefix(&h.finalize()))
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, verbatim)]
 pub struct SignedEnvelope {
     pub payload: String,
     pub signer_pubkey_b64: String,
@@ -2131,7 +2130,7 @@ pub struct SignedEnvelope {
 pub const BOUND_ENVELOPE_MAX_TTL_SECS: i64 = 300;
 pub const BOUND_ENVELOPE_SKEW_SECS: i64 = 30;
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct BoundEnvelope {
     pub method: String,
     pub sender: String,
@@ -2887,7 +2886,7 @@ mod tests {
 
     #[test]
     fn signed_envelope_roundtrip() {
-        #[derive::orca_struct(no_schema, verbatim, no_clone, partial_eq)]
+        #[orca_macros::object(no_schema, verbatim, no_clone, partial_eq)]
         struct Body {
             code_hash: String,
             ttl: u32,

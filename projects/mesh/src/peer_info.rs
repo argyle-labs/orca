@@ -23,8 +23,7 @@ fn is_fresh(fetched_at: Instant, now: Instant, ttl: Duration) -> bool {
     now.duration_since(fetched_at) < ttl
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(aliases = camel, deserialize_only, no_schema, verbatim)]
 pub struct PeerDetail {
     pub version: String,
     pub target: String,
@@ -39,8 +38,7 @@ pub struct PeerDetail {
     pub daemon: PeerDaemon,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(deserialize_only, no_schema, copy, verbatim)]
+#[orca::object(aliases = camel, deserialize_only, no_schema, copy, verbatim)]
 pub struct PeerDaemon {
     pub running: bool,
     pub uptime_seconds: Option<i64>,

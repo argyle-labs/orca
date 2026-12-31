@@ -1,9 +1,7 @@
 use serde_json as sj;
 use utils::json::ConfigJson;
 
-use derive_tool::orca_tool;
-
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginCredEntry {
     pub key: String,
     #[orca(description = "`true` once the credential has been synced to the plugin runtime.")]
@@ -11,7 +9,7 @@ pub struct PluginCredEntry {
     pub updated_at: utils::time::Timestamp,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginRow {
     pub id: String,
     pub tier: String,
@@ -54,7 +52,7 @@ fn plugin_exists(conn: &rusqlite::Connection, id: &str) -> anyhow::Result<bool> 
     Ok(db::plugins::list(conn)?.into_iter().any(|p| p.id == id))
 }
 
-#[derive::orca_struct(args, verbatim, no_clone)]
+#[orca::object(args, verbatim, no_clone)]
 #[orca(default)]
 pub struct PluginListArgs {
     #[arg(long)]
@@ -62,12 +60,12 @@ pub struct PluginListArgs {
     pub tier: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct PluginListOutput {
     pub plugins: Vec<PluginRow>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "76c6694b-5034-7eaa-a327-b0ca2d295d11",
     domain = "plugin.data",
     verb = "list",
@@ -89,8 +87,7 @@ fn plugin_list(args: PluginListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     Ok(PluginListOutput { plugins })
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(aliases = snake, args, no_clone, no_default)]
 pub struct PluginDetailArgs {
     pub id: String,
     #[orca(optional, description = "Fetch the value of a specific data key.")]
@@ -99,14 +96,14 @@ pub struct PluginDetailArgs {
     pub data_key: Option<String>,
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct PluginDetailOutput {
     pub plugin: PluginRow,
     #[orca(description = "Populated when `data_key` was supplied — the JSON value at that key.")]
     pub data_value: Option<ConfigJson>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "1e338e88-3221-76df-bd22-423bd7135ca4",
     domain = "plugin.data",
     verb = "detail",
@@ -133,7 +130,7 @@ fn plugin_detail(
     Ok(PluginDetailOutput { plugin, data_value })
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct PluginCreateArgs {
     #[arg(long)]
     #[orca(description = "Manifest URL or local file describing the plugin to install.")]
@@ -148,12 +145,12 @@ pub struct PluginCreateArgs {
     pub instance_id: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginCreateOutput {
     pub id: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "4d400fd2-b6e6-75da-a64b-379b8f4b72cd",
     domain = "plugin.data",
     verb = "create",
@@ -177,7 +174,7 @@ fn plugin_create(
     Ok(PluginCreateOutput { id })
 }
 
-#[derive::orca_struct(args, no_clone, no_debug, no_default)]
+#[orca::object(args, no_clone, no_debug, no_default)]
 pub struct PluginUpdateArgs {
     #[orca(description = "Plugin id to modify.")]
     #[arg(help = "Plugin id to modify")]
@@ -234,14 +231,14 @@ impl std::fmt::Debug for PluginUpdateArgs {
     }
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 #[orca(default)]
 pub struct PluginUpdateOutput {
     pub id: String,
     pub applied: Vec<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "0da9c1ec-f74e-7d87-b413-752a56eda944",
     domain = "plugin.data",
     verb = "update",
@@ -307,7 +304,7 @@ async fn plugin_update(
     Ok(out)
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct PluginDeleteArgs {
     pub id: String,
     #[orca(
@@ -326,14 +323,14 @@ pub struct PluginDeleteArgs {
     pub data_key: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 #[orca(default)]
 pub struct PluginDeleteOutput {
     pub id: String,
     pub applied: Vec<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "26865651-6e79-7fc9-89f8-a4018b41783a",
     domain = "plugin.data",
     verb = "delete",

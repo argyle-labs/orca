@@ -1,12 +1,11 @@
 use anyhow::Result;
-use derive_tool::orca_tool;
 use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod device;
 pub mod workload;
 
-#[derive::orca_struct(verbatim)]
+#[orca::object(verbatim)]
 pub struct MeshTopologyOutput {
     pub clusters: Vec<InventoryCluster>,
     #[orca(
@@ -17,7 +16,7 @@ pub struct MeshTopologyOutput {
     pub causes: Vec<contract::Remedy>,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca::object(verbatim)]
 pub struct InventoryCluster {
     #[orca(description = "`None` = ungrouped bucket (rendered last).")]
     pub name: Option<String>,
@@ -26,13 +25,13 @@ pub struct InventoryCluster {
     pub roots: Vec<InventoryNode>,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca::object(verbatim)]
 pub struct InventoryNode {
     pub source: NodeSource,
     pub children: Vec<Self>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     rename_all = "snake_case",
     description = "A node's identity. Either an orca **peer** (runs the daemon, has a full `system` snapshot) or a **claim** — a non-peer entity (guest VM/LXC, container, compose stack) that a host reports running but which does not itself run orca. Claim nodes are synthesized from `system.claims[]`."
 )]
@@ -42,10 +41,10 @@ pub enum NodeSource {
     Claim(Box<ClaimNode>),
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     omit_empty,
-    description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`]."
+    description = "A non-peer entity synthesized from a host's [`contract::TopologyClaim`].",
 )]
 pub struct ClaimNode {
     #[orca(flatten)]
@@ -117,13 +116,13 @@ pub struct ClaimNode {
     pub children: Vec<Self>,
 }
 
-#[derive::orca_struct(verbatim, description = "A node whose UUIDv7 is not assigned yet.")]
+#[orca::object(verbatim, description = "A node whose UUIDv7 is not assigned yet.")]
 pub struct IdPending {
     pub cause: IdPendingCause,
     pub remedy: contract::Remedy,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -140,7 +139,7 @@ pub enum IdPendingCause {
     StackIdMalformed,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "A synthesized node's identity: `id` once it has a UUIDv7, else `idPending` with the cause and the fix. Exactly one is present."
 )]
@@ -211,10 +210,10 @@ impl NodeIdentity {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "A single control pathway to a synthesized entity: the provider (and which instance of it) through which the entity can be observed and acted on."
+    description = "A single control pathway to a synthesized entity: the provider (and which instance of it) through which the entity can be observed and acted on.",
 )]
 pub struct Controller {
     pub provider: String,
@@ -225,7 +224,7 @@ pub struct Controller {
     pub native_id: String,
 }
 
-#[derive::orca_struct(copy, eq, ord, rename_all = "snake_case")]
+#[orca::object(copy, eq, ord, rename_all = "snake_case")]
 pub enum WorkloadKind {
     Vm,
     Lxc,
@@ -247,7 +246,7 @@ impl WorkloadKind {
     }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RunState {
     Running,
     Stopped,
@@ -304,7 +303,7 @@ impl InventoryNode {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     verbatim,
     description = "Cluster header summary. Online/total counts derived from `contract::ClusterRoster::list_clusters()`."
@@ -316,7 +315,7 @@ pub struct ClusterSummary {
     pub total: u32,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     description = "`system.topology` takes no args — it aggregates the whole fleet."
@@ -405,7 +404,7 @@ fn lagging_remedy(lagging: &contract::service_identity::LaggingProvider) -> cont
         )
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "e18d8c80-55c6-775b-a6c3-41db1440720e",
     domain = "system",
     verb = "topology",

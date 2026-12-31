@@ -1,16 +1,15 @@
 use anyhow::Result;
-use derive_tool::orca_tool;
 use system::system_id::SystemId;
 
 const SYSTEM_PINS: PinStore = PinStore { noun: "update_pin" };
 pub(crate) const FLEET_SCOPE: &str = "fleet";
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct PinValue {
     version: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct UpdatePin {
     #[orca(description = "`fleet` for the fleet-wide pin, otherwise the pinned system's id.")]
     pub scope: String,
@@ -18,7 +17,7 @@ pub struct UpdatePin {
     pub version: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct UpdatePins {
     pub pins: Vec<UpdatePin>,
     #[orca(
@@ -30,7 +29,7 @@ pub struct UpdatePins {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct UpdatePinSetArgs {
     #[arg(value_name = "VERSION")]
@@ -42,7 +41,7 @@ pub struct UpdatePinSetArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct UpdatePinClearArgs {
     #[orca(optional)]
@@ -51,7 +50,7 @@ pub struct UpdatePinClearArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct UpdatePinListArgs {
     #[arg(long)]
@@ -179,7 +178,7 @@ fn listed(pins: PinTable, args: UpdatePinListArgs) -> UpdatePins {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f6a52-3c1e-7b4d-9a2f-5e8c0d1b7a31",
     domain = "system",
     verb = "update.pin.set",
@@ -194,7 +193,7 @@ pub(crate) fn update_pin_set(
     Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f6a52-3c1e-7b4d-9a2f-5e8c0d1b7a32",
     domain = "system",
     verb = "update.pin.clear",
@@ -209,7 +208,7 @@ pub(crate) fn update_pin_clear(
     Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f6a52-3c1e-7b4d-9a2f-5e8c0d1b7a33",
     domain = "system",
     verb = "update.pin.list",

@@ -2,7 +2,6 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Context, Result, ensure};
-use derive_tool::orca_tool;
 use grep_matcher::Matcher;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
 use grep_searcher::{
@@ -23,7 +22,7 @@ const HEAP_LIMIT_BYTES: usize = 8 * 1024 * 1024;
 pub const DEFAULT_MAX_FILE_SIZE: u64 = 16 * utils::bytes::MIB;
 pub const MAX_FILE_SIZE_CEILING: u64 = 256 * utils::bytes::MIB;
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -39,7 +38,7 @@ pub enum PatternMode {
     Regex,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -57,7 +56,7 @@ pub enum CaseMode {
     Insensitive,
 }
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct CodeSearchArgs {
     #[orca(description = "Text or regex to find.")]
@@ -93,13 +92,13 @@ pub struct CodeSearchArgs {
     pub roots: RootSelection,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct ContextLine {
     pub line: u64,
     pub text: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct CodeMatch {
     pub root: String,
     #[orca(description = "Path relative to the root, `/`-separated.")]
@@ -300,7 +299,7 @@ fn preview(bytes: &[u8]) -> String {
     line.chars().take(PREVIEW_CHARS).collect()
 }
 
-#[orca_tool(
+#[orca::tool(
     domain = "code",
     verb = "search",
     id = "01a29bf4-3e2e-7e43-a4f6-7c4f55ba1f7d",

@@ -2,7 +2,6 @@ mod schema;
 pub mod surfaces;
 
 use anyhow::{Context, Result, anyhow};
-use derive_tool::orca_tool;
 
 use db::openapi_specs_registry::{
     self as registry, RegisterSpecResult, SpecMetaRow, SyncMcpSpecsResult,
@@ -13,7 +12,7 @@ use graphql::introspection::{
 };
 use graphql::shopify_proxy::GraphqlProxyResult;
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct ListSpecsArgs {
     #[arg(long)]
@@ -26,8 +25,7 @@ pub struct ListSpecsArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct ListSpecsOutput {
     pub specs: Vec<SpecMetaRow>,
     #[orca(
@@ -39,23 +37,23 @@ pub struct ListSpecsOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct RegisterSpecArgs {
     pub name: String,
     pub url: String,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct UnregisterSpecArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(copy, verbatim)]
 pub struct UnregisterSpecOutput {
     pub removed: bool,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct GraphQlInfoData {
     pub repo: String,
     pub queries: Vec<GqlOp>,
@@ -195,7 +193,7 @@ mod mcp_sync {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "d287de48-fbed-7f58-b650-0b436a27f27d",
     domain = "spec",
     verb = "list",
@@ -216,7 +214,7 @@ async fn list_specs(args: ListSpecsArgs, ctx: &contract::ToolCtx) -> Result<List
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "936eb0a1-3a46-74d4-938b-3e4123749981",
     domain = "spec",
     verb = "create",
@@ -229,7 +227,7 @@ async fn spec_create(
     registry::register_spec(&args.name, &args.url).await
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "d1ee7969-c098-744b-b1f9-10ecc82e1646",
     domain = "spec",
     verb = "delete",
@@ -273,7 +271,7 @@ pub fn graphql_detail(specs_dir: &SpecsDir, repo: &str) -> Result<GraphQlInfoDat
     Ok(map_info(info))
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -286,7 +284,7 @@ pub enum SpecFormat {
     Graphql,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -308,7 +306,7 @@ mod spec_update_args_mod {
     use super::{SpecFormat, SpecUpdateAction};
     use serde_json::Value;
 
-    #[derive::orca_struct(args, no_clone)]
+    #[orca::object(args, no_clone)]
     #[orca(default)]
     pub struct SpecUpdateArgs {
         #[arg(long, value_enum, default_value = "openapi")]
@@ -354,7 +352,7 @@ mod spec_update_args_mod {
 
 pub use spec_update_args_mod::SpecUpdateArgs;
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     no_debug,
@@ -377,7 +375,7 @@ impl std::fmt::Debug for SpecUpdateOutput {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "8b074d46-be21-7bf1-ba34-fc4f706171d0",
     domain = "spec",
     verb = "update",

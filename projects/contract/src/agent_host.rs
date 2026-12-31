@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -26,7 +26,7 @@ pub enum HookEvent {
     UserPromptSubmit,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -41,7 +41,7 @@ pub enum ModelTier {
     Deep,
 }
 
-#[derive::orca_struct(eq, description = "One agent in the roster an agent host offers.")]
+#[orca_macros::object(eq, description = "One agent in the roster an agent host offers.")]
 pub struct AgentRole {
     #[orca(description = "kebab-case agent name.")]
     pub name: String,
@@ -54,7 +54,7 @@ pub struct AgentRole {
     pub prompt: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A command the agent host runs on a lifecycle event."
 )]
@@ -68,13 +68,13 @@ pub struct AgentHook {
     pub command: String,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
 pub enum McpTransport {
     Stdio,
     Http,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     no_debug,
     description = "An MCP server the agent host connects to."
@@ -124,7 +124,7 @@ impl std::fmt::Debug for McpServer {
     }
 }
 
-#[derive::orca_struct(eq, default, description = "Tool permission rules.")]
+#[orca_macros::object(eq, default, description = "Tool permission rules.")]
 pub struct AgentPermissions {
     #[orca(default)]
     pub allow: Vec<String>,
@@ -134,13 +134,13 @@ pub struct AgentPermissions {
     pub ask: Vec<String>,
 }
 
-#[derive::orca_struct(eq, description = "Turns one agent-host plugin on or off.")]
+#[orca_macros::object(eq, description = "Turns one agent-host plugin on or off.")]
 pub struct PluginToggle {
     pub name: String,
     pub enabled: bool,
 }
 
-#[derive::orca_struct(eq, description = "Where on this machine an agent host is set up.")]
+#[orca_macros::object(eq, description = "Where on this machine an agent host is set up.")]
 pub struct AgentHostScope {
     #[orca(description = "The user's home directory.")]
     pub home: String,
@@ -148,7 +148,7 @@ pub struct AgentHostScope {
     pub memory_dir: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     no_debug,
     description = "Everything orca wants an agent host to be set up with."
@@ -182,14 +182,14 @@ impl std::fmt::Debug for AgentHostConfig {
     }
 }
 
-#[derive::orca_struct(eq, description = "Whether an agent host is installed here.")]
+#[orca_macros::object(eq, description = "Whether an agent host is installed here.")]
 pub struct AgentHostDetection {
     pub installed: bool,
     #[orca(optional, description = "The host's configuration directory.")]
     pub config_dir: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(tag = "kind")]
 pub enum AgentHostChange {
     #[orca(description = "Create the directory and its parents.")]
@@ -228,7 +228,7 @@ pub enum AgentHostChange {
     },
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     description = "The file changes that set an agent host up, in order."
@@ -238,7 +238,7 @@ pub struct AgentHostPlan {
     pub changes: Vec<AgentHostChange>,
 }
 
-#[derive::orca_struct(eq, description = "How an agent host is set up on this machine.")]
+#[orca_macros::object(eq, description = "How an agent host is set up on this machine.")]
 pub struct AgentHostStatus {
     pub host: String,
     pub installed: bool,
@@ -252,7 +252,7 @@ pub struct AgentHostStatus {
     pub mcp_registered: bool,
 }
 
-#[derive::orca_seam(domain = "agent_host", register = register_host, deregister = deregister_host)]
+#[orca_macros::seam(domain = "agent_host", register = register_host, deregister = deregister_host)]
 pub trait AgentHost: Send + Sync {
     fn name(&self) -> &str;
 
@@ -304,22 +304,22 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        AgentHostOp::DETECT => {
+        AgentHostSeam::DETECT => {
             encode_reply(&host.detect(decoded(op, args)?).await.map_err(op_failed)?)
         }
-        AgentHostOp::MATERIALIZE => encode_reply(
+        AgentHostSeam::MATERIALIZE => encode_reply(
             &host
                 .materialize(decoded(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
-        AgentHostOp::REMOVE => {
+        AgentHostSeam::REMOVE => {
             encode_reply(&host.remove(decoded(op, args)?).await.map_err(op_failed)?)
         }
-        AgentHostOp::STATUS => {
+        AgentHostSeam::STATUS => {
             encode_reply(&host.status(decoded(op, args)?).await.map_err(op_failed)?)
         }
-        AgentHostOp::MCP_SERVERS => encode_reply(
+        AgentHostSeam::MCP_SERVERS => encode_reply(
             &host
                 .mcp_servers(decoded(op, args)?)
                 .await
@@ -412,7 +412,7 @@ mod tests {
         let detected: AgentHostDetection = serde_json::from_value(
             dispatch_op(
                 &host,
-                AgentHostOp::DETECT,
+                AgentHostSeam::DETECT,
                 serde_json::json!({ "home": "/h", "memoryDir": "/m" }),
             )
             .await
@@ -421,7 +421,7 @@ mod tests {
         .unwrap();
         assert_eq!(detected.config_dir.as_deref(), Some("/h/.host"));
         let plan: AgentHostPlan = serde_json::from_value(
-            dispatch_op(&host, AgentHostOp::MATERIALIZE, config())
+            dispatch_op(&host, AgentHostSeam::MATERIALIZE, config())
                 .await
                 .unwrap(),
         )
@@ -435,14 +435,14 @@ mod tests {
             }]
         );
         let removed: AgentHostPlan = serde_json::from_value(
-            dispatch_op(&host, AgentHostOp::REMOVE, config())
+            dispatch_op(&host, AgentHostSeam::REMOVE, config())
                 .await
                 .unwrap(),
         )
         .unwrap();
         assert_eq!(removed.changes.len(), 1);
         let status: AgentHostStatus = serde_json::from_value(
-            dispatch_op(&host, AgentHostOp::STATUS, config())
+            dispatch_op(&host, AgentHostSeam::STATUS, config())
                 .await
                 .unwrap(),
         )
@@ -451,7 +451,7 @@ mod tests {
         let servers: Vec<McpServer> = serde_json::from_value(
             dispatch_op(
                 &host,
-                AgentHostOp::MCP_SERVERS,
+                AgentHostSeam::MCP_SERVERS,
                 serde_json::json!({ "home": "/h", "memoryDir": "/m" }),
             )
             .await

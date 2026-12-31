@@ -5,7 +5,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A typed capability a service exposes from the core, declared at registration. \"Primitives from core\" — the generic building blocks core owns, never opaque JSON."
@@ -22,7 +22,7 @@ pub enum ServicePrimitive {
     Health { path: String },
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     omit_empty,
     eq,
     verbatim,
@@ -49,7 +49,11 @@ pub struct ServiceRegistration {
     pub primitives: Vec<ServicePrimitive>,
 }
 
-#[derive::orca_seam(domain = "service_identity", register = register_backend, deregister = deregister_backend)]
+#[orca_macros::seam(
+    domain = "service_identity",
+    register = register_backend,
+    deregister = deregister_backend,
+)]
 pub trait ServiceIdentityProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -92,7 +96,7 @@ fn forget(name: &str) {
 #[cfg(not(feature = "in-process"))]
 const fn forget(_name: &str) {}
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
 pub enum ProviderLag {
     #[orca(description = "Has not answered yet; contributes no registrations.")]
     Warming,
@@ -117,13 +121,13 @@ impl ProviderLag {
     }
 }
 
-#[derive::orca_struct(eq)]
+#[orca_macros::object(eq)]
 pub struct LaggingProvider {
     pub provider: String,
     pub lag: ProviderLag,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Every provider's registrations that answered, plus the providers that did not."
 )]

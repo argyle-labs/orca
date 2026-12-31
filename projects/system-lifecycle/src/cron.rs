@@ -1,4 +1,3 @@
-use derive_tool::orca_tool;
 use std::time::Duration;
 #[cfg(unix)]
 use system::root_owned::load_root_owned_list;
@@ -26,7 +25,7 @@ const SCHEDULE_KEYWORDS: &[&str] = &[
     "@hourly",
 ];
 
-#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[orca::object(no_schema, eq, rename_all = "snake_case")]
 #[orca(tag = "op")]
 pub enum CronOp {
     Read {
@@ -56,7 +55,7 @@ impl CronOp {
     }
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim)]
 pub struct CronOpResult {
     pub success: bool,
     pub text: String,
@@ -415,7 +414,7 @@ async fn read_crontab(user: &str) -> anyhow::Result<String> {
     Ok(r.text)
 }
 
-#[derive::orca_struct(eq, description = "One job line, enabled or commented out.")]
+#[orca::object(eq, description = "One job line, enabled or commented out.")]
 pub struct CronEntry {
     #[orca(description = "1-based line number in the crontab text.")]
     pub line_no: usize,
@@ -502,7 +501,7 @@ pub fn content_hash(text: &str) -> String {
     utils::hash::sha256_hex(text.as_bytes())
 }
 
-#[derive::orca_struct(args, copy, eq, rename_all = "snake_case")]
+#[orca::object(args, copy, eq, rename_all = "snake_case")]
 pub enum CronAction {
     #[orca(description = "Uncomment a job.")]
     Enable,
@@ -701,7 +700,7 @@ pub fn line_diff(before: &str, after: &str) -> Vec<String> {
     out
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct SystemCronListArgs {
     #[arg(long)]
@@ -709,7 +708,7 @@ pub struct SystemCronListArgs {
     pub user: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct SystemCronListOutput {
     pub user: String,
     #[orca(
@@ -721,7 +720,7 @@ pub struct SystemCronListOutput {
     pub hash: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "9caee5df-4340-788c-8f27-31ad6d091f87",
     domain = "system.cron",
     verb = "list",
@@ -743,7 +742,7 @@ async fn system_cron_list(
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct CronEditArgs {
     #[arg(long)]
@@ -816,7 +815,7 @@ impl CronEditArgs {
     }
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct CronChangeOutput {
     pub user: String,
     #[orca(description = "False when the edit was a no-op.")]
@@ -870,7 +869,7 @@ fn plan_against(
     Ok(out)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "2824d99c-e0ab-76e3-ae2f-41ef3257f894",
     domain = "system.cron",
     verb = "diff",
@@ -888,7 +887,7 @@ async fn system_cron_diff(
     plan(&args.user, before, &edit)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "69416f00-5531-7c45-b138-b98e0a83da0e",
     domain = "system.cron",
     verb = "update",

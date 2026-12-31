@@ -13,13 +13,13 @@ use utils::secret::Secret;
 use super::lock;
 use super::store::{self, Account, AccountState, JournalStatus, JournalStep};
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum HolderRole {
     Owner,
     Consumer,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RotateStatus {
     Planned,
     Rotated,
@@ -29,7 +29,7 @@ pub enum RotateStatus {
     Recovered,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RotateStep {
     Store,
     ApplyOwner,
@@ -38,8 +38,7 @@ pub enum RotateStep {
     Recover,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct RotateTarget {
     pub unit_id: Id,
     pub provider: String,
@@ -54,8 +53,7 @@ pub struct RotateTarget {
     pub restore_verified: Option<bool>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct RotateFailure {
     pub step: RotateStep,
     #[orca(optional)]
@@ -63,8 +61,7 @@ pub struct RotateFailure {
     pub error: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct AccountRotateReport {
     pub account_id: Id,
     #[orca(optional)]
@@ -81,8 +78,7 @@ pub struct AccountRotateReport {
     pub rollback_errors: Vec<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct VerifyTarget {
     pub unit_id: Id,
     pub provider: String,
@@ -95,8 +91,7 @@ pub struct VerifyTarget {
     pub error: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct AccountVerifyReport {
     pub account_id: Id,
     pub name: String,

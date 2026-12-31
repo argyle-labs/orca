@@ -37,13 +37,13 @@ pub fn opt_f64_lenient<'de, D: Deserializer<'de>>(d: D) -> Result<Option<f64>, D
 mod tests {
     use super::*;
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct HasBool {
         #[orca(deserialize_with = "bool_lenient")]
         flag: bool,
     }
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct HasOptBool {
         #[orca(default, deserialize_with = "opt_bool_lenient")]
         flag: Option<bool>,
@@ -84,12 +84,12 @@ mod tests {
         assert_eq!(opt(r#"{"flag":0}"#), Some(false));
     }
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct HasNum {
         #[orca(deserialize_with = "f64_lenient")]
         n: f64,
     }
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct HasOptNum {
         #[orca(default, deserialize_with = "opt_f64_lenient")]
         n: Option<f64>,

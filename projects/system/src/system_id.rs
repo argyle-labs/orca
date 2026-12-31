@@ -1,6 +1,6 @@
 use utils::id::Id;
 
-#[derive::orca_struct(serialize_only, no_schema, eq, hash, verbatim)]
+#[orca::object(serialize_only, no_schema, eq, hash, verbatim)]
 #[orca(transparent)]
 pub struct SystemId(Id);
 
@@ -502,7 +502,7 @@ mod tests {
         );
     }
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
     struct Args {
         id: Option<SystemId>,
     }

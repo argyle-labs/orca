@@ -29,17 +29,17 @@ const CLAIMS_SQL: &str = "CREATE TABLE IF NOT EXISTS device_claims (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "device_ids", sql: IDS_SQL }
+    orca::SchemaFragment { name: "device_ids", sql: IDS_SQL }
 }
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "device_claims", sql: CLAIMS_SQL }
+    orca::SchemaFragment { name: "device_claims", sql: CLAIMS_SQL }
 }
 
 static OBSERVED: RwLock<Vec<(String, DeviceReport)>> = RwLock::new(Vec::new());
 static STARTED: Once = Once::new();
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "camelCase",
@@ -57,16 +57,18 @@ pub enum DeviceField {
     Unknown,
 }
 
-#[derive::orca_struct(eq, description = "Which provider supplied a field's value.")]
+#[orca::object(eq, description = "Which provider supplied a field's value.")]
 pub struct DeviceProvenance {
     pub field: DeviceField,
     pub provider: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A physical or network device, merged across every provider that reports it by its stable identities.",
     filter(name = DeviceFilter, description = "Which devices a list returns."),
-    sort(name = DeviceSortKey, description = "What a device list is ordered by.")
+    sort(name = DeviceSortKey, description = "What a device list is ordered by."),
+    resource = "devices",
+    verbs(list, get, patch),
 )]
 pub struct OrcaDevice {
     pub id: Id,
@@ -101,13 +103,13 @@ pub struct OrcaDevice {
     pub claimed_by: Option<String>,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a device by id.")]
+#[orca::object(args, no_default, description = "Address a device by id.")]
 pub struct DeviceKey {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     default,
     description = "The device fields to set; every omitted field is left as it is."
@@ -120,8 +122,6 @@ pub struct DeviceChanges {
     )]
     pub claimed_by: Option<String>,
 }
-
-tool_registry::orca_resource!(collection OrcaDevice = "devices", [list, get, patch]);
 
 fn started() {
     if !system::periodic::daemon_ready() || tokio::runtime::Handle::try_current().is_err() {

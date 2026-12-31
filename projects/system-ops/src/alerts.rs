@@ -9,10 +9,9 @@ use notifications::dismissable::{
 use utils::BoxFuture;
 use utils::id::Id;
 
+#[orca::object(plain, resource = "alerts", verbs(list, get, create, patch))]
 #[derive(Debug, Clone, Copy)]
 pub struct Alerts;
-
-tool_registry::orca_resource!(collection Alerts = "alerts", [list, get, create, patch]);
 
 fn by_id(id: &Id) -> Result<Notification> {
     db::table::Table::<Notification>::matching(&[("id", db::table::value(id)?)])?

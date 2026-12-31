@@ -1,7 +1,7 @@
 use crate::{MediaError, MediaIdentity};
 use utils::time::Deadline;
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 pub struct SearchPolicy {
     pub min_interval_secs: u64,
     pub cooldown_secs: u64,
@@ -10,7 +10,7 @@ pub struct SearchPolicy {
     pub request_pace: RequestPace,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, copy, eq, default, rename_all = "snake_case")]
 pub enum RequestPace {
     Brisk,
     #[default]
@@ -121,7 +121,7 @@ impl Budget {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, default, verbatim)]
 pub struct RateState {
     pub last_search_at: Option<u64>,
     pub cooldown_until: Option<u64>,
@@ -145,13 +145,13 @@ impl RateState {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum WaitReason {
     Throttled,
     MinInterval,
 }
 
-#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, eq, rename_all = "snake_case")]
 #[orca(tag = "action")]
 pub enum SearchDecision {
     Idle,

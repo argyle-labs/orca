@@ -38,7 +38,7 @@ fn with_env_overrides(base: Ports, env: &OrcaEnv) -> Result<Ports> {
     Ok(base.apply_env_overrides(env))
 }
 
-#[derive::orca_struct(omit_empty, no_schema, copy, default, verbatim)]
+#[orca::object(omit_empty, no_schema, copy, default, verbatim)]
 pub struct PortsRow {
     pub http: Option<u16>,
     pub https: Option<u16>,

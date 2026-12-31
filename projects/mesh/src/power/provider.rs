@@ -4,7 +4,7 @@ use std::time::SystemTime;
 use anyhow::Result;
 use futures::stream::BoxStream;
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct NicWol {
     pub iface: String,
     pub mac: String,
@@ -17,7 +17,7 @@ pub struct NicWol {
     pub read_error: Option<String>,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct ArmReport {
     pub iface: String,
     pub mac: String,

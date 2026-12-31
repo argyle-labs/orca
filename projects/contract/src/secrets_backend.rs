@@ -6,40 +6,37 @@ use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
-#[derive::orca_seam(domain = "secrets_backend", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    domain = "secrets_backend",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 #[async_trait::async_trait]
 pub trait SecretsBackend: Send + Sync {
     fn name(&self) -> &str;
 
-    #[orca_seam(named)]
-    async fn resolve(&self, #[orca_seam(rename = "ref_path")] ref_path: &str) -> Result<String>;
+    #[orca(named)]
+    async fn resolve(&self, #[orca(rename = "ref_path")] ref_path: &str) -> Result<String>;
 
-    #[orca_seam(or_else = capabilities_unavailable)]
+    #[orca(or_else = capabilities_unavailable)]
     async fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities::read_only()
     }
 
-    #[orca_seam(after = redact_put_error)]
-    async fn put(
-        &self,
-        #[orca_seam(rename = "ref_path")] _ref_path: &str,
-        _value: &str,
-    ) -> Result<()> {
+    #[orca(after = redact_put_error)]
+    async fn put(&self, #[orca(rename = "ref_path")] _ref_path: &str, _value: &str) -> Result<()> {
         anyhow::bail!("secrets backend '{}' does not support put", self.name())
     }
 
-    #[orca_seam(op = "restore", named, after = redact_restore_error)]
-    async fn restore_previous(
-        &self,
-        #[orca_seam(rename = "ref_path")] _ref_path: &str,
-    ) -> Result<()> {
+    #[orca(op = "restore", named, after = redact_restore_error)]
+    async fn restore_previous(&self, #[orca(rename = "ref_path")] _ref_path: &str) -> Result<()> {
         anyhow::bail!("secrets backend '{}' does not support restore", self.name())
     }
 
-    #[orca_seam(named)]
+    #[orca(named)]
     async fn item(
         &self,
-        #[orca_seam(rename = "ref_path")] _ref_path: &str,
+        #[orca(rename = "ref_path")] _ref_path: &str,
     ) -> Result<BTreeMap<String, String>> {
         anyhow::bail!(
             "secrets backend '{}' does not support item reads",
@@ -51,11 +48,8 @@ pub trait SecretsBackend: Send + Sync {
         self.capabilities().await.schemes
     }
 
-    #[orca_seam(named)]
-    async fn ref_scope(
-        &self,
-        #[orca_seam(rename = "ref_path")] _ref_path: &str,
-    ) -> Result<Vec<String>> {
+    #[orca(named)]
+    async fn ref_scope(&self, #[orca(rename = "ref_path")] _ref_path: &str) -> Result<Vec<String>> {
         anyhow::bail!(
             "secrets backend '{}' does not declare reference scopes",
             self.name()
@@ -63,7 +57,7 @@ pub trait SecretsBackend: Send + Sync {
     }
 }
 
-#[derive::orca_struct(eq)]
+#[orca_macros::object(eq)]
 #[orca(tag = "state")]
 pub enum Capability {
     Available,
@@ -78,7 +72,7 @@ impl Capability {
     }
 }
 
-#[derive::orca_struct(eq)]
+#[orca_macros::object(eq)]
 pub struct BackendCapabilities {
     pub resolve: Capability,
     pub put: Capability,
@@ -87,7 +81,7 @@ pub struct BackendCapabilities {
     pub schemes: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A secrets source on this system and what it can do."
 )]
@@ -329,7 +323,7 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        SecretsBackendOp::RESOLVE => {
+        SecretsBackendSeam::RESOLVE => {
             let ref_path = args
                 .get("ref_path")
                 .and_then(|v| v.as_str())
@@ -337,14 +331,14 @@ pub async fn dispatch_op(
             let value = backend.resolve(ref_path).await.map_err(op_failed)?;
             encode_reply(&value)
         }
-        SecretsBackendOp::CAPABILITIES => {
+        SecretsBackendSeam::CAPABILITIES => {
             let mut caps = backend.capabilities().await;
             if caps.schemes.is_empty() {
                 caps.schemes = backend.schemes().await;
             }
             encode_reply(&caps)
         }
-        SecretsBackendOp::PUT => {
+        SecretsBackendSeam::PUT => {
             let ref_path = str_arg(&args, "ref_path")
                 .ok_or_else(|| op_error("put args missing string field 'ref_path'"))?;
             let value = str_arg(&args, "value")
@@ -355,7 +349,7 @@ pub async fn dispatch_op(
                 .map(|()| JsonRpcValue::Null)
                 .map_err(op_failed)
         }
-        SecretsBackendOp::RESTORE_PREVIOUS => {
+        SecretsBackendSeam::RESTORE_PREVIOUS => {
             let ref_path = str_arg(&args, "ref_path")
                 .ok_or_else(|| op_error("restore args missing string field 'ref_path'"))?;
             backend
@@ -364,13 +358,13 @@ pub async fn dispatch_op(
                 .map(|()| JsonRpcValue::Null)
                 .map_err(op_failed)
         }
-        SecretsBackendOp::ITEM => {
+        SecretsBackendSeam::ITEM => {
             let ref_path = str_arg(&args, "ref_path")
                 .ok_or_else(|| op_error("item args missing string field 'ref_path'"))?;
             let fields = backend.item(ref_path).await.map_err(op_failed)?;
             encode_reply(&fields)
         }
-        SecretsBackendOp::REF_SCOPE => {
+        SecretsBackendSeam::REF_SCOPE => {
             let ref_path = str_arg(&args, "ref_path")
                 .ok_or_else(|| op_error("ref_scope args missing string field 'ref_path'"))?;
             let scope = backend.ref_scope(ref_path).await.map_err(op_failed)?;
@@ -564,7 +558,7 @@ mod tests {
     async fn schemes_and_ref_scope_cross_the_dispatch_seam() {
         let caps = dispatch_op(
             &ItemBackend,
-            SecretsBackendOp::CAPABILITIES,
+            SecretsBackendSeam::CAPABILITIES,
             serde_json::json!({}),
         )
         .await
@@ -574,7 +568,7 @@ mod tests {
         assert_eq!(decoded.schemes, vec!["contract-test-item"]);
         let scope = dispatch_op(
             &ItemBackend,
-            SecretsBackendOp::REF_SCOPE,
+            SecretsBackendSeam::REF_SCOPE,
             serde_json::json!({ "ref_path": "v/i" }),
         )
         .await
@@ -583,7 +577,7 @@ mod tests {
         assert!(
             dispatch_op(
                 &ReadOnly,
-                SecretsBackendOp::REF_SCOPE,
+                SecretsBackendSeam::REF_SCOPE,
                 serde_json::json!({ "ref_path": "v/i" })
             )
             .await
@@ -650,7 +644,7 @@ mod tests {
     async fn dispatch_op_serves_item_reads() {
         let out = dispatch_op(
             &ItemBackend,
-            SecretsBackendOp::ITEM,
+            SecretsBackendSeam::ITEM,
             serde_json::json!({ "ref_path": "op://v/i" }),
         )
         .await
@@ -658,7 +652,7 @@ mod tests {
         assert_eq!(out, serde_json::json!({ "path": "op://v/i" }));
         let err = dispatch_op(
             &ReadOnly,
-            SecretsBackendOp::ITEM,
+            SecretsBackendSeam::ITEM,
             serde_json::json!({ "ref_path": "op://v/i" }),
         )
         .await
@@ -674,7 +668,7 @@ mod tests {
         let fake = Fake::new("contract-test-dispatch", BackendCapabilities::writable());
         let caps = dispatch_op(
             fake.as_ref(),
-            SecretsBackendOp::CAPABILITIES,
+            SecretsBackendSeam::CAPABILITIES,
             serde_json::json!({}),
         )
         .await
@@ -685,7 +679,7 @@ mod tests {
         );
         dispatch_op(
             fake.as_ref(),
-            SecretsBackendOp::PUT,
+            SecretsBackendSeam::PUT,
             serde_json::json!({ "ref_path": "r", "value": "new" }),
         )
         .await
@@ -693,7 +687,7 @@ mod tests {
         assert_eq!(fake.value.lock().unwrap().0, "new");
         dispatch_op(
             fake.as_ref(),
-            SecretsBackendOp::RESTORE_PREVIOUS,
+            SecretsBackendSeam::RESTORE_PREVIOUS,
             serde_json::json!({ "ref_path": "r" }),
         )
         .await
@@ -702,7 +696,7 @@ mod tests {
         assert!(
             dispatch_op(
                 fake.as_ref(),
-                SecretsBackendOp::PUT,
+                SecretsBackendSeam::PUT,
                 serde_json::json!({ "ref_path": "r" })
             )
             .await
@@ -714,7 +708,7 @@ mod tests {
     #[tokio::test]
     async fn proxy_without_write_ops_reports_unavailable_with_reason() {
         let invoke: InvokeThunk = Arc::new(|op, _args, _call| match op {
-            SecretsBackendOp::RESOLVE => Ok(serde_json::json!("v")),
+            SecretsBackendSeam::RESOLVE => Ok(serde_json::json!("v")),
             other => Err(serde_json::json!(format!("no tool '{other}'"))),
         });
         let proxy = SecretsBackendProxy {

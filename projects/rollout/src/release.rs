@@ -9,7 +9,7 @@ const TOOLKIT_PACKAGE: &str = "orca-plugin-toolkit";
 const ORCA_ARTIFACT: &str = "orca";
 const GITHUB_PREFIX: &str = "https://github.com/";
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     hash,
     rename_all = "snake_case",
@@ -71,7 +71,7 @@ impl Artifact {
     }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum SignatureCheck {
     #[orca(
         description = "Every binary in the release carries a minisign signature that verified against a trusted key. Required for any automatic roll."
@@ -83,7 +83,7 @@ pub enum SignatureCheck {
     NotPublished,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "What was checked about a release, for every target build, before any plan was made."
 )]
@@ -140,7 +140,7 @@ pub trait ReleaseFeed: Send + Sync {
     -> Result<Verification, VerifyError>;
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct FeedRelease {
     pub tag_name: String,
     #[orca(default)]
@@ -151,20 +151,20 @@ pub struct FeedRelease {
     pub assets: Vec<FeedAsset>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct FeedAsset {
     pub name: String,
     #[orca(default)]
     pub browser_download_url: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct CargoLock {
     #[orca(default)]
     package: Vec<CargoLockPackage>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct CargoLockPackage {
     name: String,
     version: String,

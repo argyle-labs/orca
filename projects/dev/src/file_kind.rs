@@ -3,7 +3,7 @@ use std::path::Path;
 
 const HEADER_BYTES: u64 = 8192;
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -50,7 +50,7 @@ pub enum FileKind {
     Other,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     description = "The extension claims one kind but the content is another."

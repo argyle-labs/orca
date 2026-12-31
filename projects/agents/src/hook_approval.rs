@@ -2,7 +2,6 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use anyhow::{Context, anyhow};
-use derive_tool::orca_tool;
 use sha2::{Digest, Sha256};
 
 use crate::registry::HookDef;
@@ -58,7 +57,7 @@ pub fn approve(origin: &str, hash: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct HookEntry {
     pub origin: String,
     pub hash: String,
@@ -68,16 +67,16 @@ pub struct HookEntry {
     pub approved: bool,
 }
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 #[orca(default)]
 pub struct ListHooksArgs {}
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct ListHooksOutput {
     pub hooks: Vec<HookEntry>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct ApproveHookArgs {
     #[arg(long)]
     #[orca(description = "Registering plugin (the hook's `origin`).")]
@@ -89,14 +88,14 @@ pub struct ApproveHookArgs {
     pub hash: String,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct ApproveHookOutput {
     pub origin: String,
     pub hash: String,
     pub command: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "51f9026e-b681-7a4a-9143-b7f185447403",
     domain = "agent_hook",
     verb = "list",
@@ -121,7 +120,7 @@ pub fn list_hooks(
     Ok(ListHooksOutput { hooks })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "350f372b-93af-7ec7-a3bb-2c46d97d2e60",
     domain = "agent_hook",
     verb = "approve",

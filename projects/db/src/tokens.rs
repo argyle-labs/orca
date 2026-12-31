@@ -14,7 +14,7 @@ const TOKENS_SQL: &str = "CREATE TABLE IF NOT EXISTS applied_tokens (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "applied_tokens", sql: TOKENS_SQL }
+    orca::SchemaFragment { name: "applied_tokens", sql: TOKENS_SQL }
 }
 
 pub fn claim(kind: &str, token: &Id) -> Result<bool> {

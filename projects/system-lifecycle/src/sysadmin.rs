@@ -8,8 +8,7 @@ use std::fmt::Write;
 #[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct SystemKillOutput {
     pub killed_patterns: Vec<String>,
 }
@@ -364,7 +363,7 @@ fn check_binary_trust(binary: &std::path::Path) -> Result<()> {
     })
 }
 
-#[derive::orca_struct(copy, eq, default)]
+#[orca::object(copy, eq, default)]
 pub enum Freshness {
     Current,
     #[default]
@@ -383,7 +382,7 @@ impl Freshness {
     }
 }
 
-#[derive::orca_struct(copy, eq, default)]
+#[orca::object(copy, eq, default)]
 pub struct UnraidPersistence {
     pub flash_copy: Freshness,
     pub go_block: Freshness,
@@ -396,14 +395,14 @@ impl UnraidPersistence {
     }
 }
 
-#[derive::orca_struct(copy, eq, default)]
+#[orca::object(copy, eq, default)]
 pub enum SudoersRepairOutcome {
     #[default]
     Planned,
     Executed,
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct SudoersRepairPlan {
     pub user: String,
     pub path: String,

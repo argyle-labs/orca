@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::ErrorCode;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -52,7 +52,7 @@ impl ErrorKind {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     no_clone,
     description = "The body of every failed `/api/v1` call. `kind` is the broad bucket and sets the HTTP status; `code` is the stable reason a client branches on."

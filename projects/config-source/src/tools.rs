@@ -1,5 +1,4 @@
 use contract::plan::{ExecutionPlan, PlannedChange};
-use derive_tool::orca_tool;
 
 use crate::authority::Approver;
 use crate::fleet_docs::{self, FleetDocumentCheck};
@@ -10,11 +9,10 @@ use crate::signers::{self, SignerBinding};
 use crate::store::{self, ObjectSource, SourceEvent};
 use crate::sync::{self, Sync, SyncReport};
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct SourceArgs {}
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct StatusOutput {
     #[orca(
         description = "Whether the daemon is live enough to validate (config schemas registered)."
@@ -41,8 +39,7 @@ pub struct StatusOutput {
     pub live_unit_ops: usize,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct DiffOutput {
     #[orca(description = "What the checkout's head would do on this system. Nothing was applied.")]
     pub report: RunReport,
@@ -52,15 +49,14 @@ pub struct DiffOutput {
     pub fleet_documents: Vec<FleetDocumentCheck>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct PullOutput {
     #[orca(optional)]
     pub previous: Option<String>,
     pub head: String,
 }
 
-#[derive::orca_struct(args, verbatim)]
+#[orca::object(args, verbatim)]
 pub struct ApplyArgs {
     #[arg(long)]
     #[orca(
@@ -69,19 +65,19 @@ pub struct ApplyArgs {
     pub commit: Option<String>,
 }
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct EventListArgs {
     #[arg(long)]
     #[orca(description = "Most events to return, newest first. Default 100, max 1000.")]
     pub limit: Option<u32>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct EventListOutput {
     pub events: Vec<SourceEvent>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ObjectListOutput {
     #[orca(
         description = "Every live object the config repo declares, with the file and commit that applied it."
@@ -89,7 +85,7 @@ pub struct ObjectListOutput {
     pub objects: Vec<ObjectSource>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "The run's report, or under `dryRun` the plan `activities.patch` runs by `planId`."
@@ -100,12 +96,12 @@ pub enum ApplyOutput {
     Plan(ExecutionPlan),
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct SignerListOutput {
     pub signers: Vec<SignerBinding>,
 }
 
-#[derive::orca_struct(args, no_default)]
+#[orca::object(args, no_default)]
 pub struct SignerUpsertArgs {
     #[arg(
         long,
@@ -120,14 +116,14 @@ pub struct SignerUpsertArgs {
     pub user_id: utils::id::Id,
 }
 
-#[derive::orca_struct(args, verbatim)]
+#[orca::object(args, verbatim)]
 pub struct SignerDeleteArgs {
     #[arg(long)]
     #[orca(description = "The principal to unbind.")]
     pub principal: String,
 }
 
-#[derive::orca_struct(copy)]
+#[orca::object(copy)]
 pub struct SignerDeleteOutput {
     pub removed: bool,
 }
@@ -146,7 +142,7 @@ fn liveness_verdict(schemas: usize, unit_ops: usize) -> (bool, String) {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "1ca5a4e3-eaee-7542-8bde-8e68558d7c89",
     domain = "config.source",
     verb = "status",
@@ -221,7 +217,7 @@ async fn checkout_state(repo: &ConfigRepo, ctx: &contract::ToolCtx) -> CheckoutS
     cached.value.as_deref().cloned().unwrap_or_default()
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "e7551c05-a8cb-76c7-baef-b1f687372df4",
     domain = "config.source",
     verb = "diff",
@@ -255,7 +251,7 @@ fn config_source_diff(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "6f93966a-da57-743f-8884-2391f3358510",
     domain = "config.source",
     verb = "pull",
@@ -272,7 +268,7 @@ fn config_source_pull(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
     Ok(PullOutput { previous, head })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "c399f5e8-ae31-7d74-906d-31a84b4d2b11",
     domain = "config.source",
     verb = "apply",
@@ -363,7 +359,7 @@ fn execution_plan(inputs: utils::json::ConfigJson, report: &RunReport) -> Execut
     plan
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "c2415f82-fc4d-78bb-b8cf-6679d3c69c18",
     domain = "config.source",
     verb = "sync",
@@ -374,7 +370,7 @@ fn config_source_sync(_args: SourceArgs, ctx: &contract::ToolCtx) -> anyhow::Res
     sync::sync(&actor(ctx), &ctx.config.env)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2ae24-e7ab-7ba8-892d-7d6780c1b126",
     domain = "config.source.signer",
     verb = "list",
@@ -389,7 +385,7 @@ fn config_source_signer_list(
     Ok(SignerListOutput { signers })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2ae24-e7ac-7f32-b22f-f7d3fd91aad0",
     domain = "config.source.signer",
     verb = "upsert",
@@ -405,7 +401,7 @@ fn config_source_signer_upsert(
     db::pool::Db::process().write(|conn| signers::bind(conn, &principal, &user_id, &actor(ctx)))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2ae24-e7ac-71dc-9b86-deeba2571f82",
     domain = "config.source.signer",
     verb = "delete",
@@ -423,7 +419,7 @@ fn config_source_signer_delete(
     Ok(SignerDeleteOutput { removed })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2a5a3-c85b-700f-a136-7e7ed70701c1",
     domain = "config.source.event",
     verb = "list",
@@ -439,7 +435,7 @@ fn config_source_event_list(
     Ok(EventListOutput { events })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2a5a3-c85b-7e7a-8938-48057c5719cf",
     domain = "config.source.object",
     verb = "list",

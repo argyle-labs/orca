@@ -3,7 +3,6 @@ use std::collections::{BTreeSet, HashSet};
 use anyhow::{Result, anyhow, bail};
 pub use db::service_endpoints::validate_url;
 use db::service_endpoints::{self as store, ServiceEndpointRow};
-use derive_tool::orca_tool;
 use rusqlite::Connection;
 use serde::Serialize;
 use utils::id::Id;
@@ -14,7 +13,7 @@ use system::system_id::SystemId;
 pub const LLM_TAG: &str = "llm";
 pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
 
-#[derive::orca_struct(omit_empty, eq)]
+#[orca::object(omit_empty, eq)]
 pub struct Endpoint {
     pub id: String,
     pub instance_id: String,
@@ -177,7 +176,7 @@ pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
     Ok(ep)
 }
 
-#[derive::orca_struct(serialize_only, no_schema, copy, default, verbatim)]
+#[orca::object(serialize_only, no_schema, copy, default, verbatim)]
 pub struct EndpointPatch<'a> {
     pub url: Option<&'a str>,
     pub protocol: Option<&'a str>,
@@ -240,7 +239,7 @@ async fn on_origin<T: serde::de::DeserializeOwned>(
     Ok(serde_json::from_value(out)?)
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ForwardedUpdate<'a> {
     id: &'a str,
     #[orca(flatten)]
@@ -424,7 +423,7 @@ pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> 
     Ok(deleted)
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct LlmProvider {
     pub provider_id: String,
     pub instance_id: String,
@@ -466,7 +465,7 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
         .collect())
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct EndpointListArgs {
     #[arg(long)]
@@ -474,12 +473,12 @@ pub struct EndpointListArgs {
     pub instance: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct EndpointListOutput {
     pub endpoints: Vec<Endpoint>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "0398a3ca-a7c3-7e62-8851-1e631268f87d",
     domain = "service.instance.endpoint",
     verb = "list",
@@ -501,7 +500,7 @@ fn service_instance_endpoint_list(
     })
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct EndpointCreateArgs {
     #[arg(long)]
     #[orca(description = "Owning instance: id or `<provider>/<instance>`.")]
@@ -530,12 +529,12 @@ pub struct EndpointCreateArgs {
     pub label: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct EndpointOutput {
     pub endpoint: Endpoint,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "8094ba9b-33b2-7212-8a4f-b106ca308f81",
     domain = "service.instance.endpoint",
     verb = "create",
@@ -566,7 +565,7 @@ fn service_instance_endpoint_create(
     Ok(EndpointOutput { endpoint })
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct EndpointUpdateArgs {
     #[arg(long)]
     pub id: Id,
@@ -584,13 +583,13 @@ pub struct EndpointUpdateArgs {
     pub label: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct EndpointUpdateOutput {
     pub endpoint: Endpoint,
     pub applied: Vec<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "6455b50c-e264-777f-b0f9-6f15171d67d0",
     domain = "service.instance.endpoint",
     verb = "update",
@@ -614,19 +613,19 @@ async fn service_instance_endpoint_update(
     Ok(EndpointUpdateOutput { endpoint, applied })
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct EndpointDeleteArgs {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct EndpointDeleteOutput {
     pub id: String,
     pub changed: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "d31f88ee-6aee-7371-a8bd-83b26eea0c46",
     domain = "service.instance.endpoint",
     verb = "delete",
@@ -647,11 +646,11 @@ async fn service_instance_endpoint_delete(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::service_instance::EndpointRow;
+    use crate::service_instance::ServiceInstanceRow;
     use utils::json::JsonRpcValue;
 
-    fn instance(name: &str, host: &str, enabled: bool) -> EndpointRow {
-        EndpointRow {
+    fn instance(name: &str, host: &str, enabled: bool) -> ServiceInstanceRow {
+        ServiceInstanceRow {
             name: name.into(),
             host: host.into(),
             runtime: String::new(),

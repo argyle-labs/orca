@@ -17,7 +17,7 @@ pub const BUDGET: LatencyBudget = LatencyBudget {
     plugin_restarts: 5,
 };
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     description = "How fast this daemon answers, measured over its most recent requests. A breach of the latency budget also raises a `daemon.slow` remedy."

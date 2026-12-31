@@ -168,7 +168,7 @@ pub struct UpdateInfo {
     pub checksum_url: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct Release {
     pub tag_name: String,
     #[orca(default)]
@@ -179,7 +179,7 @@ pub struct Release {
     pub assets: Vec<Asset>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct Asset {
     pub name: String,
     #[orca(rename = "browser_download_url")]
@@ -273,11 +273,11 @@ async fn check_for_update_from(
     }))
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
-    description = "Single entry in the version-picker list. Tag is the GitHub release tag (with or without `v` prefix as returned by GitHub). Callers compare `tag` against the response's `current_version` to mark the running build — the entry no longer carries a redundant `is_current` flag."
+    description = "Single entry in the version-picker list. Tag is the GitHub release tag (with or without `v` prefix as returned by GitHub). Callers compare `tag` against the response's `current_version` to mark the running build — the entry no longer carries a redundant `is_current` flag.",
 )]
 #[orca(default)]
 pub struct VersionEntry {
@@ -286,7 +286,7 @@ pub struct VersionEntry {
     pub published_at: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ReleaseMeta {
     tag_name: String,
     #[orca(default)]
@@ -975,7 +975,7 @@ pub fn verify_on_disk(path: &std::path::Path, expected_bytes: &[u8], version: &s
     Ok(())
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "The sha256 a release asset was verified with before it was rolled out. A pinned apply refuses any downloaded bytes that match none of the pinned digests."
 )]

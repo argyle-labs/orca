@@ -31,13 +31,13 @@ pub const ALLOWED_COMMANDS: &[&str] = &[
     "update",
 ];
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct LxcExecOp {
     pub vmid: u32,
     pub argv: Vec<String>,
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim)]
 pub struct LxcExecResult {
     pub success: bool,
     pub exit_code: Option<i32>,
@@ -673,7 +673,7 @@ const LXC_PUSH_MAX_BYTES: usize = 8 * 1024 * 1024;
 
 const LXC_PUSH_TIMEOUT: Duration = Duration::from_mins(1);
 
-#[derive::orca_struct(no_schema, eq, verbatim, no_debug)]
+#[orca::object(no_schema, eq, verbatim, no_debug)]
 pub struct LxcPushOp {
     pub vmid: u32,
     pub path: String,
@@ -694,7 +694,7 @@ impl std::fmt::Debug for LxcPushOp {
     }
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim)]
 pub struct LxcPushResult {
     pub ok: bool,
     pub error: String,

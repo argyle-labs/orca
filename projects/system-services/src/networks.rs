@@ -1,7 +1,7 @@
 use anyhow::Result;
 use contract::api::{Health, HealthState, Mutation};
 use contract::network::{
-    NETWORKS, NetworkChanges, NetworkDraft, NetworkSegment, PeerKind, ProviderSeam,
+    ItemProvider, NETWORKS, NetworkChanges, NetworkDraft, NetworkSegment, PeerKind,
 };
 use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Listed, Resource, ResourceStore};
@@ -14,10 +14,12 @@ use crate::rules;
 
 static CACHE: ProvidedCache<NetworkSegment> = ProvidedCache::empty();
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through every registered network provider, and each provider decides where it lands.",
     filter(name = NetworkFilter, description = "Which networks a list returns."),
-    sort(name = NetworkSortKey, description = "What a network list is ordered by.")
+    sort(name = NetworkSortKey, description = "What a network list is ordered by."),
+    resource = "network",
+    verbs(list, get, create, patch, delete),
 )]
 pub struct NetworkItem {
     pub id: Id,
@@ -42,13 +44,11 @@ pub struct NetworkItem {
     pub health: Health,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a network by its id.")]
+#[orca::object(args, no_default, description = "Address a network by its id.")]
 pub struct NetworkKey {
     #[arg(long)]
     pub id: Id,
 }
-
-tool_registry::orca_resource!(collection NetworkItem = "network", [list, get, create, patch, delete]);
 
 impl Resource for NetworkItem {
     type Item = Self;
@@ -117,7 +117,7 @@ impl Provided for NetworkItem {
     type Write = NetworkSegment;
 
     fn registry()
-    -> &'static ProviderRegistry<dyn ProviderSeam<Item = NetworkSegment, Write = NetworkSegment>>
+    -> &'static ProviderRegistry<dyn ItemProvider<Item = NetworkSegment, Write = NetworkSegment>>
     {
         &NETWORKS
     }
@@ -235,7 +235,7 @@ pub(crate) mod tests {
         unlistable: bool,
     }
 
-    impl ProviderSeam for Stubborn {
+    impl ItemProvider for Stubborn {
         type Item = NetworkSegment;
         type Write = NetworkSegment;
 

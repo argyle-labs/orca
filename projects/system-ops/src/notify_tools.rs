@@ -1,6 +1,4 @@
-use derive_tool::orca_tool;
-
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -14,7 +12,7 @@ pub enum NotifyCreateAction {
     Send,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct NotifyCreateArgs {
     #[arg(long, value_enum)]
@@ -45,7 +43,7 @@ pub struct NotifyCreateArgs {
     pub click: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "`notify.create` payload — one variant per `action`."
@@ -56,7 +54,7 @@ pub enum NotifyCreateOutput {
     Send(notifications::notify_send::NotifySendOutput),
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "80d46826-812c-7972-80c6-fb7d7eaabd83",
     domain = "notify",
     verb = "create",
@@ -92,7 +90,7 @@ async fn notify_create(
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "64956298-2fde-7edf-bba9-6b1f3e1d15b2",
     domain = "notify",
     verb = "update",

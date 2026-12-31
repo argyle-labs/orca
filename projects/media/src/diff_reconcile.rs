@@ -32,7 +32,7 @@ pub fn identity_key(id: &MediaIdentity) -> String {
     )
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct DiffResult {
     pub new_gaps: Vec<MediaIdentity>,
     pub current_keys: Vec<String>,

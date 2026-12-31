@@ -2,7 +2,7 @@ use anyhow::Result;
 
 use crate::table::{SqlValue, Table};
 
-#[derive(Debug, Clone, derive::SqlRow)]
+#[derive(Debug, Clone, orca::SqlRow)]
 #[sql(table = "models", key = "id")]
 pub struct Model {
     pub uuid: String,

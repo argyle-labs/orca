@@ -67,7 +67,7 @@ const fn secure_attr() -> &'static str {
     ""
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct SignupRequest {
     pub username: String,
@@ -75,7 +75,7 @@ pub struct SignupRequest {
     pub invite: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct SigninRequest {
     pub username: String,
@@ -86,7 +86,7 @@ pub struct SigninRequest {
     pub insecure_ok: bool,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct NativeSigninParams {
     pub redirect_uri: String,
@@ -96,7 +96,7 @@ pub struct NativeSigninParams {
     pub client: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct NativeTokenRequest {
     pub code: String,
@@ -106,7 +106,7 @@ pub struct NativeTokenRequest {
     pub insecure_ok: bool,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct NativeTokenOk {
     pub session_token: String,
@@ -121,20 +121,20 @@ pub struct NativeTokenOk {
     pub role: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct ChangePasswordRequest {
     pub current_password: String,
     pub new_password: String,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
+#[orca::object(serialize_only, no_schema, copy, verbatim)]
 #[derive(ToSchema)]
 pub struct ChangePasswordOk {
     pub ok: bool,
 }
 
-#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct SessionOk {
     pub user_id: String,
@@ -144,7 +144,7 @@ pub struct SessionOk {
     pub redirect: Option<String>,
 }
 
-#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct InviteProvisioning {
     pub identity: String,
@@ -168,7 +168,7 @@ impl InviteProvisioning {
     }
 }
 
-#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct SignupStatus {
     pub allowed: bool,
@@ -176,7 +176,7 @@ pub struct SignupStatus {
     pub inviter: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct InviteStatusRequest {
     pub invite: String,
@@ -184,7 +184,7 @@ pub struct InviteStatusRequest {
 
 const INVITE_REFUSED: &str = "this invite cannot be used; ask the person who sent it for a new one";
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct MeOk {
     pub user_id: String,
@@ -192,13 +192,13 @@ pub struct MeOk {
     pub role: String,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 #[derive(ToSchema)]
 pub struct AuthErrorResponse {
     pub error: String,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ErrorBody {
     error: String,
 }
@@ -672,7 +672,7 @@ fn native_authorize(
 
 pub const NATIVE_CLIENT_MARKER: &str = "native";
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct NativeSigninStartQuery {
     pub client: String,
     pub redirect_uri: String,
@@ -681,7 +681,7 @@ pub struct NativeSigninStartQuery {
     pub code_challenge_method: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct NativeSigninDecision {
     pub redirect_uri: String,
     pub state: String,
@@ -1942,12 +1942,12 @@ mod tests {
         std::fs::remove_file(cleanup).ok();
     }
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct TokenBody {
         session_token: String,
     }
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct RedirectBody {
         redirect: String,
     }

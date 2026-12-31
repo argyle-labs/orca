@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 use utils::sync::LockExt;
 
 use anyhow::{Context, Result, bail, ensure};
-use macro_runtime::tool_registry;
+use orca::tool_registry;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -18,7 +18,7 @@ pub const WORKERS_PER_TOOL: usize = 4;
 const BLOCKING_GRACE: Duration = Duration::from_secs(2);
 const PEER_MARGIN: Duration = Duration::from_secs(5);
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RootStatus {
     Searched,
     Truncated,
@@ -27,7 +27,7 @@ pub enum RootStatus {
     Unavailable,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct RootReport {
     pub root: String,
     pub status: RootStatus,
@@ -46,7 +46,7 @@ impl RootReport {
     }
 }
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct RootSelection {
     #[arg(long)]
@@ -71,7 +71,7 @@ impl RootSelection {
     }
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct ScanResults<H> {
     pub results: Vec<H>,
     #[orca(description = "True when the result cap stopped the scan early.")]
@@ -300,17 +300,17 @@ impl<T> RootScan<T> {
     }
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 struct MountDetailRequest<'a> {
     id: &'a str,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, eq, verbatim)]
+#[orca::object(deserialize_only, no_schema, eq, verbatim)]
 pub struct HostRef {
     pub id: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, eq, rename_all = "camelCase")]
+#[orca::object(deserialize_only, no_schema, eq, rename_all = "camelCase")]
 pub struct MountPlacement {
     pub host: HostRef,
     pub target: PathBuf,

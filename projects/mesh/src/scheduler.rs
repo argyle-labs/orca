@@ -90,7 +90,7 @@ pub(crate) fn self_advertised_addrs() -> Vec<String> {
         .collect()
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct OfferBody<'a> {
     inviter_peer_id: &'a str,
     inviter_hostname: &'a str,

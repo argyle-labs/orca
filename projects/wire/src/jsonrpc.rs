@@ -1,6 +1,6 @@
 use utils::json::JsonRpcValue;
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct Request {
     pub jsonrpc: String,
@@ -24,7 +24,7 @@ impl Request {
     }
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct Notification {
     pub jsonrpc: String,
@@ -42,7 +42,7 @@ impl Notification {
     }
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, verbatim)]
 pub struct ErrorObject {
     pub code: i64,
     pub message: String,
@@ -78,7 +78,7 @@ impl ErrorObject {
     }
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct RpcResponse {
     pub jsonrpc: String,
@@ -114,7 +114,7 @@ impl RpcResponse {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 #[orca(untagged)]
 pub enum Message {
     Response(RpcResponse),

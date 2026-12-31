@@ -4,7 +4,7 @@ use contract::{BoxFuture, ToolCtx};
 use super::store::BackupStore;
 use super::target::{BackupTargetProvider, TargetLocation};
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim)]
 pub struct LocalTargetConfig {
     pub path: Option<String>,
 }

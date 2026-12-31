@@ -11,7 +11,7 @@ mod tests {
 
     #[test]
     fn parses_into_typed_value() {
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, partial_eq)]
+        #[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone, partial_eq)]
         struct Doc {
             name: String,
             count: u32,
@@ -28,7 +28,7 @@ mod tests {
 
     #[test]
     fn parses_sequences() {
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Doc {
             a: Vec<u32>,
         }

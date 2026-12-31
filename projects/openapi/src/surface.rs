@@ -11,7 +11,7 @@ pub use plugin_proto::API_SURFACE_FORMAT as FORMAT;
 
 const MAX_DEPTH: usize = 128;
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct ApiSurface {
     pub format: String,
@@ -30,13 +30,13 @@ pub struct ApiSurface {
     pub ops: Vec<ApiOp>,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum SurfaceKind {
     Openapi,
     Graphql,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, eq, default, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct Base {
     #[orca(default)]
@@ -44,7 +44,7 @@ pub struct Base {
     pub graphql_path: Option<String>,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, eq, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct EndpointBinding {
     #[orca(default = "endpoints")]
@@ -68,20 +68,20 @@ impl Default for EndpointBinding {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum EndpointColumn {
     Routes,
     Insecure,
     Enabled,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum AuthScheme {
     Header,
     Query,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct Auth {
     pub scheme: AuthScheme,
@@ -104,7 +104,7 @@ where
     }
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, eq, default, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct ResponseRules {
     #[orca(default, deserialize_with = "envelope_key")]
@@ -116,7 +116,7 @@ pub struct ResponseRules {
     pub lenient_number: bool,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct ApiOp {
     pub tool: String,
@@ -135,7 +135,7 @@ pub struct ApiOp {
     pub internal: bool,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum ParamIn {
     Path,
     Query,
@@ -143,7 +143,7 @@ pub enum ParamIn {
     Body,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, eq, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct Param {
     pub name: String,
@@ -163,7 +163,7 @@ impl Param {
     }
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, eq, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct OpBody {
     #[orca(default = Value::Object(Map::new()))]
@@ -173,13 +173,13 @@ pub struct OpBody {
     pub param: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct OpOutput {
     pub schema: Value,
 }
 
-#[derive::orca_struct(no_schema, eq, default, rename_all = "lowercase")]
+#[orca_macros::object(no_schema, eq, default, rename_all = "lowercase")]
 #[orca(tag = "kind", deny_unknown_fields)]
 pub enum ResponseKind {
     #[default]
@@ -197,7 +197,7 @@ impl ResponseKind {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct Policy {
     pub role: ToolRole,
@@ -206,7 +206,7 @@ pub struct Policy {
     pub local_only: Reach,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, default, verbatim)]
 #[orca(from = "bool", into = "bool")]
 pub enum Reach {
     #[default]

@@ -2,7 +2,6 @@ use std::path::Path;
 use std::time::Instant;
 
 use anyhow::{Result, ensure};
-use derive_tool::orca_tool;
 use utils::time::Timestamp;
 
 use crate::file_filter::{EntryType, FileFilter, facts, facts_of};
@@ -14,7 +13,7 @@ use crate::search_roots::{
 
 const DEFAULT_MAX_RESULTS: u32 = 500;
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct CodeFilesArgs {
     #[orca(
@@ -38,7 +37,7 @@ pub struct CodeFilesArgs {
     pub roots: RootSelection,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct CodeFile {
     pub root: String,
     #[orca(description = "Path relative to the root, `/`-separated.")]
@@ -127,7 +126,7 @@ fn validate(args: &CodeFilesArgs) -> Result<()> {
     args.filter.validate()
 }
 
-#[orca_tool(
+#[orca::tool(
     domain = "code",
     verb = "files",
     id = "01a29bf4-3e3a-7387-87f2-60bf71de8cff",

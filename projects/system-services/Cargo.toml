@@ -15,9 +15,7 @@ system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
 contract = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
-tool-registry = { workspace = true }
+orca = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 
@@ -30,7 +28,6 @@ containers = { workspace = true }
 container-runtime = { workspace = true }
 rusqlite = { workspace = true }
 inventory = { workspace = true }
-macro-runtime = { workspace = true }
 uuid = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }

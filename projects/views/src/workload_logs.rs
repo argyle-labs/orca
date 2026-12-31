@@ -11,7 +11,7 @@ use utils::time::Timestamp;
 
 use system_ops::logs_tools::{LogLine, LogsArgs, daemon_log};
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "lowercase",
@@ -24,7 +24,7 @@ pub enum LogSource {
     Journal,
 }
 
-#[derive::orca_struct(description = "One log line of a workload, newest first.")]
+#[orca::object(description = "One log line of a workload, newest first.")]
 pub struct WorkloadLog {
     pub source: LogSource,
     #[orca(optional, description = "The line's level, when it has one.")]
@@ -36,10 +36,9 @@ pub struct WorkloadLog {
     pub text: String,
 }
 
+#[orca::object(plain, sublist_of = "workloads/logs")]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadLogs;
-
-tool_registry::orca_sublist!(WorkloadLogs = "workloads" / "logs");
 
 enum PageCursor {
     Orca(Option<String>),
@@ -81,7 +80,7 @@ fn orca_line(line: LogLine) -> WorkloadLog {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct LineTime {
     timestamp: Option<String>,
 }

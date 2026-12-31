@@ -3,7 +3,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use db::pool::Db;
-use derive::orca_async;
 use mail_send::mail_builder::MessageBuilder;
 use mail_send::mail_builder::headers::address::Address;
 use mail_send::{Credentials, SmtpClientBuilder};
@@ -38,7 +37,7 @@ impl std::fmt::Debug for SmtpBackend {
     }
 }
 
-#[orca_async]
+#[orca::seam]
 impl Backend for SmtpBackend {
     fn name(&self) -> &'static str {
         "smtp"

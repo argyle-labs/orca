@@ -6,15 +6,15 @@ use plugin_toolkit::plugin::Plugin;
 use plugin_toolkit::prelude::*;
 use plugin_toolkit::serve::{UncoveredTools, serve_on};
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct PingArgs {}
 
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(copy, verbatim)]
 pub struct PingOut {
     pub ok: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     domain = "dflt",
     verb = "ping",
     id = "019a5c1e-7b3a-7c4d-8e2f-000000000101",

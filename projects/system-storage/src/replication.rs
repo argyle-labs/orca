@@ -1,12 +1,11 @@
-use plugin_toolkit::endpoint_resource;
 use plugin_toolkit::storage::{ReplicationMember, ReplicationMode, StorageError};
 
-#[endpoint_resource(
+#[orca::object(table(
     plugin = "storage.replication",
     table = "replications",
     lww = "updated_at",
     skip = "detail"
-)]
+))]
 pub struct Replication {
     pub id: String,
     pub provider: String,
@@ -16,7 +15,7 @@ pub struct Replication {
     pub members: Option<String>,
 }
 
-impl EndpointRow {
+impl ReplicationRow {
     pub fn replication_mode(&self) -> Result<ReplicationMode, StorageError> {
         ReplicationMode::from_row(
             self.mode.as_deref().unwrap_or_default(),
@@ -59,8 +58,8 @@ mod tests {
     use super::*;
     use plugin_toolkit::route::{Route, Routes};
 
-    fn row(members: Option<&str>) -> EndpointRow {
-        EndpointRow {
+    fn row(members: Option<&str>) -> ReplicationRow {
+        ReplicationRow {
             id: "rep-1".into(),
             name: "willow-maple-backups".into(),
             provider: "syncthing".into(),

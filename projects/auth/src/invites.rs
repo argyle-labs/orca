@@ -13,7 +13,7 @@ const MAX_USES: u32 = 100;
 const PUBLIC_URL_SETTING: &str = "web.public_url";
 const MAX_NOTE_CHARS: usize = 500;
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca::object(eq, rename_all = "snake_case")]
 #[orca(tag = "kind")]
 pub enum SendTo {
     Email { address: String },
@@ -57,10 +57,10 @@ impl SendTo {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "Device access the invitee is meant to get through the `network.access` seam. Stored only: nothing is provisioned until that seam exists."
+    description = "Device access the invitee is meant to get through the `network.access` seam. Stored only: nothing is provisioned until that seam exists.",
 )]
 pub struct DeviceAccess {
     pub provider: String,
@@ -75,7 +75,7 @@ fn valid_device_word(s: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-_:.".contains(&b))
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum InviteStatus {
     Pending,
     Used,
@@ -83,8 +83,7 @@ pub enum InviteStatus {
     Revoked,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct Redemption {
     pub user_id: String,
     pub username: String,

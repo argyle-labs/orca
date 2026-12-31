@@ -15,7 +15,7 @@ config = ["dep:toml"]
 store = ["dep:tls", "dep:db", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
 
 [dependencies]
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 db = { workspace = true, optional = true }
 contract = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
@@ -33,7 +33,6 @@ rustls-platform-verifier = { workspace = true, optional = true }
 tokio-rustls = { workspace = true, optional = true }
 tracing = { workspace = true }
 
-derive = { workspace = true }
 
 clap = { workspace = true }
 

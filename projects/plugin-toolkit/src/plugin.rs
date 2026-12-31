@@ -499,7 +499,7 @@ impl Plugin {
 
     #[must_use]
     pub fn device_provider<
-        P: contract::network::ProviderSeam<
+        P: contract::network::ItemProvider<
                 Item = contract::device::DeviceReport,
                 Write = contract::device::DeviceReport,
             > + 'static,
@@ -512,7 +512,7 @@ impl Plugin {
 
     #[must_use]
     pub fn automation_provider<
-        P: contract::network::ProviderSeam<
+        P: contract::network::ItemProvider<
                 Item = contract::automation::Automation,
                 Write = contract::automation::Automation,
             > + 'static,
@@ -525,7 +525,7 @@ impl Plugin {
 
     #[must_use]
     pub fn area_provider<
-        P: contract::network::ProviderSeam<
+        P: contract::network::ItemProvider<
                 Item = contract::area::Area,
                 Write = contract::area::Area,
             > + 'static,
@@ -537,7 +537,7 @@ impl Plugin {
     }
 
     #[must_use]
-    pub fn provider_facet<S: contract::network::ProviderSeam + 'static>(
+    pub fn provider_facet<S: contract::network::ItemProvider + 'static>(
         self,
         domain: &str,
         seam: S,
@@ -951,7 +951,7 @@ mod tests {
     struct DemoMedia {
         media_type: MediaType,
     }
-    #[crate::orca_async]
+    #[orca::seam]
     impl MediaBackend for DemoMedia {
         fn name(&self) -> &'static str {
             "audiobookshelf"
@@ -1060,7 +1060,7 @@ mod tests {
     }
 
     #[cfg(feature = "containers")]
-    #[crate::orca_async]
+    #[orca::seam]
     impl crate::containers::WedgeRecoverer for DemoRuntime {
         async fn attempt_unwedge(
             &self,
@@ -1071,7 +1071,7 @@ mod tests {
     }
 
     #[cfg(feature = "containers")]
-    #[crate::orca_async]
+    #[orca::seam]
     impl crate::containers::RuntimeAdapter for DemoRuntime {
         fn kind(&self) -> crate::containers::RuntimeKind {
             crate::containers::RuntimeKind::Docker
@@ -1529,7 +1529,7 @@ mod tests {
     }
 
     struct DemoRules;
-    impl contract::network::ProviderSeam for DemoRules {
+    impl contract::network::ItemProvider for DemoRules {
         type Item = contract::network::TrafficRule;
         type Write = contract::network::ResolvedTrafficRule;
         fn name(&self) -> &'static str {

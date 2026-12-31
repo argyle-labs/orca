@@ -3,7 +3,7 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
+#[orca::object(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum Role {
     Viewer,
     Collaborator,

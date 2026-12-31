@@ -1,6 +1,4 @@
-use derive_tool::orca_tool;
-
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct RefusalDetailArgs {
     #[arg(long)]
@@ -10,12 +8,12 @@ pub struct RefusalDetailArgs {
     pub enabled: Option<bool>,
 }
 
-#[derive::orca_struct(copy)]
+#[orca::object(copy)]
 pub struct RefusalDetailOutput {
     pub enabled: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "a39f758a-f1d7-7596-a450-8c89e4964733",
     domain = "system",
     verb = "refusal_detail",

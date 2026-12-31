@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow, bail};
 use std::path::Path;
 
-#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
+#[orca::object(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum ConfigFormat {
     Json,
     Yaml,

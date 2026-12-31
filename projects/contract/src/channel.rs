@@ -1,4 +1,4 @@
-#[derive::orca_struct(args, copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(args, copy, eq, rename_all = "lowercase")]
 pub enum Channel {
     #[orca(description = "Releases not flagged prerelease, with plain tags (e.g. `v0.0.4`).")]
     Stable,

@@ -1,17 +1,15 @@
 use std::collections::HashMap;
 
 use anyhow::Result;
-use derive_tool::orca_tool;
-use plugin_toolkit::endpoint_resource;
 use rusqlite::Connection;
 
 use crate::service_endpoint::Endpoint;
 
-#[endpoint_resource(
+#[orca::object(table(
     plugin = "service.instance",
     lww = "updated_at",
     skip = "list, detail, delete"
-)]
+))]
 pub struct ServiceInstanceRow {
     pub name: String,
     pub host: String,
@@ -31,7 +29,7 @@ pub fn split_key(key: &str) -> Option<(&str, &str)> {
     (!provider.is_empty() && !instance.is_empty()).then_some((provider, instance))
 }
 
-pub fn instances_of(provider: &str) -> Result<Vec<EndpointRow>> {
+pub fn instances_of(provider: &str) -> Result<Vec<ServiceInstanceRow>> {
     Ok(endpoint_db::list()?
         .into_iter()
         .filter(|r| r.enabled)
@@ -39,7 +37,7 @@ pub fn instances_of(provider: &str) -> Result<Vec<EndpointRow>> {
         .collect())
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ServiceInstanceView {
     pub id: String,
     pub name: String,
@@ -76,7 +74,7 @@ fn views(conn: &Connection) -> Result<Vec<ServiceInstanceView>> {
     Ok(out)
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct ServiceInstanceListArgs {
     #[arg(long)]
@@ -89,7 +87,7 @@ pub struct ServiceInstanceListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 #[orca(default)]
 pub struct ServiceInstanceListOutput {
     pub endpoints: Vec<ServiceInstanceView>,
@@ -99,7 +97,7 @@ pub struct ServiceInstanceListOutput {
     pub total: Option<u64>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "77bf7c5c-0ebd-7421-8bba-590dbcb4b4fc",
     domain = "service.instance",
     verb = "list",
@@ -121,7 +119,7 @@ fn service_instance_list(
     })
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct ServiceInstanceDetailArgs {
     #[arg(long)]
     #[orca(description = "Instance id or `<provider>/<instance>` name.")]
@@ -129,12 +127,12 @@ pub struct ServiceInstanceDetailArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ServiceInstanceDetailOutput {
     pub endpoint: ServiceInstanceView,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "834dc98f-e71c-75d4-9bde-a9935ea5a325",
     domain = "service.instance",
     verb = "detail",
@@ -162,7 +160,7 @@ pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
     endpoint_db::remove(&name)
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct ServiceInstanceDeleteArgs {
     #[arg(long)]
     #[orca(description = "Instance id or `<provider>/<instance>` name.")]
@@ -170,13 +168,13 @@ pub struct ServiceInstanceDeleteArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ServiceInstanceDeleteOutput {
     pub name: String,
     pub changed: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "d20aea4e-8460-75ea-9369-efca22303b9f",
     domain = "service.instance",
     verb = "delete",
@@ -193,7 +191,7 @@ async fn service_instance_delete(
     })
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     no_clone,
     description = "A route of an orca-deployed instance that reaches it over loopback. Core binds publishes to the LAN, so its workload must be redeployed with `fix`."

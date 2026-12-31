@@ -18,7 +18,7 @@ fn non_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error>
     Ok(value)
 }
 
-#[derive::orca_struct(copy, eq, ord, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, ord, rename_all = "kebab-case")]
 pub enum ToolRole {
     Any,
     Read,
@@ -26,7 +26,7 @@ pub enum ToolRole {
     SuperAdmin,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct ToolDef {
     #[orca(deserialize_with = "non_empty")]
     pub id: String,
@@ -48,7 +48,7 @@ impl ToolDef {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum ToolFlag {
     Ungated,
     DryRunAware,
@@ -59,7 +59,7 @@ pub enum ToolFlag {
     Sensitive,
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca_macros::object(no_schema, default, verbatim)]
 pub struct BackendDef {
     pub domain: String,
     pub name: String,
@@ -81,7 +81,7 @@ pub struct BackendDef {
     pub backup_exclude: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A typed, per-runtime provisioning profile a deploy target advertises: the \"where/how\" a workload is placed and sized on that runtime, orthogonal to a [`WorkloadSpec`]'s \"what\". Core owns this shape — a variant per runtime, so a plugin never smuggles an opaque JSON blob or a plugin-owned kind through `BackendDef`. The `deploy_target` crate re-exports these types as its domain config (no duplicate shape); the loader threads a plugin's advertised value straight through registration to the registered target."
@@ -91,7 +91,7 @@ pub enum ProvisioningConfig {
     Proxmox(ProxmoxProvisioning),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,
@@ -110,7 +110,7 @@ pub struct ProxmoxProvisioning {
     pub memory_mb: u64,
 }
 
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[orca_macros::object(no_schema, eq, default, verbatim)]
 pub struct ColumnDef {
     pub name: String,
     pub sql_type: String,
@@ -121,34 +121,34 @@ pub struct ColumnDef {
     pub secret: bool,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, default, verbatim)]
 pub struct ColumnConstraints {
     pub not_null: bool,
     pub primary_key: bool,
 }
 
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[orca_macros::object(no_schema, eq, default, verbatim)]
 pub struct IndexDef {
     pub name: String,
     pub columns: Vec<String>,
     pub unique: bool,
 }
 
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[orca_macros::object(no_schema, eq, default, verbatim)]
 pub struct TableDef {
     pub table: String,
     pub columns: Vec<ColumnDef>,
     pub indexes: Vec<IndexDef>,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct SchemaDecl {
     #[orca(deserialize_with = "non_empty")]
     pub namespace: String,
     pub tables: Vec<TableDef>,
 }
 
-#[derive::orca_struct(no_schema, partial_eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, partial_eq, rename_all = "snake_case")]
 #[orca(tag = "t", content = "v")]
 pub enum DbValue {
     Null,
@@ -161,7 +161,7 @@ pub enum DbValue {
 
 pub type DbRow = std::collections::BTreeMap<String, DbValue>;
 
-#[derive::orca_struct(no_schema, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, rename_all = "snake_case")]
 #[orca(tag = "op")]
 pub enum DbOp {
     List {
@@ -224,13 +224,13 @@ impl DbOp {
     }
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca_macros::object(no_schema, default, verbatim)]
 pub struct DbReply {
     pub rows: Vec<DbRow>,
     pub affected: u64,
 }
 
-#[derive::orca_struct(no_schema, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, rename_all = "snake_case")]
 #[orca(tag = "op")]
 pub enum SecretOp {
     Get {
@@ -271,14 +271,14 @@ impl SecretOp {
     }
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca_macros::object(no_schema, default, verbatim)]
 pub struct SecretReply {
     #[orca(deserialize_with = "present")]
     pub value: Option<String>,
     pub found: bool,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct HttpRequest {
     pub method: String,
     pub url: String,
@@ -309,7 +309,7 @@ pub const TOOL_CALL: &str = "tool.call";
 
 pub const REQUIRED_CAPABILITIES: &[&str] = &[LXC_EXEC, LXC_PUSH, PRIVILEGED_APPLY, TOOL_CALL];
 
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[orca_macros::object(no_schema, eq, default, verbatim)]
 pub struct HelperOutput {
     pub success: bool,
     pub code: Option<i32>,
@@ -317,7 +317,7 @@ pub struct HelperOutput {
     pub stderr: String,
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca_macros::object(no_schema, default, verbatim)]
 pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
@@ -325,7 +325,7 @@ pub struct HttpResponse {
     pub body: Vec<u8>,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct HttpStreamRequest {
     pub method: String,
     pub url: String,
@@ -337,7 +337,7 @@ pub struct HttpStreamRequest {
     pub follow_redirects: bool,
 }
 
-#[derive::orca_struct(no_schema, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, rename_all = "snake_case")]
 #[orca(tag = "t")]
 pub enum HttpStreamChunk {
     Head {
@@ -349,7 +349,7 @@ pub enum HttpStreamChunk {
     },
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca_macros::object(no_schema, default, verbatim)]
 pub struct AgentRegistration {
     pub name: String,
     pub agents_json: String,
@@ -359,7 +359,7 @@ pub struct AgentRegistration {
     pub prompt_fragments_json: String,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct WsOpen {
     pub url: String,
     pub headers: Vec<(String, String)>,
@@ -370,7 +370,7 @@ pub struct WsOpen {
     pub max_message_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, eq, rename_all = "snake_case")]
 #[orca(tag = "t")]
 pub enum WsChunk {
     Open {
@@ -385,27 +385,27 @@ pub enum WsChunk {
     },
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 pub struct WsRecv {
     pub session: u64,
     #[orca(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
 }
 
-#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, eq, rename_all = "snake_case")]
 pub enum WsPayload {
     Text(String),
     Binary(#[orca(with = "b64")] Vec<u8>),
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct WsSend {
     pub session: u64,
     #[orca(flatten)]
     pub payload: WsPayload,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 pub struct WsClose {
     pub session: u64,
     #[orca(deserialize_with = "present")]

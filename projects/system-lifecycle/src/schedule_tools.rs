@@ -1,7 +1,4 @@
-use derive_tool::orca_tool;
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct ScheduleEntry {
     #[orca(description = "Row name (the `name` column in config_rows).")]
     pub name: String,
@@ -17,7 +14,7 @@ pub struct ScheduleEntry {
     pub is_replica: bool,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone)]
+#[orca::object(args, verbatim, no_clone)]
 pub struct ScheduleListArgs {
     #[arg(long)]
     #[orca(description = "Filter by host_owner.")]
@@ -32,8 +29,7 @@ pub struct ScheduleListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct ScheduleListOutput {
     pub schedules: Vec<ScheduleEntry>,
     #[orca(
@@ -45,8 +41,7 @@ pub struct ScheduleListOutput {
     pub total: Option<u64>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct JobStatus {
     pub job_name: String,
     pub last_run_started: Option<String>,
@@ -56,7 +51,7 @@ pub struct JobStatus {
     pub last_run_duration_ms: Option<i64>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -68,7 +63,7 @@ pub enum ScheduleDetailView {
     Status,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone)]
+#[orca::object(args, verbatim, no_clone)]
 pub struct ScheduleStatusArgs {
     #[arg(long, value_enum, default_value = "status")]
     #[orca(default)]
@@ -78,27 +73,27 @@ pub struct ScheduleStatusArgs {
     pub job: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct ScheduleStatusOutput {
     pub jobs: Vec<JobStatus>,
 }
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct ScheduleOwnerListArgs {}
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct OwnerlessSchedule {
     pub name: String,
     pub job: String,
     pub reason: String,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct ScheduleOwnerListOutput {
     pub ownerless: Vec<OwnerlessSchedule>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -112,7 +107,7 @@ pub enum ScheduleCreateAction {
     Run,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct ScheduleRunArgs {
     #[arg(long, value_enum, default_value = "run")]
     #[orca(
@@ -130,8 +125,7 @@ pub struct ScheduleRunArgs {
     pub name: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct ScheduleRunOutput {
     pub job: String,
     pub ok: bool,
@@ -144,7 +138,7 @@ mod native_support {
     use contract::JsonAny;
     use system::schedule::Schedule;
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     pub(super) struct ScheduleRow {
         pub job: String,
         pub cron: String,
@@ -159,7 +153,7 @@ mod native_support {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "005706de-75a2-7fd2-b0b3-943af4197213",
     domain = "schedule",
     verb = "list",
@@ -197,7 +191,7 @@ fn schedule_list(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "1584ed5b-b9ee-7507-b55c-d4cf9fb2e1ba",
     domain = "schedule",
     verb = "detail",
@@ -229,7 +223,7 @@ fn schedule_status(
     Ok(ScheduleStatusOutput { jobs })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "e600a7c1-8727-7291-bbcf-7031dcef8368",
     domain = "schedule.owner",
     verb = "list",
@@ -261,7 +255,7 @@ fn schedule_owner_list(
     Ok(ScheduleOwnerListOutput { ownerless })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "60601db1-933a-7842-b736-2061454206fb",
     domain = "schedule",
     verb = "create",

@@ -1,4 +1,4 @@
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,

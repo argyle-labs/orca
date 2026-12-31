@@ -94,13 +94,13 @@ pub fn self_fenced() -> bool {
     })
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum PowerState {
     Asleep,
     Awake,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 #[orca(default)]
 pub struct WakeTarget {
     #[orca(description = "MACs of the member's interfaces armed for magic-packet wake.")]
@@ -115,7 +115,7 @@ pub struct WakeTarget {
     pub model_ports: Option<Vec<u16>>,
 }
 
-#[derive::orca_struct(no_schema, rename_all = "camelCase")]
+#[orca::object(no_schema, rename_all = "camelCase")]
 pub struct PowerStateParams {
     pub state: PowerState,
     #[orca(default)]
@@ -383,7 +383,7 @@ pub fn wake_target(peer_id: &str) -> Result<Option<WakeTarget>> {
         .transpose()
 }
 
-#[derive::orca_struct(omit_empty)]
+#[orca::object(omit_empty)]
 pub struct AnnounceResult {
     pub id: String,
     pub error: Option<String>,

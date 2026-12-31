@@ -1,4 +1,3 @@
-use derive_tool::orca_tool;
 use plugin_toolkit::media::{
     self, MediaCapability, MediaCredentials, MediaProvider, MediaRole, MediaType, MediaUrl,
 };
@@ -28,7 +27,7 @@ pub(crate) fn parse_external_id(raw: &str) -> anyhow::Result<media::ExternalId> 
     }))
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct MediaListArgs {
     #[arg(long)]
@@ -49,7 +48,7 @@ pub struct MediaListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct MediaListOutput {
     pub providers: Vec<MediaProvider>,
     #[orca(skip_if_none)]
@@ -58,7 +57,7 @@ pub struct MediaListOutput {
     pub total: Option<u64>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "2f2d1282-886e-7fdf-bea5-fa4fab5cda4c",
     domain = "media",
     verb = "list",
@@ -102,7 +101,7 @@ fn media_list(args: MediaListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<M
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct MediaDetailArgs {
     #[arg(long)]
@@ -115,7 +114,7 @@ pub struct MediaDetailArgs {
     pub user: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     no_clone,
     description = "One server for a media type, with the reachable URL and (when `--user` was given) that user's orca-managed credentials for device setup."
@@ -136,7 +135,7 @@ pub struct ServedByEntry {
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct MediaDetailOutput {
     pub media_type: String,
     #[orca(
@@ -149,7 +148,7 @@ pub struct MediaDetailOutput {
     pub served_by: Vec<ServedByEntry>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "1b1ca2c5-2599-7f36-ac0a-6cc305b458d5",
     domain = "media",
     verb = "detail",

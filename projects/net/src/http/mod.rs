@@ -1242,7 +1242,7 @@ impl StreamResponse {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct Response {
     pub status: u16,
     pub headers: HashMap<String, String>,
@@ -1250,7 +1250,7 @@ pub struct Response {
     pub body: ResponseBody,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 #[orca(untagged)]
 pub enum ResponseBody {
     Json { json: UpstreamJson },

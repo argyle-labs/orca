@@ -23,7 +23,7 @@ use crate::cli::{CliOp, CliRunFuture};
 
 mod query;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     description = "The arguments of a PATCH: which rows, and the fields to set on them."
 )]
@@ -37,7 +37,7 @@ pub struct PatchArgs<K: clap::Args, C: clap::Args> {
     pub changes: C,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     description = "The arguments of a POST to a sub-resource: which row, and the body to record under it."
 )]
@@ -51,7 +51,7 @@ pub struct PostArgs<K: clap::Args, B: clap::Args> {
     pub body: B,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     description = "The arguments of a sub-resource list: which row, and the page of its sub-items."
 )]
@@ -71,7 +71,7 @@ pub struct SubListArgs<K: clap::Args> {
     pub limit: Option<u32>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     description = "The arguments of a bulk PATCH: a filter and the changes to plan, or the `planId` of a plan to apply."
 )]
@@ -853,13 +853,13 @@ pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> Rest
     }
 }
 
-#[derive::orca_struct(serialize_only, no_schema)]
+#[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiInfo {
     pub title: String,
     pub version: String,
 }
 
-#[derive::orca_struct(serialize_only, no_schema)]
+#[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiParameter {
     pub name: String,
     #[orca(rename = "in")]
@@ -872,24 +872,24 @@ pub struct OpenApiParameter {
     pub schema: Schema,
 }
 
-#[derive::orca_struct(serialize_only, no_schema)]
+#[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiMedia {
     pub schema: Schema,
 }
 
-#[derive::orca_struct(serialize_only, no_schema)]
+#[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiBody {
     pub required: bool,
     pub content: BTreeMap<String, OpenApiMedia>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema)]
+#[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiResponse {
     pub description: String,
     pub content: BTreeMap<String, OpenApiMedia>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema)]
+#[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiOperation {
     pub operation_id: String,
     pub summary: String,
@@ -903,12 +903,12 @@ pub struct OpenApiOperation {
     pub sensitive: bool,
 }
 
-#[derive::orca_struct(serialize_only, no_schema)]
+#[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiComponents {
     pub schemas: BTreeMap<String, Schema>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema)]
+#[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiDocument {
     pub openapi: String,
     pub info: OpenApiInfo,
@@ -1183,30 +1183,31 @@ pub fn openapi() -> OpenApiDocument {
     }
 }
 
+#[doc(hidden)]
 #[macro_export]
-macro_rules! orca_resource {
+macro_rules! __orca_resource {
     (@path singleton $name:literal) => { concat!("/v1/", $name) };
     (@path collection $name:literal) => { concat!("/v1/", $name, "/{id}") };
     (@item singleton) => { false };
     (@item collection) => { true };
     (@register $kind:ident $ty:ty, $name:literal, list) => {
-        $crate::orca_resource!(@submit $ty, ListTool, concat!("/v1/", $name), false);
+        $crate::__orca_resource!(@submit $ty, ListTool, concat!("/v1/", $name), false);
     };
     (@register $kind:ident $ty:ty, $name:literal, create) => {
-        $crate::orca_resource!(@submit $ty, CreateTool, concat!("/v1/", $name), false);
+        $crate::__orca_resource!(@submit $ty, CreateTool, concat!("/v1/", $name), false);
     };
     (@register $kind:ident $ty:ty, $name:literal, get) => {
-        $crate::orca_resource!(@submit $ty, GetTool, $crate::orca_resource!(@path $kind $name), $crate::orca_resource!(@item $kind));
+        $crate::__orca_resource!(@submit $ty, GetTool, $crate::__orca_resource!(@path $kind $name), $crate::__orca_resource!(@item $kind));
     };
     (@register singleton $ty:ty, $name:literal, patch) => {
-        $crate::orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name), false);
+        $crate::__orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name), false);
     };
     (@register collection $ty:ty, $name:literal, patch) => {
-        $crate::orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name, "/{id}"), true);
-        $crate::orca_resource!(@submit $ty, BulkPatchTool, concat!("/v1/", $name), false);
+        $crate::__orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name, "/{id}"), true);
+        $crate::__orca_resource!(@submit $ty, BulkPatchTool, concat!("/v1/", $name), false);
     };
     (@register $kind:ident $ty:ty, $name:literal, delete) => {
-        $crate::orca_resource!(@submit $ty, DeleteTool, $crate::orca_resource!(@path $kind $name), $crate::orca_resource!(@item $kind));
+        $crate::__orca_resource!(@submit $ty, DeleteTool, $crate::__orca_resource!(@path $kind $name), $crate::__orca_resource!(@item $kind));
     };
     (@submit $ty:ty, $tool:ident, $path:expr, $item:expr) => {
         $crate::inventory::submit! {
@@ -1227,9 +1228,9 @@ macro_rules! orca_resource {
     ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?]) => {
         impl $crate::contract::resource::ResourceDecl for $ty {
             const NAME: &'static str = $name;
-            const SINGLETON: bool = !$crate::orca_resource!(@item $kind);
+            const SINGLETON: bool = !$crate::__orca_resource!(@item $kind);
             const METHODS: &'static [$crate::contract::resource::Method] =
-                &[$($crate::orca_resource!(@method $method)),+];
+                &[$($crate::__orca_resource!(@method $method)),+];
             const TOOLS: $crate::contract::resource::ResourceTools =
                 $crate::contract::resource::ResourceTools {
                     list: $crate::contract::resource::ResourceToolName {
@@ -1258,12 +1259,13 @@ macro_rules! orca_resource {
                     },
                 };
         }
-        $( $crate::orca_resource!(@register $kind $ty, $name, $method); )+
+        $( $crate::__orca_resource!(@register $kind $ty, $name, $method); )+
     };
 }
 
+#[doc(hidden)]
 #[macro_export]
-macro_rules! orca_watch {
+macro_rules! __orca_watch {
     ($ty:ty = $name:literal) => {
         $crate::inventory::submit! {
             $crate::resource::rest_watch_route::<$ty>(concat!("/v1/", $name))
@@ -1271,8 +1273,9 @@ macro_rules! orca_watch {
     };
 }
 
+#[doc(hidden)]
 #[macro_export]
-macro_rules! orca_subresource {
+macro_rules! __orca_subresource {
     ($ty:ty = $parent:literal / $sub:literal) => {
         impl $crate::contract::resource::SubResourceDecl for $ty {
             const DOMAIN: &'static str = concat!($parent, ".", $sub);
@@ -1282,12 +1285,13 @@ macro_rules! orca_subresource {
                     summary: concat!("Record one of the ", $sub, " of ", $parent, " by `id`."),
                 };
         }
-        $crate::orca_resource!(@submit $ty, SubPostTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
+        $crate::__orca_resource!(@submit $ty, SubPostTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
     };
 }
 
+#[doc(hidden)]
 #[macro_export]
-macro_rules! orca_sublist {
+macro_rules! __orca_sublist {
     ($ty:ty = $parent:literal / $sub:literal) => {
         impl $crate::contract::resource::SubResourceDecl for $ty {
             const DOMAIN: &'static str = concat!($parent, ".", $sub);
@@ -1297,7 +1301,7 @@ macro_rules! orca_sublist {
                     summary: concat!("List the ", $sub, " of one of ", $parent, " by `id`, paged."),
                 };
         }
-        $crate::orca_resource!(@submit $ty, SubListTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
+        $crate::__orca_resource!(@submit $ty, SubListTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
     };
 }
 
@@ -1366,13 +1370,19 @@ mod tests {
         BulkPlanStore { save, take, peek }
     }
 
-    #[derive::orca_struct(description = "A test lamp.")]
+    #[orca_macros::object(
+        description = "A test lamp.",
+        resource = "lamp",
+        verbs(list, get, patch),
+        sub(flashes = LampFlash),
+        sublist(glows = LampGlows),
+    )]
     pub(super) struct Lamp {
         pub(super) id: String,
         pub(super) on: bool,
     }
 
-    #[derive::orca_struct(args, default, description = "Filter lamps.")]
+    #[orca_macros::object(args, default, description = "Filter lamps.")]
     pub(super) struct LampFilter {
         #[arg(long)]
         #[orca(optional)]
@@ -1394,13 +1404,13 @@ mod tests {
         }
     }
 
-    #[derive::orca_struct(args, description = "Address a lamp.")]
+    #[orca_macros::object(args, description = "Address a lamp.")]
     pub(super) struct LampKey {
         #[arg(long)]
         pub(super) id: String,
     }
 
-    #[derive::orca_struct(args, description = "Change a lamp.")]
+    #[orca_macros::object(args, description = "Change a lamp.")]
     pub(super) struct LampChanges {
         #[arg(long)]
         #[orca(optional)]
@@ -1413,8 +1423,6 @@ mod tests {
         #[schemars(extend("x-orca-secret" = true))]
         pub(super) pin: Option<String>,
     }
-
-    crate::orca_resource!(collection Lamp = "lamp", [list, get, patch]);
 
     impl Resource for Lamp {
         type Item = Self;
@@ -1569,19 +1577,17 @@ mod tests {
         assert_eq!(frames.received.len(), 1);
     }
 
-    #[derive::orca_struct(args, description = "Why a lamp is flashed.")]
+    #[orca_macros::object(args, description = "Why a lamp is flashed.")]
     pub(super) struct LampFlashBody {
         #[arg(long)]
         pub(super) reason: String,
     }
 
-    #[derive::orca_struct(description = "One flash of a lamp.")]
+    #[orca_macros::object(description = "One flash of a lamp.")]
     pub(super) struct LampFlash {
         pub(super) id: String,
         pub(super) reason: String,
     }
-
-    crate::orca_subresource!(LampFlash = "lamp" / "flashes");
 
     impl SubResource for LampFlash {
         type Of = Lamp;
@@ -2008,8 +2014,6 @@ mod tests {
 
     #[derive(Debug, Clone, Copy)]
     pub(super) struct LampGlows;
-
-    crate::orca_sublist!(LampGlows = "lamp" / "glows");
 
     impl SubList for LampGlows {
         type Of = Lamp;

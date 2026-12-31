@@ -1,6 +1,6 @@
 pub const ORCA_BIN_ENV: &str = "ORCA_BIN";
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim)]
 pub struct LxcExecResult {
     pub success: bool,
     pub exit_code: Option<i32>,
@@ -15,7 +15,7 @@ pub struct LxcExecResult {
     pub truncation: Truncation,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
+#[orca::object(no_schema, copy, eq, default, verbatim)]
 pub struct Truncation {
     pub stdout_truncated: bool,
     pub stderr_truncated: bool,
@@ -144,7 +144,7 @@ mod tests {
         assert_eq!((op.vmid, op.argv), (7, vec!["true".to_owned()]));
     }
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct LxcOp {
         vmid: u32,
         argv: Vec<String>,

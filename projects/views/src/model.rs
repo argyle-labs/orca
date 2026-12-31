@@ -1,6 +1,6 @@
 use uuid::Uuid;
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RefKind {
     System,
     Service,
@@ -12,7 +12,7 @@ pub enum RefKind {
     App,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct Ref {
     pub id: Uuid,
@@ -20,7 +20,7 @@ pub struct Ref {
     pub name: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     hash,
     verbatim,
@@ -47,7 +47,7 @@ impl ItemKey {
     }
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 #[orca(untagged)]
 pub enum Segment {
     Text(SegmentText),
@@ -55,19 +55,19 @@ pub enum Segment {
     Addr(SegmentAddr),
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct SegmentText {
     pub text: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct SegmentRef {
     pub r#ref: Ref,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct SegmentAddr {
     pub addr: String,
@@ -75,7 +75,7 @@ pub struct SegmentAddr {
 
 pub type RichText = Vec<Segment>;
 
-#[derive::orca_struct(copy, eq, ord, rename_all = "snake_case")]
+#[orca::object(copy, eq, ord, rename_all = "snake_case")]
 pub enum HealthLevel {
     Ok,
     Unknown,
@@ -83,7 +83,7 @@ pub enum HealthLevel {
     Critical,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum Tone {
     Neutral,
     Success,
@@ -92,14 +92,14 @@ pub enum Tone {
     Info,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct Status {
     pub label: String,
     pub tone: Tone,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct Fact {
     pub key: ItemKey,
@@ -107,7 +107,7 @@ pub struct Fact {
     pub value: RichText,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum DestinationKind {
     Home,
     Apps,
@@ -139,7 +139,7 @@ pub enum DestinationKind {
     Logs,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct LinkTarget {
     pub kind: DestinationKind,
@@ -147,7 +147,7 @@ pub struct LinkTarget {
     pub name: Option<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct Tile {
     pub key: ItemKey,
@@ -157,14 +157,14 @@ pub struct Tile {
     pub target: Option<LinkTarget>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum ActionIntent {
     Primary,
     Secondary,
     Destructive,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct StepView {
     pub title: String,
@@ -172,7 +172,7 @@ pub struct StepView {
     pub command: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca::object(eq, rename_all = "snake_case")]
 #[orca(tag = "kind", deny_unknown)]
 pub enum ActionOpens {
     Plan {
@@ -203,7 +203,7 @@ pub enum ActionOpens {
     },
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct SettingPending {
     pub value: String,
@@ -211,7 +211,7 @@ pub struct SettingPending {
     pub url: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct SettingChoice {
     pub value: String,
@@ -228,7 +228,7 @@ impl SettingChoice {
     }
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct AllowedAction {
     pub key: ItemKey,
@@ -240,7 +240,7 @@ pub struct AllowedAction {
     pub opens: ActionOpens,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct RemediationView {
     pub key: ItemKey,
@@ -250,14 +250,14 @@ pub struct RemediationView {
     pub actions: Vec<AllowedAction>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct Attention {
     #[orca(flatten)]
     pub remedy: RemediationView,
     pub target: LinkTarget,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct PlanChange {
     pub badge: Status,
@@ -265,21 +265,21 @@ pub struct PlanChange {
     pub summary: RichText,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct RefusalView {
     pub subject: RichText,
     pub reason: RichText,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca::object(eq, rename_all = "snake_case")]
 #[orca(tag = "kind", deny_unknown)]
 pub enum PlanConfirmation {
     Click,
     Typed { phrase: String, prompt: RichText },
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct PlanGroup {
     pub key: ItemKey,
@@ -287,7 +287,7 @@ pub struct PlanGroup {
     pub changes: Vec<PlanChange>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct PlanView {
     pub id: Uuid,
@@ -301,14 +301,14 @@ pub struct PlanView {
     pub expires_at: i64,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct Progress {
     pub percent: f64,
     pub label: RichText,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct Row {
     pub key: ItemKey,
@@ -322,20 +322,20 @@ pub struct Row {
     pub actions: Vec<AllowedAction>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct StageView {
     pub title: RichText,
     pub detail: RichText,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum ChartUnit {
     Count,
     Percent,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct ChartSlice {
     pub key: ItemKey,
@@ -345,14 +345,14 @@ pub struct ChartSlice {
     pub target: Option<LinkTarget>,
 }
 
-#[derive::orca_struct(copy, partial_eq)]
+#[orca::object(copy, partial_eq)]
 #[orca(deny_unknown)]
 pub struct SeriesPoint {
     pub at: i64,
     pub value: f64,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct Series {
     pub key: ItemKey,
@@ -360,7 +360,7 @@ pub struct Series {
     pub points: Vec<SeriesPoint>,
 }
 
-#[derive::orca_struct(partial_eq, rename_all = "snake_case")]
+#[orca::object(partial_eq, rename_all = "snake_case")]
 #[orca(tag = "kind", deny_unknown)]
 pub enum Block {
     Rows {
@@ -396,7 +396,7 @@ pub enum Block {
     },
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct SeamPage {
     pub title: RichText,
@@ -409,7 +409,7 @@ pub struct SeamPage {
     pub actions: Vec<AllowedAction>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct ScopeOption {
     pub id: Option<Uuid>,
@@ -417,7 +417,7 @@ pub struct ScopeOption {
     pub current: bool,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct TopologyNode {
     pub key: ItemKey,
@@ -429,7 +429,7 @@ pub struct TopologyNode {
     pub children: Vec<Self>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct TopologyView {
     pub health: HealthLevel,
@@ -439,7 +439,7 @@ pub struct TopologyView {
     pub roots: Vec<TopologyNode>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct NavItem {
     pub key: ItemKey,
@@ -449,7 +449,7 @@ pub struct NavItem {
     pub children: Vec<Self>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct NavSection {
     pub key: ItemKey,
@@ -457,33 +457,33 @@ pub struct NavSection {
     pub items: Vec<NavItem>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct NavView {
     pub sections: Vec<NavSection>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct NavResult {
     #[orca(flatten)]
     pub item: NavItem,
     pub section: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct NavResults {
     pub results: Vec<NavResult>,
     pub empty: RichText,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum SeamKind {
     Placement,
     Routes,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct ServiceSection {
     pub key: ItemKey,
@@ -494,7 +494,7 @@ pub struct ServiceSection {
     pub link: Option<LinkTarget>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct ServiceView {
     pub service: Ref,
@@ -505,7 +505,7 @@ pub struct ServiceView {
     pub sections: Vec<ServiceSection>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct ServiceRow {
     pub service: Ref,
@@ -514,7 +514,7 @@ pub struct ServiceRow {
     pub status: Status,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct ServiceList {
     pub health: HealthLevel,
@@ -524,7 +524,7 @@ pub struct ServiceList {
     pub services: Vec<ServiceRow>,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct StorageSystemRow {
     pub system: Ref,
@@ -533,7 +533,7 @@ pub struct StorageSystemRow {
     pub mounts: usize,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct StorageOverview {
     pub title: RichText,
@@ -546,7 +546,7 @@ pub struct StorageOverview {
     pub history: Vec<Series>,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct DiskView {
     pub key: ItemKey,
@@ -556,14 +556,14 @@ pub struct DiskView {
     pub smart: Status,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct DiskGroup {
     pub system: Ref,
     pub disks: Vec<DiskView>,
 }
 
-#[derive::orca_struct(partial_eq)]
+#[orca::object(partial_eq)]
 #[orca(deny_unknown)]
 pub struct DiskList {
     pub title: RichText,
@@ -574,7 +574,7 @@ pub struct DiskList {
     pub groups: Vec<DiskGroup>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum MountProtocol {
     Nfs,
     Smb,
@@ -606,7 +606,7 @@ impl MountProtocol {
     }
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct MountSource {
     pub key: ItemKey,
@@ -617,7 +617,7 @@ pub struct MountSource {
     pub status: Status,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct MountSummary {
     pub mount: Ref,
@@ -631,7 +631,7 @@ pub struct MountSummary {
     pub remediation: Option<RemediationView>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct MountList {
     pub title: RichText,
@@ -642,7 +642,7 @@ pub struct MountList {
     pub mounts: Vec<MountSummary>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct MountDetail {
     #[orca(flatten)]
     pub summary: MountSummary,
@@ -650,7 +650,7 @@ pub struct MountDetail {
     pub facts: Vec<Fact>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct FolderLocationView {
     pub system: Option<Ref>,
@@ -658,7 +658,7 @@ pub struct FolderLocationView {
     pub path: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct ReplicationPair {
     pub pair: Ref,
@@ -670,7 +670,7 @@ pub struct ReplicationPair {
     pub remediation: Option<RemediationView>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct ReplicationList {
     pub title: RichText,
@@ -681,7 +681,7 @@ pub struct ReplicationList {
     pub pairs: Vec<ReplicationPair>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum QuickIcon {
     Attention,
     System,
@@ -691,7 +691,7 @@ pub enum QuickIcon {
     Update,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct QuickItem {
     pub key: ItemKey,
@@ -703,7 +703,7 @@ pub struct QuickItem {
     pub offers: Vec<AllowedAction>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct QuickSection {
     pub key: ItemKey,
@@ -712,7 +712,7 @@ pub struct QuickSection {
     pub offers: Vec<AllowedAction>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct QuickView {
     pub attention_count: u32,

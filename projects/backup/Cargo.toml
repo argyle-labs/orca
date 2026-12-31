@@ -17,8 +17,7 @@ system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 plugin-loader = { workspace = true }
 contract = { workspace = true, features = ["in-process"] }
-derive = { workspace = true }
-derive-tool = { workspace = true }
+orca = { workspace = true }
 serde_json = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }

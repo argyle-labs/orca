@@ -1,4 +1,3 @@
-use derive::orca_async;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use std::path::PathBuf;
@@ -6,7 +5,7 @@ use std::sync::LazyLock;
 use thiserror::Error;
 use utils::json::JsonRpcValue;
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     hash,
@@ -24,7 +23,7 @@ pub enum RuntimeKind {
     Nspawn,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "kebab-case",
@@ -48,7 +47,7 @@ impl RestartPolicy {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "lowercase",
@@ -81,10 +80,10 @@ pub enum ContainerState {
     Unknown,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "One bind mount or volume on a container. The mount source is the key the mounts reconciler uses to build the (mount → dependents) edge for the dep graph ([[self-healing-reconciler.md]] §2.2)."
+    description = "One bind mount or volume on a container. The mount source is the key the mounts reconciler uses to build the (mount → dependents) edge for the dep graph ([[self-healing-reconciler.md]] §2.2).",
 )]
 pub struct ContainerMount {
     #[orca(description = "Host-side path (docker `Source`, lxc `mp*` host part).")]
@@ -95,10 +94,10 @@ pub struct ContainerMount {
     pub read_only: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "One open published port (host:container, protocol)."
+    description = "One open published port (host:container, protocol).",
 )]
 pub struct ContainerPort {
     #[orca(
@@ -114,12 +113,12 @@ pub struct ContainerPort {
     pub protocol: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     copy,
     eq,
     default,
-    description = "Boot-time ordering declared by the runtime. Proxmox LXC `startup: order=N,up=M,down=K` is the motivating shape (§2.1, §2.2 dep ordering); docker has no equivalent and leaves every field `None`. Modeled as typed fields rather than a raw string so the reconciler can compare across runtimes without re-parsing."
+    description = "Boot-time ordering declared by the runtime. Proxmox LXC `startup: order=N,up=M,down=K` is the motivating shape (§2.1, §2.2 dep ordering); docker has no equivalent and leaves every field `None`. Modeled as typed fields rather than a raw string so the reconciler can compare across runtimes without re-parsing.",
 )]
 pub struct StartupOrdering {
     #[orca(description = "Lower-first start order. Proxmox `startup: order=<N>`.")]
@@ -141,9 +140,9 @@ impl StartupOrdering {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
-    description = "Normalized container row — the unit every adapter returns and every reconciler consumes.\n\nField selection is the §2.1 minimum needed to decide an action:\n\n- `id` / `name` / `runtime` / `host` — identity and dispatch.\n- `state` / `restart_policy` — auto-start decision.\n- `image` — surfaced for operator context and crashloop classification.\n- `labels` — `orca.skip`, `orca.heal=manual`, `orca.heal.drain=long`\n  gates live here (§2.1 + §2.2 active-write drain).\n- `mounts` — dep-graph input for the mounts reconciler.\n- `ports` — surfaced for inventory aggregation; not used by the §2.1\n  loop directly.\n- `started_at` / `finished_at` — crashloop window math (§2.1 circuit\n  breaker).\n- `restart_count` — same.\n- `exit_code` — distinguishes clean exit from crash for the breaker.\n- `startup` — boot ordering (LXC), feeds the §2.2 forward/reverse\n  restart sequence."
+#[orca::object(
+    aliases = snake,
+    description = "Normalized container row — the unit every adapter returns and every reconciler consumes.\n\nField selection is the §2.1 minimum needed to decide an action:\n\n- `id` / `name` / `runtime` / `host` — identity and dispatch.\n- `state` / `restart_policy` — auto-start decision.\n- `image` — surfaced for operator context and crashloop classification.\n- `labels` — `orca.skip`, `orca.heal=manual`, `orca.heal.drain=long`\n  gates live here (§2.1 + §2.2 active-write drain).\n- `mounts` — dep-graph input for the mounts reconciler.\n- `ports` — surfaced for inventory aggregation; not used by the §2.1\n  loop directly.\n- `started_at` / `finished_at` — crashloop window math (§2.1 circuit\n  breaker).\n- `restart_count` — same.\n- `exit_code` — distinguishes clean exit from crash for the breaker.\n- `startup` — boot ordering (LXC), feeds the §2.2 forward/reverse\n  restart sequence.",
 )]
 pub struct Container {
     pub id: String,
@@ -199,7 +198,7 @@ impl Container {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 #[derive(Error)]
 pub enum AdapterError {
     #[error("container `{0}` not found")]
@@ -214,7 +213,7 @@ pub enum AdapterError {
     Refused(String),
 }
 
-#[derive::orca_struct(
+#[orca::object(
     default,
     verbatim,
     description = "Filter shape for [`RuntimeAdapter::list`]. C2 adapters honor as many of these as the underlying runtime supports cheaply; the rest are filtered client-side after the fetch."
@@ -230,7 +229,7 @@ pub struct ListFilter {
     pub labels: Vec<(String, String)>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     verbatim,
     description = "Maximum number of log lines [`RuntimeAdapter::logs`] returns.\n\nModeled as a typed wrapper rather than a bare `u32` to make the call sites' intent obvious and to prevent accidental misuse as a byte budget."
@@ -243,10 +242,10 @@ impl Default for LogTail {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     default,
-    description = "Result of a one-shot [`RuntimeAdapter::exec`]: the captured streams plus the command's exit status. `stdout`/`stderr` are best-effort UTF-8 (lossy); `exit_code` is `None` only when the runtime couldn't report one (e.g. the process was still attached when the stream closed)."
+    description = "Result of a one-shot [`RuntimeAdapter::exec`]: the captured streams plus the command's exit status. `stdout`/`stderr` are best-effort UTF-8 (lossy); `exit_code` is `None` only when the runtime couldn't report one (e.g. the process was still attached when the stream closed).",
 )]
 pub struct ContainerExecOutput {
     #[orca(description = "Process exit code, when the runtime reported it.")]
@@ -255,11 +254,11 @@ pub struct ContainerExecOutput {
     pub stderr: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
     default,
-    description = "The engine-wide default for container logs: whether new containers get a size-bounded log."
+    description = "The engine-wide default for container logs: whether new containers get a size-bounded log.",
 )]
 pub struct EngineLogPolicy {
     pub bounded: bool,
@@ -273,12 +272,12 @@ pub struct EngineLogPolicy {
     pub detail: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     copy,
     eq,
     default,
-    description = "Bound the engine's default container log size."
+    description = "Bound the engine's default container log size.",
 )]
 pub struct EngineLogPolicySetArg {
     pub max_size_mb: u64,
@@ -290,18 +289,17 @@ pub struct EngineLogPolicySetArg {
     pub dry_run: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq, default)]
+#[orca::object(aliases = snake, eq, default)]
 pub struct EngineLogPolicyChange {
     pub changed: bool,
     pub restart_required: bool,
     pub detail: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "Where one container's log lives on the host, and whether it was created with a size bound."
+    description = "Where one container's log lives on the host, and whether it was created with a size bound.",
 )]
 pub struct ContainerLogFile {
     pub id: String,
@@ -314,7 +312,8 @@ pub type ExecOutput = ContainerExecOutput;
 
 pub const DOMAIN: &str = "container_runtime";
 
-#[derive::orca_seam(
+#[orca::seam(
+    boxed,
     path = contract::seam,
     feature = "in-process",
     domain = DOMAIN,
@@ -327,27 +326,26 @@ pub const DOMAIN: &str = "container_runtime";
     failed = seam_proxy::forget_listings_changed_by,
     map_err = seam_proxy::adapter_error,
 )]
-#[orca_async]
 pub trait RuntimeAdapter: Send + Sync {
     fn kind(&self) -> RuntimeKind;
 
     async fn list(&self, filter: &ListFilter) -> Result<Vec<Container>, AdapterError>;
 
-    #[orca_seam(named)]
+    #[orca(named)]
     async fn inspect(&self, id: &str) -> Result<Container, AdapterError>;
 
-    #[orca_seam(named)]
+    #[orca(named)]
     async fn start(&self, id: &str) -> Result<(), AdapterError>;
 
-    #[orca_seam(named)]
+    #[orca(named)]
     async fn stop(&self, id: &str) -> Result<(), AdapterError>;
 
-    #[orca_seam(named)]
+    #[orca(named)]
     async fn restart(&self, id: &str) -> Result<(), AdapterError>;
 
     async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError>;
 
-    #[orca_seam(proxy)]
+    #[orca(proxy)]
     async fn exec(
         &self,
         _id: &str,
@@ -359,34 +357,34 @@ pub trait RuntimeAdapter: Send + Sync {
         ))
     }
 
-    #[orca_seam(or_default)]
+    #[orca(or_default)]
     async fn observe(&self, _container: &Container) -> HostObservation {
         HostObservation::default()
     }
 
-    #[orca_seam(or_else = |_| Liveness::Unknown)]
+    #[orca(or_else = |_| Liveness::Unknown)]
     async fn probe_liveness(&self, _container: &Container) -> Liveness {
         Liveness::NotApplicable
     }
 
-    #[orca_seam(with = seam_proxy::wedge_recoverer)]
+    #[orca(with = seam_proxy::wedge_recoverer)]
     fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
         None
     }
 
-    #[orca_seam(with = seam_proxy::supports_engine_log_policy)]
+    #[orca(with = seam_proxy::supports_engine_log_policy)]
     fn supports_engine_log_policy(&self) -> bool {
         false
     }
 
-    #[orca_seam(proxy)]
+    #[orca(proxy)]
     async fn engine_log_policy(&self) -> Result<EngineLogPolicy, AdapterError> {
         Err(AdapterError::Refused(
             "engine log policy not supported by this runtime adapter".into(),
         ))
     }
 
-    #[orca_seam(proxy)]
+    #[orca(proxy)]
     async fn set_engine_log_policy(
         &self,
         _arg: &EngineLogPolicySetArg,
@@ -396,19 +394,19 @@ pub trait RuntimeAdapter: Send + Sync {
         ))
     }
 
-    #[orca_seam(proxy)]
+    #[orca(proxy)]
     async fn container_log_files(&self) -> Result<Vec<ContainerLogFile>, AdapterError> {
         Err(AdapterError::Refused(
             "container log files not supported by this runtime adapter".into(),
         ))
     }
 
-    #[orca_seam(with = seam_proxy::supports_container_recreate)]
+    #[orca(with = seam_proxy::supports_container_recreate)]
     fn supports_container_recreate(&self) -> bool {
         false
     }
 
-    #[orca_seam(named)]
+    #[orca(named)]
     async fn recreate(&self, _id: &str) -> Result<(), AdapterError> {
         Err(AdapterError::Refused(
             "container recreate not supported by this runtime adapter".into(),
@@ -416,7 +414,7 @@ pub trait RuntimeAdapter: Send + Sync {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     default,
@@ -439,7 +437,8 @@ pub enum Liveness {
     Unknown,
 }
 
-#[derive::orca_seam(
+#[orca::seam(
+    boxed,
     path = contract::seam,
     feature = "in-process",
     domain = DOMAIN,
@@ -449,7 +448,6 @@ pub enum Liveness {
     failed = seam_proxy::forget_listings_changed_by,
     map_err = seam_proxy::adapter_error,
 )]
-#[orca_async]
 pub trait WedgeRecoverer: Send + Sync {
     async fn attempt_unwedge(&self, container: &Container) -> Result<(), AdapterError>;
 }
@@ -564,7 +562,7 @@ fn strip_mdns_collision_suffix(name: &str) -> &str {
     trimmed
 }
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim)]
 pub struct HostObservation {
     pub lxc_journal_tail: Option<String>,
     pub lxc_previous_state: Option<ContainerState>,
@@ -576,18 +574,18 @@ pub const CAP_ENGINE_LOG_POLICY: &str = "engine_log_policy";
 
 pub const CAP_CONTAINER_RECREATE: &str = "container_recreate";
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 pub struct IdArg {
     pub id: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 pub struct LogsArg {
     pub id: String,
     pub tail: LogTail,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 pub struct ExecArg {
     pub id: String,
     pub cmd: Vec<String>,

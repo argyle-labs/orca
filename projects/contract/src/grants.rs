@@ -1,4 +1,4 @@
-#[derive::orca_struct(serialize_only, no_schema, copy, eq, verbatim)]
+#[orca_macros::object(serialize_only, no_schema, copy, eq, verbatim)]
 pub struct GrantDef {
     pub id: &'static str,
     pub preview: &'static str,

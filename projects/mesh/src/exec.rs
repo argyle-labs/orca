@@ -29,7 +29,7 @@ fn reject_legacy_peer_cn(cert_pem: &str, role: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 pub(crate) struct ConfirmBody<'a> {
     pub(crate) code: &'a str,
     pub(crate) joiner_hostname: &'a str,
@@ -38,7 +38,7 @@ pub(crate) struct ConfirmBody<'a> {
     pub(crate) joiner_display_name: &'a str,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 pub(crate) struct JoinConfirmResponse {
     pub(crate) client_cert_pem: String,
     pub(crate) server_cert_pem: String,
@@ -814,7 +814,7 @@ pub(crate) fn reply_proves_ca_possession(
     proves_ca_possession(pki, peer_id, nonce, reply.proof.as_deref())
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
 pub(crate) struct CaHolderReply {
     pub(crate) proof: Option<String>,
 }

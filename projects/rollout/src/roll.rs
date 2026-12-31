@@ -19,13 +19,13 @@ const ROLL_INTERVAL: Duration = Duration::from_mins(1);
 const ROLL_DELAY: Duration = Duration::from_mins(2);
 const SAVE_ATTEMPTS: usize = 5;
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum AuditOutcome {
     Ok,
     Failed,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One audited rollout step: the release, the policy revision, who it acted as, and the result for one system."
 )]

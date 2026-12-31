@@ -85,7 +85,7 @@ fn check_capabilities(offered: &[String]) -> std::result::Result<(), MissingCapa
 }
 
 fn linked_tool_names(dispatcher: &tool_registry::ToolDispatcher) -> Result<Vec<String>> {
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Linked {
         name: String,
     }
@@ -230,7 +230,7 @@ fn shared_provider_mismatches<'a>(
 ) -> Result<()> {
     let bad: Vec<&str> = providers.filter(|p| *p != name).collect();
     if !bad.is_empty() {
-        bail!("endpoint_resource plugin {bad:?} must equal the plugin id '{name}'");
+        bail!("table plugin {bad:?} must equal the plugin id '{name}'");
     }
     Ok(())
 }

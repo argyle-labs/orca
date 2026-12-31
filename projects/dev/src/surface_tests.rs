@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use contract::config::{Config, DevMode};
-use macro_runtime::tool_registry;
+use orca::tool_registry;
 
 const DEV_TOOLS: [&str; 3] = ["code.search", "code.files", "web.search"];
 

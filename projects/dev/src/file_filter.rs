@@ -5,7 +5,7 @@ use utils::time::Timestamp;
 
 use crate::file_kind::{FileKind, KindReport};
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -27,7 +27,7 @@ fn timestamp_arg(raw: &str) -> Result<Timestamp, utils::time::ParseError> {
     Timestamp::parse_rfc3339(raw)
 }
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct FileFilter {
     #[arg(long)]

@@ -24,7 +24,7 @@ const NAMES: [RouteKind; 3] = [
 const UPSTREAM: RouteKind = RouteKind::LanV4;
 const PUBLISHED_SCHEME: ProxyScheme = ProxyScheme::Https;
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     rename_all = "snake_case",
     description = "The protocol the proxy speaks to the workload."
@@ -57,7 +57,7 @@ impl ProxyScheme {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "How the proxy reaches the workload: the scheme and port of its LAN address."
 )]
@@ -66,7 +66,7 @@ pub struct RouteProxy {
     pub port: u16,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "The names a workload is published under and the LAN address they point at. Writing one publishes its DNS records, proxy entries and port forwards through every registered realizer.",
     filter(name = RouteFilter, description = "Which routes a list returns."),
     sort(name = RouteSortKey, description = "What a route list is ordered by."),
@@ -78,7 +78,9 @@ pub struct RouteProxy {
         name = RouteDraft,
         description = "A new route: the workload it publishes, its names and its LAN address.",
         no_default
-    )
+    ),
+    resource = "route",
+    verbs(list, get, create, patch, delete, watch),
 )]
 pub struct WorkloadRoute {
     #[orca(description = "The id of the workload this route publishes.")]
@@ -140,7 +142,7 @@ pub struct WorkloadRoute {
     pub health: Health,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     no_default,
     description = "Address a route by the id of the workload it publishes."
@@ -149,9 +151,6 @@ pub struct RouteKey {
     #[arg(long)]
     pub id: Id,
 }
-
-tool_registry::orca_resource!(collection WorkloadRoute = "route", [list, get, create, patch, delete]);
-tool_registry::orca_watch!(WorkloadRoute = "route");
 
 impl Watchable for WorkloadRoute {
     fn changes() -> Box<dyn ChangeFeed> {
@@ -603,7 +602,7 @@ mod tests {
 
     use super::*;
     use crate::provided::test_support::{ctx, in_db};
-    use crate::service_instance::EndpointRow;
+    use crate::service_instance::ServiceInstanceRow;
 
     #[derive(Default)]
     struct FakeRealizer {
@@ -664,7 +663,7 @@ mod tests {
     }
 
     fn workload(name: &str, lan: &str) -> Id {
-        endpoint_db::insert(&EndpointRow {
+        endpoint_db::insert(&ServiceInstanceRow {
             name: name.into(),
             host: "node-a".into(),
             runtime: String::new(),

@@ -1,5 +1,4 @@
 use contract::ToolCtx;
-use derive_tool::orca_tool;
 use storage::MountHealth;
 use system::host::DiskTone;
 use system_storage::shares::ShareItem;
@@ -62,7 +61,7 @@ const fn mount_state(h: MountHealth) -> (&'static str, Tone, HealthLevel) {
     }
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 struct Remount<'a> {
     id: &'a str,
     trigger: bool,
@@ -246,7 +245,7 @@ fn usage(d: &system::host::DiskPressure) -> Progress {
 
 pub(crate) const FREE_UP_SPACE: &str = "Free up space\u{2026}";
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     serialize_only,
     no_schema,
@@ -476,7 +475,7 @@ pub(crate) fn disk_list(roster: &[Member], scope: Option<Uuid>, ctx: &ToolCtx) -
 }
 
 fn pair(
-    r: &system_storage::replication::EndpointEntry,
+    r: &system_storage::replication::ReplicationEntry,
     roster: &[Member],
     ctx: &ToolCtx,
 ) -> Option<ReplicationPair> {
@@ -532,7 +531,7 @@ fn pair(
 
 #[must_use]
 pub(crate) fn replication_list(
-    endpoints: &[system_storage::replication::EndpointEntry],
+    endpoints: &[system_storage::replication::ReplicationEntry],
     roster: &[Member],
     scope: Option<Uuid>,
     ctx: &ToolCtx,
@@ -573,7 +572,7 @@ pub(crate) fn replication_list(
     }
 }
 
-#[derive::orca_struct(serialize_only, no_schema, copy, verbatim)]
+#[orca::object(serialize_only, no_schema, copy, verbatim)]
 struct History {
     limit: usize,
 }
@@ -592,7 +591,16 @@ async fn mount_inputs(
     )
 }
 
-#[orca_tool(id = "019b5818-cb2e-7b5f-aad6-11875ba6805a", domain = "storage", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.mount.list", "system.list", "shares.list", "system.history"], description = "Storage for the fleet or one system: each system's disk use and mount count, mounts and shares at a glance, disks filling up as attention, and this system's disk use over time.")]
+#[orca::tool(
+    id = "019b5818-cb2e-7b5f-aad6-11875ba6805a",
+    domain = "storage",
+    verb = "overview",
+    role = "admin",
+    core_planned = false,
+    data_mutation = false,
+    tool_calls = ["storage.mount.list", "system.list", "shares.list", "system.history"],
+    description = "Storage for the fleet or one system: each system's disk use and mount count, mounts and shares at a glance, disks filling up as attention, and this system's disk use over time.",
+)]
 async fn storage_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Result<StorageOverview> {
     let ((mounts, roster, shares), history) = tokio::try_join!(
         Box::pin(mount_inputs(ctx)),
@@ -615,13 +623,31 @@ async fn storage_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Result
     ))
 }
 
-#[orca_tool(id = "019b5802-f846-731d-8ca2-32df55008658", domain = "storage.mount", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.mount.list", "system.list", "shares.list"], description = "Every mount for the fleet or one system, with its sources in rank order, its health and the fix for any that is not mounted.")]
+#[orca::tool(
+    id = "019b5802-f846-731d-8ca2-32df55008658",
+    domain = "storage.mount",
+    verb = "overview",
+    role = "admin",
+    core_planned = false,
+    data_mutation = false,
+    tool_calls = ["storage.mount.list", "system.list", "shares.list"],
+    description = "Every mount for the fleet or one system, with its sources in rank order, its health and the fix for any that is not mounted.",
+)]
 async fn storage_mount_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Result<MountList> {
     let (mounts, roster, shares) = Box::pin(mount_inputs(ctx)).await?;
     Ok(mount_list(&mounts, &roster, &shares, args.scope_id, ctx))
 }
 
-#[orca_tool(id = "019b57bb-2737-7c75-8dd3-891e5d6a8256", domain = "storage.mount", verb = "view", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.mount.list", "system.list", "shares.list"], description = "One mount: its sources in rank order, its health, where it is mounted and how.")]
+#[orca::tool(
+    id = "019b57bb-2737-7c75-8dd3-891e5d6a8256",
+    domain = "storage.mount",
+    verb = "view",
+    role = "admin",
+    core_planned = false,
+    data_mutation = false,
+    tool_calls = ["storage.mount.list", "system.list", "shares.list"],
+    description = "One mount: its sources in rank order, its health, where it is mounted and how.",
+)]
 async fn storage_mount_view_verb(args: MountIdArgs, ctx: &ToolCtx) -> anyhow::Result<MountDetail> {
     let (mounts, roster, shares) = Box::pin(mount_inputs(ctx)).await?;
     let m = mounts
@@ -656,7 +682,16 @@ async fn storage_mount_view_verb(args: MountIdArgs, ctx: &ToolCtx) -> anyhow::Re
     })
 }
 
-#[orca_tool(id = "019b57a2-41b6-7b1c-b8b3-b3cb5be0b041", domain = "storage.replication", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.replication.list", "system.list"], description = "Every replication pair for the fleet or one system: its engine, folder and where each copy lives. A pair whose sync state no adapter reports is attention.")]
+#[orca::tool(
+    id = "019b57a2-41b6-7b1c-b8b3-b3cb5be0b041",
+    domain = "storage.replication",
+    verb = "overview",
+    role = "admin",
+    core_planned = false,
+    data_mutation = false,
+    tool_calls = ["storage.replication.list", "system.list"],
+    description = "Every replication pair for the fleet or one system: its engine, folder and where each copy lives. A pair whose sync state no adapter reports is attention.",
+)]
 async fn storage_replication_overview_verb(
     args: ScopeArgs,
     ctx: &ToolCtx,
@@ -672,7 +707,16 @@ async fn storage_replication_overview_verb(
     Ok(replication_list(&endpoints, &roster, args.scope_id, ctx))
 }
 
-#[orca_tool(id = "019b57eb-31d4-7be5-b92b-c5f8583a9fb8", domain = "storage.disk", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["system.list"], description = "Each system's fullest disk and how full it is. SMART is not reported by any provider yet.")]
+#[orca::tool(
+    id = "019b57eb-31d4-7be5-b92b-c5f8583a9fb8",
+    domain = "storage.disk",
+    verb = "overview",
+    role = "admin",
+    core_planned = false,
+    data_mutation = false,
+    tool_calls = ["system.list"],
+    description = "Each system's fullest disk and how full it is. SMART is not reported by any provider yet.",
+)]
 async fn storage_disk_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Result<DiskList> {
     Ok(disk_list(
         &crate::source::roster(ctx).await?,

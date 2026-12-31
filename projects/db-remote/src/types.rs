@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use db::schema_databases::DbTls;
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct SchemaDbEntry {
     pub name: String,
     pub driver: String,
@@ -16,7 +16,7 @@ pub struct SchemaDbEntry {
     pub tls: DbTls,
 }
 
-#[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
+#[orca::object(args, no_clone, crate = ::orca)]
 #[orca(default)]
 pub struct ListSchemasArgs {
     #[arg(long)]
@@ -29,8 +29,7 @@ pub struct ListSchemasArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct ListSchemasOutput {
     pub schemas: Vec<SchemaDbEntry>,
     #[orca(
@@ -42,7 +41,7 @@ pub struct ListSchemasOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct AddSchemaArgs {
     pub name: String,
     pub database: String,
@@ -65,30 +64,30 @@ pub struct AddSchemaArgs {
     pub tls: Option<DbTls>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct SchemaMutationResult {
     pub name: String,
     pub changed: bool,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct RemoveSchemaArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(args, copy, verbatim, no_default)]
+#[orca::object(args, copy, verbatim, no_default)]
 pub struct GetSchemaArgs {}
 
-#[derive::orca_struct(verbatim, no_clone, description = "One row in `tabs[*].tables`.")]
+#[orca::object(verbatim, no_clone, description = "One row in `tabs[*].tables`.")]
 pub struct SchemaTableInfo {
     pub name: String,
     pub comment: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     no_clone,
-    description = "One column entry within `tabs[*].columns[tableName]`. Field names match the HTTP `/api/schema` payload, camelCase like the rest of the surface (`fkTarget`)."
+    description = "One column entry within `tabs[*].columns[tableName]`. Field names match the HTTP `/api/schema` payload, camelCase like the rest of the surface (`fkTarget`).",
 )]
 pub struct SchemaColumn {
     pub name: String,
@@ -100,7 +99,7 @@ pub struct SchemaColumn {
     pub fk_target: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct SchemaForeignKey {
     pub table: String,
     pub column: String,
@@ -108,7 +107,7 @@ pub struct SchemaForeignKey {
     pub ref_column: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "Domain grouping (loaded from each schema DB's `domainsFile` JSON)."
@@ -124,7 +123,7 @@ pub struct SchemaDomain {
     pub subgroup: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct SchemaTab {
     pub title: String,
     pub tables: Vec<SchemaTableInfo>,
@@ -133,7 +132,7 @@ pub struct SchemaTab {
     pub domains: Vec<SchemaDomain>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct GetSchemaOutput {
     pub tabs: Vec<SchemaTab>,
     pub show_tabs: bool,
@@ -141,10 +140,10 @@ pub struct GetSchemaOutput {
     pub errors: Option<Vec<String>>,
 }
 
-#[derive::orca_struct(args, copy, verbatim, no_default)]
+#[orca::object(args, copy, verbatim, no_default)]
 pub struct GetSchemaDomainsArgs {}
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct GetSchemaDomainsOutput {
     pub domains: Vec<SchemaDomain>,
 }

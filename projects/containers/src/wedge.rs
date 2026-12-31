@@ -12,14 +12,14 @@ pub const MAX_RECOVERY_ATTEMPTS: u32 = 3;
 
 pub const MIN_BACKOFF_BETWEEN_ATTEMPTS_SECS: i64 = 60;
 
-#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[orca::object(no_schema, eq, rename_all = "snake_case")]
 #[orca(tag = "kind")]
 pub enum RecoveryOutcome {
     Succeeded,
     Failed { error: String },
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct WedgeRecord {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -138,7 +138,7 @@ impl RecordKey {
     }
 }
 
-#[derive::orca_struct(no_schema, default, verbatim, no_clone)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 struct FileLayout {
     records: Vec<WedgeRecord>,
 }

@@ -24,7 +24,7 @@ deploy-target = { workspace = true }
 contract = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 serde = { workspace = true }
-derive = { workspace = true }
+orca = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true, features = ["rt", "process"], optional = true }

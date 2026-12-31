@@ -10,7 +10,7 @@ name = "hosts"
 path = "src/lib.rs"
 
 [dependencies]
-derive = { workspace = true }
+orca = { workspace = true }
 db = { workspace = true, default-features = true }
 utils = { workspace = true }
 

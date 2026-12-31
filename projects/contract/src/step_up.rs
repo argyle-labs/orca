@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use crate::risk::Risk;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -16,7 +16,7 @@ pub enum Factor {
     Oidc,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -35,7 +35,7 @@ pub enum RequireTwoFactor {
     StepUpAll,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     description = "A user's own step-up preferences. Ignored until they have enrolled, and it can only add friction for that user."

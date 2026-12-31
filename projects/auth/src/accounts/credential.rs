@@ -1,7 +1,6 @@
 use anyhow::Result;
 use contract::OrcaError;
 use contract::account::AccountKind;
-use derive_tool::orca_tool;
 use utils::id::Id;
 use utils::secret::Secret;
 
@@ -10,8 +9,7 @@ use super::store::{self, Account};
 
 pub const SCOPE: &str = "credential";
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(aliases = snake, args, no_clone, no_default)]
 pub struct AccountCredentialArgs {
     #[arg(long)]
     pub account_id: Id,
@@ -23,8 +21,7 @@ impl contract::OwnedTarget for AccountCredentialArgs {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct OwnedCredential {
     pub account_id: Id,
     pub unit_id: Id,
@@ -34,13 +31,12 @@ pub struct OwnedCredential {
     pub enabled: bool,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca::object(eq, verbatim)]
 pub struct OwnedCredentialList {
     pub credentials: Vec<OwnedCredential>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct RevealedCredential {
     pub account_id: Id,
     pub username: String,
@@ -49,8 +45,7 @@ pub struct RevealedCredential {
     pub value: Secret<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct CredentialRotation {
     pub account_id: Id,
     pub status: RotateStatus,
@@ -128,7 +123,7 @@ pub fn owned_for(ctx: &contract::ToolCtx) -> Result<OwnedCredentialList> {
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b57b0-1432-71e0-a463-451e52d1bd7a",
     domain = "account.credential",
     verb = "reveal",
@@ -160,7 +155,7 @@ async fn account_credential_reveal(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b57ab-a1a2-710b-b630-234c54b0964a",
     domain = "account.credential",
     verb = "rotate",

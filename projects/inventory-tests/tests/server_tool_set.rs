@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use orca as _;
+use orca_server as _;
 
 const EXPECTED: &str = include_str!("fixtures/server_tool_names.txt");
 

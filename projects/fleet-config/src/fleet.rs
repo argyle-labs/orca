@@ -2,14 +2,14 @@ use crate::common::{
     AutoUpdate, CredentialDecl, EndpointDecl, ReleaseChannel, SecretRefDecl, Slug,
 };
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct FleetIdentity {
     pub name: Slug,
     pub domain: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A vault in a secrets source. No `grants` means every system may resolve from it."
@@ -21,7 +21,7 @@ pub struct Vault {
     pub grants: Option<Vec<String>>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A secrets source: an instance of any plugin implementing the secrets-backend seam."
@@ -41,19 +41,19 @@ pub struct SecretsSource {
     pub vaults: Vec<Vault>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Secrets {
     pub source: Vec<SecretsSource>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct ReleaseSigning {
     pub minisign: SecretRefDecl,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A release source orca and plugins are fetched from. `kind` names the forge or index plugin that reads it."
@@ -73,7 +73,7 @@ pub struct FleetReleaseSource {
     pub trust: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct FleetAutoUpdate {
     pub orca: AutoUpdate,
@@ -82,13 +82,13 @@ pub struct FleetAutoUpdate {
     pub window: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct SourceOrder {
     pub sources: Vec<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct ReleasePolicy {
     pub channel: ReleaseChannel,
@@ -102,7 +102,7 @@ pub struct ReleasePolicy {
     pub plugins: Option<SourceOrder>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct FrontDoor {
     pub fqdn: String,
@@ -111,19 +111,19 @@ pub struct FrontDoor {
     pub fallback: Vec<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct RolloutWaves {
     pub waves: Vec<Vec<String>>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum StoreReads {
     Local,
     Linearizable,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "The replicated store's membership by system name, how reads are served, and how far a local read may lag."
@@ -142,14 +142,14 @@ pub struct MeshStore {
     pub max_lag: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Mesh {
     #[orca(optional)]
     pub store: Option<MeshStore>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "`fleet.toml`: the fleet's domain, secrets sources, release sources, front door, rollout waves and mesh store."

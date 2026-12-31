@@ -20,7 +20,7 @@ pub const MAX_API_SURFACES: usize = 16;
 
 pub const MAX_FRAME_BYTES: u32 = 64 * 1024 * 1024;
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct ToolDef {
     pub id: String,
     pub name: String,
@@ -41,7 +41,7 @@ impl ToolDef {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct ApiSurfaceRef {
     pub name: String,
     pub sha256: String,
@@ -54,7 +54,7 @@ pub const HTTP_CONNECT: &str = "http_connect";
 pub const HTTP_PIN_MISMATCH: &str = "http_pin_mismatch";
 pub const HTTP_BODY_TOO_LARGE: &str = "http_body_too_large";
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 #[orca(deny_unknown_fields)]
 pub struct ApiCallPlan {
     pub method: String,
@@ -65,7 +65,7 @@ pub struct ApiCallPlan {
     pub route: String,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, eq, verbatim)]
 pub struct ApiCall {
     pub surface: Option<String>,
     pub op: String,
@@ -73,7 +73,7 @@ pub struct ApiCall {
     pub args: Value,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct ToolCall {
     pub tool: String,
     pub args: Value,
@@ -87,7 +87,7 @@ where
     Option::<T>::deserialize(d)
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct VerifiedCaller {
     pub user_id: String,
     pub username: String,
@@ -95,7 +95,7 @@ pub struct VerifiedCaller {
     pub can_mutate: bool,
 }
 
-#[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, eq, rename_all = "snake_case")]
 #[orca(tag = "kind")]
 pub enum Frame {
     Hello {

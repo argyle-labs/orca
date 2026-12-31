@@ -10,7 +10,7 @@ name = "plugin_proto"
 path = "src/lib.rs"
 
 [dependencies]
-derive = { workspace = true }
+orca-macros = { workspace = true }
 plugin-abi = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

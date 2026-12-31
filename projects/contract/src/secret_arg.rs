@@ -1,6 +1,6 @@
 use utils::secret::SecretRef;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Pass a secret by reference instead of by value: core resolves the reference before the verb runs, so the plaintext never crosses the client."
 )]

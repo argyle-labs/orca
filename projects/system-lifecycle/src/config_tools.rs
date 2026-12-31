@@ -1,7 +1,4 @@
-use derive_tool::orca_tool;
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct ConfigRowOut {
     pub id: String,
     pub host_owner: String,
@@ -13,7 +10,7 @@ pub struct ConfigRowOut {
     pub updated_by: String,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone)]
+#[orca::object(args, verbatim, no_clone)]
 pub struct ConfigListArgs {
     #[arg(long)]
     #[orca(description = "Filter by noun (service, schedule, backup_job, nfs_watch, …).")]
@@ -31,8 +28,7 @@ pub struct ConfigListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct ConfigListOutput {
     pub rows: Vec<ConfigRowOut>,
     #[orca(
@@ -44,7 +40,7 @@ pub struct ConfigListOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct ConfigGetArgs {
     #[orca(description = "Row noun (service, schedule, backup_job, …).")]
     #[arg(help = "Row noun (service, schedule, backup_job, …)")]
@@ -54,7 +50,7 @@ pub struct ConfigGetArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ConfigGetOutput {
     pub row: Option<ConfigRowOut>,
     #[orca(skip_if_none)]
@@ -63,7 +59,7 @@ pub struct ConfigGetOutput {
     pub csp_restart_pending: Option<bool>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct ConfigSetArgs {
     pub noun: String,
     pub name: String,
@@ -80,13 +76,13 @@ pub struct ConfigSetArgs {
     pub host: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct ConfigSetOutput {
     pub row: ConfigRowOut,
     pub created: bool,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct ConfigDeleteArgs {
     pub noun: String,
     pub name: String,
@@ -96,7 +92,7 @@ pub struct ConfigDeleteArgs {
     pub host: Option<String>,
 }
 
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(copy, verbatim)]
 pub struct ConfigDeleteOutput {
     pub removed: bool,
 }
@@ -135,7 +131,7 @@ fn is_csp_row(noun: &str, name: &str) -> bool {
     noun == crate::csp::CONFIG_NOUN && name == crate::csp::CONFIG_NAME
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "a1e0067b-7e50-7b33-830a-e215312cced2",
     domain = "config",
     verb = "list",
@@ -161,7 +157,7 @@ fn config_list(args: ConfigListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "a1da7024-1599-79da-bb3c-088148840c07",
     domain = "config",
     verb = "detail",
@@ -204,7 +200,7 @@ fn ensure_generic_writable(noun: &str, dev_mode: contract::config::DevMode) -> a
     anyhow::bail!("config row not writable")
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "86ca3501-499c-73c8-a6bb-469d095f83c1",
     domain = "config",
     verb = "upsert",
@@ -269,7 +265,7 @@ fn config_set(args: ConfigSetArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Co
     Ok(ConfigSetOutput { row, created })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "d248205e-5f18-73d8-99b1-dfc79667ec81",
     domain = "config",
     verb = "delete",

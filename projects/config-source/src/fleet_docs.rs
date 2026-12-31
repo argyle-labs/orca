@@ -81,7 +81,7 @@ pub fn applied_document(
     })
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -96,8 +96,7 @@ pub enum FleetDocumentStatus {
     Absent,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct FleetDocumentCheck {
     #[orca(description = "File name under `config/_fleet/`.")]
     pub file: String,

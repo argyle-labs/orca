@@ -1,12 +1,10 @@
-use derive_tool::orca_tool;
-
-#[derive::orca_struct(copy, rename_all = "lowercase")]
+#[orca::object(copy, rename_all = "lowercase")]
 pub enum FsNodeKind {
     File,
     Dir,
 }
 
-#[derive::orca_struct(omit_empty, verbatim, no_clone)]
+#[orca::object(omit_empty, verbatim, no_clone)]
 pub struct FsEntry {
     pub name: String,
     pub path: String,
@@ -15,7 +13,7 @@ pub struct FsEntry {
     pub size: Option<u64>,
 }
 
-#[derive::orca_struct(omit_empty, verbatim, no_clone)]
+#[orca::object(omit_empty, verbatim, no_clone)]
 pub struct FsTreeNode {
     pub name: String,
     pub path: String,
@@ -25,21 +23,20 @@ pub struct FsTreeNode {
     pub children: Option<Vec<Self>>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct FsSearchMatch {
     pub line: u32,
     pub text: String,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct FsSearchHit {
     pub root: String,
     pub path: String,
     pub matches: Vec<FsSearchMatch>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct FsRootEntry {
     pub name: String,
     pub path: String,
@@ -50,7 +47,7 @@ pub struct FsRootEntry {
     pub file_count: u32,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct FsListArgs {
     #[arg(long)]
     #[orca(
@@ -77,7 +74,7 @@ pub struct FsListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(omit_empty, default, no_clone)]
+#[orca::object(omit_empty, default, no_clone)]
 #[orca(default)]
 pub struct FsListOutput {
     #[orca(description = "Populated when listing a directory (path supplied).")]
@@ -94,7 +91,7 @@ pub struct FsListOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct FsTreeArgs {
     #[arg(long)]
     #[orca(
@@ -117,12 +114,12 @@ pub struct FsTreeArgs {
     pub raw: Option<bool>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct FsTreeOutput {
     pub nodes: Vec<FsTreeNode>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct FsReadArgs {
     #[arg(long)]
     #[orca(
@@ -145,14 +142,14 @@ pub struct FsReadArgs {
     pub format: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct FsReadOutput {
     pub root: Option<String>,
     pub path: String,
     pub content: String,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct FsSearchArgs {
     #[orca(description = "Case-insensitive search term.")]
     #[arg(help = "Case-insensitive search term")]
@@ -167,13 +164,13 @@ pub struct FsSearchArgs {
     pub root: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct FsSearchOutput {
     pub query: String,
     pub hits: Vec<FsSearchHit>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct FsStatArgs {
     #[arg(long)]
     #[orca(optional)]
@@ -181,7 +178,7 @@ pub struct FsStatArgs {
     pub path: String,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct FsStatOutput {
     pub name: String,
     pub path: String,
@@ -191,7 +188,7 @@ pub struct FsStatOutput {
     pub exists: bool,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct FsUpdateArgs {
     #[arg(long)]
@@ -222,13 +219,13 @@ pub struct FsUpdateArgs {
     pub allow_unparseable: bool,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 #[orca(default)]
 pub struct FsUpdateOutput {
     pub applied: Vec<String>,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct FsDeleteArgs {
     #[arg(long)]
@@ -244,13 +241,13 @@ pub struct FsDeleteArgs {
     pub remove_ignore_pattern: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 #[orca(default)]
 pub struct FsDeleteOutput {
     pub applied: Vec<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "e082ca95-d32d-7c96-b8ba-dec4ae9ce5ad",
     domain = "files",
     verb = "list",
@@ -284,7 +281,7 @@ fn fs_list(args: FsListArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsListOu
     Ok(out)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "36a03854-7442-74b6-8afd-4d0648c6db39",
     domain = "files",
     verb = "tree",
@@ -305,7 +302,7 @@ fn fs_tree(args: FsTreeArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsTreeOu
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "d5ab421f-d037-7a62-bfc1-cef42b02a941",
     domain = "files",
     verb = "read",
@@ -328,7 +325,7 @@ fn fs_read(args: FsReadArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsReadOu
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "018bd82c-98e4-7452-a92a-9b2c6611277d",
     domain = "files",
     verb = "search",
@@ -349,7 +346,7 @@ fn fs_search(args: FsSearchArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsSe
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "4b786b2a-e34c-7890-aefe-25edd966ea03",
     domain = "files",
     verb = "stat",
@@ -367,7 +364,7 @@ fn fs_stat(args: FsStatArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsStatOu
     )
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "5f92c683-a9d3-7593-9a71-7c732ec23860",
     domain = "files",
     verb = "update",
@@ -424,7 +421,7 @@ fn fs_update(args: FsUpdateArgs, ctx: &contract::ToolCtx) -> anyhow::Result<FsUp
     Ok(out)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "7c2759a3-b81a-78a5-a9a1-1831bb917f16",
     domain = "files",
     verb = "delete",

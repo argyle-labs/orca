@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "A pushed branch to propose for merging into a base branch on a forge."
 )]
@@ -21,7 +21,7 @@ pub struct ChangeProposal {
     pub body: String,
 }
 
-#[derive::orca_struct(eq, description = "One change request on a forge.")]
+#[orca_macros::object(eq, description = "One change request on a forge.")]
 pub struct ChangeRef {
     #[orca(description = "Web URL of the repository.")]
     pub repo_url: String,
@@ -29,14 +29,14 @@ pub struct ChangeRef {
     pub number: u64,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
 pub enum ChangeStatus {
     Open,
     Merged,
     Closed,
 }
 
-#[derive::orca_struct(eq)]
+#[orca_macros::object(eq)]
 pub struct ChangeRequest {
     #[orca(flatten)]
     pub change: ChangeRef,
@@ -45,7 +45,7 @@ pub struct ChangeRequest {
     pub status: ChangeStatus,
 }
 
-#[derive::orca_seam(domain = "change_host", register = register_host, deregister = deregister_host)]
+#[orca_macros::seam(domain = "change_host", register = register_host, deregister = deregister_host)]
 pub trait ChangeHost: Send + Sync {
     fn name(&self) -> &str;
 
@@ -88,12 +88,12 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        ChangeHostOp::OPEN => {
+        ChangeHostSeam::OPEN => {
             let req: ChangeProposal = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             encode_reply(&host.open(req).await.map_err(op_failed)?)
         }
-        ChangeHostOp::STATUS => {
+        ChangeHostSeam::STATUS => {
             let req: ChangeRef = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             encode_reply(&host.status(req).await.map_err(op_failed)?)
@@ -144,7 +144,7 @@ mod tests {
     async fn open_and_status_round_trip_through_the_op_wire() {
         let opened = dispatch_op(
             &Fixed("ch-wire"),
-            ChangeHostOp::OPEN,
+            ChangeHostSeam::OPEN,
             serde_json::json!({ "repoUrl": "https://g/o/r", "head": "orca/x", "base": "main", "title": "t", "body": "b" }),
         )
         .await
@@ -154,7 +154,7 @@ mod tests {
         assert_eq!(opened.status, ChangeStatus::Open);
         let status = dispatch_op(
             &Fixed("ch-wire"),
-            ChangeHostOp::STATUS,
+            ChangeHostSeam::STATUS,
             serde_json::json!({ "repoUrl": "https://g/o/r", "number": 7 }),
         )
         .await

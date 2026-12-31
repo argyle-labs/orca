@@ -5,7 +5,7 @@ use contract::{BoxFuture, ToolCtx};
 
 use super::provider::{BackupOutcome, BackupProvider};
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim)]
 pub struct HostBackupConfig {
     #[orca(default)]
     pub include: Vec<String>,

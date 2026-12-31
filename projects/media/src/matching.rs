@@ -1,4 +1,4 @@
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum Check {
     Enforced,
     Skipped,
@@ -11,7 +11,7 @@ impl Check {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 pub struct MatchPolicy {
     pub creator_surname_in_candidate: Check,
     pub title_substring_of_candidate: Check,
@@ -28,34 +28,34 @@ impl Default for MatchPolicy {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct MatchTarget {
     pub title: String,
     pub creator: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct MatchCandidate {
     pub id: String,
     pub title: String,
     pub creator: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum RejectReason {
     CreatorMismatch,
     TitleMismatch,
     NonAsciiTitle,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct Verdict {
     pub candidate_id: String,
     pub accepted: bool,
     pub reason: Option<RejectReason>,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct MatchResult {
     pub accepted: Vec<String>,
     pub verdicts: Vec<Verdict>,

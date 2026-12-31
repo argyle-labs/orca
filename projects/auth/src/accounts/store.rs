@@ -4,14 +4,13 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use utils::id::Id;
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum AccountState {
     Pending,
     Active,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct Account {
     pub id: Id,
     pub unit_id: Id,
@@ -39,8 +38,7 @@ impl Account {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct AccountHolder {
     pub account_id: Id,
     pub consumer_unit_id: Id,
@@ -252,7 +250,7 @@ pub fn delete_holder(conn: &Connection, account_id: &Id, unit: &Id, setting: &st
     )? > 0)
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum JournalStep {
     Started,
     Stored,
@@ -262,7 +260,7 @@ pub enum JournalStep {
     Done,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum JournalStatus {
     Running,
     Rotated,
@@ -272,8 +270,7 @@ pub enum JournalStatus {
     Recovered,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct Rotation {
     pub id: Id,
     pub account_id: Id,

@@ -5,7 +5,6 @@ pub mod store;
 
 use anyhow::{Result, anyhow, bail};
 use contract::account::{AccountKind, CreateRequest, DeleteRequest, NonEmpty, UpdateRequest};
-use derive_tool::orca_tool;
 use utils::id::Id;
 
 pub use rotate::{AccountRotateReport, AccountVerifyReport, Scrub};
@@ -70,8 +69,7 @@ async fn ensure_provider_serves(provider: &str, kind: AccountKind) -> Result<()>
     Ok(())
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(aliases = snake, args, no_clone)]
 #[orca(default)]
 pub struct AccountListArgs {
     #[arg(long)]
@@ -86,8 +84,7 @@ pub struct AccountListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct AccountListOutput {
     pub accounts: Vec<Account>,
     #[orca(skip_if_none)]
@@ -96,12 +93,12 @@ pub struct AccountListOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct AccountIdArgs {
     pub id: Id,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct AccountRotateArgs {
     pub id: Id,
     #[arg(skip)]
@@ -113,8 +110,7 @@ const fn neutralize_rotate(args: &mut AccountRotateArgs) {
     args.preview = true;
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(aliases = snake, args, no_clone, no_default)]
 pub struct AccountCreateArgs {
     #[arg(long)]
     pub unit_id: Id,
@@ -143,8 +139,7 @@ pub struct AccountCreateArgs {
     pub owner_user_id: Option<Id>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(aliases = snake, args, no_clone, no_default)]
 pub struct AccountUpdateArgs {
     pub id: Id,
     #[arg(long = "role", action = clap::ArgAction::Append)]
@@ -181,16 +176,14 @@ fn ensure_owner_allowed(kind: AccountKind, owner: &Id) -> Result<()> {
     Ok(())
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct AccountDeleteOutput {
     pub deleted: bool,
     pub secret_ref: String,
     pub secret_exists: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(aliases = snake, args, no_clone, no_default)]
 pub struct AccountHolderArgs {
     #[arg(long)]
     pub account_id: Id,
@@ -202,29 +195,28 @@ pub struct AccountHolderArgs {
     pub setting: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(aliases = snake, args, no_clone, no_default)]
 pub struct AccountHolderListArgs {
     #[arg(long)]
     pub account_id: Id,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct AccountHolderListOutput {
     pub holders: Vec<AccountHolder>,
 }
 
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(copy, verbatim)]
 pub struct AccountHolderDeleteOutput {
     pub deleted: bool,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct AccountRotationListOutput {
     pub rotations: Vec<Rotation>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "2c3e2303-879b-7042-bb47-f602a8d5d6c5",
     domain = "account",
     verb = "list",
@@ -256,7 +248,7 @@ fn account_list(args: AccountListArgs, _ctx: &contract::ToolCtx) -> Result<Accou
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "af3400f9-800a-7cd7-8689-1924362bf6a8",
     domain = "account",
     verb = "detail",
@@ -350,7 +342,7 @@ async fn create(args: AccountCreateArgs) -> Result<Account> {
     Ok(account)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "b8d048e1-cd74-75f2-9bb8-bfd146bec0e9",
     domain = "account",
     verb = "create",
@@ -426,7 +418,7 @@ async fn update(args: AccountUpdateArgs, ctx: &contract::ToolCtx) -> Result<Acco
     Ok(account)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "9c914353-7c26-7b5f-aa9c-9ed442917db8",
     domain = "account",
     verb = "update",
@@ -507,7 +499,7 @@ async fn delete(id: &Id) -> Result<AccountDeleteOutput> {
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "0b5b1735-04af-7751-a36a-f1ddc193693e",
     domain = "account",
     verb = "delete",
@@ -531,7 +523,7 @@ async fn account_delete(
     Ok(out)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "50fcf7ea-92a7-7025-a6d3-1777db58f9ae",
     domain = "account",
     verb = "rotate",
@@ -543,7 +535,7 @@ async fn account_delete(
     dry_run_aware = true,
     dry_run_neutralize = neutralize_rotate,
     data_mutation = false,
-    description = "Rotate a managed account's credential: store a new value keeping the previous one restorable, apply it on the owning unit and every bound holder, then verify all of them. Any failure restores every unit and the stored value. dryRun lists the units that would change."
+    description = "Rotate a managed account's credential: store a new value keeping the previous one restorable, apply it on the owning unit and every bound holder, then verify all of them. Any failure restores every unit and the stored value. dryRun lists the units that would change.",
 )]
 async fn account_rotate(
     args: AccountRotateArgs,
@@ -560,7 +552,7 @@ async fn account_rotate(
     Ok(report)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "6f1da8dd-ea82-7092-af9d-a1df62155567",
     domain = "account",
     verb = "recover",
@@ -582,7 +574,7 @@ async fn account_recover(
     Ok(report)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "42f03e67-b68e-7417-8990-bb69d26b8760",
     domain = "account",
     verb = "verify",
@@ -604,7 +596,7 @@ async fn account_verify(
     Ok(report)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "b0314c13-8cc4-7a02-80bf-3b14ad246fb7",
     domain = "account.rotation",
     verb = "list",
@@ -620,7 +612,7 @@ fn account_rotation_list(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "34657d26-8ec2-70e2-b93a-0a74af79d51f",
     domain = "account.holder",
     verb = "list",
@@ -636,7 +628,7 @@ fn account_holder_list(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "5b36d626-3dbe-7892-8ab3-901d645b6d5f",
     domain = "account.holder",
     verb = "create",
@@ -676,7 +668,7 @@ async fn account_holder_create(
     Ok(holder)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "adc1a479-74f9-79f1-9c58-8052aad9a064",
     domain = "account.holder",
     verb = "delete",

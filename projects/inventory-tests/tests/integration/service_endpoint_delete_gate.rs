@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 use utils::json::JsonRpcValue;
 
 use contract::RemoteExec;
-use system_services::service_instance::{EndpointRow, endpoint_db};
+use system_services::service_instance::{ServiceInstanceRow, endpoint_db};
 
 const HERE: &str = "sys-here";
 const ALLOWS: &str = "sys-allows";
@@ -54,7 +54,7 @@ fn foreign_endpoint(instance_id: &str, origin: &str) -> anyhow::Result<String> {
 
 fn instance_on_this_system(conn: &db::Conn) -> anyhow::Result<String> {
     db::settings::set(conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE)?;
-    endpoint_db::insert(&EndpointRow {
+    endpoint_db::insert(&ServiceInstanceRow {
         name: "ollama/main".into(),
         host: String::new(),
         runtime: String::new(),

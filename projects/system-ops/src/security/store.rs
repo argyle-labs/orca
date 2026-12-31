@@ -15,7 +15,7 @@ pub const DAY_MS: i64 = 86_400_000;
 pub const DEFAULT_RESOLVED_RETENTION_DAYS: i64 = 30;
 pub const DEFAULT_MAX_RESOLVED_PER_UNIT: usize = 500;
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct Finding {
     pub member_id: String,
     pub unit_id: Id,
@@ -32,7 +32,7 @@ pub struct Finding {
     pub reopen_count: u32,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct MergeCounts {
     pub new: usize,
     pub updated: usize,
@@ -58,7 +58,7 @@ impl Default for Retention {
     }
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct ScannerOutcome {
     pub scanner: String,
     pub ok: bool,
@@ -68,7 +68,7 @@ pub struct ScannerOutcome {
     pub counts: MergeCounts,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct ScanSummary {
     pub member_id: String,
     pub unit_id: Id,
@@ -116,7 +116,7 @@ pub struct ScanSource<'a> {
     pub scanner: &'a str,
 }
 
-#[derive::orca_struct(no_schema, default, verbatim, no_clone)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 pub struct FindingsStore {
     findings: Vec<Finding>,
 }

@@ -5,7 +5,7 @@ use utils::sync::RwLockExt;
 use plugin_abi::ToolRole;
 use utils::json::{JsonRpcValue, JsonSchemaDoc};
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One tool a plugin loaded on a mesh member contributes."
 )]

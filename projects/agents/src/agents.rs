@@ -1,12 +1,10 @@
-use derive_tool::orca_tool;
-
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct AgentEntry {
     pub name: String,
     pub description: String,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct ListAgentsArgs {
     #[arg(long)]
@@ -19,7 +17,7 @@ pub struct ListAgentsArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ListAgentsOutput {
     pub agents: Vec<AgentEntry>,
     #[orca(
@@ -31,18 +29,18 @@ pub struct ListAgentsOutput {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct GetAgentArgs {
     pub name: String,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct GetAgentOutput {
     pub name: String,
     pub prompt: String,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "f8136a00-24c8-7cc0-bda6-a52afd9a35e3",
     domain = "agent",
     verb = "list",
@@ -73,7 +71,7 @@ pub fn list_agents(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "aa7fa0d2-5cf3-7879-9f5c-703d7ac1a96a",
     domain = "agent",
     verb = "detail",

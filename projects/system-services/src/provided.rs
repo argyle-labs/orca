@@ -6,7 +6,7 @@ use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use contract::api::{Finding, Health, HealthState, Mutation};
-use contract::network::{ProviderSeam, ProviderWire, SharedSeam};
+use contract::network::{ItemProvider, ProviderWire, SharedSeam};
 use contract::patch::Apply;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::provider_registry::{ProviderChange, ProviderRegistry};
@@ -30,7 +30,7 @@ const DESIRED_SQL: &str = "CREATE TABLE IF NOT EXISTS provided_desired (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "provided_desired", sql: DESIRED_SQL }
+    orca::SchemaFragment { name: "provided_desired", sql: DESIRED_SQL }
 }
 
 pub(crate) struct ProvidedCache<T> {
@@ -124,7 +124,7 @@ pub(crate) trait Provided: Resource<Item = Self> + Clone {
     type Write: ProviderWire;
 
     fn registry()
-    -> &'static ProviderRegistry<dyn ProviderSeam<Item = Self::Spec, Write = Self::Write>>;
+    -> &'static ProviderRegistry<dyn ItemProvider<Item = Self::Spec, Write = Self::Write>>;
 
     fn cache() -> &'static ProvidedCache<Self::Spec>;
 

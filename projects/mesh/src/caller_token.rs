@@ -11,7 +11,7 @@ pub const DEFAULT_TTL_SECS: i64 = 60;
 
 pub const METHOD: &str = "mesh/exec";
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct CallerClaims {
     pub caller_user_id: String,
     pub caller_username: String,
@@ -20,7 +20,7 @@ pub struct CallerClaims {
     pub args_hash: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 struct LegacyCallerToken {
     caller_user_id: String,
     caller_username: String,

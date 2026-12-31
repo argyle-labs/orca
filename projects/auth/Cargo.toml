@@ -10,13 +10,11 @@ name = "auth"
 path = "src/lib.rs"
 
 [dependencies]
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 tool-registry = { workspace = true }
 inventory = { workspace = true }
 contract = { workspace = true }
 tracing = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 

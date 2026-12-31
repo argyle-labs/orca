@@ -1,10 +1,7 @@
-use derive_tool::orca_tool;
-
 use system::system_id::SystemId;
 use system::system_info_types::SystemInfoReport;
 
-#[derive::snake_aliases]
-#[derive::orca_struct]
+#[orca::object(aliases = snake)]
 pub struct TelemetrySnapshotRow {
     #[orca(description = "The id of the system that recorded this snapshot.")]
     pub system_id: String,
@@ -21,11 +18,11 @@ pub struct TelemetrySnapshotRow {
     pub system: Option<SystemInfoReport>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 #[orca(transparent)]
 pub struct TelemetrySnapshots(pub Vec<TelemetrySnapshotRow>);
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct SystemTelemetryListArgs {
     #[orca(default, alias = "peer_id")]
@@ -100,7 +97,7 @@ fn only_rows_of(id: &str, out: TelemetrySnapshots) -> anyhow::Result<TelemetrySn
     Ok(out)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "31981f67-600f-7c25-8e03-4cac4bf1115c",
     domain = "system.telemetry",
     verb = "list",

@@ -11,11 +11,9 @@ path = "src/lib.rs"
 
 [dependencies]
 fleet-config = { workspace = true }
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 dispatch = { workspace = true, default-features = true }
 contract = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
 
 identities = { workspace = true }

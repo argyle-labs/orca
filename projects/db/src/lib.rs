@@ -114,7 +114,7 @@ pub(crate) fn to_json_obj<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "{}".into())
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct PluginSearchTool {
     pub tool: String,
     #[orca(default = "query")]
@@ -1335,10 +1335,13 @@ pub mod testing {
     }
 }
 
+#[orca::object(
+    no_schema,
+    eq,
+    verbatim,
+    replicate(crate = ::orca, table = "replica_fixture", lww = "updated_at", unique = "name_lower", peer_writable = "name,name_lower,payload"),
+)]
 #[cfg(test)]
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[derive(derive_resource::Replicated)]
-#[replicate(crate = ::macro_runtime, table = "replica_fixture", lww = "updated_at", unique = "name_lower", peer_writable = "name,name_lower,payload")]
 pub(crate) struct ReplicaFixture {
     pub id: String,
     pub name: String,

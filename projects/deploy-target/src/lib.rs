@@ -19,7 +19,7 @@ pub const OP_DESTROY: &str = "destroy";
 pub const OP_ADOPT: &str = "adopt";
 pub const OP_STATUS: &str = "status";
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -37,7 +37,7 @@ pub enum Runtime {
     Vm,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -59,7 +59,7 @@ pub enum TargetKind {
     Quadlet,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -99,7 +99,7 @@ pub enum DeployCapability {
     Status,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     hash,
     verbatim,
@@ -114,7 +114,7 @@ pub struct TargetId {
     pub kind: TargetKind,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "A deploy target as registered with orca: its composite [`TargetId`], the endpoint it reaches, and the capabilities it advertises. This is the row `deploy.list` surfaces and the topology aggregator turns into a node."
 )]
@@ -141,7 +141,7 @@ pub struct Target {
     pub data_roots: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "A workload as orca asks a target to place it. Runtime-agnostic on purpose: the same descriptor is handed to any target kind, and each adapter binds it to its native form (compose service, LXC config, qm/cloud-init, quadlet). This is the seed of the Stage-4 portable workload spec — kept intentionally small for Stage 1 (launch round-trips it; richer fields land with migrate)."
@@ -178,13 +178,13 @@ pub struct WorkloadSpec {
     pub gpu: Option<GpuRequest>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
 pub enum GpuVendor {
     Nvidia,
     Amd,
 }
 
-#[derive::orca_struct(copy, eq, verbatim)]
+#[orca_macros::object(copy, eq, verbatim)]
 pub struct GpuRequest {
     pub vendor: GpuVendor,
     #[orca(
@@ -194,7 +194,7 @@ pub struct GpuRequest {
     pub count: Option<std::num::NonZeroU32>,
 }
 
-#[derive::orca_struct(omit_empty, serialize_only, no_schema, eq, default, verbatim)]
+#[orca_macros::object(omit_empty, serialize_only, no_schema, eq, default, verbatim)]
 pub struct ComposeGpuFields {
     pub deploy: Option<ComposeDeploy>,
     pub devices: Vec<String>,
@@ -206,22 +206,22 @@ pub struct GpuHostFacts {
     pub amd_gids: Vec<u32>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, eq, verbatim)]
+#[orca_macros::object(serialize_only, no_schema, eq, verbatim)]
 pub struct ComposeDeploy {
     pub resources: ComposeResources,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, eq, verbatim)]
+#[orca_macros::object(serialize_only, no_schema, eq, verbatim)]
 pub struct ComposeResources {
     pub reservations: ComposeReservations,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, eq, verbatim)]
+#[orca_macros::object(serialize_only, no_schema, eq, verbatim)]
 pub struct ComposeReservations {
     pub devices: Vec<ComposeDeviceRequest>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, eq, verbatim)]
+#[orca_macros::object(serialize_only, no_schema, eq, verbatim)]
 pub struct ComposeDeviceRequest {
     pub driver: String,
     pub count: ComposeGpuCount,
@@ -295,7 +295,7 @@ impl GpuRequest {
     }
 }
 
-#[derive::orca_struct(default, verbatim)]
+#[orca_macros::object(default, verbatim)]
 pub struct EnvVar {
     pub key: String,
     pub value: String,
@@ -310,7 +310,7 @@ impl EnvVar {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -329,7 +329,7 @@ pub enum MountKind {
     Tmpfs,
 }
 
-#[derive::orca_struct(default, verbatim)]
+#[orca_macros::object(default, verbatim)]
 pub struct Mount {
     #[orca(
         default,
@@ -977,7 +977,7 @@ impl WorkloadSpec {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Outcome of a [`DeployTarget::launch`] / `stop` / `restart` operation."
@@ -1015,7 +1015,7 @@ impl DeployOutcome {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "What to adopt: an existing, orca-unmanaged instance identified by its runtime-native handle (`pct`/`qm` VMID, container id/name). `name` optionally assigns the logical workload name orca will track it under; when absent the adapter derives one from the discovered instance. Runtime-agnostic on purpose — the receiving adapter interprets `native_id` in its own namespace."
 )]
@@ -1030,7 +1030,7 @@ pub struct AdoptRequest {
     pub name: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "A target instance's lifecycle state, reported by [`DeployTarget::status`] without mutating it. Distinct from [`DeployOutcome`] (which describes the result of an *action*): this is a pure observation the transfer engine's verify step polls against the destination before retiring the source."
 )]
@@ -1520,22 +1520,22 @@ impl DeployTarget for DeployProxy {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct LaunchArgs {
     spec: WorkloadSpec,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct ProvisionArgs {
     spec: WorkloadSpec,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct AdoptArgs {
     req: AdoptRequest,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct WorkloadArg {
     workload: String,
 }

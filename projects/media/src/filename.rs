@@ -6,7 +6,7 @@ pub enum NumberKind {
     Volume,
 }
 
-#[derive::orca_struct(copy, eq, no_schema, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, no_schema, rename_all = "snake_case")]
 pub enum NumberEdge {
     Decimal,
     Suffixed,

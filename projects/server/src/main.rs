@@ -8,9 +8,9 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 use contract::config::{Config, DevMode, EntryPoint, OrcaEnv};
 use dev::dev_serve as dev_serve_cmd;
 use dev::mode as dev_mode;
-use orca::mcp;
-use orca::serve;
-use orca::serve::openapi::orca_spec_json;
+use orca_server::mcp;
+use orca_server::serve;
+use orca_server::serve::openapi::orca_spec_json;
 use system_lifecycle::hook::{self as hook_cmd, HookAction};
 
 #[derive(Parser)]
@@ -506,7 +506,7 @@ async fn run() -> Result<()> {
         tee_keep: None,
     })?;
 
-    orca::daemon_client::HttpDaemonClient::install();
+    orca_server::daemon_client::HttpDaemonClient::install();
     dispatch::init()?;
     system::init()?;
 

@@ -33,7 +33,7 @@ const MESH_PEER_FORGET_METHOD: &str = "mesh/peer-forget";
 const MESH_REFRESH_CERT_METHOD: &str = "mesh/refresh-cert";
 const MESH_PUSH_CA_STATE_METHOD: &str = "mesh/push-ca-state";
 
-#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_clone)]
 struct HasCaKeyResult {
     has_key: bool,
     proof: Option<String>,
@@ -43,7 +43,7 @@ fn valid_ca_holder_nonce(nonce: &str) -> bool {
     nonce.len() <= 64 && utils::id::is_uuidv7(nonce)
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_debug)]
+#[orca::object(no_schema, verbatim, no_debug)]
 pub(crate) struct CaKeyPayload {
     pub(crate) cert_pem: String,
     pub(crate) key_pem: Zeroizing<String>,
@@ -61,7 +61,7 @@ impl std::fmt::Debug for CaKeyPayload {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 #[orca(from = "PushCaKeyWire")]
 pub(crate) struct PushCaKeyParams {
     #[orca(flatten)]
@@ -69,7 +69,7 @@ pub(crate) struct PushCaKeyParams {
     pub(crate) auth: Option<crate::exec::CaPushAuth>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PushCaKeyWire {
     cert_pem: String,
     key_pem: Zeroizing<String>,
@@ -91,7 +91,7 @@ impl From<PushCaKeyWire> for PushCaKeyParams {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct RefreshCertParams {
     joiner_hostname: String,
     envelope: Option<pki::SignedEnvelope>,
@@ -99,14 +99,14 @@ struct RefreshCertParams {
     csr_server_pem: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 pub(crate) struct RefreshCsrs {
     pub(crate) joiner_hostname: String,
     pub(crate) csr_client_pem: String,
     pub(crate) csr_server_pem: String,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
 struct RefreshCertResult {
     #[orca(rename = "client_cert_pem")]
     client: String,
@@ -116,7 +116,7 @@ struct RefreshCertResult {
     ca: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_debug)]
+#[orca::object(no_schema, verbatim, no_debug)]
 pub(crate) struct CaStatePayload {
     pub(crate) current_cert_pem: String,
     pub(crate) current_key_pem: Zeroizing<String>,
@@ -140,7 +140,7 @@ impl std::fmt::Debug for CaStatePayload {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 #[orca(from = "PushCaStateWire")]
 pub(crate) struct PushCaStateParams {
     #[orca(flatten)]
@@ -148,7 +148,7 @@ pub(crate) struct PushCaStateParams {
     pub(crate) auth: Option<crate::exec::CaPushAuth>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PushCaStateWire {
     current_cert_pem: String,
     current_key_pem: Zeroizing<String>,
@@ -173,13 +173,13 @@ impl From<PushCaStateWire> for PushCaStateParams {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct FrameHead {
     id: Option<Value>,
     method: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct CaPushFrame<P> {
     params: Option<P>,
 }
@@ -454,7 +454,7 @@ fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
 }
 
 fn handle_peer_forget(peer_cn: &str, request: Request) -> Result<u32> {
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct ForgetParams {
         peer_id: String,
     }
@@ -896,7 +896,7 @@ fn handle_replicate_roots() -> Result<ReplicateRootsResult> {
     Ok(ReplicateRootsResult { roots })
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 struct ReplicateExportParams {
     nonce: String,
 }
@@ -1348,7 +1348,7 @@ mod tests {
 
     #[test]
     fn value_response_ok_serializes_value() {
-        #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Simple {
             x: u32,
         }

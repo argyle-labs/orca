@@ -9,7 +9,7 @@ use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -40,11 +40,11 @@ pub enum ReconcileAction {
     NoOp,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
     rename_all = "snake_case",
-    description = "Typed reason field on a [`ReconcileRow`]. Each variant carries exactly the context the operator needs to understand the action."
+    description = "Typed reason field on a [`ReconcileRow`]. Each variant carries exactly the context the operator needs to understand the action.",
 )]
 #[orca(tag = "kind")]
 #[orca(rename_all_fields = "camelCase")]
@@ -69,7 +69,7 @@ pub enum ReconcileReason {
     SupersededByCompose { live_id: String },
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -82,7 +82,7 @@ pub enum SkipLabelReason {
     Manual,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One row in [`ReconcileOutput::rows`]: the action the reconciler took (or would have taken in dry mode) for one container."
 )]
@@ -95,7 +95,7 @@ pub struct ReconcileRow {
     pub reason: ReconcileReason,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "Per-adapter `list()` failure surfaced alongside the rows from the adapters that succeeded. Mirrors [`crate::AdapterListError`] but carries [`RuntimeKind`] typed so the reconciler can reason about it without re-parsing the string."
 )]
@@ -104,7 +104,7 @@ pub struct AdapterFailure {
     pub message: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     default,
     description = "Result of one reconcile pass — typed, exhaustively enumerated, no opaque JSON value types anywhere on the surface."
 )]
@@ -125,7 +125,7 @@ pub struct ReconcileOutput {
     pub start_errors: Vec<StartFailure>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "A `.start()` call that the adapter rejected. The row that triggered the call is still in [`ReconcileOutput::rows`] with action [`ReconcileAction::Started`] because the reconciler's *decision* was to start it; the failure to actually start is recorded separately so consumers can pair the two."
 )]
@@ -137,7 +137,7 @@ pub struct StartFailure {
     pub message: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct StartedPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -148,7 +148,7 @@ pub struct StartedPayload {
     pub tentative: bool,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct SkippedPolicyPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -158,7 +158,7 @@ pub struct SkippedPolicyPayload {
     pub state: ContainerState,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct SkippedLabelPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -167,7 +167,7 @@ pub struct SkippedLabelPayload {
     pub reason: SkipLabelReason,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct StaleMountBlockedPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -176,8 +176,7 @@ pub struct StaleMountBlockedPayload {
     pub blocked_sources: Vec<PathBuf>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_schema, rename_all = "camelCase")]
+#[orca::object(aliases = snake, no_schema, rename_all = "camelCase")]
 pub struct HeldPendingBreakerPayload {
     pub host: String,
     pub runtime: RuntimeKind,
@@ -1135,7 +1134,14 @@ fn render_held_pending_breaker_body(p: &HeldPendingBreakerPayload) -> String {
     )
 }
 
-#[derive::orca_struct(args, copy, eq, rename_all = "snake_case", description = "The `container.update` action. Folds the former imperative container verbs (`containers.reconcile` / `reconcile_dry` / `unhold` / `unwedge`) onto the six-verb `update{action=…}` shape.", crate = ::macro_runtime)]
+#[orca::object(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The `container.update` action. Folds the former imperative container verbs (`containers.reconcile` / `reconcile_dry` / `unhold` / `unwedge`) onto the six-verb `update{action=…}` shape.",
+    crate = ::orca,
+)]
 pub enum ContainerUpdateAction {
     #[orca(description = "One reconcile pass across every registered adapter.")]
     Reconcile,
@@ -1147,7 +1153,12 @@ pub enum ContainerUpdateAction {
     Unwedge,
 }
 
-#[derive::orca_struct(args, no_clone, description = "Arguments for `container.update`. Fields are validated per action: `runtime` alone (optional) for `reconcile`/`reconcile_dry`; `(host, runtime, container_id)` all required for `unhold`/`unwedge`.", crate = ::macro_runtime)]
+#[orca::object(
+    args,
+    no_clone,
+    description = "Arguments for `container.update`. Fields are validated per action: `runtime` alone (optional) for `reconcile`/`reconcile_dry`; `(host, runtime, container_id)` all required for `unhold`/`unwedge`.",
+    crate = ::orca,
+)]
 #[orca(default)]
 pub struct ContainerUpdateArgs {
     #[arg(long, value_enum)]
@@ -1168,7 +1179,7 @@ pub struct ContainerUpdateArgs {
     pub container_id: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "Untagged so each variant serializes as its bare payload."
@@ -1180,7 +1191,13 @@ pub enum ContainerUpdateOutput {
     Unwedge(ContainersUnwedgeOutput),
 }
 
-#[derive_tool::orca_tool(id = "c2f58d30-e72f-793b-86d2-b18ead02a16c", domain = "container", verb = "update", crate = ::macro_runtime, description = "Drive a container-lifecycle imperative. `reconcile`/`reconcile_dry` run a (real / plan-only) reconcile pass across every registered adapter; `unhold` clears a `Held` breaker record; `unwedge` manually triggers recovery for a wedged container — routing through the same free fns the auto-recovery loop uses (one handler, many skins, [[feedback-cli-api-mcp-one-path]]).")]
+#[orca::tool(
+    id = "c2f58d30-e72f-793b-86d2-b18ead02a16c",
+    domain = "container",
+    verb = "update",
+    crate = ::orca,
+    description = "Drive a container-lifecycle imperative. `reconcile`/`reconcile_dry` run a (real / plan-only) reconcile pass across every registered adapter; `unhold` clears a `Held` breaker record; `unwedge` manually triggers recovery for a wedged container — routing through the same free fns the auto-recovery loop uses (one handler, many skins, [[feedback-cli-api-mcp-one-path]]).",
+)]
 async fn container_update(
     args: ContainerUpdateArgs,
     ctx: &contract::ToolCtx,
@@ -1303,7 +1320,7 @@ fn require_record_keys<'a>(
     Ok((host, runtime, container_id))
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "Tool-facing view of a cleared `BreakerRecord`. Flattened to the fields an operator cares about; timestamps are RFC 3339 strings (`Container` uses the same string-projection pattern at `lib.rs:220-240`)."
 )]
@@ -1319,7 +1336,7 @@ pub struct ContainersUnholdOutput {
     pub previously_held_since: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "Outcome of one `unwedge` action. Flat — `Liveness` is projected to strings at the boundary just like the runtime field."
 )]
@@ -1386,7 +1403,6 @@ mod tests {
         AdapterError, ContainerMount, ContainerPort, ContainerState, RestartPolicy, RuntimeKind,
     };
     use contract::config::{DevMode, Ports};
-    use derive::orca_async;
     use std::collections::HashMap;
     use std::path::Path;
     use std::sync::Mutex;
@@ -2099,7 +2115,7 @@ mod tests {
         captured: Mutex<Vec<notifications::Event>>,
     }
 
-    #[orca_async]
+    #[orca::seam]
     impl Backend for RecordingBackend {
         fn name(&self) -> &'static str {
             "recording"
@@ -2116,7 +2132,7 @@ mod tests {
     #[tokio::test]
     async fn failed_start_does_not_emit_started_notification() {
         struct Forward(Arc<RecordingBackend>);
-        #[orca_async]
+        #[orca::seam]
         impl Backend for Forward {
             fn name(&self) -> &str {
                 self.0.name()
@@ -2213,7 +2229,7 @@ mod tests {
         captured: Arc<Mutex<Vec<Event>>>,
     }
 
-    #[orca_async]
+    #[orca::seam]
     impl Backend for CapturingBackend {
         fn name(&self) -> &'static str {
             "capturing"
@@ -2352,7 +2368,7 @@ mod tests {
     }
 
     struct FailingBackend;
-    #[orca_async]
+    #[orca::seam]
     impl Backend for FailingBackend {
         fn name(&self) -> &'static str {
             "failing"

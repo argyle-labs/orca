@@ -1,10 +1,8 @@
-use derive_tool::orca_tool;
-
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct SystemCertsListArgs {}
 
-#[orca_tool(
+#[orca::tool(
     id = "4c84d53e-5e77-7431-aac8-edd86aa29c9c",
     domain = "system.certs",
     verb = "list",

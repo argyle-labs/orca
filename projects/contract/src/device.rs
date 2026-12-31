@@ -1,9 +1,9 @@
-use crate::network::ProviderSeam;
+use crate::network::ItemProvider;
 use crate::provider_registry::ProviderRegistry;
 
 pub const DEVICE_DOMAIN: &str = "device";
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     copy,
     eq,
@@ -27,7 +27,7 @@ pub enum DeviceClass {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One device as a provider sees it. Reports sharing any identity are one device."
 )]
@@ -55,7 +55,7 @@ pub struct DeviceReport {
     pub area: Option<String>,
 }
 
-pub static DEVICES: ProviderRegistry<dyn ProviderSeam<Item = DeviceReport, Write = DeviceReport>> =
+pub static DEVICES: ProviderRegistry<dyn ItemProvider<Item = DeviceReport, Write = DeviceReport>> =
     ProviderRegistry::empty();
 
 #[cfg(feature = "in-process")]

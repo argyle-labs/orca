@@ -10,7 +10,7 @@ name = "rollout"
 path = "src/lib.rs"
 
 [dependencies]
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 config-source = { workspace = true }
 fleet-config = { workspace = true }
 system = { workspace = true }
@@ -21,9 +21,6 @@ notifications = { workspace = true, default-features = true }
 identities = { workspace = true }
 system-lifecycle = { workspace = true }
 contract = { workspace = true }
-tool-registry = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
 db = { workspace = true, default-features = true }
 secrets = { workspace = true }
 utils = { workspace = true }

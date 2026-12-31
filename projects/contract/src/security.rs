@@ -8,7 +8,7 @@ use utils::id::Id;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(copy, eq, default, ord, ignore_case, rename_all = "lowercase")]
+#[orca_macros::object(copy, eq, default, ord, ignore_case, rename_all = "lowercase")]
 pub enum Severity {
     #[default]
     Unknown,
@@ -28,7 +28,7 @@ impl Severity {
     ];
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One finding as a scanner reports it for a unit. `id` is a CVE or check id; `package`/`file` name what it was found in."
 )]
@@ -47,7 +47,7 @@ pub struct ScannedFinding {
     pub fixed_version: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     description = "What a scanner returns for one unit.\n\nResolution contract — which previously-open findings from this scanner on\nthis unit are marked resolved when absent from `findings`:\n- `coverage: Some(targets)`: only findings whose `package` or `file` is in\n  `targets`. Findings outside the declared coverage are left open.\n- `coverage: None` and `complete: true`: every open finding for\n  (unit, scanner).\n- `coverage: None` and `complete: false`: none; the report only adds and\n  refreshes."
 )]
@@ -59,12 +59,17 @@ pub struct ScanReport {
     pub coverage: Option<Vec<String>>,
 }
 
-#[derive::orca_struct]
+#[orca_macros::object]
 pub struct ScanRequest {
     pub unit_id: Id,
 }
 
-#[derive::orca_seam(domain = "security", register = register_scanner, deregister = deregister_scanner, scope = Namespaced)]
+#[orca_macros::seam(
+    domain = "security",
+    register = register_scanner,
+    deregister = deregister_scanner,
+    scope = Namespaced,
+)]
 pub trait SecurityScanner: Send + Sync {
     fn name(&self) -> &str;
 
@@ -140,7 +145,7 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        SecurityScannerOp::SCAN => {
+        SecurityScannerSeam::SCAN => {
             let req: ScanRequest = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             let out = scanner.scan(req).await.map_err(op_failed)?;
@@ -214,7 +219,7 @@ mod tests {
         let unit = utils::id::new();
         let out = dispatch_op(
             &Fake,
-            SecurityScannerOp::SCAN,
+            SecurityScannerSeam::SCAN,
             serde_json::json!({ "unitId": unit }),
         )
         .await
@@ -224,7 +229,7 @@ mod tests {
         assert!(
             dispatch_op(
                 &Fake,
-                SecurityScannerOp::SCAN,
+                SecurityScannerSeam::SCAN,
                 serde_json::json!({ "unitId": "node-17" })
             )
             .await

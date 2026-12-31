@@ -113,7 +113,7 @@ fn resolve_log_path(home: &std::path::Path) -> String {
     format!("{logs_dir}/{APP_DAEMON_JSONL_FILE}")
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct LogLine {
     #[orca(
         description = "Best-effort parsed severity (`error`|`warn`|`info`|`debug`|`trace`), or `None` for lines with no recognizable level token."
@@ -123,7 +123,7 @@ pub struct LogLine {
     pub message: String,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct LogsArgs {
     #[arg(long)]
@@ -151,7 +151,7 @@ pub struct LogsArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct LogsOutput {
     #[orca(description = "The resolved log path that was read.")]
     pub path: String,

@@ -1,5 +1,4 @@
 use anyhow::Result;
-use derive_tool::orca_tool;
 use system::system_id::SystemId;
 
 use crate::update_pin::{FLEET_SCOPE, PinStore, list_query, scope_of};
@@ -9,7 +8,7 @@ const PLUGIN_PINS: PinStore = PinStore {
 };
 const SCOPE_SEPARATOR: char = '@';
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct PluginPin {
     #[orca(description = "The pinned plugin's name.")]
     pub plugin: String,
@@ -19,7 +18,7 @@ pub struct PluginPin {
     pub version: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PluginPins {
     pub pins: Vec<PluginPin>,
     #[orca(
@@ -31,7 +30,7 @@ pub struct PluginPins {
     pub total: Option<u64>,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct PluginPinSetArgs {
     #[arg(value_name = "PLUGIN")]
@@ -46,7 +45,7 @@ pub struct PluginPinSetArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct PluginPinClearArgs {
     #[arg(value_name = "PLUGIN")]
@@ -58,7 +57,7 @@ pub struct PluginPinClearArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct PluginPinListArgs {
     #[orca(optional)]
@@ -160,7 +159,7 @@ fn listed(held: HeldPlugins, args: PluginPinListArgs) -> PluginPins {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f6a52-3c1e-7b4d-9a2f-5e8c0d1b7a41",
     domain = "plugin",
     verb = "update.pin.set",
@@ -179,7 +178,7 @@ pub(crate) async fn plugin_pin_set(
     Ok(listed(HeldPlugins::load()?, PluginPinListArgs::default()))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f6a52-3c1e-7b4d-9a2f-5e8c0d1b7a42",
     domain = "plugin",
     verb = "update.pin.clear",
@@ -194,7 +193,7 @@ pub(crate) fn plugin_pin_clear(
     Ok(listed(HeldPlugins::load()?, PluginPinListArgs::default()))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f6a52-3c1e-7b4d-9a2f-5e8c0d1b7a43",
     domain = "plugin",
     verb = "update.pin.list",

@@ -13,7 +13,7 @@ use crate::common::{
 use crate::network::Wifi;
 use crate::storage::ExportProtocol;
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum SystemKind {
     ProxmoxNode,
     Lxc,
@@ -22,7 +22,7 @@ pub enum SystemKind {
     Workstation,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "kebab-case",
@@ -34,7 +34,7 @@ pub enum SystemRole {
     Gateway,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Power {
     pub ups: Vec<String>,
@@ -44,7 +44,7 @@ pub struct Power {
     pub wake_on_lan: Option<bool>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Tailscale {
     #[orca(optional)]
@@ -55,7 +55,7 @@ pub struct Tailscale {
     pub tags: Vec<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct OrcaUi {
     #[orca(optional)]
@@ -66,7 +66,7 @@ pub struct OrcaUi {
     pub route: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct OrcaInstall {
     #[orca(optional)]
@@ -79,7 +79,7 @@ pub struct OrcaInstall {
     pub ui: Option<OrcaUi>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Interface {
     pub name: InterfaceName,
@@ -94,7 +94,7 @@ pub struct Interface {
     pub vlan: Option<Vlan>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum ContainerDriver {
     Bridge,
     Macvlan,
@@ -102,7 +102,7 @@ pub enum ContainerDriver {
     Internal,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct AddressPool {
     #[orca(optional)]
@@ -113,7 +113,7 @@ pub struct AddressPool {
     pub range: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A container network on this system, for either engine, shared by several workloads or tied to the host. A network private to one app belongs to its plugin manifest."
@@ -134,7 +134,7 @@ pub struct ContainerNetwork {
     pub ipv6: Option<AddressPool>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct RelativeCores {
     pub of_host: String,
@@ -142,7 +142,7 @@ pub struct RelativeCores {
     pub reserve: Option<u32>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     serialize_only,
     verbatim,
@@ -170,7 +170,7 @@ impl ByTomlType for Cores {
 
 deserialize_by_toml_type!(Cores);
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Resources {
     #[orca(optional)]
@@ -203,7 +203,7 @@ fn with_tailnet(routes: &[RouteDecl], tailnet: bool) -> Vec<RouteDecl> {
     resolved
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "What this system's workloads get when they leave a field out."
@@ -213,7 +213,7 @@ pub struct WorkloadDeclDefaults {
     pub kind: RuntimeId,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct System {
     pub name: Slug,
@@ -247,7 +247,7 @@ impl System {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     partial_eq,
     rename_all = "snake_case",
     description = "`…/<name>/system.toml`: a machine, or a workload that runs its own things. Its parent is the system or cluster whose folder holds it. Its `kind` says how it runs on its parent. `[system.default_workload]` fills in what its workloads leave out. `runtimes` lists what it provides; its plugins' manifests derive this, and declaring it overrides them."
@@ -261,14 +261,14 @@ pub struct SystemFile {
     pub body: WorkloadBody,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Fronts {
     pub workload: String,
     pub network: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A port this thing serves, declared for things without a plugin manifest."
@@ -280,7 +280,7 @@ pub struct ServedPort {
     pub name: Slug,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "What a workload runs: its image, the plugin that manages it, the workload it fronts and the ports it serves."
@@ -296,7 +296,7 @@ pub struct Runs {
     pub serves: Vec<ServedPort>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct WorkloadDecl {
     #[orca(optional)]
@@ -331,7 +331,7 @@ impl WorkloadDecl {
     }
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Attach {
     pub network: String,
@@ -341,7 +341,7 @@ pub struct Attach {
     pub ipv6: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A dataset mounted into the workload, through a named export (or a protocol orca picks an export for), or directly when the workload's system provides the dataset (`local = true`). Without `credential` the export's default is used."
@@ -363,14 +363,14 @@ pub struct DatasetMount {
     pub local: Option<bool>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Appdata {
     #[orca(optional)]
     pub at: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct SlotBinding {
     pub dataset: String,
@@ -384,7 +384,7 @@ pub struct SlotBinding {
     pub local: Option<bool>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "What fills a plugin's mount slot: a dataset name, or `{ dataset, access, credential, export, local }`; `local = true` mounts it directly on the dataset's primary or secondary. The plugin's manifest owns the container path."
@@ -395,7 +395,7 @@ pub enum MountBinding {
     Bound(SlotBinding),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "`[override]`: a deliberate departure from any of the plugin manifest's defaults (image, port, appdata, mount-slot paths, resources); `reason` says why."
@@ -415,7 +415,7 @@ pub struct ManifestOverride {
     pub reason: String,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct WorkloadBackup {
     #[orca(rename = "type")]
@@ -429,13 +429,13 @@ pub struct WorkloadBackup {
     pub schedule: Option<String>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum PortProtocol {
     Tcp,
     Udp,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct ForwardTo {
     pub workload: String,
@@ -443,7 +443,7 @@ pub struct ForwardTo {
     pub port: Option<u16>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A port forward from `network` (wan) to the workload. `port` is the outside port; `to.port` defaults to the service's port."
@@ -456,13 +456,13 @@ pub struct Forward {
     pub to: ForwardTo,
 }
 
-#[derive::orca_struct(partial_eq, rename_all = "snake_case")]
+#[orca_macros::object(partial_eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct BroughtPlugin {
     pub config: PluginConfig,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     partial_eq,
     rename_all = "snake_case",
     description = "`…/workloads/<name>.toml`: one VM, LXC or container. Its parent is the system whose `workloads/` folder holds it. Without `kind` it runs as its parent's `default_workload.kind`. With a `plugin` it is a placement: the plugin's manifest supplies image, ports and container paths."
@@ -474,7 +474,7 @@ pub struct WorkloadFile {
     pub body: WorkloadBody,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct DatasetCache {
     pub dataset: String,
@@ -482,13 +482,13 @@ pub struct DatasetCache {
     pub budget: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct EndpointCache {
     pub endpoint: EndpointDecl,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct VolumeCache {
     pub volume: String,
@@ -496,7 +496,7 @@ pub struct VolumeCache {
     pub budget: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A runner's build cache: a dataset or a host volume (each with an optional size budget), or a cache service endpoint."
@@ -508,7 +508,7 @@ pub enum RunnerCache {
     Endpoint(EndpointCache),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A CI runner registered with a forge (a release source name): the labels it serves, how many jobs run at once, its cache, the network its jobs egress through, and how long a stopping runner waits for jobs to finish."
@@ -529,14 +529,14 @@ pub struct CiRunner {
     pub stop_grace: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Ci {
     #[orca(default)]
     pub runner: Vec<CiRunner>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     partial_eq,
     rename_all = "snake_case",
     description = "What a workload carries, whether it is one file or a folder with its own system.toml: resources, interfaces, attachments, mounts (`[[mount]]` without a plugin, `[mounts]` slots with one), an `[override]`, appdata, backups, forwards, secrets, CI runners, the SSIDs a Wi-Fi controller serves and the plugin it brings."
@@ -570,7 +570,7 @@ pub struct WorkloadBody {
     pub plugin: Option<BroughtPlugin>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct StandalonePlugin {
     pub name: Slug,
@@ -586,7 +586,7 @@ pub struct StandalonePlugin {
     pub run_on: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     serialize_only,
     verbatim,
@@ -599,7 +599,7 @@ pub enum PluginResolution {
     Repo(Repo),
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, rename_all = "snake_case")]
+#[orca_macros::object(deserialize_only, no_schema, rename_all = "snake_case")]
 struct ResolutionFields {
     #[orca(optional)]
     source: Option<String>,
@@ -629,7 +629,7 @@ impl<'de> utils::serde::Deserialize<'de> for PluginResolution {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     partial_eq,
     rename_all = "snake_case",
     description = "`…/plugins/<name>.toml`: a standalone plugin on the enclosing system or cluster; the file existing is the declaration. Without `version` it tracks the newest release on its channel, which defaults to `stable` regardless of the fleet's channel. It resolves by name from the fleet's sources in order, from one `source` only, or from an exact `repo`."
@@ -641,7 +641,7 @@ pub struct PluginFile {
     pub config: Option<PluginConfig>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct ClusterStorage {
     pub name: Slug,
@@ -649,7 +649,7 @@ pub struct ClusterStorage {
     pub dataset: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     verbatim,
@@ -674,13 +674,13 @@ impl From<AllMembers> for bool {
     }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct ClusterMembers {
     pub members: AllMembers,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "How to reach a cluster: `{ members = true }` tries every node in the cluster folder in fallback order, or any endpoint."
@@ -691,7 +691,7 @@ pub enum ClusterEndpoint {
     Endpoint(EndpointDecl),
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Cluster {
     pub name: Slug,
@@ -702,7 +702,7 @@ pub struct Cluster {
     pub storage: Vec<ClusterStorage>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "`<cluster>/cluster.toml`: a cluster of nodes; its folder holds the member systems."

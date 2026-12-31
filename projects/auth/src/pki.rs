@@ -1,27 +1,24 @@
 use ::pki::{self as sdk_pki, Capability};
-use derive_tool::orca_tool;
 use std::path::PathBuf;
 
 fn pki_dir() -> PathBuf {
     contract::config::pki_dir().unwrap_or_default()
 }
 
-#[derive::orca_struct(args, copy, eq, default, rename_all = "lowercase")]
+#[orca::object(args, copy, eq, default, rename_all = "lowercase")]
 pub enum PkiKind {
     #[default]
     Ca,
     Cert,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct PkiCertEntry {
     pub plugin_id: String,
     pub cert_path: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(aliases = snake, args, no_clone)]
 #[orca(default)]
 pub struct PkiCreateArgs {
     #[arg(long, default_value = "ca")]
@@ -37,7 +34,7 @@ pub struct PkiCreateArgs {
     pub capability: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 #[orca(default)]
 pub struct PkiCreateOutput {
     #[orca(skip_if = "String::is_empty")]
@@ -57,7 +54,7 @@ pub struct PkiCreateOutput {
     pub key_path: String,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct PkiListArgs {
     #[arg(long)]
@@ -70,8 +67,7 @@ pub struct PkiListArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
+#[orca::object(aliases = snake, no_clone)]
 pub struct PkiListOutput {
     pub certs: Vec<PkiCertEntry>,
     #[orca(
@@ -83,7 +79,7 @@ pub struct PkiListOutput {
     pub total: Option<u64>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "5c65615a-7240-7e13-9019-4c3bd4369578",
     domain = "pki",
     verb = "create",
@@ -131,7 +127,7 @@ fn pki_create(
     Ok(out)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "b82a1ad4-9ba2-776b-ab54-98c059ccae54",
     domain = "pki",
     verb = "list",

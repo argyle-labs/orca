@@ -44,7 +44,7 @@ impl fmt::Display for WebRegistryError {
 
 impl std::error::Error for WebRegistryError {}
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "An observable record that an exact path is contested by more than one provider. Surfaced (via [`conflicts`]) so the user can see e.g. \"path `/` is contested by peacock and X\" and pick the owner with [`set_owner`]."
@@ -60,7 +60,7 @@ pub struct WebConflict {
     pub contenders: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     omit_empty,
     eq,
     verbatim,
@@ -150,7 +150,7 @@ pub const CAP_CSP_STYLE_HASH: &str = "csp_style_hash=";
 
 pub const CAP_CSP_STYLE_ATTR_HASH: &str = "csp_style_attr_hash=";
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "One request the server hands a [`WebProvider`]. Body is base64 so the typed contract carries arbitrary bytes without a `serde_json::Value` escape hatch."
@@ -177,7 +177,7 @@ pub struct WebRequest {
     pub body_b64: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "One response a [`WebProvider`] returns for a [`WebRequest`]. Body is base64 for the same reason as the request."
 )]
@@ -207,11 +207,11 @@ impl WebResponse {
     }
 }
 
-#[derive::orca_seam(
+#[orca_macros::seam(
     domain = "web",
     register = register_provider,
     deregister = deregister_provider,
-    state(route: WebRoute = binding_route)
+    state(route: WebRoute = binding_route),
 )]
 pub trait WebProvider: Send + Sync {
     fn name(&self) -> &str;
@@ -700,7 +700,7 @@ mod tests {
     async fn web_proxy_render_success_deserializes_response() {
         let serialized = guard();
         let invoke: InvokeThunk = Arc::new(|op: &str, args: utils::json::JsonRpcValue, _call| {
-            assert_eq!(op, WebProviderOp::RENDER);
+            assert_eq!(op, WebProviderSeam::RENDER);
             assert_eq!(args["path"], "/hello");
             Ok(serde_json::json!({
                 "status": 200,

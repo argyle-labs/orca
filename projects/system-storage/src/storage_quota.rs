@@ -6,7 +6,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use utils::sync::LockExt;
 
-use derive_tool::orca_tool;
 use notifications::{Event, EventClass, Severity};
 
 use crate::storage_lease::{LeaseSnapshot, LeaseStore};
@@ -67,7 +66,7 @@ static ENFORCE_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 static LIST_CACHE: Mutex<Option<(Instant, String, StorageQuotaListOutput)>> = Mutex::new(None);
 static LIST_GENERATION: AtomicU64 = AtomicU64::new(0);
 
-#[derive::orca_struct(copy, eq, hash, rename_all = "kebab-case")]
+#[orca::object(copy, eq, hash, rename_all = "kebab-case")]
 pub enum PathClass {
     CargoTarget,
     CiCache,
@@ -83,7 +82,7 @@ impl PathClass {
     }
 }
 
-#[derive::orca_struct(args)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct QuotaConfig {
     #[arg(long)]
@@ -170,7 +169,7 @@ impl QuotaConfig {
     }
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct ClassBudget {
     pub class: PathClass,
     pub budget_bytes: u64,
@@ -189,7 +188,7 @@ fn parse_budget(s: &str) -> Result<ClassBudget, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid budget JSON: {e}"))
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct RefusedRoot {
     pub path: String,
     pub reason: String,
@@ -923,7 +922,7 @@ fn class_used(scan: &Scan, class_idx: usize) -> u64 {
         .sum()
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct FloorShortfall {
     pub volume: String,
     pub need_bytes: u64,
@@ -1065,7 +1064,7 @@ fn plan_evictions(scan: &Scan, limits: FloorLimits, now_unix: u64) -> Plan {
     state.plan
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca::object(copy, eq, rename_all = "kebab-case")]
 pub enum EvictionOutcome {
     Planned,
     Deleted,
@@ -1074,7 +1073,7 @@ pub enum EvictionOutcome {
     Failed,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct Eviction {
     pub path: String,
     pub class: PathClass,
@@ -1651,13 +1650,13 @@ fn parse_stored(scope: &str, raw: &str, local: &str) -> anyhow::Result<QuotaConf
     Ok(cfg)
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 #[orca(default)]
 struct LegacyBudgetMembers {
     budgets: Vec<LegacyBudgetMember>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
 #[orca(default)]
 struct LegacyBudgetMember {
     member: Option<String>,
@@ -1918,11 +1917,11 @@ pub(crate) fn canonical_home(home: Option<&Path>) -> Option<PathBuf> {
     home.and_then(|h| std::fs::canonicalize(h).ok())
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct StorageQuotaListArgs {}
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct ClassReport {
     pub class: PathClass,
     pub budget_bytes: u64,
@@ -1935,7 +1934,7 @@ pub struct ClassReport {
     pub crossing: Vec<String>,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct VolumeReport {
     pub mount: String,
     pub total_bytes: u64,
@@ -1944,7 +1943,7 @@ pub struct VolumeReport {
     pub below_floor: bool,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct StorageQuotaListOutput {
     pub configured: bool,
     pub enabled: bool,
@@ -2047,7 +2046,7 @@ fn store_list(generation: u64, key: String, out: &StorageQuotaListOutput) {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "a5c6b426-8219-71c6-94be-9b225cbedcd9",
     domain = "storage.quota",
     verb = "list",
@@ -2142,11 +2141,11 @@ async fn quota_list(home: Option<&Path>) -> anyhow::Result<StorageQuotaListOutpu
     Ok(out)
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct StorageQuotaEnforceArgs {}
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct StorageQuotaEnforceOutput {
     pub dry_run: bool,
     pub evictions: Vec<Eviction>,
@@ -2173,7 +2172,7 @@ pub struct StorageQuotaEnforceOutput {
     pub expired_leases: Vec<crate::storage_lease::Lease>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct BuildCachePrune {
     #[orca(
         optional,
@@ -2221,7 +2220,7 @@ async fn prune_build_caches(
     out
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct DanglingImagePrune {
     #[orca(
         optional,
@@ -2621,7 +2620,7 @@ async fn notify_enforce_outcome(out: &StorageQuotaEnforceOutput) {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "a0634e73-477a-7da8-bb06-9a57462373b9",
     domain = "storage.quota",
     verb = "enforce",
@@ -2732,7 +2731,7 @@ fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow
     Ok(())
 }
 
-#[derive::orca_struct(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct StorageQuotaConfigUpsertArgs {
     #[arg(long)]
@@ -2745,14 +2744,14 @@ pub struct StorageQuotaConfigUpsertArgs {
     pub config: QuotaConfig,
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct StorageQuotaConfigUpsertOutput {
     pub scope: String,
     pub config: QuotaConfig,
     pub warning: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "f07add29-6e28-79d9-9991-cde35314c510",
     domain = "storage.quota.config",
     verb = "upsert",

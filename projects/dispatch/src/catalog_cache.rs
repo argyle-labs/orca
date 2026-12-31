@@ -9,7 +9,7 @@ pub const VERSION_PATH: &str = "/api/catalog/version";
 const MAX_CACHED_CATALOGS: usize = 8;
 const CACHE_EXTENSION: &str = "json";
 
-#[derive::orca_struct(no_schema, verbatim, eq)]
+#[orca::object(no_schema, verbatim, eq)]
 pub struct CatalogVersion {
     pub epoch: u64,
     pub generation: u64,
@@ -18,7 +18,7 @@ pub struct CatalogVersion {
     pub can_mutate: bool,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca::object(no_schema, verbatim, no_clone)]
 struct CachedCatalog {
     url: String,
     path: String,

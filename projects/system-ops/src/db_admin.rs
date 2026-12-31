@@ -1,5 +1,3 @@
-use derive_tool::orca_tool;
-
 fn run_migrate(
     direction: db::MigrateDirection,
     steps: usize,
@@ -19,7 +17,7 @@ fn run_migrate(
     })
 }
 
-#[derive::orca_struct(copy, verbatim)]
+#[orca::object(copy, verbatim)]
 pub struct DbStatusReport {
     #[orca(
         description = "Highest applied migration version (YYYYMMDDHHMMSS timestamp, or 0 if only the apply_schema baseline has run)."
@@ -31,7 +29,7 @@ pub struct DbStatusReport {
     pub pending: u32,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct DbMigrateReport {
     pub before: i64,
     pub after: i64,
@@ -40,7 +38,7 @@ pub struct DbMigrateReport {
     pub direction: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -53,7 +51,7 @@ pub enum DbDetailView {
     Stats,
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct DbDetailArgs {
     #[arg(long, value_enum, default_value = "summary")]
@@ -62,7 +60,7 @@ pub struct DbDetailArgs {
     pub view: DbDetailView,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "`db.detail` payload — one variant per `view`."
@@ -73,7 +71,7 @@ pub enum DbDetailOutput {
     Stats(DbStatsReport),
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "32540b2f-d7b3-7696-a18b-89fcac72306b",
     domain = "db",
     verb = "detail",
@@ -111,7 +109,7 @@ fn db_detail(args: DbDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbD
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -131,7 +129,7 @@ pub enum DbUpdateAction {
     Compact,
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct DbUpdateArgs {
     #[arg(long, value_enum)]
     #[orca(description = "Which maintenance action to run.")]
@@ -158,7 +156,7 @@ pub struct DbUpdateArgs {
 
 pub const INCREMENTAL_PAGES: u32 = 4096;
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -174,7 +172,7 @@ pub enum Compaction {
     Incremental,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "`db.update` payload — one variant per `action`."
@@ -186,7 +184,7 @@ pub enum DbUpdateOutput {
     Compact(DbCompactReport),
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "86487502-82db-7446-bd36-0517110ed6f3",
     domain = "db",
     verb = "update",
@@ -258,14 +256,14 @@ fn db_compact(compaction: Compaction) -> anyhow::Result<DbCompactReport> {
     })
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct TableStatRow {
     pub name: String,
     pub bytes: i64,
     pub rows: i64,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct DbStatsReport {
     #[orca(description = "Total bytes across all user tables (sum of `tables[].bytes`).")]
     pub total_bytes: i64,
@@ -273,14 +271,14 @@ pub struct DbStatsReport {
     pub tables: Vec<TableStatRow>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct DbSweepReport {
     pub table: String,
     pub days: u32,
     pub rows_removed: u64,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct DbCompactReport {
     pub mode: String,
     pub bytes_before: i64,

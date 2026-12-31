@@ -1,6 +1,5 @@
 pub mod store;
 
-use derive_tool::orca_tool;
 use utils::id::Id;
 
 use store::{DAY_MS, Retention, ScanSummary};
@@ -71,7 +70,7 @@ fn require_verified_dispatch() -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(args, no_clone, no_default)]
 pub struct SecurityScanArgs {
     #[arg(long)]
     pub unit_id: Id,
@@ -80,7 +79,7 @@ pub struct SecurityScanArgs {
     pub scanner: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "818631a1-8737-7cb6-8118-70e7d8e94e23",
     domain = "security",
     verb = "scan",

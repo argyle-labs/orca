@@ -135,8 +135,8 @@ fn every_id_argument_is_a_uuid() {
 }
 
 #[test]
-fn no_two_registered_tools_share_an_id() {
+fn no_two_registered_tools_share_an_id_or_name() {
     if let Err(e) = dispatch::validate_tool_ids() {
-        panic!("duplicate tool ids: {e}");
+        panic!("duplicate tool ids or names: {e}");
     }
 }

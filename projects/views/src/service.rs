@@ -1,5 +1,4 @@
 use contract::ToolCtx;
-use derive_tool::orca_tool;
 use system_services::service_instance::ServiceInstanceView;
 use tool_registry::NoArgs;
 
@@ -14,7 +13,7 @@ use crate::model::{
 };
 use crate::source::{Member, subject, system_ref};
 
-#[derive::orca_struct(serialize_only, no_schema, no_clone, rename_all = "camelCase")]
+#[orca::object(serialize_only, no_schema, no_clone, rename_all = "camelCase")]
 struct Enable<'a> {
     name: &'a str,
     enabled: bool,
@@ -172,7 +171,7 @@ async fn inputs(ctx: &ToolCtx) -> anyhow::Result<(Vec<ServiceInstanceView>, Vec<
     )
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b57d4-fca8-7813-9a2e-d198592082ce",
     domain = "service",
     verb = "overview",
@@ -180,14 +179,14 @@ async fn inputs(ctx: &ToolCtx) -> anyhow::Result<(Vec<ServiceInstanceView>, Vec<
     core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "system.list"],
-    description = "Every service instance orca manages and where it runs, counted by runtime and system, with any turned-off service as attention."
+    description = "Every service instance orca manages and where it runs, counted by runtime and system, with any turned-off service as attention.",
 )]
 async fn service_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<ServiceList> {
     let (instances, roster) = inputs(ctx).await?;
     Ok(list(&instances, &roster, ctx))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b581e-8688-7a32-a75d-e7eb51158373",
     domain = "service",
     verb = "view",
@@ -195,7 +194,7 @@ async fn service_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<S
     core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "system.list"],
-    description = "One service: where it runs, its state, and how many routes it has, by seam. Its addresses are on its routes page."
+    description = "One service: where it runs, its state, and how many routes it has, by seam. Its addresses are on its routes page.",
 )]
 async fn service_view_verb(args: ServiceIdArgs, ctx: &ToolCtx) -> anyhow::Result<ServiceView> {
     let (instances, roster) = inputs(ctx).await?;

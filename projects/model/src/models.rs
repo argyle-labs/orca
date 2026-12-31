@@ -8,7 +8,7 @@ use utils::BoxFuture;
 use utils::id::Id;
 use utils::sync::RwLockExt;
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -33,10 +33,12 @@ impl ModelProvider {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A model orca can talk to: where it runs, the provider's model name, and whether it is the default.",
     filter(name = ModelFilter, description = "Which models a list returns."),
-    sort(name = ModelSortKey, description = "What a model list is ordered by.")
+    sort(name = ModelSortKey, description = "What a model list is ordered by."),
+    resource = "models",
+    verbs(list, get, create, patch, delete),
 )]
 pub struct OrcaModel {
     pub id: Id,
@@ -75,13 +77,13 @@ pub struct OrcaModel {
     pub health: Health,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a model by id.")]
+#[orca::object(args, no_default, description = "Address a model by id.")]
 pub struct ModelKey {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive::orca_struct(args, no_debug, no_default, description = "A new model.")]
+#[orca::object(args, no_debug, no_default, description = "A new model.")]
 pub struct ModelDraft {
     #[arg(long)]
     pub name: String,
@@ -111,7 +113,7 @@ pub struct ModelDraft {
     pub api_key: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     default,
     no_debug,
@@ -170,8 +172,6 @@ impl std::fmt::Debug for ModelChanges {
             .finish()
     }
 }
-
-tool_registry::orca_resource!(collection OrcaModel = "models", [list, get, create, patch, delete]);
 
 fn key_name(name: &str) -> String {
     format!("model.{name}.api_key")

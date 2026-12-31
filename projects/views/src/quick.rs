@@ -3,7 +3,6 @@ use std::time::Duration;
 use utils::sync::RwLockExt;
 
 use contract::{JsonAny, ToolCtx};
-use derive_tool::orca_tool;
 use serde::Serialize;
 use system_services::service_instance::ServiceInstanceView;
 use tool_registry::NoArgs;
@@ -28,7 +27,7 @@ const ADDRESS_ORDER: [&str; 5] = [
     "tailscale_v4",
 ];
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca::object(eq, rename_all = "snake_case")]
 #[orca(tag = "kind", deny_unknown)]
 pub enum QuickOfferSpec {
     OpenUrl { url: String },
@@ -37,7 +36,7 @@ pub enum QuickOfferSpec {
     RunPlan { verb: String, args: JsonAny },
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct QuickOfferRequest {
     pub key: String,
@@ -47,7 +46,7 @@ pub struct QuickOfferRequest {
     pub destructive: bool,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct QuickItemRequest {
     pub key: String,
@@ -62,7 +61,7 @@ pub struct QuickItemRequest {
     pub role: Option<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 #[orca(deny_unknown)]
 pub struct QuickContribution {
     pub key: String,
@@ -300,12 +299,12 @@ fn host_only(address: &str) -> &str {
     }
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct WakeArgs<'a> {
     id: &'a str,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct SleepArgs {
     force: bool,
 }
@@ -632,7 +631,7 @@ fn owned_apps<'a>(
         .collect())
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019f6b21-4c3a-7d8e-9f10-2a3b4c5d6e71",
     domain = "quick",
     verb = "view",

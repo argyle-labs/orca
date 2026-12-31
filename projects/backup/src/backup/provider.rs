@@ -8,7 +8,7 @@ use contract::{BoxFuture, ToolCtx};
 
 pub use contract::backup::BackupOutcome;
 
-#[derive::orca_seam(
+#[orca::seam(
     path = contract::seam,
     domain = DOMAIN_KIND,
     register = register_provider,
@@ -27,12 +27,12 @@ pub trait BackupProvider: Send + Sync {
         self.name()
     }
 
-    #[orca_seam(proxy)]
+    #[orca(proxy)]
     fn instances(&self) -> Result<Vec<String>> {
         Ok(vec!["default".to_owned()])
     }
 
-    #[orca_seam(named, after = super::proxy::layout_or_flat)]
+    #[orca(named, after = super::proxy::layout_or_flat)]
     fn layout(&self, instance: &str) -> Vec<String> {
         vec![self.name().to_owned(), instance.to_owned()]
     }
@@ -43,16 +43,16 @@ pub trait BackupProvider: Send + Sync {
 
     fn backup<'a>(
         &'a self,
-        #[orca_seam(rename = "payload_dir")] payload_dir: &'a Path,
+        #[orca(rename = "payload_dir")] payload_dir: &'a Path,
         instance: &'a str,
-        #[orca_seam(skip)] ctx: &'a ToolCtx,
+        #[orca(skip)] ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<BackupOutcome>>;
 
     fn restore<'a>(
         &'a self,
-        #[orca_seam(rename = "payload_dir")] payload_dir: &'a Path,
+        #[orca(rename = "payload_dir")] payload_dir: &'a Path,
         instance: &'a str,
-        #[orca_seam(skip)] ctx: &'a ToolCtx,
+        #[orca(skip)] ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>>;
 }
 

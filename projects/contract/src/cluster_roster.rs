@@ -3,7 +3,7 @@ use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
-#[derive::orca_struct(verbatim)]
+#[orca_macros::object(verbatim)]
 pub struct ClusterEntry {
     #[orca(
         description = "Logical endpoint name (e.g. the proxmox endpoint the cluster was fetched from). Multiple endpoints can report the same cluster."
@@ -15,14 +15,18 @@ pub struct ClusterEntry {
     pub nodes: Vec<ClusterNode>,
 }
 
-#[derive::orca_struct(verbatim)]
+#[orca_macros::object(verbatim)]
 pub struct ClusterNode {
     pub name: String,
     pub ip: Option<String>,
     pub online: Option<bool>,
 }
 
-#[derive::orca_seam(domain = "cluster_roster", register = register_backend, deregister = deregister_backend)]
+#[orca_macros::seam(
+    domain = "cluster_roster",
+    register = register_backend,
+    deregister = deregister_backend,
+)]
 #[async_trait::async_trait]
 pub trait ClusterRoster: Send + Sync {
     fn name(&self) -> &str;

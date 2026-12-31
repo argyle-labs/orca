@@ -7,11 +7,11 @@ use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = camel,
     eq,
     verbatim,
-    description = "A network endpoint a claimed workload listens on. Enables service-identity correlation: a runtime [`crate::service_identity::ServiceRegistration`] keyed by `(host, port)` joins to the claim whose `endpoints` contain that port on a matching host."
+    description = "A network endpoint a claimed workload listens on. Enables service-identity correlation: a runtime [`crate::service_identity::ServiceRegistration`] keyed by `(host, port)` joins to the claim whose `endpoints` contain that port on a matching host.",
 )]
 pub struct ClaimEndpoint {
     #[orca(description = "Container/guest-internal listening port.")]
@@ -40,12 +40,12 @@ fn is_tcp(p: &str) -> bool {
     p == "tcp"
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = camel,
     omit_empty,
     default,
     verbatim,
-    description = "One child entity a host claims to run. The inference layer matches each claim's `macs` against other peers' `interfaces[].mac` to derive `parent_peer_id`."
+    description = "One child entity a host claims to run. The inference layer matches each claim's `macs` against other peers' `interfaces[].mac` to derive `parent_peer_id`.",
 )]
 pub struct TopologyClaim {
     #[orca(description = "`\"vm\"`, `\"container\"`, `\"lxc\"`.")]
@@ -187,7 +187,11 @@ fn normalize_path_key(path: &str) -> String {
     out
 }
 
-#[derive::orca_seam(domain = "topology", register = register_collector, deregister = deregister_collector)]
+#[orca_macros::seam(
+    domain = "topology",
+    register = register_collector,
+    deregister = deregister_collector,
+)]
 #[async_trait::async_trait]
 pub trait TopologyCollector: Send + Sync {
     fn name(&self) -> &str;
@@ -228,7 +232,7 @@ pub async fn dispatch_op(
     _args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        TopologyCollectorOp::COLLECT_CLAIMS => {
+        TopologyCollectorSeam::COLLECT_CLAIMS => {
             let claims = collector.collect_claims().await.map_err(op_failed)?;
             encode_reply(&claims)
         }
@@ -236,7 +240,7 @@ pub async fn dispatch_op(
     }
 }
 
-#[derive::orca_struct(copy, eq, hash, no_schema, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, hash, no_schema, rename_all = "snake_case")]
 pub enum AddrKind {
     LanV4,
     LanV6,

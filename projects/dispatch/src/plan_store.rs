@@ -36,7 +36,7 @@ struct RecordedPlan {
 
 static PLANS: LazyLock<Mutex<HashMap<Id, RecordedPlan>>> = LazyLock::new(Default::default);
 
-#[derive::orca_struct(description = "The outcome of applying a reviewed plan.")]
+#[orca::object(description = "The outcome of applying a reviewed plan.")]
 pub struct PlanApplied {
     pub plan_id: Id,
     pub tool: String,

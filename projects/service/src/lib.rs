@@ -15,7 +15,7 @@ pub use deploy_target::{EnvVar, Mount, Runtime, WorkloadSpec};
 
 pub use utils::route::{Route, Routes};
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     hash,
@@ -53,11 +53,11 @@ pub fn runtime_str(r: Runtime) -> String {
         .unwrap_or_default()
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
-    description = "A backup artifact produced by [`ServiceBackend::backup`], restorable via [`ServiceBackend::restore`]. The path is on the deploy target's filesystem."
+    description = "A backup artifact produced by [`ServiceBackend::backup`], restorable via [`ServiceBackend::restore`]. The path is on the deploy target's filesystem.",
 )]
 pub struct BackupArtifact {
     pub service: String,
@@ -71,7 +71,7 @@ pub struct BackupArtifact {
     pub checksum: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     default,
     verbatim,
     description = "Health/diagnostics result of [`ServiceBackend::status`].\n\nThis is how a plugin exposes ALL of its information through the single `service.*` surface (and therefore to the orca MCP) — no per-plugin tools. `healthy`/`detail` are the uniform summary every backend reports; `info` carries arbitrary, plugin-specific structured data (a jellyfin plugin puts its libraries + transcode health here, a homeassistant plugin its entities, an arr plugin its indexers/health) so rich reads survive the API-surface limit by riding the one generic verb instead of a bespoke tool."
@@ -87,7 +87,7 @@ pub struct ServiceStatus {
     pub info: ServiceInfo,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     default,
     rename_all = "snake_case",
@@ -100,9 +100,9 @@ pub enum ServiceInfo {
     None,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
-    description = "Descriptor row for `service.list` / topology — a backend's own self-report."
+#[orca::object(
+    aliases = snake,
+    description = "Descriptor row for `service.list` / topology — a backend's own self-report.",
 )]
 pub struct ServiceProvider {
     pub name: String,
@@ -560,27 +560,27 @@ impl ServiceBackend for ServiceProxy {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct RuntimeArgs {
     runtime: Runtime,
     instance: String,
     routes: Routes,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct ReachArgs {
     instance: String,
     routes: Routes,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct BackupArgs {
     instance: String,
     runtime: Option<Runtime>,
     method: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct RestoreArgs {
     instance: String,
     runtime: Option<Runtime>,
@@ -588,7 +588,7 @@ struct RestoreArgs {
     from: BackupArtifact,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct ConfigureArgs {
     instance: String,
     routes: Routes,

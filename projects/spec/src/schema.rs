@@ -1,12 +1,10 @@
-use derive_tool::orca_tool;
-
 use db_remote::types::{
     AddSchemaArgs, GetSchemaArgs, GetSchemaOutput, ListSchemasArgs, ListSchemasOutput,
     RemoveSchemaArgs, SchemaDbEntry, SchemaMutationResult,
 };
 use db_remote::view;
 
-#[orca_tool(
+#[orca::tool(
     id = "be47e1d7-6f46-7df0-a239-6910f2e8d445",
     domain = "schema",
     verb = "list",
@@ -46,7 +44,7 @@ async fn list_schemas(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "8cf22e48-cb03-7cec-a107-6ceff591da69",
     domain = "schema",
     verb = "create",
@@ -83,7 +81,7 @@ async fn add_schema(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "053e1670-e91b-7633-a8b9-9efc706682be",
     domain = "schema",
     verb = "delete",
@@ -103,7 +101,7 @@ async fn remove_schema(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "7d3256ab-5bbf-7949-8bd7-c642e4ff1028",
     domain = "schema",
     verb = "detail",

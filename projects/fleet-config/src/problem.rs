@@ -1,6 +1,6 @@
 use crate::doc::Position;
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum ProblemKind {
     Io,
     Syntax,
@@ -15,7 +15,7 @@ pub enum ProblemKind {
     RedundantDefault,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum LintSeverity {
     Error,
     Warning,
@@ -39,7 +39,7 @@ impl ProblemKind {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "One lint error, at a 1-based line and column of a file relative to the tree root."
@@ -100,7 +100,7 @@ impl std::fmt::Display for LintProblem {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "Every problem found in a fleet config tree. The tree is clean when no problem is an error; warnings alone pass."

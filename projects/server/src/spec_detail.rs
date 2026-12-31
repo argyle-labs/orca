@@ -1,12 +1,10 @@
-use derive_tool::orca_tool;
-
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct SpecDetailReport {
     #[orca(description = "Orca's own OpenAPI JSON document, pretty-printed.")]
     pub spec: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -19,7 +17,7 @@ pub enum SpecDetailFormat {
     Graphql,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct SpecDetailArgs {
     #[arg(long, value_enum, default_value = "openapi")]
@@ -31,7 +29,7 @@ pub struct SpecDetailArgs {
     pub repo: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "`spec.detail` payload — one variant per `format`."
@@ -42,7 +40,7 @@ pub enum SpecDetailOutput {
     Graphql(spec::GraphQlInfoData),
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "1db2aa28-5b56-7871-96fe-47a67d3fd2a0",
     domain = "spec",
     verb = "detail",
@@ -73,7 +71,7 @@ mod tests {
     use super::*;
     use contract::ToolCtx;
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct SpecShape {
         openapi: String,
         paths: std::collections::BTreeMap<String, Option<serde::de::IgnoredAny>>,

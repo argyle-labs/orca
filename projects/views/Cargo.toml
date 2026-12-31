@@ -12,13 +12,11 @@ path = "src/lib.rs"
 [dependencies]
 plugin-toolkit = { workspace = true, features = ["tools"] }
 contract = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
+orca = { workspace = true }
 dispatch = { workspace = true, default-features = true }
 db = { workspace = true, default-features = true }
 inventory = { workspace = true }
 futures = { workspace = true }
-macro-runtime = { workspace = true }
 rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing = { workspace = true }

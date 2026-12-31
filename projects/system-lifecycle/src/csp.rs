@@ -15,7 +15,7 @@ const SCRIPT_DIRECTIVES: &[&str] = &["script-src", "worker-src"];
 
 static ENFORCED: RwLock<Option<String>> = RwLock::new(None);
 
-#[derive::orca_struct(deserialize_only, no_schema, eq, default, rename_all = "kebab-case")]
+#[orca::object(deserialize_only, no_schema, eq, default, rename_all = "kebab-case")]
 #[orca(deny_unknown_fields, default)]
 pub struct Relaxations {
     pub script_src: Vec<String>,

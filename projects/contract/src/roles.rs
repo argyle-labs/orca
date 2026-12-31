@@ -1,4 +1,4 @@
-#[derive::orca_struct(args, copy, eq, ord, ignore_case, rename_all = "kebab-case")]
+#[orca_macros::object(args, copy, eq, ord, ignore_case, rename_all = "kebab-case")]
 pub enum RoleName {
     Any,
     Read,
@@ -47,7 +47,7 @@ pub fn grants(role: &str, capability: Capability) -> bool {
     }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum CallerRole {
     Any,
     Unranked,

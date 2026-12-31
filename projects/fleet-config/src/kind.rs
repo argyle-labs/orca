@@ -17,7 +17,7 @@ fn decode<T: DeserializeOwned>(
 
 macro_rules! file_kinds {
     ($($kind:ident => $file:ty),+ $(,)?) => {
-        #[derive::orca_struct(copy, eq, ord, hash, rename_all = "kebab-case")]
+        #[orca_macros::object(copy, eq, ord, hash, rename_all = "kebab-case")]
         pub enum TreeFileKind {
             $($kind,)+
         }

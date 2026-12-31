@@ -6,17 +6,16 @@ use crate::install_status::{BinaryStatus, PkiStatus, VaultStatus, install_status
 use backup::retention_tools::{RetentionListOutput, retention_list_view};
 use contract::agent_host::AgentHostStatus;
 use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
-use derive_tool::orca_tool;
 use system::capability_tools::CapabilityListOutput;
 use system::host::{HostChannel, os_hostname};
 use system::system_id::SystemId;
 use system::system_info::current;
 use system::update_state::{self, read_channel_marker};
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     verbatim,
-    description = "Storage footprint snapshot — surfaces orca.db and log-dir sizes so operators can spot bloat. Per project_db_size_and_retention: orca.db stays small, logs go to files with size+retention."
+    description = "Storage footprint snapshot — surfaces orca.db and log-dir sizes so operators can spot bloat. Per project_db_size_and_retention: orca.db stays small, logs go to files with size+retention.",
 )]
 pub struct StorageReport {
     #[orca(description = "Size of `orca.db` (including SQLite WAL/SHM if alongside) in bytes.")]
@@ -32,8 +31,7 @@ pub struct StorageReport {
     pub last_retention_sweep_at: Option<i64>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_debug)]
+#[orca::object(aliases = camel, verbatim, no_debug)]
 pub struct SystemStatusReport {
     pub binary: BinaryStatus,
     pub vault: VaultStatus,
@@ -125,7 +123,7 @@ impl std::fmt::Debug for SystemStatusReport {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -144,7 +142,7 @@ pub enum SystemDetailView {
     Retention,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct SystemDetailArgs {
     #[arg(long, value_enum, default_value = "summary")]
@@ -158,7 +156,7 @@ pub struct SystemDetailArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Lean host liveness/health probe returned by `system.health`. Cheap enough to answer at memory speed on any host, and peer-dispatchable so a controller can probe a remote host's health over the mesh (`orca --peer <host> system health`). This is the reframed replacement for the retired user-facing `mesh ping` (\"ping applies to a host, not the mesh\"); the same daemon liveness + identity/version signals the wire probe reported, surfaced as a first-class typed host-health verb."
 )]
 pub struct HealthReport {
@@ -192,7 +190,7 @@ pub struct HealthReport {
     pub remedies: Vec<contract::Remedy>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Disk headroom for the filesystem hosting `~/.orca`, so a near-full host or CI runner is visible over `--peer` before it wedges."
 )]
 pub struct DiskHealth {
@@ -206,7 +204,7 @@ pub struct DiskHealth {
 
 pub use system::host::{DiskPressure, DiskTone};
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call)."
 )]
@@ -228,7 +226,7 @@ static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>
         contract::swr::Swr::new(mesh::peer_info::HOST_STATUS_TTL).kept_while_idle()
     });
 
-#[orca_tool(
+#[orca::tool(
     id = "d695327a-7a78-7d97-94de-4877b011441e",
     domain = "system",
     verb = "detail",
@@ -278,7 +276,7 @@ async fn system_detail(
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     no_clone,
     description = "Which system(s) to report on.\n\nThe system is the RESOURCE, never a host selector: `--id` names the thing being asked about, and orca resolves that id to a route internally. There is no way — and no need — for a caller to say *where* to run the probe (#647)."
@@ -292,7 +290,7 @@ pub struct SystemHealthArgs {
     pub id: Option<SystemId>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     description = "One system's row in a mesh-wide health report."
 )]
@@ -313,14 +311,14 @@ pub struct MeshHealthRow {
     pub remedies: Vec<contract::Remedy>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Health of every system in the mesh — what a bare `orca system health` answers."
 )]
 pub struct MeshHealthReport {
     pub systems: Vec<MeshHealthRow>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "Untagged so ONE system's health still serializes as a bare [`HealthReport`], preserving every existing decoder of this verb.\n\n`Mesh` is ordered FIRST: its `systems` field is required, so a single-system payload can never decode as `Mesh`, whereas the reverse is not guaranteed."
 )]
@@ -330,7 +328,7 @@ pub enum SystemHealthResult {
     One(Box<HealthReport>),
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "f3b1f54e-3c56-7da4-9383-74d94f75f659",
     domain = "system",
     verb = "health",
@@ -853,9 +851,9 @@ inventory::submit! {
     system::host::LocalHealthSource(|| Box::pin(local_health()))
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
-    description = "One registered web-route path and who serves it. Surfaces contested paths so the user can see e.g. \"path `/` is served by peacock, contested by otherui\"."
+#[orca::object(
+    aliases = snake,
+    description = "One registered web-route path and who serves it. Surfaces contested paths so the user can see e.g. \"path `/` is served by peacock, contested by otherui\".",
 )]
 pub struct WebRouteStatus {
     #[orca(description = "The exact route path.")]
@@ -868,7 +866,7 @@ pub struct WebRouteStatus {
     pub contenders: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "Result of the `web` tool: the full route table plus, when a selection was made, which path/owner was applied."
 )]
@@ -881,7 +879,7 @@ pub struct WebRouteReport {
     pub notes: Vec<String>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct WebRouteArgs {
     #[arg(long)]
     #[orca(
@@ -897,7 +895,7 @@ pub struct WebRouteArgs {
     pub owner: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "6935e8b4-831b-7ffc-9ffa-17761cbd0917",
     domain = "web",
     verb = "update",

@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
+#[orca::object(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum CapabilityState {
     Available,
     Absent,

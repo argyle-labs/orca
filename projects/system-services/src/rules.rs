@@ -1,7 +1,7 @@
 use anyhow::Result;
 use contract::api::{Health, HealthState, Mutation};
 use contract::network::{
-    PeerKind, ProviderSeam, RULES, ResolvedTrafficRule, RuleChanges, RuleDraft, TrafficRule,
+    ItemProvider, PeerKind, RULES, ResolvedTrafficRule, RuleChanges, RuleDraft, TrafficRule,
     TrafficRuleKind, TrafficRulePeer,
 };
 use contract::provider_registry::ProviderRegistry;
@@ -17,10 +17,12 @@ use crate::service_instance::endpoint_db;
 
 static CACHE: ProvidedCache<TrafficRule> = ProvidedCache::empty();
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides.",
     filter(name = RuleFilter, description = "Which rules a list returns."),
-    sort(name = RuleSortKey, description = "What a rule list is ordered by.")
+    sort(name = RuleSortKey, description = "What a rule list is ordered by."),
+    resource = "rule",
+    verbs(list, get, create, patch, delete),
 )]
 pub struct RuleItem {
     pub id: Id,
@@ -45,13 +47,11 @@ pub struct RuleItem {
     pub health: Health,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a rule by its id.")]
+#[orca::object(args, no_default, description = "Address a rule by its id.")]
 pub struct RuleKey {
     #[arg(long)]
     pub id: Id,
 }
-
-tool_registry::orca_resource!(collection RuleItem = "rule", [list, get, create, patch, delete]);
 
 impl Resource for RuleItem {
     type Item = Self;
@@ -97,7 +97,7 @@ impl Provided for RuleItem {
     type Write = ResolvedTrafficRule;
 
     fn registry()
-    -> &'static ProviderRegistry<dyn ProviderSeam<Item = TrafficRule, Write = ResolvedTrafficRule>>
+    -> &'static ProviderRegistry<dyn ItemProvider<Item = TrafficRule, Write = ResolvedTrafficRule>>
     {
         &RULES
     }
@@ -324,7 +324,7 @@ mod tests {
     use crate::provided::test_support::{ctx, in_db};
     use crate::provided::{refresh, started};
     use crate::routes::{RouteChanges, RouteDraft, RouteKey, WorkloadRoute};
-    use crate::service_instance::EndpointRow;
+    use crate::service_instance::ServiceInstanceRow;
     use contract::network::{NetworkChanges, NetworkSettings};
     use contract::resource::Query;
     use contract::testing::{FakeNetworks, iot};
@@ -335,7 +335,7 @@ mod tests {
         written: Mutex<Vec<ResolvedTrafficRule>>,
     }
 
-    impl ProviderSeam for FakeRules {
+    impl ItemProvider for FakeRules {
         type Item = TrafficRule;
         type Write = ResolvedTrafficRule;
 
@@ -368,7 +368,7 @@ mod tests {
     }
 
     fn workload(name: &str, lan: &str) {
-        endpoint_db::insert(&EndpointRow {
+        endpoint_db::insert(&ServiceInstanceRow {
             name: name.into(),
             host: "node-a".into(),
             runtime: String::new(),

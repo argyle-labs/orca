@@ -14,7 +14,7 @@ yaml = ["dep:serde_yaml"]
 framing = ["dep:tokio"]
 
 [dependencies]
-derive = { workspace = true }
+orca-macros = { workspace = true }
 utils = { workspace = true }
 anyhow = { workspace = true }
 serde = { workspace = true }

@@ -40,7 +40,7 @@ pub(crate) trait PluginReleaseCheck: Sync {
 
 struct ToolPluginReleaseCheck(ToolCtx);
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginDryRun<'a> {
     name: &'a str,
     #[orca(rename = "dryRun")]

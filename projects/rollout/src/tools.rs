@@ -1,5 +1,4 @@
 use anyhow::{Context, Result};
-use derive_tool::orca_tool;
 use system::system_id::SystemId;
 use system::update_state::Channel;
 
@@ -13,10 +12,10 @@ use crate::store::{self, AppliedPolicy, PolicyActor};
 
 const HANDOVER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct PolicyDetailArgs {}
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PolicyDetailOutput {
     #[orca(
         skip_if_none,
@@ -30,7 +29,7 @@ pub struct PolicyDetailOutput {
     pub note: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PolicyView {
     #[orca(description = "sha256 of the applied document; every plan and audit entry records it.")]
     pub revision: String,
@@ -46,7 +45,7 @@ pub struct PolicyView {
     pub systems: Vec<SystemPolicyView>,
 }
 
-#[derive::orca_struct(eq, no_clone)]
+#[orca::object(eq, no_clone)]
 pub struct SystemPolicyView {
     pub id: String,
     #[orca(
@@ -67,7 +66,7 @@ pub struct SystemPolicyView {
     pub window: Option<String>,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone)]
+#[orca::object(args, verbatim, no_clone)]
 pub struct PolicyApplyArgs {
     #[arg(long)]
     #[orca(
@@ -76,7 +75,7 @@ pub struct PolicyApplyArgs {
     pub revision: Option<String>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum PolicyApplyOutcome {
     #[orca(description = "Dry run: the document is valid and would be applied.")]
     Validated,
@@ -88,14 +87,14 @@ pub enum PolicyApplyOutcome {
     Unchanged,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum PolicyChangeKind {
     Added,
     Removed,
     Changed,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One difference between the applied policy and the document being applied."
 )]
@@ -111,7 +110,7 @@ pub struct PolicyChange {
     pub change: PolicyChangeKind,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum HandoverOutcome {
     #[orca(description = "The system held a policy naming another controller and dropped it.")]
     Retired,
@@ -123,7 +122,7 @@ pub enum HandoverOutcome {
     Unreachable,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct HandoverResult {
     pub host: String,
     pub outcome: HandoverOutcome,
@@ -131,7 +130,7 @@ pub struct HandoverResult {
     pub detail: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PolicyApplyOutput {
     pub outcome: PolicyApplyOutcome,
     pub revision: String,
@@ -149,19 +148,19 @@ pub struct PolicyApplyOutput {
     pub handover: Vec<HandoverResult>,
 }
 
-#[derive::orca_struct(args, no_default, verbatim)]
+#[orca::object(args, no_default, verbatim)]
 pub struct PolicyRetireArgs {
     #[arg(long)]
     #[orca(description = "The id of the system that is now the controller.")]
     pub controller: SystemId,
 }
 
-#[derive::orca_struct(copy)]
+#[orca::object(copy)]
 pub struct PolicyRetireOutput {
     pub outcome: HandoverOutcome,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2a548-1b36-7bd7-b984-4776ebfac2db",
     domain = "rollout.policy",
     verb = "detail",
@@ -199,7 +198,7 @@ fn committed_policy(ctx: &contract::ToolCtx) -> Result<(String, String)> {
     ))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2a548-1b3a-7f10-9b1f-b9597d0da168",
     domain = "rollout.policy",
     verb = "apply",
@@ -266,7 +265,7 @@ async fn rollout_policy_apply(
     Ok(out)
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2a548-1b3f-7292-b04b-ddd62bb2fc4f",
     domain = "rollout.policy",
     verb = "retire",
@@ -441,7 +440,7 @@ pub(crate) fn policy_view(applied: &AppliedPolicy, roster: &[RosterEntry]) -> Po
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -481,7 +480,7 @@ impl PlanScope {
 const DEFAULT_PLAN_LIMIT: usize = 50;
 const MAX_PLAN_LIMIT: usize = 500;
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct RolloutListArgs {
     #[arg(long, value_enum, default_value_t)]
     #[orca(default)]
@@ -497,7 +496,7 @@ pub struct RolloutListArgs {
     pub cursor: Option<usize>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct PlanSummary {
     pub id: String,
     pub artifact: Artifact,
@@ -518,7 +517,7 @@ pub struct PlanSummary {
     pub held: usize,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ReleaseWatch {
     pub artifact: Artifact,
     pub channel: Channel,
@@ -532,7 +531,7 @@ pub struct ReleaseWatch {
     pub checked_at: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct RolloutListOutput {
     pub plans: Vec<PlanSummary>,
     #[orca(
@@ -546,13 +545,13 @@ pub struct RolloutListOutput {
     pub releases: Vec<ReleaseWatch>,
 }
 
-#[derive::orca_struct(args, no_default, verbatim)]
+#[orca::object(args, no_default, verbatim)]
 pub struct RolloutDetailArgs {
     #[orca(description = "The plan id, from `rollout list`.")]
     pub id: utils::id::Id,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct RolloutDetailOutput {
     pub plan: RolloutPlan,
     #[orca(description = "Every audited step of this plan, oldest first.")]
@@ -585,7 +584,7 @@ fn summarize(plan: &RolloutPlan) -> PlanSummary {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2a548-1b43-764f-b0f4-5758d29e1758",
     domain = "rollout",
     verb = "list",
@@ -630,7 +629,7 @@ fn rollout_list(args: RolloutListArgs, _ctx: &contract::ToolCtx) -> Result<Rollo
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2a548-1b48-7208-b689-b7b55e595a98",
     domain = "rollout",
     verb = "detail",
@@ -651,7 +650,7 @@ fn rollout_detail(
     })
 }
 
-#[derive::orca_struct(args, no_default, verbatim)]
+#[orca::object(args, no_default, verbatim)]
 pub struct RolloutControlArgs {
     #[orca(description = "The plan id, from `rollout list`.")]
     pub id: utils::id::Id,
@@ -667,7 +666,7 @@ pub struct RolloutControlArgs {
     pub confirm: bool,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum ControlOutcome {
     #[orca(description = "The plan changed; the controller acts on it within a minute.")]
     Applied,
@@ -677,7 +676,7 @@ pub enum ControlOutcome {
     NeedsConfirmation,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct RolloutControlOutput {
     pub outcome: ControlOutcome,
     #[orca(description = "The plan's state after the action (unchanged unless `applied`).")]
@@ -703,7 +702,7 @@ fn force_warning(plan: &RolloutPlan) -> String {
     )
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2a548-1b4c-7700-a24c-562320a6cf73",
     domain = "rollout",
     verb = "control",

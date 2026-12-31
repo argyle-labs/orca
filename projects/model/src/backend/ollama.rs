@@ -9,13 +9,13 @@ use colored::Colorize;
 use net::http::StreamResponse;
 use tokio_util::sync::CancellationToken;
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[orca(default)]
 struct Tags {
     models: Option<Vec<TagEntry>>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
 #[orca(default)]
 struct TagEntry {
     name: Option<String>,

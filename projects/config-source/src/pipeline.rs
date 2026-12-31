@@ -270,7 +270,7 @@ pub fn validate(
     Ok(FormatRead { objects, problems })
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum ChangeAction {
     Create,
     Update,
@@ -281,10 +281,10 @@ pub enum ChangeAction {
     Adopt,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "One change the commit makes to this system's live configuration."
+    description = "One change the commit makes to this system's live configuration.",
 )]
 pub struct ObjectChange {
     #[orca(flatten)]
@@ -336,11 +336,11 @@ impl ObjectChange {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
     default,
-    description = "What a config repo commit does to this system. Nothing in it has been applied."
+    description = "What a config repo commit does to this system. Nothing in it has been applied.",
 )]
 pub struct SourcePlan {
     pub commit: String,
@@ -840,10 +840,10 @@ pub struct RunRequest<'a> {
     pub require_signed: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "A planned commit waiting for an approver with the authority it needs."
+    description = "A planned commit waiting for an approver with the authority it needs.",
 )]
 pub struct HeldPlan {
     pub plan: SourcePlan,
@@ -852,7 +852,7 @@ pub struct HeldPlan {
     pub held_at_ms: i64,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RunOutcome {
     #[orca(description = "The commit changes nothing on this system.")]
     UpToDate,
@@ -867,8 +867,7 @@ pub enum RunOutcome {
     Rejected,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct RunReport {
     pub outcome: RunOutcome,
     pub plan: SourcePlan,

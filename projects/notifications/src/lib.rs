@@ -1,4 +1,3 @@
-use derive::orca_async;
 use serde::Deserialize;
 use thiserror::Error;
 use utils::sync::RwLockExt;
@@ -9,7 +8,7 @@ pub mod notify_send;
 #[cfg(feature = "store")]
 pub mod smtp;
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "lowercase",
@@ -30,7 +29,7 @@ pub enum EventClass {
     Approval,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     ord,
@@ -44,14 +43,14 @@ pub enum Severity {
     Critical,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct Field {
     pub key: String,
     pub value: String,
     pub inline: bool,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct Action {
     pub id: String,
     pub label: String,
@@ -59,14 +58,14 @@ pub struct Action {
     pub correlation: String,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum ActionStyle {
     Primary,
     Danger,
     Secondary,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct Event {
     pub class: EventClass,
     pub severity: Severity,
@@ -148,7 +147,7 @@ impl EventClass {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct MessageRef {
     pub backend: String,
     pub id: String,
@@ -171,7 +170,7 @@ pub enum BackendError {
     Unsupported(String),
 }
 
-#[orca_async]
+#[orca::seam]
 pub trait Backend: Send + Sync {
     fn name(&self) -> &str;
 
@@ -267,7 +266,7 @@ impl<'de> Deserialize<'de> for SeverityMatch {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim)]
+#[orca::object(deserialize_only, no_schema, default, verbatim)]
 pub struct Match {
     pub class: Option<EventClass>,
     pub severity: Option<SeverityMatch>,
@@ -302,14 +301,14 @@ impl Match {
     }
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct Route {
     #[orca(rename = "match", default)]
     pub matcher: Match,
     pub send: Vec<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim)]
+#[orca::object(deserialize_only, no_schema, default, verbatim)]
 pub struct RoutingConfig {
     #[orca(default)]
     pub route: Vec<Route>,
@@ -320,7 +319,7 @@ pub struct RoutingConfig {
 impl RoutingConfig {
     #[cfg(feature = "config")]
     pub fn from_toml(s: &str) -> Result<Self, toml::de::Error> {
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Outer {
             #[orca(default)]
             notify: RoutingConfig,
@@ -508,7 +507,7 @@ struct NotifyProxy {
     invoke: InvokeThunk,
 }
 
-#[orca_async]
+#[orca::seam]
 impl Backend for NotifyProxy {
     fn name(&self) -> &str {
         &self.name
@@ -540,7 +539,7 @@ mod tests {
         captured: Mutex<Vec<Event>>,
     }
 
-    #[orca_async]
+    #[orca::seam]
     impl Backend for RecordingBackend {
         fn name(&self) -> &str {
             &self.name
@@ -555,7 +554,7 @@ mod tests {
     }
 
     struct Forward(Arc<RecordingBackend>);
-    #[orca_async]
+    #[orca::seam]
     impl Backend for Forward {
         fn name(&self) -> &str {
             self.0.name()
@@ -566,7 +565,7 @@ mod tests {
     }
 
     struct FailBackend;
-    #[orca_async]
+    #[orca::seam]
     impl Backend for FailBackend {
         fn name(&self) -> &'static str {
             "fail"

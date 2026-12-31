@@ -6,7 +6,7 @@ use crate::by_type::{ByTomlType, deserialize_by_toml_type};
 
 macro_rules! validated_text {
     ($name:ident, $description:tt, $check:path) => {
-        #[derive::orca_struct(eq, verbatim, description = $description)]
+        #[orca_macros::object(eq, verbatim, description = $description)]
         #[orca(try_from = "String", into = "String")]
         pub struct $name(String);
 
@@ -243,7 +243,7 @@ fn check_http_url(url: &str) -> Result<(), String> {
     Err(invalid())
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "Where a secret lives. `source` names a declared secrets source and defaults to the one marked `default`."
@@ -255,7 +255,7 @@ pub struct SecretRefDecl {
     pub path: SecretPath,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A read and an admin credential. Polling and drift use only `read`."
@@ -266,7 +266,7 @@ pub struct SplitCredential {
     pub admin: SecretRefDecl,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     serialize_only,
     verbatim,
@@ -278,7 +278,7 @@ pub enum CredentialDecl {
     Split(SplitCredential),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A route pinned on one network. Any omitted field stays derived."
@@ -294,7 +294,7 @@ pub struct RouteAddress {
     pub fqdn: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     serialize_only,
     verbatim,
@@ -306,7 +306,7 @@ pub enum RouteDecl {
     Pinned(RouteAddress),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "A forge repository: `source` is a declared release source, `path` is owner/repo. A private repo authenticates with its own credential, else its source's token."
@@ -321,14 +321,14 @@ pub struct Repo {
     pub credential: Option<SecretRefDecl>,
 }
 
-#[derive::orca_struct(copy, eq, default, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, default, rename_all = "kebab-case")]
 pub enum ReleaseChannel {
     #[default]
     Stable,
     Beta,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "kebab-case",
@@ -339,7 +339,7 @@ pub enum UpdateSize {
     Minor,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     serialize_only,
@@ -352,12 +352,12 @@ pub enum AutoUpdate {
     Only(UpdateSize),
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum Untagged {
     Untagged,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     serialize_only,
@@ -370,7 +370,7 @@ pub enum Vlan {
     Id(u16),
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, rename_all = "snake_case")]
+#[orca_macros::object(deserialize_only, no_schema, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 struct CredentialFields {
     #[orca(optional)]
@@ -446,19 +446,19 @@ impl ByTomlType for Vlan {
 
 deserialize_by_toml_type!(CredentialDecl, RouteDecl, AutoUpdate, Vlan);
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct WorkloadEndpoint {
     pub workload: String,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct SystemEndpoint {
     pub system: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "Where to reach something: `{ workload }` or `{ system }`, resolved through its routes in fallback order, or a URL for anything outside the fleet."
@@ -470,13 +470,13 @@ pub enum EndpointDecl {
     System(SystemEndpoint),
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum MountAccess {
     Ro,
     Rw,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "The controller workload that manages this thing; that workload runs the managing plugin."
@@ -486,7 +486,7 @@ pub struct ManagedBy {
     pub workload: String,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct RetentionCounts {
     #[orca(optional)]
@@ -497,7 +497,7 @@ pub struct RetentionCounts {
     pub monthly: Option<u32>,
 }
 
-#[derive::orca_struct(no_schema, partial_eq, verbatim)]
+#[orca_macros::object(no_schema, partial_eq, verbatim)]
 #[orca(transparent)]
 pub struct PluginConfig(toml::Table);
 

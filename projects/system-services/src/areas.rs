@@ -1,7 +1,7 @@
 use anyhow::Result;
 use contract::api::{Health, HealthState, Mutation};
 use contract::area::{AREAS, Area, AreaChanges, AreaDraft, AreaKind};
-use contract::network::ProviderSeam;
+use contract::network::ItemProvider;
 use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Listed, Resource, ResourceStore};
 use contract::{OrcaError, ToolCtx};
@@ -12,10 +12,12 @@ use crate::provided::{self, Provided, ProvidedCache, json};
 
 static CACHE: ProvidedCache<Area> = ProvidedCache::empty();
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A home, a floor or a room, linked to the area it is in by `parentId`. Writing one applies it through every registered area provider.",
     filter(name = AreaFilter, description = "Which areas a list returns."),
-    sort(name = AreaSortKey, description = "What an area list is ordered by.")
+    sort(name = AreaSortKey, description = "What an area list is ordered by."),
+    resource = "areas",
+    verbs(list, get, create, patch, delete),
 )]
 pub struct AreaItem {
     pub id: Id,
@@ -42,13 +44,11 @@ fn inside(item: &AreaItem, parent: &Id) -> bool {
     item.parent_id.as_ref() == Some(parent)
 }
 
-#[derive::orca_struct(args, no_default, description = "Address an area by its id.")]
+#[orca::object(args, no_default, description = "Address an area by its id.")]
 pub struct AreaKey {
     #[arg(long)]
     pub id: Id,
 }
-
-tool_registry::orca_resource!(collection AreaItem = "areas", [list, get, create, patch, delete]);
 
 impl Resource for AreaItem {
     type Item = Self;
@@ -110,7 +110,7 @@ impl Provided for AreaItem {
     type Spec = Area;
     type Write = Area;
 
-    fn registry() -> &'static ProviderRegistry<dyn ProviderSeam<Item = Area, Write = Area>> {
+    fn registry() -> &'static ProviderRegistry<dyn ItemProvider<Item = Area, Write = Area>> {
         &AREAS
     }
 

@@ -2,13 +2,12 @@ use crate::sessions::context::ProjectContext;
 use crate::sessions::session::Session;
 use anyhow::Result;
 use contract::ToolCtx;
-use derive_tool::orca_tool;
 use model::buffer_sink;
 use model::resolve::{self, Resolution};
 use serde_json::json;
 use utils::sync::LockExt;
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -22,7 +21,7 @@ pub enum AgentCreateAction {
     Run,
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
+#[orca::object(args, verbatim, no_clone, no_default)]
 pub struct AgentRunArgs {
     #[arg(long, value_enum, default_value = "run")]
     #[orca(
@@ -43,7 +42,7 @@ pub struct AgentRunArgs {
     pub prompt: String,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct AgentRunOutput {
     #[orca(
         description = "Raw text returned by the local/server run, OR a JSON envelope `{action:\"delegate_to_agent_host\", agent, agent_prompt, task}` the caller must execute itself."
@@ -55,7 +54,7 @@ pub struct AgentRunOutput {
     pub delegated: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "47999857-3a9e-73fc-8d8a-0ca818922e0b",
     domain = "agent",
     verb = "create",

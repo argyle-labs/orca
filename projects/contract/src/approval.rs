@@ -1,7 +1,7 @@
 use crate::risk::Risk;
 use crate::step_up::Factor;
 
-#[derive::orca_struct(copy, eq, hash, rename_all = "lowercase")]
+#[orca_macros::object(copy, eq, hash, rename_all = "lowercase")]
 pub enum ApprovalState {
     Pending,
     Approved,
@@ -10,7 +10,7 @@ pub enum ApprovalState {
     Executed,
 }
 
-#[derive::orca_struct(eq, description = "Timestamps are milliseconds since the Unix epoch.")]
+#[orca_macros::object(eq, description = "Timestamps are milliseconds since the Unix epoch.")]
 pub struct ApprovalRequest {
     #[orca(description = "UUIDv7.")]
     pub id: String,
@@ -78,13 +78,13 @@ impl ApprovalRequest {
     }
 }
 
-#[derive::orca_struct(copy, eq, hash, rename_all = "lowercase")]
+#[orca_macros::object(copy, eq, hash, rename_all = "lowercase")]
 pub enum ApprovalVerdict {
     Approve,
     Deny,
 }
 
-#[derive::orca_struct(eq)]
+#[orca_macros::object(eq)]
 pub struct ApprovalDecision {
     pub request_id: String,
     pub verdict: ApprovalVerdict,

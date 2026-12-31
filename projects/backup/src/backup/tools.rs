@@ -6,7 +6,6 @@ use contract::ToolCtx;
 use contract::backup::{
     BackupRecord, BackupSelector, BackupTargetRef, BackupWriter, Placement, Retention,
 };
-use derive_tool::orca_tool;
 
 use super::collision::{self, Destination, OwnedDestination};
 use super::host::HostBackupProvider;
@@ -33,7 +32,7 @@ async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
         })
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct ProviderInfo {
     #[orca(description = "The `--kind` selector (`host`, `service`, …).")]
     pub kind: String,
@@ -47,7 +46,7 @@ pub struct ProviderInfo {
     pub system: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -60,7 +59,7 @@ pub enum BackupDetailView {
     Targets,
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct BackupDetailArgs {
     #[arg(long, value_enum, default_value = "providers")]
@@ -75,7 +74,7 @@ pub struct BackupDetailArgs {
     pub local_only: bool,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ProvidersOutput {
     pub providers: Vec<ProviderInfo>,
     #[orca(
@@ -86,7 +85,7 @@ pub struct ProvidersOutput {
     pub system_errors: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "`backup.detail` payload — one variant per `view`."
@@ -97,7 +96,7 @@ pub enum BackupDetailOutput {
     Targets(TargetsOutput),
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "0ef0fda8-dfe5-7812-abea-34b0c736759f",
     domain = "backup",
     verb = "detail",
@@ -218,7 +217,7 @@ async fn exec_providers_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<Provider
     }
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct TargetInfo {
     #[orca(description = "The target KIND (`local`, or a plugin's `nfs`/`s3`/…).")]
     pub kind: String,
@@ -241,7 +240,7 @@ pub struct TargetInfo {
     pub system: String,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct TargetsOutput {
     #[orca(
         description = "Every registered target kind across the fleet, with placement eligibility as computed on its own system."
@@ -350,7 +349,7 @@ async fn exec_targets_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<TargetsOut
     }
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct BackupListArgs {
     #[arg(long)]
@@ -375,7 +374,7 @@ pub struct BackupListArgs {
     pub local_only: bool,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct BackupListOutput {
     #[orca(description = "Matching backups, newest first.")]
     pub backups: Vec<BackupRecord>,
@@ -394,7 +393,7 @@ pub struct BackupListOutput {
     pub total: Option<u64>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "a7e72498-09a9-7a4b-9492-258a3004916a",
     domain = "backup",
     verb = "list",
@@ -487,7 +486,7 @@ fn finish_list(
     }
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct BackupError {
     pub kind: String,
     pub instance: String,
@@ -505,7 +504,7 @@ pub struct BackupError {
     pub error: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A `(kind, instance)` whose backup reported nothing new, so no slot was committed."
 )]
 pub struct UnchangedBackup {
@@ -524,7 +523,7 @@ pub struct UnchangedBackup {
     pub target: Option<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct BackupRunOutput {
     #[orca(description = "Records produced this run (across every target fanned out to).")]
     pub produced: Vec<BackupRecord>,
@@ -546,7 +545,7 @@ pub struct BackupRunOutput {
     pub system_errors: Vec<String>,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct BackupRunArgs {
     #[arg(long)]
@@ -569,7 +568,7 @@ pub struct BackupRunArgs {
     pub local_only: bool,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "3399569b-c12d-7664-87b7-3528d00475d7",
     domain = "backup",
     verb = "run",
@@ -767,11 +766,11 @@ fn report_unplaced(
     }
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct BackupCheckArgs {}
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct CollisionInfo {
     pub backing_key: String,
     pub party_a: String,
@@ -784,13 +783,13 @@ pub struct CollisionInfo {
     pub nested: bool,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct BackupCheckOutput {
     #[orca(description = "Fleet-wide same-folder collisions detected (empty = all clear).")]
     pub collisions: Vec<CollisionInfo>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "c852a3ac-4449-7a65-a0dc-5fc550e688ee",
     domain = "backup",
     verb = "check",
@@ -815,7 +814,7 @@ async fn backup_check(_args: BackupCheckArgs, ctx: &ToolCtx) -> anyhow::Result<B
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct BackupRestoreArgs {
     #[arg(long)]
@@ -842,7 +841,7 @@ pub struct BackupRestoreArgs {
     pub local_only: bool,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "The outcome of a restore call: either it ran, or it refused pending a selection and returned the choices."
 )]
@@ -859,7 +858,7 @@ pub enum BackupRestoreOutput {
     Restored { record: Box<BackupRecord> },
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "b38b3d82-9043-7fb3-9ae7-83a6ba1229cc",
     domain = "backup",
     verb = "restore",
@@ -983,7 +982,7 @@ async fn resolve_backup_holder(
     }
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct BackupSyncArgs {
     #[arg(long)]
@@ -998,7 +997,7 @@ pub struct BackupSyncArgs {
     pub instance: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     default,
     no_clone,
     description = "What `backup.sync` did for one instance."
@@ -1026,7 +1025,7 @@ pub struct SyncInstanceOutcome {
     pub errors: Vec<String>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct BackupSyncOutput {
     pub kind: String,
     #[orca(description = "Targets bound to the kind that were synced (`<kind>/<name>`).")]
@@ -1040,7 +1039,7 @@ pub struct BackupSyncOutput {
     pub errors: Vec<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "b09761a2-dfee-71b4-979a-886027ace11d",
     domain = "backup",
     verb = "sync",
@@ -1515,7 +1514,7 @@ async fn restore_from(
 }
 
 pub(crate) fn configured_target_refs() -> Vec<BackupTargetRef> {
-    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct TargetsRow {
         #[orca(default)]
         targets: Vec<BackupTargetRef>,
@@ -1592,7 +1591,7 @@ async fn open_targets_reporting(
     (out, errors)
 }
 
-#[derive::orca_struct(no_schema, default, no_clone, no_debug, rename_all = "camelCase")]
+#[orca::object(no_schema, default, no_clone, no_debug, rename_all = "camelCase")]
 struct DestinationsRow {
     #[orca(default)]
     destinations: Vec<Destination>,

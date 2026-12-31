@@ -13,7 +13,7 @@ use utils::sync::LockExt;
 
 const INLINE: &str = "inline";
 
-#[derive::orca_struct(eq, description = "Who a grant lets read a secret.")]
+#[orca::object(eq, description = "Who a grant lets read a secret.")]
 #[orca(tag = "kind")]
 pub enum GrantPrincipal {
     #[orca(description = "A user, by id.")]
@@ -24,7 +24,7 @@ pub enum GrantPrincipal {
     Unknown,
 }
 
-#[derive::orca_struct(copy, eq, description = "What a grant allows.")]
+#[orca::object(copy, eq, description = "What a grant allows.")]
 pub enum GrantAccess {
     #[orca(description = "Read the value.")]
     Read,
@@ -32,16 +32,19 @@ pub enum GrantAccess {
     Unknown,
 }
 
-#[derive::orca_struct(eq, description = "One principal's access to a secret.")]
+#[orca::object(eq, description = "One principal's access to a secret.")]
 pub struct SecretAccessGrant {
     pub principal: GrantPrincipal,
     pub access: GrantAccess,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal.",
     filter(name = SecretFilter, description = "Filter secrets."),
-    sort(name = SecretSortKey, description = "What a list of secrets is ordered by.")
+    sort(name = SecretSortKey, description = "What a list of secrets is ordered by."),
+    resource = "secrets",
+    verbs(list, get, create, patch, delete),
+    sub(reveals = SecretReveal),
 )]
 pub struct OrcaSecret {
     pub id: Id,
@@ -68,13 +71,13 @@ pub struct OrcaSecret {
     pub grants: Vec<SecretAccessGrant>,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a secret by id.")]
+#[orca::object(args, no_default, description = "Address a secret by id.")]
 pub struct SecretKey {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive::orca_struct(args, no_debug, description = "A new secret reference.")]
+#[orca::object(args, no_debug, description = "A new secret reference.")]
 pub struct SecretDraft {
     #[arg(long)]
     pub name: String,
@@ -105,7 +108,7 @@ pub struct SecretDraft {
     pub grants: Option<Vec<SecretAccessGrant>>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     default,
     no_debug,
@@ -165,7 +168,7 @@ impl std::fmt::Debug for SecretChanges {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     description = "Why the value is being read; recorded with the reveal."
 )]
@@ -174,7 +177,7 @@ pub struct SecretRevealBody {
     pub reason: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_debug,
     description = "A secret's value, read for the stated reason."
 )]
@@ -670,8 +673,6 @@ async fn apply(
     load_named(id)
 }
 
-tool_registry::orca_resource!(collection OrcaSecret = "secrets", [list, get, create, patch, delete]);
-
 impl ResourceStore<Self> for OrcaSecret {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Listed<Self>>> {
         Box::pin(async { Ok((load_all()?, Vec::new())) })
@@ -786,8 +787,6 @@ impl Resource for OrcaSecret {
         })
     }
 }
-
-tool_registry::orca_subresource!(SecretReveal = "secrets" / "reveals");
 
 impl SubResource for SecretReveal {
     type Of = OrcaSecret;

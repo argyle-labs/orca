@@ -1,4 +1,3 @@
-use derive_tool::orca_tool;
 use tool_registry::NoArgs;
 
 use crate::args::NavSearchArgs;
@@ -172,7 +171,7 @@ pub(crate) fn search(admin: bool, query: &str) -> NavResults {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b578c-8ed2-741c-a31e-848c556a871a",
     domain = "nav",
     verb = "view",
@@ -187,7 +186,7 @@ fn nav_view_verb(_args: NoArgs, ctx: &contract::ToolCtx) -> NavView {
     }
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b57c2-0146-73cc-ad35-1aad56a38a97",
     domain = "nav",
     verb = "search",

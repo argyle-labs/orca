@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "lowercase",
@@ -25,7 +25,7 @@ pub enum Severity {
     Crit,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "A repair fulfilled by invoking a managed-unit action on another capability — possibly a *different* provider than the one that diagnosed the finding — rather than the diagnosing provider's own `repair(id)`.\n\nThis is how a service provider proposes a fix that only its *runtime* can apply: e.g. the Plex plugin detects its transcode scratch is undersized and suggests growing the RAM of the LXC/VM that runs it, targeting that unit's [`crate::unit::ACTION_SET_RESOURCES`] action. The service provider only *proposes*; it never dispatches the runtime change itself. The surface layer gates on [`RepairSpec::automatic`] / [`RepairSpec::privileged`] and, on approval, dispatches this managed-unit action instead of calling `repair`. Keeps \"orca defines what, plugins define how\": the proposer names a typed capability call; core routes it to whichever provider owns the unit."
 )]
@@ -45,7 +45,7 @@ pub struct DelegatedRepair {
     pub payload: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "How to remediate a [`Finding`]. The `id` is passed back to `repair` to run it."
 )]
@@ -69,7 +69,7 @@ pub struct RepairSpec {
     pub delegate: Option<DelegatedRepair>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "One diagnosed condition. Providers return a `Vec<Finding>` from `diagnose`."
 )]
@@ -91,7 +91,7 @@ pub struct Finding {
     pub repair: Option<RepairSpec>,
 }
 
-#[derive::orca_struct(verbatim, description = "Result of running a repair.")]
+#[orca_macros::object(verbatim, description = "Result of running a repair.")]
 pub struct RepairOutcome {
     #[orca(description = "The `RepairSpec.id` that was run.")]
     pub id: String,
@@ -103,7 +103,7 @@ pub struct RepairOutcome {
     pub message: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Filter for a `diagnose` fan-out. Empty = diagnose everything."
@@ -116,7 +116,7 @@ pub struct DiagnoseArgs {
     pub provider: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Arguments to run one repair, routed to the provider that owns `repair_id`."
 )]
@@ -132,7 +132,11 @@ pub struct RepairArgs {
     pub confirm: bool,
 }
 
-#[derive::orca_seam(domain = "diagnostics", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    domain = "diagnostics",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait DiagnosticsProvider: Send + Sync {
     fn name(&self) -> &str;
 
@@ -352,14 +356,14 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        DiagnosticsProviderOp::DIAGNOSE => {
+        DiagnosticsProviderSeam::DIAGNOSE => {
             let out = provider
                 .diagnose(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        DiagnosticsProviderOp::REPAIR => {
+        DiagnosticsProviderSeam::REPAIR => {
             let out = provider
                 .repair(decode_args(op, args)?)
                 .await

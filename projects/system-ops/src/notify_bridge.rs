@@ -53,7 +53,7 @@ fn raise_input_for(f: &Finding) -> Option<RaiseInput> {
     })
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     default,
     no_clone,

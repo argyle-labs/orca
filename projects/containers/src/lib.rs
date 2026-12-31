@@ -107,7 +107,12 @@ fn builtin_adapters_for(_detected: &[RuntimeKind]) -> Vec<Arc<dyn RuntimeAdapter
     Vec::new()
 }
 
-#[derive::orca_struct(args, no_clone, description = "Arguments for `containers.list`.", crate = ::macro_runtime)]
+#[orca::object(
+    args,
+    no_clone,
+    description = "Arguments for `containers.list`.",
+    crate = ::orca,
+)]
 #[orca(default)]
 pub struct ContainersListArgs {
     #[arg(long)]
@@ -191,7 +196,7 @@ fn refuse_system_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>
     refuse_addressing(d, "systemId")
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct ContainersListOutput {
     #[orca(description = "Runtimes the local host successfully detected via the probe.")]
     pub runtimes: Vec<String>,
@@ -226,7 +231,7 @@ pub struct ContainersListOutput {
     pub truncated: bool,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "One adapter's `list()` failure, recorded alongside the successful rows from the other adapters so callers can render \"docker is down, lxc has 12 containers\" without losing either side."
 )]
 pub struct AdapterListError {
@@ -236,7 +241,13 @@ pub struct AdapterListError {
     pub message: String,
 }
 
-#[derive_tool::orca_tool(id = "8a6e4d95-04e7-7ffe-b58c-81a9f6ba41b9", domain = "container", verb = "list", crate = ::macro_runtime, description = "List containers across every registered adapter on this host. When the adapter registry is empty (no host bootstrap ran, no adapters wired in tests), [`adapters::builtin_adapters`] is consulted as a fallback so the tool is useful straight out of the box.\n\nSorted by `(host, name)`. Per-adapter failures land in [`ContainersListOutput::adapter_errors`]; a single bad adapter never aborts the call.")]
+#[orca::tool(
+    id = "8a6e4d95-04e7-7ffe-b58c-81a9f6ba41b9",
+    domain = "container",
+    verb = "list",
+    crate = ::orca,
+    description = "List containers across every registered adapter on this host. When the adapter registry is empty (no host bootstrap ran, no adapters wired in tests), [`adapters::builtin_adapters`] is consulted as a fallback so the tool is useful straight out of the box.\n\nSorted by `(host, name)`. Per-adapter failures land in [`ContainersListOutput::adapter_errors`]; a single bad adapter never aborts the call.",
+)]
 async fn containers_list(
     args: ContainersListArgs,
     ctx: &contract::ToolCtx,
@@ -435,7 +446,7 @@ async fn gather_within(
     })
 }
 
-#[derive::orca_struct(copy, eq, description = "How a flagged port is exposed.")]
+#[orca::object(copy, eq, description = "How a flagged port is exposed.")]
 pub enum PublishExposure {
     #[orca(description = "Bound to `0.0.0.0` or `::`: every host interface.")]
     Wildcard,
@@ -447,7 +458,7 @@ pub enum PublishExposure {
     AddressUnknown,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One container port that is, or may be, published on every host interface."
 )]
@@ -660,13 +671,25 @@ fn adapter_for(runtime: Option<&str>) -> anyhow::Result<Arc<dyn RuntimeAdapter>>
     }
 }
 
-#[derive::orca_struct(args, copy, eq, default, description = "Which facet `container.detail` reports. `logs` (tail) is the first; more views fold in here as the enum grows.", crate = ::macro_runtime)]
+#[orca::object(
+    args,
+    copy,
+    eq,
+    default,
+    description = "Which facet `container.detail` reports. `logs` (tail) is the first; more views fold in here as the enum grows.",
+    crate = ::orca,
+)]
 pub enum ContainerDetailView {
     #[default]
     Logs,
 }
 
-#[derive::orca_struct(args, no_clone, description = "Arguments for `container.detail{view=logs}`.", crate = ::macro_runtime)]
+#[orca::object(
+    args,
+    no_clone,
+    description = "Arguments for `container.detail{view=logs}`.",
+    crate = ::orca,
+)]
 #[orca(default)]
 pub struct ContainerDetailArgs {
     #[arg(long, value_enum, default_value = "logs")]
@@ -706,7 +729,7 @@ pub struct ContainerDetailArgs {
     pub system_id: Option<()>,
 }
 
-#[derive::orca_struct(default, no_clone)]
+#[orca::object(default, no_clone)]
 pub struct ContainersLogsOutput {
     pub id: String,
     pub runtime: String,
@@ -714,7 +737,13 @@ pub struct ContainersLogsOutput {
     pub logs: String,
 }
 
-#[derive_tool::orca_tool(id = "fe720dfb-8f6f-73b3-9d8d-4b894d1c12cc", domain = "container", verb = "detail", crate = ::macro_runtime, description = "Detail for a container. `view=logs` tails the container's logs, routing to the owning runtime adapter (docker via the engine API, lxc via the CT's own journal over `pct exec`). `remote_ok` is the default, so this works across the mesh through `mesh/exec`.")]
+#[orca::tool(
+    id = "fe720dfb-8f6f-73b3-9d8d-4b894d1c12cc",
+    domain = "container",
+    verb = "detail",
+    crate = ::orca,
+    description = "Detail for a container. `view=logs` tails the container's logs, routing to the owning runtime adapter (docker via the engine API, lxc via the CT's own journal over `pct exec`). `remote_ok` is the default, so this works across the mesh through `mesh/exec`.",
+)]
 async fn container_detail(
     args: ContainerDetailArgs,
     ctx: &contract::ToolCtx,
@@ -808,13 +837,25 @@ async fn exec_detail_at(
     Ok(serde_json::from_value(value)?)
 }
 
-#[derive::orca_struct(args, copy, eq, rename_all = "snake_case", description = "The `container.create` action. `exec` is the only one — it keeps the six-verb `create{action=…}` shape and the exec-specific deny-by-default gating unchanged (this tool is admin-gated and mesh-exec dispatchable exactly as `containers.exec` was; renaming the verb does not weaken either axis).", crate = ::macro_runtime)]
+#[orca::object(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The `container.create` action. `exec` is the only one — it keeps the six-verb `create{action=…}` shape and the exec-specific deny-by-default gating unchanged (this tool is admin-gated and mesh-exec dispatchable exactly as `containers.exec` was; renaming the verb does not weaken either axis).",
+    crate = ::orca,
+)]
 pub enum ContainerCreateAction {
     #[orca(description = "Run a one-shot command inside a container/CT.")]
     Exec,
 }
 
-#[derive::orca_struct(args, no_clone, description = "Arguments for `container.create{action=exec}`.", crate = ::macro_runtime)]
+#[orca::object(
+    args,
+    no_clone,
+    description = "Arguments for `container.create{action=exec}`.",
+    crate = ::orca,
+)]
 #[orca(default)]
 pub struct ContainerCreateArgs {
     #[arg(long, value_enum)]
@@ -838,7 +879,13 @@ pub struct ContainerCreateArgs {
     pub stdin: Option<String>,
 }
 
-#[derive_tool::orca_tool(id = "7f6f81d2-3546-7cd6-80ff-51d8c870eb15", domain = "container", verb = "create", crate = ::macro_runtime, description = "Run a one-shot command inside a container/CT and return its captured output (`action=exec`). Routes to the owning runtime adapter (`docker exec` / `pct exec`). The building block for operator shells and the migration engine's in-guest steps.")]
+#[orca::tool(
+    id = "7f6f81d2-3546-7cd6-80ff-51d8c870eb15",
+    domain = "container",
+    verb = "create",
+    crate = ::orca,
+    description = "Run a one-shot command inside a container/CT and return its captured output (`action=exec`). Routes to the owning runtime adapter (`docker exec` / `pct exec`). The building block for operator shells and the migration engine's in-guest steps.",
+)]
 async fn container_create(
     args: ContainerCreateArgs,
     _ctx: &contract::ToolCtx,
@@ -1232,7 +1279,6 @@ pub(crate) mod tests {
     }
 
     use super::*;
-    use derive::orca_async;
 
     fn sample_container(policy: RestartPolicy, labels: Vec<(&str, &str)>) -> Container {
         Container {
@@ -1348,7 +1394,7 @@ pub(crate) mod tests {
 
     struct BareAdapter;
 
-    #[orca_async]
+    #[orca::seam]
     impl RuntimeAdapter for BareAdapter {
         fn kind(&self) -> RuntimeKind {
             RuntimeKind::Podman
@@ -1472,7 +1518,7 @@ pub(crate) mod tests {
         }
     }
 
-    #[macro_runtime::async_trait::async_trait]
+    #[orca::async_trait::async_trait]
     impl contract::RemoteExec for SpyMesh {
         async fn peers(&self) -> anyhow::Result<Vec<contract::PeerRef>> {
             Ok(self.peers.clone())

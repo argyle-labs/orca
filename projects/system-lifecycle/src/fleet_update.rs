@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use derive_tool::orca_tool;
 
 use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 use mesh::fleet_targets::{Target, fleet_targets};
@@ -89,7 +88,7 @@ fn lock_is_stale(started: &str, now: &utils::time::Timestamp) -> bool {
         > i64::try_from(FLEET_LOCK_TTL.as_secs()).unwrap_or(i64::MAX)
 }
 
-#[derive::orca_struct(no_schema, default, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, default, verbatim, no_clone, no_debug)]
 #[orca(default)]
 struct LockRecord {
     host: String,
@@ -1037,7 +1036,7 @@ fn newest_record_in(dir: &std::path::Path) -> Option<std::path::PathBuf> {
     names.pop().map(|n| dir.join(n))
 }
 
-#[derive::orca_struct(omit_empty, default, no_clone)]
+#[orca::object(omit_empty, default, no_clone)]
 pub struct FleetUpdateStatusOutput {
     #[orca(description = "The roll itself, exactly as the run record has it.")]
     pub run: Option<FleetUpdateOutput>,
@@ -1051,11 +1050,11 @@ pub struct FleetUpdateStatusOutput {
     pub note: Option<String>,
 }
 
-#[derive::orca_struct(args, copy)]
+#[orca::object(args, copy)]
 #[orca(default)]
 pub struct FleetUpdateStatusArgs {}
 
-#[orca_tool(
+#[orca::tool(
     id = "571ac827-75cf-7dd5-986c-1df54473e9c2",
     domain = "system",
     verb = "update.status",
@@ -1445,9 +1444,9 @@ mod tests {
         use contract::{OrcaTool, OrcaToolDef};
         use std::sync::Arc;
 
-        #[derive::orca_struct(verbatim, no_clone, no_debug)]
+        #[orca::object(verbatim, no_clone, no_debug)]
         struct A;
-        #[derive::orca_struct(verbatim, no_clone, partial_eq)]
+        #[orca::object(verbatim, no_clone, partial_eq)]
         struct Out {
             ran_local: bool,
         }

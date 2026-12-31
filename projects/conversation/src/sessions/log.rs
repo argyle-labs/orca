@@ -3,7 +3,7 @@ use std::fs::OpenOptions;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
-#[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
+#[orca::object(omit_empty, no_schema, eq, default, verbatim)]
 #[orca(default)]
 pub struct LogRecord {
     #[orca(rename = "type")]

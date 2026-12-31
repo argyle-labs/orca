@@ -5,7 +5,7 @@ use utils::id::Id;
 use utils::time::Timestamp;
 use utils::url::WebUrl;
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -24,7 +24,7 @@ pub enum Severity {
     Critical,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -38,7 +38,7 @@ pub enum Audience {
     System,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -56,7 +56,7 @@ pub enum State {
     Suppressed,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     eq,
     default,
@@ -80,13 +80,13 @@ pub struct Fix {
 
 db::json_column!(Fix);
 
-#[derive(derive::SqlRow)]
-#[sql(table = "dismissable_notifications", key = "key", resource)]
-#[derive::orca_struct(
+#[orca::object(
     description = "An alert: something orca or an external source raised, until it is dismissed or suppressed.",
     filter(name = AlertFilter, description = "Which alerts a list returns."),
-    sort(name = AlertSortKey, description = "What an alert list is ordered by.")
+    sort(name = AlertSortKey, description = "What an alert list is ordered by."),
 )]
+#[derive(orca::SqlRow)]
+#[sql(table = "dismissable_notifications", key = "key", resource)]
 pub struct Notification {
     pub id: Id,
     #[orca(
@@ -131,13 +131,13 @@ pub struct Notification {
     pub updated_at: Timestamp,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address an alert by id.")]
+#[orca::object(args, no_default, description = "Address an alert by id.")]
 pub struct AlertKey {
     #[arg(long)]
     pub id: Id,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     no_default,
     description = "Raise an alert. Raising a key again updates it and reactivates a dismissed one; a suppressed key stays suppressed."
@@ -168,7 +168,7 @@ pub struct RaiseInput {
     pub user_id: Option<Id>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     default,

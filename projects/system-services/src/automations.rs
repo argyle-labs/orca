@@ -1,7 +1,7 @@
 use anyhow::Result;
 use contract::api::{Health, HealthState, Mutation};
 use contract::automation::{AUTOMATIONS, Automation, AutomationChanges, AutomationDraft};
-use contract::network::ProviderSeam;
+use contract::network::ItemProvider;
 use contract::provider_registry::ProviderRegistry;
 use contract::resource::{Listed, Resource, ResourceStore};
 use contract::{OrcaError, ToolCtx};
@@ -12,10 +12,12 @@ use crate::provided::{self, Provided, ProvidedCache, json};
 
 static CACHE: ProvidedCache<Automation> = ProvidedCache::empty();
 
-#[derive::orca_struct(
+#[orca::object(
     description = "An automation kept by an automation provider. Writing one applies it through every registered automation provider.",
     filter(name = AutomationFilter, description = "Which automations a list returns."),
-    sort(name = AutomationSortKey, description = "What an automation list is ordered by.")
+    sort(name = AutomationSortKey, description = "What an automation list is ordered by."),
+    resource = "automations",
+    verbs(list, get, create, patch, delete),
 )]
 pub struct AutomationItem {
     pub id: Id,
@@ -32,13 +34,11 @@ pub struct AutomationItem {
     pub health: Health,
 }
 
-#[derive::orca_struct(args, no_default, description = "Address an automation by its id.")]
+#[orca::object(args, no_default, description = "Address an automation by its id.")]
 pub struct AutomationKey {
     #[arg(long)]
     pub id: Id,
 }
-
-tool_registry::orca_resource!(collection AutomationItem = "automations", [list, get, create, patch, delete]);
 
 impl Resource for AutomationItem {
     type Item = Self;
@@ -84,7 +84,7 @@ impl Provided for AutomationItem {
     type Write = Automation;
 
     fn registry()
-    -> &'static ProviderRegistry<dyn ProviderSeam<Item = Automation, Write = Automation>> {
+    -> &'static ProviderRegistry<dyn ItemProvider<Item = Automation, Write = Automation>> {
         &AUTOMATIONS
     }
 

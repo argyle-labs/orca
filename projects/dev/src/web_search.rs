@@ -1,14 +1,13 @@
 use std::future::Future;
 
 use anyhow::{Result, ensure};
-use derive_tool::orca_tool;
 
 use crate::searxng::{SearxngBackend, SearxngConfig};
 
 pub const MAX_RESULTS_CEILING: u32 = 50;
 const DEFAULT_MAX_RESULTS: u32 = 10;
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -30,7 +29,7 @@ pub enum WebCategory {
     Videos,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -50,7 +49,7 @@ pub enum TimeRange {
     Year,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct WebSearchArgs {
     #[orca(description = "Search query.")]
@@ -92,7 +91,7 @@ impl WebSearchRequest {
     }
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct WebSearchResult {
     pub title: String,
     pub url: String,
@@ -100,7 +99,7 @@ pub struct WebSearchResult {
     pub engine: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct WebSearchResponse {
     pub query: String,
     pub results: Vec<WebSearchResult>,
@@ -115,7 +114,7 @@ pub trait WebSearchBackend {
     ) -> impl Future<Output = Result<WebSearchResponse>> + Send;
 }
 
-#[orca_tool(
+#[orca::tool(
     domain = "web",
     verb = "search",
     id = "01a29bf4-3e46-7486-900d-346014acc365",

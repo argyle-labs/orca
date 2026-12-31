@@ -7,10 +7,10 @@ use crate::git::{CommitMeta, MergedCommit, Signature};
 pub const PROPOSAL_EMAIL_PREFIX: &str = "orca+";
 pub const PROPOSAL_EMAIL_DOMAIN: &str = "@orca.invalid";
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "An orca user a signed commit or an operator maps to."
+    description = "An orca user a signed commit or an operator maps to.",
 )]
 pub struct Approver {
     pub user_id: String,
@@ -18,7 +18,7 @@ pub struct Approver {
     pub role: String,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum SignatureState {
     #[orca(description = "The signature verified against the configured allowed signers.")]
     Verified,
@@ -27,10 +27,10 @@ pub enum SignatureState {
     Unverified,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "Who a commit maps to in orca, and how much it can authorize."
+    description = "Who a commit maps to in orca, and how much it can authorize.",
 )]
 pub struct CommitIdentity {
     pub commit: String,

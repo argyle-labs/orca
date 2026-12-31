@@ -13,7 +13,7 @@ pub const DEFAULT_POLL_INTERVAL_MS: u64 = 500;
 
 pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 1_048_576;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Locates one guest in a provider's own namespace. Kept transport-agnostic: the proxmox VM backend reads `scope` as the PVE endpoint, `node` as the PVE node, and `id` as the vmid; a docker backend would read `scope` as the docker host and `id` as the container; an ssh backend reads `id` as the host. The provider interprets the fields — core never parses them."
@@ -35,7 +35,7 @@ pub struct GuestRef {
     pub id: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     no_debug,
@@ -101,10 +101,10 @@ impl std::fmt::Debug for ExecRequest {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     default,
-    description = "The result of a [`GuestExec::exec`] — blocking from the caller's view."
+    description = "The result of a [`GuestExec::exec`] — blocking from the caller's view.",
 )]
 pub struct ExecOutput {
     #[orca(
@@ -130,7 +130,7 @@ pub struct ExecOutput {
     pub truncated: OutputTruncation,
 }
 
-#[derive::orca_struct(copy, eq, default, verbatim)]
+#[orca_macros::object(copy, eq, default, verbatim)]
 pub struct OutputTruncation {
     #[orca(
         default,
@@ -148,7 +148,7 @@ pub struct OutputTruncation {
     pub stderr: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     no_debug,
@@ -182,7 +182,11 @@ impl std::fmt::Debug for WriteFileRequest {
     }
 }
 
-#[derive::orca_seam(domain = "guest_exec", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    domain = "guest_exec",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait GuestExec: Send + Sync {
     fn name(&self) -> &str;
 
@@ -241,13 +245,13 @@ async fn targeted<T>(_provider_name: &str, f: BoxFuture<'_, Result<T>>) -> Resul
     f.await
 }
 
-#[derive::orca_struct(verbatim, description = "Args for the `exec` op.")]
+#[orca_macros::object(verbatim, description = "Args for the `exec` op.")]
 pub struct ExecArgs {
     pub guest: GuestRef,
     pub request: ExecRequest,
 }
 
-#[derive::orca_struct(verbatim, description = "Args for the `write_file` op.")]
+#[orca_macros::object(verbatim, description = "Args for the `write_file` op.")]
 pub struct WriteFileArgs {
     pub guest: GuestRef,
     pub request: WriteFileRequest,
@@ -262,12 +266,12 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        GuestExecOp::EXEC => {
+        GuestExecSeam::EXEC => {
             let a: ExecArgs = decode_args(op, args)?;
             let out = provider.exec(a.guest, a.request).await.map_err(op_failed)?;
             encode_reply(&out)
         }
-        GuestExecOp::WRITE_FILE => {
+        GuestExecSeam::WRITE_FILE => {
             let a: WriteFileArgs = decode_args(op, args)?;
             provider
                 .write_file(a.guest, a.request)
@@ -385,7 +389,7 @@ mod tests {
         };
         let out = dispatch_op(
             &g,
-            GuestExecOp::EXEC,
+            GuestExecSeam::EXEC,
             serde_json::json!({
                 "guest": {"id": "200"},
                 "request": {"command": ["true"]}
@@ -397,7 +401,7 @@ mod tests {
 
         let w = dispatch_op(
             &g,
-            GuestExecOp::WRITE_FILE,
+            GuestExecSeam::WRITE_FILE,
             serde_json::json!({
                 "guest": {"id": "200"},
                 "request": {"path": "/tmp/x", "contents": [104, 105]}

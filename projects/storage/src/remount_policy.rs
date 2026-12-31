@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -19,7 +19,7 @@ pub enum RemountAggression {
     Force,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -56,12 +56,12 @@ impl SourceProbe {
     }
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = camel,
     copy,
     eq,
     rename_all = "snake_case",
-    description = "Fail-over / fail-back policy between a mount's ordered sources."
+    description = "Fail-over / fail-back policy between a mount's ordered sources.",
 )]
 pub struct Failover {
     #[orca(
@@ -97,7 +97,7 @@ impl Default for Failover {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -112,12 +112,12 @@ pub enum DrainMode {
     Force,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = camel,
     copy,
     eq,
     rename_all = "snake_case",
-    description = "Drain policy — how a source is released from every client before a coordinated operation (a source reboot) that will take it offline."
+    description = "Drain policy — how a source is released from every client before a coordinated operation (a source reboot) that will take it offline.",
 )]
 pub struct Drain {
     #[orca(
@@ -150,7 +150,7 @@ impl Default for Drain {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,

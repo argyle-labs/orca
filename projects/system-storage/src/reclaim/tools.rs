@@ -1,14 +1,13 @@
 use std::sync::Arc;
 
 use contract::host_reclaim::{HostInventory, HostReclaimProvider, HostUsage};
-use derive_tool::orca_tool;
 use system::policy_scope::ScopeWrite;
 
 use super::monitor::{self, MonitorReport};
 use super::policy::{self, CONFIG_NOUN, ReclaimPolicy};
 use super::{ProviderReclaim, run, targets};
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     args,
     default,
@@ -20,27 +19,27 @@ pub struct ProviderArgs {
     pub provider: Option<String>,
 }
 
-#[derive::orca_struct(eq, description = "A provider that could not answer.")]
+#[orca::object(eq, description = "A provider that could not answer.")]
 pub struct ProviderError {
     pub provider: String,
     pub error: String,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct HostInventoryOutput {
     pub inventories: Vec<HostInventory>,
     #[orca(default, skip_if = "Vec::is_empty")]
     pub errors: Vec<ProviderError>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct HostUsageOutput {
     pub usage: Vec<HostUsage>,
     #[orca(default, skip_if = "Vec::is_empty")]
     pub errors: Vec<ProviderError>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct ReclaimOutput {
     pub policy: ReclaimPolicy,
     pub providers: Vec<ProviderReclaim>,
@@ -67,7 +66,7 @@ async fn gather<T>(
     Ok((ok, errors))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bdc8-d66b-71da-964f-27bd42acc9e6",
     domain = "host",
     verb = "inventory",
@@ -87,7 +86,7 @@ async fn read_host_inventory(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bdc8-d66c-7f7f-9b92-b18bfb17bb36",
     domain = "host",
     verb = "usage",
@@ -104,7 +103,7 @@ async fn read_host_usage(
     Ok(HostUsageOutput { usage, errors })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bdc8-d66d-7b9b-b293-a5b6825b88f6",
     domain = "reclaim",
     verb = "plan",
@@ -119,7 +118,7 @@ async fn reclaim_plan(
     Ok(ReclaimOutput { policy, providers })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bdc8-d66e-713a-b90f-19a03d14d23a",
     domain = "reclaim",
     verb = "apply",
@@ -135,7 +134,7 @@ async fn reclaim_apply(
     Ok(ReclaimOutput { policy, providers })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bdc8-d66f-76f3-8f50-6e4163367ec7",
     domain = "reclaim",
     verb = "monitor",
@@ -148,7 +147,7 @@ async fn reclaim_monitor(
     monitor::report(&policy::load(), args.provider.as_deref()).await
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bdc8-d670-7fa5-9134-a7a175e97ac4",
     domain = "reclaim.policy",
     verb = "show",
@@ -158,7 +157,7 @@ fn reclaim_policy_show(_args: tool_registry::NoArgs, _ctx: &contract::ToolCtx) -
     policy::load()
 }
 
-#[derive::orca_struct(omit_empty, args, default)]
+#[orca::object(omit_empty, args, default)]
 pub struct ReclaimPolicyUpsertArgs {
     #[arg(long)]
     #[orca(
@@ -170,14 +169,14 @@ pub struct ReclaimPolicyUpsertArgs {
     pub policy: ReclaimPolicy,
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct ReclaimPolicyUpsertOutput {
     pub scope: String,
     pub policy: ReclaimPolicy,
     pub warning: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2bdc8-d671-79ed-bbdb-e51bc31e50ad",
     domain = "reclaim.policy",
     verb = "upsert",

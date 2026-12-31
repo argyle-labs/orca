@@ -1,6 +1,5 @@
 use auth::accounts::credential::{AccountCredentialArgs, OwnedCredential, OwnedCredentialList};
 use contract::{JsonAny, ToolCtx};
-use derive_tool::orca_tool;
 use media::{MediaProvider, SignInStep};
 use system_services::service_instance::ServiceInstanceView;
 use tool_registry::NoArgs;
@@ -372,7 +371,7 @@ async fn instances(ctx: &ToolCtx) -> anyhow::Result<Vec<ServiceInstanceView>> {
     .await
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b578a-4dc6-7409-94a8-d40f573798c1",
     domain = "account.credential",
     verb = "overview",
@@ -381,7 +380,7 @@ async fn instances(ctx: &ToolCtx) -> anyhow::Result<Vec<ServiceInstanceView>> {
     core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "media.list"],
-    description = "For the signed-in person: each app login that is theirs, how to sign in to it, every way they can reach it ranked, and the reveal and change-password actions. Never carries a credential value."
+    description = "For the signed-in person: each app login that is theirs, how to sign in to it, every way they can reach it ranked, and the reveal and change-password actions. Never carries a credential value.",
 )]
 async fn account_credential_overview_verb(
     _args: NoArgs,
@@ -395,7 +394,7 @@ async fn account_credential_overview_verb(
     Ok(credentials(&owned, &instances, &providers, ctx))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b580d-878c-72f0-a835-7874540ba254",
     domain = "home",
     verb = "view",
@@ -404,7 +403,7 @@ async fn account_credential_overview_verb(
     core_planned = false,
     data_mutation = false,
     tool_calls = ["service.instance.list", "system.list", "activities.list", "config.source.status"],
-    description = "The one home for everyone: the person's own apps, and for admins what waits for their approval and how many systems answer."
+    description = "The one home for everyone: the person's own apps, and for admins what waits for their approval and how many systems answer.",
 )]
 async fn home_view_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     let owned = auth::accounts::credential::owned_for(ctx)?;

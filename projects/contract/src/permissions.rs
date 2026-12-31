@@ -5,7 +5,7 @@ use utils::sync::RwLockExt;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(copy, eq, verbatim, description = "A path's POSIX permission facts.")]
+#[orca_macros::object(copy, eq, verbatim, description = "A path's POSIX permission facts.")]
 pub struct PermInfo {
     #[orca(description = "Permission bits (the low 12: rwx triples + setuid/setgid/sticky).")]
     pub mode: u32,
@@ -15,10 +15,10 @@ pub struct PermInfo {
     pub gid: u32,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "A candidate mode inferred from reference peers — \"N comparable shares use this mode, here are examples\". The repair presents these, ranked by evidence, for a human to confirm; it is never applied automatically."
+    description = "A candidate mode inferred from reference peers — \"N comparable shares use this mode, here are examples\". The repair presents these, ranked by evidence, for a human to confirm; it is never applied automatically.",
 )]
 pub struct PermCandidate {
     #[orca(description = "The mode the reference peers carry.")]
@@ -29,12 +29,16 @@ pub struct PermCandidate {
     pub sample_paths: Vec<String>,
 }
 
-#[derive::orca_seam(domain = "permissions", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    domain = "permissions",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait PermissionsProvider: Send + Sync {
     fn name(&self) -> &str;
-    #[orca_seam(or_default)]
+    #[orca(or_default)]
     fn read(&self, path: &str) -> BoxFuture<'_, Option<PermInfo>>;
-    #[orca_seam(or_default)]
+    #[orca(or_default)]
     fn reference_peers(&self, path: &str) -> BoxFuture<'_, Vec<(String, PermInfo)>>;
 }
 
@@ -119,10 +123,10 @@ pub fn rank_candidates(
     candidates
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "A candidate OWNER inferred from reference peers — \"N comparable shares are owned by this uid:gid\". Presented the same way as [`PermCandidate`] and, like it, never applied automatically.\n\nOwnership needs its own candidate type because it drifts INDEPENDENTLY of mode, and drifting alone is enough to break writes: on 2026-09-25 a PBS datastore had correct modes throughout and one directory owned by 99:100 instead of 34:34, so every prune unlink failed with `Permission denied` while mode-only detection reported nothing wrong (#620)."
+    description = "A candidate OWNER inferred from reference peers — \"N comparable shares are owned by this uid:gid\". Presented the same way as [`PermCandidate`] and, like it, never applied automatically.\n\nOwnership needs its own candidate type because it drifts INDEPENDENTLY of mode, and drifting alone is enough to break writes: on 2026-09-25 a PBS datastore had correct modes throughout and one directory owned by 99:100 instead of 34:34, so every prune unlink failed with `Permission denied` while mode-only detection reported nothing wrong (#620).",
 )]
 pub struct OwnerCandidate {
     #[orca(description = "Owning uid the reference peers carry.")]
@@ -189,11 +193,11 @@ pub async fn dispatch_op(
     let path: String =
         serde_json::from_value(args).map_err(|e| op_error(format!("decode {op} path arg: {e}")))?;
     match op {
-        PermissionsProviderOp::READ => {
+        PermissionsProviderSeam::READ => {
             let out = provider.read(&path).await;
             encode_reply(&out)
         }
-        PermissionsProviderOp::REFERENCE_PEERS => {
+        PermissionsProviderSeam::REFERENCE_PEERS => {
             let out = provider.reference_peers(&path).await;
             encode_reply(&out)
         }

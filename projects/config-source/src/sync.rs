@@ -62,8 +62,7 @@ pub fn open_git<'a>(repo: &'a ConfigRepo, env: &OrcaEnv) -> Result<Git<'a>> {
     Ok(Git::new(repo, child_env(env), credential))
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct SyncReport {
     #[orca(
         optional,

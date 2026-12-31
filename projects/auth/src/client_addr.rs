@@ -1,7 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use anyhow::{Result, bail};
-use derive_tool::orca_tool;
 
 pub const TRUSTED_PROXIES_SETTING: &str = "web.trusted_proxies";
 
@@ -223,11 +222,10 @@ pub fn client_ip<'a>(
     proxied
 }
 
-#[derive::orca_struct(args, copy, verbatim, no_default)]
+#[orca::object(args, copy, verbatim, no_default)]
 pub struct TrustedProxiesDetailArgs {}
 
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
+#[orca::object(aliases = snake, args, no_clone, no_default)]
 pub struct TrustedProxiesUpdateArgs {
     #[arg(long)]
     #[orca(
@@ -248,7 +246,7 @@ pub struct TrustedProxiesUpdateArgs {
     pub allow_public: bool,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct TrustedProxiesReport {
     pub value: String,
 }
@@ -262,7 +260,7 @@ fn normalized(value: &str) -> String {
         .join(",")
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "06801d8c-6b06-7594-8fa1-094c7e9d4d51",
     domain = "auth.trusted_proxies",
     verb = "detail",
@@ -279,7 +277,7 @@ fn auth_trusted_proxies_detail(
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "03da32c6-1e61-7af4-bcf5-ac6ae16800d1",
     domain = "auth.trusted_proxies",
     verb = "update",

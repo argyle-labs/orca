@@ -6,15 +6,18 @@ pub const SECURE_GRANTED: &str = "granted";
 pub const SECURE_REVOKED: &str = "revoked";
 pub const POLICY_REQUIRE_BOUND: &str = "require_bound_envelopes";
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[derive(derive_resource::Replicated)]
-#[replicate(
-    crate = ::macro_runtime,
+#[orca::object(
+    no_schema,
+    eq,
+    verbatim,
+    replicate(
+    crate = ::orca,
     table = "mesh_secure_registry",
     pk = "id",
     lww = "updated_at",
     immutable = "true",
     verify = verify_registry_row
+),
 )]
 pub struct SecureRegistryEntry {
     pub id: String,
@@ -38,15 +41,18 @@ impl SecureRegistryEntry {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[derive(derive_resource::Replicated)]
-#[replicate(
-    crate = ::macro_runtime,
+#[orca::object(
+    no_schema,
+    eq,
+    verbatim,
+    replicate(
+    crate = ::orca,
     table = "mesh_policy",
     pk = "id",
     lww = "updated_at",
     immutable = "true",
     verify = verify_policy_row
+),
 )]
 pub struct MeshPolicyEntry {
     pub id: String,

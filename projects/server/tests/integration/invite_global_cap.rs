@@ -3,7 +3,7 @@ use std::net::SocketAddr;
 use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, StatusCode};
 use axum::{Extension, Json};
-use orca::serve::auth_routes::{InviteStatusRequest, SignupRequest, invite_status, signup};
+use orca_server::serve::auth_routes::{InviteStatusRequest, SignupRequest, invite_status, signup};
 use std::sync::Arc;
 
 fn peer(last: u8) -> ConnectInfo<SocketAddr> {

@@ -247,18 +247,18 @@ mod tests {
 
     use super::*;
 
-    #[derive::orca_struct(description = "The deepest level.")]
+    #[orca_macros::object(description = "The deepest level.")]
     struct Leaf {
         level: u32,
         ratio: f64,
     }
 
-    #[derive::orca_struct(description = "The middle level.")]
+    #[orca_macros::object(description = "The middle level.")]
     struct Middle {
         leaf: Leaf,
     }
 
-    #[derive::orca_struct(description = "Every kind of query field.")]
+    #[orca_macros::object(description = "Every kind of query field.")]
     struct Probe {
         #[orca(optional)]
         name: Option<String>,

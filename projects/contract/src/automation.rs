@@ -1,9 +1,9 @@
-use crate::network::ProviderSeam;
+use crate::network::ItemProvider;
 use crate::provider_registry::ProviderRegistry;
 
 pub const AUTOMATION_DOMAIN: &str = "automation";
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     copy,
     eq,
@@ -21,7 +21,7 @@ pub enum AutomationMode {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "An automation: when it runs, what it checks and what it does, kept by an automation provider.",
     patch(
@@ -32,7 +32,7 @@ pub enum AutomationMode {
     draft(
         name = AutomationDraft,
         description = "A new automation: its name, whether it is on, and its definition."
-    )
+    ),
 )]
 pub struct Automation {
     #[orca(
@@ -64,7 +64,7 @@ pub struct Automation {
     pub definition: String,
 }
 
-pub static AUTOMATIONS: ProviderRegistry<dyn ProviderSeam<Item = Automation, Write = Automation>> =
+pub static AUTOMATIONS: ProviderRegistry<dyn ItemProvider<Item = Automation, Write = Automation>> =
     ProviderRegistry::empty();
 
 #[cfg(feature = "in-process")]

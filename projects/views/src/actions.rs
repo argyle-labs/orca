@@ -4,7 +4,6 @@ use utils::sync::LockExt;
 
 use contract::plan::{Confirmation, ExecutionPlan, PlannedChange};
 use contract::{JsonAny, OrcaError, Risk, ToolCtx};
-use derive_tool::orca_tool;
 use rusqlite::{OptionalExtension, params};
 use uuid::Uuid;
 
@@ -25,7 +24,7 @@ const OFFERS_SQL: &str = "CREATE TABLE IF NOT EXISTS view_offers (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "view_offers", sql: OFFERS_SQL }
+    orca::SchemaFragment { name: "view_offers", sql: OFFERS_SQL }
 }
 
 const OFFERS_PER_PERSON: usize = 256;
@@ -150,7 +149,7 @@ fn person(ctx: &ToolCtx) -> String {
         .unwrap_or_default()
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct DryRunArgs<'a> {
     #[orca(flatten)]
     args: &'a JsonAny,
@@ -297,7 +296,7 @@ pub(crate) fn view_plan(plan: ExecutionPlan) -> anyhow::Result<PlanView> {
     })
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "019b581c-9bf7-7925-88e7-503454859528",
     domain = "action",
     verb = "plan",

@@ -448,7 +448,7 @@ mod tests {
 
     #[test]
     fn response_json_deserializes() {
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Payload {
             n: i32,
         }

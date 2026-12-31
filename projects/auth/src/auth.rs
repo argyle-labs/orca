@@ -53,8 +53,11 @@ pub(crate) fn mint(
     Ok((id, plaintext))
 }
 
-#[derive::orca_struct(
-    description = "This host's CLI session: who it signs in and when it expires. It is kept at `$ORCA_HOME/session`."
+#[orca::object(
+    description = "This host's CLI session: who it signs in and when it expires. It is kept at `$ORCA_HOME/session`.",
+    resource = "sessions",
+    singleton,
+    verbs(create, delete)
 )]
 pub struct OrcaSession {
     pub user_id: String,
@@ -63,7 +66,7 @@ pub struct OrcaSession {
     pub expires_at: String,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     no_debug,
     no_default,
@@ -86,8 +89,6 @@ impl std::fmt::Debug for SessionDraft {
             .finish()
     }
 }
-
-tool_registry::orca_resource!(singleton OrcaSession = "sessions", [create, delete]);
 
 fn session_path(ctx: &ToolCtx) -> std::path::PathBuf {
     ctx.config.app_dir.join("session")

@@ -13,7 +13,7 @@ path = "src/lib.rs"
 sqlite = ["dep:rusqlite"]
 
 [dependencies]
-derive = { workspace = true }
+orca-macros = { workspace = true }
 rusqlite = { workspace = true, optional = true }
 schemars = { workspace = true }
 serde = { workspace = true }

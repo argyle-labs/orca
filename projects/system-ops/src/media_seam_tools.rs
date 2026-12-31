@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use derive_tool::orca_tool;
 use plugin_toolkit::media::{
     self, DedupeRequest, LibraryState, MaintenanceReport, MediaBackend, MediaCapability,
     MediaError, MediaIdentity, MediaMutation, MediaScanRequest, ParityEntry, ParityRequest,
@@ -9,7 +8,7 @@ use plugin_toolkit::media::{
 
 use crate::media_tools::{parse_external_id, parse_media_type};
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     no_clone,
     description = "One backend's answer to a fanned-out media verb."
@@ -22,7 +21,7 @@ pub struct MediaBackendResult<T> {
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 #[schemars(rename = "MediaFanOut_{T}")]
 pub struct MediaFanOut<T> {
     pub media_type: String,
@@ -117,7 +116,7 @@ fn scope(
     })
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct MediaScopeArgs {
     #[arg(long)]
@@ -140,7 +139,7 @@ pub struct MediaScopeArgs {
     pub title: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2ae58-9aa9-75a2-b013-7ea72a583e1e",
     domain = "media.library",
     verb = "scan",
@@ -157,7 +156,7 @@ async fn media_library_scan(
     fan_out!(args, [Scan], |b| b.scan(&req))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2ae58-9aaa-7ab3-b3a2-8181decd85d6",
     domain = "media.library",
     verb = "status",
@@ -171,7 +170,7 @@ async fn media_library_status(
     fan_out!(args, [LibraryState], |b| b.library_state(&s))
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2ae58-9aab-7ab8-b376-49d23b3f51e3",
     domain = "media.library",
     verb = "dedupe",
@@ -188,7 +187,7 @@ async fn media_library_dedupe(
     fan_out!(args, [Dedupe], |b| b.dedupe(&req))
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct MediaSeriesArgs {
     #[arg(long)]
@@ -202,7 +201,7 @@ pub struct MediaSeriesArgs {
     pub series: Option<String>,
 }
 
-#[orca_tool(
+#[orca::tool(
     id = "01a2ae58-9ab7-7310-9748-c86c052bc935",
     domain = "media.series",
     verb = "renumber",

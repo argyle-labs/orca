@@ -141,7 +141,7 @@ pub fn internal_error(subject: &str, detail: &str) -> String {
 
 #[must_use]
 pub fn is_audit_record(line: &str) -> bool {
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Target<'a> {
         #[orca(borrow)]
         target: Option<std::borrow::Cow<'a, str>>,
