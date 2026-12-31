@@ -42,7 +42,6 @@ auth.token.delete
 auth.token.list
 auth.trusted_proxies.detail
 auth.trusted_proxies.update
-backup.audit
 backup.check
 backup.detail
 backup.list
@@ -72,14 +71,12 @@ config.upsert
 container.create
 container.detail
 container.list
-container.publish.audit
 container.update
 db.detail
 db.update
 deploy.list
 disk.cleanup
 disk.guard.config.upsert
-disk.logs.audit
 disk.logs.repair
 files.delete
 files.list
@@ -103,8 +100,6 @@ media.library.scan
 media.library.status
 media.list
 media.overview
-media.parity.audit
-media.series.audit
 media.series.renumber
 model.backends_check
 models.bulk_patch
@@ -245,7 +240,6 @@ storage.overview
 storage.quota.config.upsert
 storage.quota.enforce
 storage.quota.list
-storage.replication.audit
 storage.replication.create
 storage.replication.delete
 storage.replication.detail

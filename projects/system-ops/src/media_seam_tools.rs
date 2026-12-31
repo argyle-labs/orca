@@ -4,7 +4,7 @@ use derive_tool::orca_tool;
 use plugin_toolkit::media::{
     self, DedupeRequest, LibraryState, MaintenanceReport, MediaBackend, MediaCapability,
     MediaError, MediaIdentity, MediaMutation, MediaScanRequest, ParityEntry, ParityRequest,
-    RenumberRequest, Scope, SeriesAuditRequest, SeriesGapReport,
+    RenumberRequest, Scope, SeriesAuditRequest,
 };
 
 use crate::media_tools::{parse_external_id, parse_media_type};
@@ -198,24 +198,8 @@ pub struct MediaSeriesArgs {
     #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
     pub backend: Option<String>,
     #[arg(long)]
-    #[orca(description = "Series name (case-insensitive). Omit to audit every series.")]
+    #[orca(description = "Series name (case-insensitive).")]
     pub series: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9ab6-77d3-861a-5f1b8098707c",
-    domain = "media.series",
-    verb = "audit",
-    description = "Sequence gaps per series as each backend holds it: missing numbers, unnumbered entries, completeness. Any backend that contributes units is audited from them unless it supplies its own audit."
-)]
-async fn media_series_audit(
-    args: MediaSeriesArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<Vec<SeriesGapReport>>> {
-    let req = SeriesAuditRequest {
-        series: args.series,
-    };
-    fan_out!(args, [SeriesAudit, Units], |b| b.series_audit(&req))
 }
 
 #[orca_tool(
@@ -237,36 +221,90 @@ async fn media_series_renumber(
     fan_out!(args, [Renumber], |b| b.renumber(&req))
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaParityArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose backends are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long = "format")]
-    #[orca(
-        description = "Format/quality token every item should exist in (`epub`, `m4b`, `1080p`). Repeatable. Omit for the backend's own full set."
-    )]
-    pub format: Vec<String>,
+pub const SERIES_AUDIT: &str = "media-series";
+pub const PARITY_AUDIT: &str = "media-parity";
+
+fn capable(caps: &[MediaCapability]) -> Vec<Arc<dyn MediaBackend>> {
+    media::backends()
+        .into_iter()
+        .filter(|b| caps.iter().any(|c| b.supports(*c)))
+        .collect()
 }
 
-#[orca_tool(
-    id = "01a2ae58-9ab8-7704-b270-7e7f51a56098",
-    domain = "media.parity",
-    verb = "audit",
-    description = "Cross-format availability: per item, which formats each backend holds and which requested formats are missing."
-)]
-async fn media_parity_audit(
-    args: MediaParityArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<Vec<ParityEntry>>> {
-    let req = ParityRequest {
-        formats: args.format,
-    };
-    fan_out!(args, [Parity], |b| b.parity(&req))
+#[must_use]
+pub fn identity_key(id: &media::ExternalId) -> String {
+    format!("{}:{}", id.source, id.id)
+}
+
+fn series_findings()
+-> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let req = SeriesAuditRequest { series: None };
+        let mut out = Vec::new();
+        for b in capable(&[MediaCapability::SeriesAudit, MediaCapability::Units]) {
+            let reports = b
+                .series_audit(&req)
+                .await
+                .map_err(|e| anyhow::anyhow!("{}: {e}", b.name()))?;
+            out.extend(reports.into_iter().filter(|r| !r.complete).map(|r| {
+                contract::diagnostics::finding(
+                    SERIES_AUDIT,
+                    format!("{}/{}", r.series.to_lowercase(), b.name()),
+                    contract::diagnostics::Severity::Warn,
+                    format!(
+                        "{} misses {} entries on {}",
+                        r.series,
+                        r.missing_count,
+                        b.name()
+                    ),
+                    format!("{} held, {} unnumbered", r.entries, r.unnumbered.len()),
+                )
+            }));
+        }
+        Ok(out)
+    })
+}
+
+fn parity_findings()
+-> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let req = ParityRequest {
+            formats: Vec::new(),
+        };
+        let mut out = Vec::new();
+        for b in capable(&[MediaCapability::Parity]) {
+            let entries: Vec<ParityEntry> = b
+                .parity(&req)
+                .await
+                .map_err(|e| anyhow::anyhow!("{}: {e}", b.name()))?;
+            out.extend(
+                entries
+                    .into_iter()
+                    .filter(|e| !e.missing.is_empty())
+                    .filter_map(|e| {
+                        let key = e.identity.external_ids.first().map(identity_key)?;
+                        Some(contract::diagnostics::finding(
+                            PARITY_AUDIT,
+                            format!("{key}/{}", b.name()),
+                            contract::diagnostics::Severity::Warn,
+                            format!(
+                                "{} lacks {} on {}",
+                                e.identity.title,
+                                e.missing.join(", "),
+                                b.name()
+                            ),
+                            format!("held: {}", e.held.join(", ")),
+                        ))
+                    }),
+            );
+        }
+        Ok(out)
+    })
+}
+
+pub fn register_audits() {
+    contract::diagnostics::register_audit(SERIES_AUDIT, series_findings);
+    contract::diagnostics::register_audit(PARITY_AUDIT, parity_findings);
 }
 
 #[cfg(test)]

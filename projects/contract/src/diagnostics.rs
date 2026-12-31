@@ -173,6 +173,21 @@ impl DiagnosticsProvider for Audit {
     }
 }
 
+static SYSTEM_CTX: std::sync::OnceLock<fn() -> Result<crate::ToolCtx>> = std::sync::OnceLock::new();
+
+pub fn set_system_ctx(make: fn() -> Result<crate::ToolCtx>) {
+    if SYSTEM_CTX.set(make).is_err() {
+        tracing::warn!("the audit system context is already set");
+    }
+}
+
+pub fn system_ctx() -> Result<crate::ToolCtx> {
+    SYSTEM_CTX
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("audits run inside the daemon, which sets their context"))
+        .and_then(|make| make())
+}
+
 pub fn register_audit(name: &'static str, run: AuditRun) {
     register_provider(Arc::new(Audit { name, run }));
 }

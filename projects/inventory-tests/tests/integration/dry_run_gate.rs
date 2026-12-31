@@ -33,14 +33,6 @@ fn profile_is_a_gated_admin_write() {
 }
 
 #[test]
-fn publish_audit_is_an_ungated_read() {
-    let tool = "container.publish.audit";
-    assert!(!dispatch::core_planned_names().contains(&tool));
-    assert!(!dispatch::data_mutation_names().contains(&tool));
-    assert_eq!(dispatch::required_role(tool), Some("read"));
-}
-
-#[test]
 fn cron_verbs_are_admin_and_only_update_is_gated() {
     let gated = dispatch::core_planned_names();
     for tool in ["system.cron.list", "system.cron.diff", "system.cron.update"] {

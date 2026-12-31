@@ -4865,6 +4865,7 @@ dependencies = [
  "orca-backup",
  "orca-build-env",
  "orca-config-source",
+ "orca-containers",
  "orca-contract",
  "orca-conversation",
  "orca-db",

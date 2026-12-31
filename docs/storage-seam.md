@@ -40,7 +40,7 @@ Verbs:
 | Verb | What it does |
 |---|---|
 | `storage.replication.detail` | The row plus the live `ReplicationStatus`. |
-| `storage.replication.audit` | Checks the status against the declared mode. `bidirectional` passes only when every member is `send_receive`, shared with every member, connected, idle, has its folder path and has 0 errors. `one_way` expects the source `send_only` and every other member `receive_only`; the source must be a declared member. A relationship with no members, no answering provider or a member the provider does not report fails. Returns every failed check. |
+| audit | The `storage-replication` audit checks the status against the declared mode and raises an alert per failing relationship. `bidirectional` passes only when every member is `send_receive`, shared with every member, connected, idle, has its folder path and has 0 errors. `one_way` expects the source `send_only` and every other member `receive_only`; the source must be a declared member. A relationship with no members, no answering provider or a member the provider does not report fails. |
 | `storage.replication.reconcile` | Calls the provider's `reconcile`, then returns the new audit. `dryRun` returns the current audit only. |
 | `storage.replication.repair` | Calls the provider's `repair` with `--action`, then returns the new audit. `dryRun` returns the current audit only. |
 
@@ -55,14 +55,14 @@ Every backup commit records `payloadDigest`: `sha256:` over the payload tree
 | Verb | What it does |
 |---|---|
 | `backup.verify` | Test restore. Copies the newest backup of each kind/instance into scratch, compares the copy's digest with `payloadDigest`, records the result beside the backup and removes the scratch copy. Schedule it with a `schedule` row whose job is `backup.verify`. |
-| `backup.audit` | One entry per kind/instance with these checks. |
+| audit | The `backup-safety` audit raises an alert per kind/instance that fails one of these checks. |
 
-`backup.audit` checks:
+The checks:
 
 | Check | Passes when |
 |---|---|
 | `sharedStorage` | A backup sits on a target marked `shared`. |
-| `replicated` | That target lies under a mounted share whose replication passes `storage.replication.audit`. |
+| `replicated` | That target lies under a mounted share whose replication passes the replication audit. |
 | `checksum` | The newest backup recorded a `payloadDigest`. |
 | `testRestore` | The newest `backup.verify` result passed. |
 | `copies` | Live data plus every verified holder is at least 3. |

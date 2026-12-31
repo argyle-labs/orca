@@ -45,6 +45,7 @@ views = { workspace = true }
 tool-registry = { workspace = true }
 system-services = { workspace = true }
 backup = { workspace = true }
+containers = { workspace = true }
 system-lifecycle = { workspace = true }
 notifications = { workspace = true, default-features = true }
 config-source = { workspace = true }

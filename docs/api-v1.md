@@ -362,7 +362,9 @@ A raised user alert is also sent through the notification backends.
 `PATCH {"state": "dismissed"}` acknowledges it, and dismisses it at its source
 when the source can; `suppressed` ignores it for good; `active` reactivates
 it. Security scans raise each open finding as an alert and dismiss it once
-resolved, and diagnostics findings arrive through `notify.update`. Filters:
+resolved, and the diagnostics reconcile raises every open audit finding as
+an alert keyed `diag:<provider>:<id>` and dismisses it once it clears; see
+[Audits](#audits). Filters:
 `key`, `source`, `severity`, `actionable`, `audience`, `state`, `userId`.
 
 The rows live in `dismissable_notifications`, declared as a `db::table::TableRow`
@@ -384,7 +386,30 @@ connection. Each field maps through its `ToSql`/`FromSql`; `db::text_column!`
 stores a string enum and `db::json_column!` a JSON value. `#[sql(read_only)]`
 marks a column the database fills. `#[sql(resource)]` also implements the
 resource's `ResourceStore`, so its list, filter, sort and paging come from the
-generated `Filter` and `SortKey`.
+generated `Filter` and `SortKey` and run in SQL: each filter field is a bound
+`WHERE` term, `q` is a `LIKE` over the `#[orca(search)]` columns, the sort key
+is the `ORDER BY` with `id` breaking ties, and the cursor is a keyset on
+(sort key, id), so a page reads only its own rows and stays stable while rows
+are inserted. A filter on a sub-field or through `with`, or a sort over several
+fields, cannot map to a column, and such a resource pages in memory.
+
+## Audits
+
+An audit is a diagnostics provider registered with
+`contract::diagnostics::register_audit`. The diagnostics reconcile runs every
+audit every 15 minutes and raises each finding as an alert; an audit that needs
+a `ToolCtx` builds one with `contract::diagnostics::system_ctx()`, which the
+daemon sets at startup, so the `DiagnosticsProvider` seam stays the same for
+plugins.
+
+| Provider | Finding id | Raised when |
+|---|---|---|
+| `storage-replication` | the relationship id | a replication relationship fails its declared mode |
+| `backup-safety` | `<kind>:<instance>` | a backup fails shared storage, replication, checksum, test restore or 3-2-1 |
+| `container-publish` | `<host>:<container>:<port>/<proto>` | a container port is published on every interface, or its bind is unknown |
+| `disk-logs` | `<host>:disk.logs.<kind>:<subject>` | a log or disk-growth problem is found on the system |
+| `media-series` | `<series>/<backend>` | a series misses sequence numbers |
+| `media-parity` | `<source>:<id>/<backend>` | a title lacks one of its backend's formats |
 
 ## Seams
 

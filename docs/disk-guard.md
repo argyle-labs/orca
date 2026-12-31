@@ -56,7 +56,7 @@ it reaches the warn floor. Its actions are `disk.logs.repair` and
 
 ## Runaway logs
 
-On Linux, `system.maintenance.logs` runs `disk.logs.audit` every 10 minutes.
+On Linux, `system.maintenance.logs` surveys runaway logs every 10 minutes, and the `disk-logs` audit raises each finding as an alert.
 The survey runs as root through `orca admin storage-apply` and changes nothing.
 Each finding is a `disk.logs.<kind>` remedy on `system.health` with its cause
 and the repairs that fix it, and the actionable notification
@@ -194,5 +194,5 @@ whole). Every field is optional:
 | `fillHorizonHours` | 24 |
 | `autoLogRepair` | false |
 
-Each verb is the same on the CLI, REST (`/api/v1/disk.cleanup`, `/api/v1/disk.logs.audit`, `/api/v1/disk.logs.repair`,
+Each verb is the same on the CLI, REST (`/api/v1/disk.cleanup`, `/api/v1/disk.logs.repair`,
 `/api/v1/disk.guard.config.upsert`) and MCP.

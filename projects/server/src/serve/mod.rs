@@ -888,6 +888,19 @@ fn load_installed_plugins() {
     }
 }
 
+fn register_audits() {
+    contract::diagnostics::set_system_ctx(|| {
+        Ok(contract::ToolCtx::new(db::startup::shared_config()?))
+    });
+    system_services::service_instance::register_audit();
+    system_storage::storage_tools::register_audit();
+    system_storage::log_guard::register_audit();
+    backup::backup::safety::register_audit();
+    containers::register_audit();
+    system_ops::media_seam_tools::register_audits();
+    system_lifecycle::privilege_tools::register_audit();
+}
+
 async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = db::ensure_rollback_journal() {
         tracing::warn!("rollback-journal conversion failed at startup: {e:#}");
@@ -907,8 +920,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     backup::backup::register_builtin_providers();
     system_storage::storage_permissions::register();
-    system_services::service_instance::register_audit();
-    system_lifecycle::privilege_tools::register_audit();
+    register_audits();
     system_ops::config_parse_diagnostics::register(&env);
     system_ops::capacity_diagnostics::register();
     system_storage::mount_diagnostics::register();

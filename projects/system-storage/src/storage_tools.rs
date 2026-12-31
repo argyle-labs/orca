@@ -270,20 +270,32 @@ pub async fn replication_audit_for_path(
     }
 }
 
-#[orca_tool(
-    id = "01a2bb38-2d39-7fe7-8f2f-514bb74137fb",
-    domain = "storage.replication",
-    verb = "audit",
-    role = "admin",
-    core_planned = false,
-    data_mutation = false,
-    description = "Audit one replication relationship against its declared mode. `bidirectional` passes only when every member is `send_receive`, shared with every member, connected, idle, has its folder path and reports 0 errors; `one_way` expects the source `send_only` and every other member `receive_only`. Returns every failed check. The failover gate uses this audit."
-)]
-async fn storage_replication_audit(
-    args: StorageReplicationDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<storage::ReplicationAudit> {
-    audit_relationship(&replication_row(&args.name)?).await
+pub const REPLICATION_AUDIT: &str = "storage-replication";
+
+fn replication_findings()
+-> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let mut out = Vec::new();
+        for row in crate::replication::endpoint_db::list()? {
+            let audit = audit_relationship(&row).await?;
+            if audit.passed {
+                continue;
+            }
+            let details: Vec<&str> = audit.findings.iter().map(|f| f.detail.as_str()).collect();
+            out.push(contract::diagnostics::finding(
+                REPLICATION_AUDIT,
+                row.id.clone(),
+                contract::diagnostics::Severity::Warn,
+                format!("replication {} is out of its declared mode", row.name),
+                details.join("; "),
+            ));
+        }
+        Ok(out)
+    })
+}
+
+pub fn register_audit() {
+    contract::diagnostics::register_audit(REPLICATION_AUDIT, replication_findings);
 }
 
 #[orca_tool(
