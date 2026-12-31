@@ -5,100 +5,43 @@ unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OB
 
 ROOT="$(git rev-parse --show-toplevel)"
 cd "$ROOT"
+. scripts/prepush-gate-lib.sh
 
 ZERO=0000000000000000000000000000000000000000
 shas=()
-bases=()
-while read -r _lref lsha rref rsha; do
+while read -r _lref lsha rref _rsha; do
   [ "$lsha" = "$ZERO" ] && continue
   case "$rref" in refs/heads/archive/*) continue ;; esac
-  base=""
-  if [ "$rsha" != "$ZERO" ] && git cat-file -e "$rsha^{commit}" 2>/dev/null \
-    && git merge-base --is-ancestor "$rsha" "$lsha"; then
-    base="$rsha"
-  else
-    base="$(git merge-base origin/main "$lsha" 2>/dev/null || true)"
-  fi
   shas+=("$lsha")
-  bases+=("$base")
 done
 if [ "${#shas[@]}" -eq 0 ]; then
   exit 0
 fi
 
+GIT_TERMINAL_PROMPT=0 git fetch --quiet origin main 2>/dev/null || echo "==> could not refresh origin/main; scoping against the local copy"
+bases=()
+for sha in "${shas[@]}"; do
+  base="$(git merge-base origin/main "$sha")" || {
+    echo "error: $sha shares no history with origin/main" >&2
+    exit 1
+  }
+  bases+=("$base")
+done
+
 for i in "${!shas[@]}"; do
-  comment_base="${bases[$i]:-origin/main}"
-  node --experimental-strip-types --no-warnings lint/comments.ts check --rev "${shas[$i]}" --base "$comment_base"
-  node --experimental-strip-types --no-warnings lint/comments.ts diff --base "$comment_base" --head "${shas[$i]}"
+  node --experimental-strip-types --no-warnings lint/comments.ts check --rev "${shas[$i]}" --base "${bases[$i]}"
+  node --experimental-strip-types --no-warnings lint/comments.ts diff --base "${bases[$i]}" --head "${shas[$i]}"
 done
 
 GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
-GATE_DIR="$(cd "$GIT_COMMON/.." && pwd)/target/prepush-src"
-mkdir -p "$GATE_DIR"
-LOCK="$GATE_DIR/lock"
-proc_start() { ps -o lstart= -p "$1" 2>/dev/null | tr -s ' ' || true; }
-lock_id() { readlink "$LOCK" 2>/dev/null || true; }
-pid_exists() {
-  local err LC_ALL=C
-  err="$(kill -0 "$1" 2>&1)" && return 0
-  case "$err" in *"No such process"*) return 1 ;; *) return 0 ;; esac
-}
-holder_alive() {
-  local pid="${1%%:*}" start="${1#*:}" current
-  [ -n "$pid" ] || return 1
-  current="$(proc_start "$pid")"
-  if [ -n "${start// /}" ] && [ -n "$current" ]; then
-    [ "$current" = "$start" ]
-    return
-  fi
-  pid_exists "$pid"
-}
-MY_LOCK_ID="$$:$(proc_start $$)"
-GATE_TMP=""
-release_gate() {
-  [ -n "$GATE_TMP" ] && rm -rf "$GATE_TMP"
-  [ "$(lock_id)" = "$MY_LOCK_ID" ] && rm -f "$LOCK"
-  return 0
-}
-trap release_gate EXIT
-STALE_UNOWNED_SECS=7200
-age_secs() {
-  echo $(($(date +%s) - $(stat -c %Y "$1" 2>/dev/null || stat -f %m "$1" 2>/dev/null || date +%s)))
-}
-legacy_dir_lock() { [ -d "$LOCK" ] && [ ! -L "$LOCK" ]; }
-until ! legacy_dir_lock && ln -s "$MY_LOCK_ID" "$LOCK" 2>/dev/null; do
-  holder="$(lock_id)"
-  age="$(age_secs "$LOCK")"
-  if { [ -n "$holder" ] && ! holder_alive "$holder"; } ||
-    { [ -z "$holder" ] && [ -e "$LOCK" ] && [ "$age" -ge "$STALE_UNOWNED_SECS" ]; }; then
-    stale="$LOCK.stale.$$"
-    if ! mv "$LOCK" "$stale" 2>/dev/null; then
-      sleep 1
-    else
-      if [ "$(readlink "$stale" 2>/dev/null || true)" = "$holder" ]; then
-        echo "==> reclaiming gate lock from dead holder ${holder:-unowned}"
-        rm -rf "$stale"
-      else
-        moved="$(readlink "$stale" 2>/dev/null || true)"
-        if [ -n "$moved" ] && ln -s "$moved" "$LOCK" 2>/dev/null; then
-          rm -f "$stale"
-        else
-          echo "==> lock contention; aside kept at $stale"
-        fi
-      fi
-    fi
-    continue
-  fi
-  echo "==> waiting for another push's gate (holder ${holder:-unknown}, held ${age}s, $LOCK)"
-  sleep 5
-done
-for aside in "$LOCK".stale.*; do
-  if [ -L "$aside" ] || [ -e "$aside" ]; then
-    pid_exists "${aside##*.}" && continue
-    [ "$(age_secs "$aside")" -ge "$STALE_UNOWNED_SECS" ] && rm -rf "$aside"
-  fi
-done
+GATE_DIR="$(gate_dir_for "$ROOT")"
+SRC="$GATE_DIR/src"
+gate_prune_orphans
+gate_claim "$GATE_DIR" "$ROOT"
+gate_enforce_cap "$GATE_DIR"
 GATE_TMP="$(mktemp -d "${TMPDIR:-/tmp}/orca-prepush.XXXXXX")"
+trap 'rm -rf "$GATE_TMP"' EXIT
+
 RUSTUP_TOOLCHAIN="$(sed -n -E "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" rust-toolchain.toml)"
 if [ -z "$RUSTUP_TOOLCHAIN" ]; then
   echo "error: could not read the toolchain channel from rust-toolchain.toml" >&2
@@ -107,63 +50,108 @@ fi
 export RUSTUP_TOOLCHAIN
 pinned_bin="${RUSTUP_HOME:-$HOME/.rustup}/toolchains/$RUSTUP_TOOLCHAIN-$(rustc -vV | sed -n 's/^host: //p')/bin"
 [ -d "$pinned_bin" ] && export PATH="$pinned_bin:$PATH"
-select_crates() {
-  local base="$1" sha="$2" changed meta
-  if [ -z "$base" ]; then
-    echo "workspace no-base"
-    return
+. scripts/sccache-env.sh
+export SCCACHE_BASEDIRS="$SRC"
+export CARGO_TARGET_DIR="$GATE_DIR/target"
+export ORCA_HOME="$GATE_TMP/orca-home"
+export ORCA_TEST_FAST_KDF=1
+export LMSTUDIO_URL="http://127.0.0.1:1"
+export OLLAMA_URL="http://127.0.0.1:1"
+cargo_capped() {
+  if command -v cargo-slot >/dev/null 2>&1; then
+    cargo-slot "$@"
+  else
+    cargo "$@"
   fi
-  changed="$(git diff --name-only "$base" "$sha")" || {
-    echo "workspace diff-failed"
-    return
-  }
-  if printf '%s\n' "$changed" | grep -qE '^(Cargo\.toml|Cargo\.lock|rust-toolchain(\.toml)?|\.cargo/.*|clippy\.toml|\.config/lint-baseline\.json)$'; then
-    echo "workspace root-manifest"
-    return
+}
+
+snapshot_git() {
+  env GIT_DIR="$GIT_COMMON" GIT_WORK_TREE="$SRC" GIT_INDEX_FILE="$GATE_DIR/index" "$@"
+}
+
+snapshot() {
+  mkdir -p "$SRC"
+  snapshot_git git read-tree --reset -u "$1"
+  if [ ! -e "$SRC/lint/node_modules" ] && [ -d "$(gate_repo_root)/lint/node_modules" ]; then
+    ln -s "$(gate_repo_root)/lint/node_modules" "$SRC/lint/node_modules"
   fi
-  meta="$(cd "$GATE_DIR/src" && cargo metadata --no-deps --format-version 1 --locked 2>/dev/null)" || {
-    echo "workspace metadata-failed"
-    return
-  }
-  printf '%s\n' "$meta" | jq -r --arg root "$GATE_DIR/src/" --arg files "$changed" '
-    (.packages | map({name, dir: (.manifest_path | sub("/Cargo.toml$"; "/") | ltrimstr($root)), deps: [.dependencies[] | select(.path != null) | .name]}) | if any(.[]; .dir | startswith("/")) then error("manifest outside gate dir") else . end) as $pkgs
-    | ($files | split("\n") | map(select(length > 0))) as $fs
-    | [$fs[] as $f | [$pkgs[] | select(.dir as $d | $f | startswith($d))] | max_by(.dir | length) | .name? // empty] | unique as $changed
-    | ([$pkgs[] | select(.name as $n | $changed | index($n) | not) | select(any(.deps[]; . as $d | $changed | index($d)))] | map(.name) | unique) as $dependents
-    | "crates", ($changed | map("changed " + .)[]), ($dependents | map("dependent " + .)[])
-  ' || echo "failed mapping"
+}
+
+parallel() {
+  local name pids=() names=() failed=0 i
+  for name in "$@"; do
+    "check_$name" >"$GATE_TMP/$name.log" 2>&1 &
+    pids+=("$!")
+    names+=("$name")
+  done
+  for i in "${!pids[@]}"; do
+    echo "==> ${names[$i]}"
+    wait "${pids[$i]}" || failed=1
+    cat "$GATE_TMP/${names[$i]}.log"
+  done
+  return "$failed"
+}
+
+check_rustfmt() { xargs rustfmt --check --edition 2024 <<<"$rust_files"; }
+check_duplicates() {
+  local args=() f
+  while IFS= read -r f; do args+=(--only "$f"); done <<<"$source_files"
+  snapshot_git node --experimental-strip-types --no-warnings lint/duplication.ts "${args[@]}"
+}
+check_shared_types() { snapshot_git node --experimental-strip-types --no-warnings lint/shared-types.ts; }
+check_data_derives() { snapshot_git node --experimental-strip-types --no-warnings lint/data-derives.ts; }
+check_test_scope() { snapshot_git ./scripts/check-no-test-scope.sh; }
+check_dup_crates() { snapshot_git ./scripts/check-dup-crates.sh; }
+check_workspace_hack() {
+  cargo hakari generate --diff >/dev/null || { echo "workspace-hack is stale: run cargo hakari generate && cargo hakari manage-deps" >&2; return 1; }
+  cargo hakari manage-deps --dry-run >/dev/null || { echo "workspace-hack deps are stale: run cargo hakari manage-deps" >&2; return 1; }
+}
+
+compile_checks() {
+  local scope="$1" ratchet=() tests=() kind what name
+  while read -r kind what name; do
+    case "$kind $what" in
+      "clippy workspace") echo "    clippy: whole workspace ($name)"; ratchet=(--workspace) ;;
+      "clippy crate") echo "    clippy: $name and its dependents"; ratchet+=(--crate "$name") ;;
+      "test workspace") echo "    tests: whole workspace ($name)"; tests=(--workspace) ;;
+      "test crate") echo "    tests: $name"; tests+=(-p "$name") ;;
+    esac
+  done <<<"$scope"
+  if [ "${#ratchet[@]}" -gt 0 ]; then
+    [ "${ratchet[0]}" = --workspace ] && ratchet=()
+    echo "==> clippy lint ratchet"
+    cargo_capped run --locked -q -p orca-lint-ratchet -- check --root . --baseline .config/lint-baseline.json "${ratchet[@]}"
+  fi
+  if [ "${#tests[@]}" -gt 0 ]; then
+    echo "==> tests (nextest)"
+    cargo_capped nextest run --locked --all-features --no-fail-fast "${tests[@]}"
+  fi
 }
 
 gate() {
-  local selection="$1" sha="$2"
-  echo "==> rustfmt"
-  cargo fmt --all -- --check
-  local snapshot_git=(env GIT_DIR="$GIT_COMMON" GIT_WORK_TREE="$PWD" GIT_INDEX_FILE="$GATE_TMP/index")
-  "${snapshot_git[@]}" git read-tree "$sha"
-  echo "==> duplicate code"
-  "${snapshot_git[@]}" node --experimental-strip-types --no-warnings lint/duplication.ts
-  echo "==> shared types"
-  "${snapshot_git[@]}" node --experimental-strip-types --no-warnings lint/shared-types.ts
-  echo "==> data derives"
-  "${snapshot_git[@]}" node --experimental-strip-types --no-warnings lint/data-derives.ts
-
-  echo "==> test-scope guard"
-  "${snapshot_git[@]}" ./scripts/check-no-test-scope.sh
-  echo "==> duplicate crate ratchet"
-  "${snapshot_git[@]}" ./scripts/check-dup-crates.sh
-  echo "==> workspace-hack"
-  cargo hakari generate --diff >/dev/null || { echo "workspace-hack is stale: run cargo hakari generate && cargo hakari manage-deps" >&2; exit 1; }
-  cargo hakari manage-deps --dry-run >/dev/null || { echo "workspace-hack deps are stale: run cargo hakari manage-deps" >&2; exit 1; }
-
-  case "$(printf '%s\n' "$selection" | head -1)" in
-    failed*) echo "==> crate selection: could not map changed files to crates" ;;
-    workspace*) echo "==> crate selection: whole workspace ($(printf '%s\n' "$selection" | head -1 | cut -d' ' -f2))" ;;
-    *)
-      echo "==> crate selection"
-      printf '%s\n' "$selection" | tail -n +2 | sed 's/^\([a-z]*\) /    \1: /'
-      ;;
-  esac
-  return 0
+  local base="$1" sha="$2" changed checks=() scope
+  changed="$(git diff --name-only --diff-filter=d "$base" "$sha")"
+  rust_files="$(grep -E '\.rs$' <<<"$changed" || true)"
+  source_files="$(grep -E '\.(rs|ts|tsx|js|mjs|cjs|svelte)$' <<<"$changed" || true)"
+  [ -n "$rust_files" ] && checks+=(rustfmt)
+  [ -n "$source_files" ] && checks+=(duplicates)
+  if grep -qE '(\.rs$|^lint/|^\.config/lint/)' <<<"$changed"; then
+    checks+=(shared_types data_derives)
+  fi
+  if grep -qE '(^|/)Cargo\.(toml|lock)$|^scripts/check-(no-test-scope|dup-crates)\.sh$|^docs/dup-baseline\.txt$' <<<"$changed"; then
+    checks+=(test_scope dup_crates workspace_hack)
+  fi
+  cd "$SRC"
+  if [ "${#checks[@]}" -gt 0 ]; then
+    parallel "${checks[@]}"
+  fi
+  scope="$(snapshot_git ./scripts/prepush-scope.sh "$base" "$sha")"
+  if [ -z "$scope" ]; then
+    echo "==> no crate affected, skipping clippy and tests"
+    return
+  fi
+  echo "==> crate selection"
+  compile_checks "$scope"
 }
 
 gated=" "
@@ -172,29 +160,25 @@ for i in "${!shas[@]}"; do
   tree="$(git rev-parse "$sha^{tree}")"
   case "$gated" in *" $tree "*) continue ;; esac
   gated="$gated$tree "
-  stage="$GATE_TMP/stage"
-  rm -rf "$stage"
-  mkdir -p "$stage"
-  git archive "$sha" | tar -x -C "$stage"
-  rsync -rlc --delete --exclude 'node_modules/' "$stage/" "$GATE_DIR/src/"
+  snapshot "$sha"
   echo "==> gating $(git log -1 --format='%h %s' "$sha")"
-  (
-    selection="$(select_crates "${bases[$i]}" "$sha")"
-    cd "$GATE_DIR/src"
-    gate "$selection" "$sha"
-  )
+  (gate "${bases[$i]}" "$sha")
 done
 
-changed_scripts="$(for i in "${!shas[@]}"; do git diff --name-only --diff-filter=d "${bases[$i]:-origin/main}" "${shas[$i]}"; done | sort -u)"
+changed_scripts="$(for i in "${!shas[@]}"; do git diff --name-only --diff-filter=d "${bases[$i]}" "${shas[$i]}"; done | sort -u)"
 shell_files="$(grep -E '(\.sh$|^\.githooks/)' <<<"$changed_scripts" || true)"
 if [ -n "$shell_files" ] && command -v shellcheck >/dev/null 2>&1; then
   echo "==> shellcheck"
-  (cd "$GATE_DIR/src" && xargs shellcheck <<<"$shell_files")
+  (cd "$SRC" && xargs shellcheck <<<"$shell_files")
 fi
 workflow_files="$(grep -E '^\.github/workflows/.*\.ya?ml$' <<<"$changed_scripts" || true)"
 if [ -n "$workflow_files" ] && command -v actionlint >/dev/null 2>&1; then
   echo "==> actionlint"
-  (cd "$GATE_DIR/src" && xargs actionlint <<<"$workflow_files")
+  (cd "$SRC" && xargs actionlint <<<"$workflow_files")
 fi
 
-echo "pre-push static checks passed. Nothing compiles locally: build, clippy and tests run in Gitea CI on the PR."
+if [ -x scripts/worktree-gc.sh ]; then
+  nohup nice -n 19 scripts/worktree-gc.sh </dev/null >"$(gate_root)/worktree-gc.log" 2>&1 &
+fi
+
+echo "pre-push checks passed. Clippy covered the changed crates and their dependents; tests covered the changed crates and their DIRECT dependents only. The full suite runs once in PR CI."
