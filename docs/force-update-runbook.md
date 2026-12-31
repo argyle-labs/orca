@@ -9,7 +9,7 @@ mesh** — SSH is the last resort (see [Mesh-first policy](#mesh-first-policy)).
 Throughout, target the host by its **system id**, a UUID shown in the `id`
 column of `orca system list`. Verbs that take `--id` route the call to that
 system themselves; `--id` takes a UUID only and refuses a hostname. A verb with
-no `--id` of its own, such as `system.certs.list`, reports on the system the
+no `--id` of its own reports on the system the
 call is addressed to: address it to the host's id with the ambient selector
 (`--peer <id>` on the CLI, `peer` in MCP arguments, the `X-Orca-Peer` header on
 REST). That selector is interim, in place until verbs address systems by id
@@ -23,9 +23,9 @@ Read-only probes:
   `channel`, `pinned_to`, `update_available`, `pending_restart`. A
   `-dev+g<hash>` or `-dev+local` version means a local build, not a release; only release
   builds (CI / `release-lib.sh`) carry a clean release version.
-- `system.certs.list`, addressed to the host's id — leaf/CA cert days-remaining
-  and the `secure` tier for that host. A leaf at `0` days is the cert-expiry
-  deadlock (mesh handshakes fail; see [self-heal](#appendix-cert-expiry-deadlock)).
+- Cert expiry has no v1 operation yet
+  ([system.certs.list](dev/api-cutover-gaps/storage.md#systemcertslist)).
+  A leaf at `0` days is the cert-expiry deadlock (mesh handshakes fail; see [self-heal](#appendix-cert-expiry-deadlock)).
 - `system.list` / `system.health --id <id>` — reachability,
   `local_secure`/`peer_secure`.
 - Log scan on the host: `database is locked` (identity convergence failing),
@@ -111,7 +111,6 @@ can't reach hosts your key isn't on, and is easy to get wrong (wrong libc).
 ## Verification (run after every level)
 
 - `system_update(id=<id>)` → `current_version == target`, `pending_restart == null`.
-- `system.certs.list`, addressed to the host's id → leaf certs healthy.
 - `system.health --id <id>` / `system.list` → reachable, mutual-secure.
 - Host log tail is clean (no lock / cert / handshake errors).
 

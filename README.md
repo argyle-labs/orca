@@ -120,8 +120,7 @@ orca system list
 orca system join --action connect <addr>
 
 # Storage data plane
-orca storage list
-orca backup list
+orca shares list
 
 # Containers
 orca container list

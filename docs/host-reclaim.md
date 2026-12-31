@@ -5,20 +5,19 @@ volumes, networks and build cache. Core owns the policy, the classifier,
 the schedule and the verbs. An engine plugin implements the `host_reclaim`
 seam and only reports and removes what it is told to.
 
-## Verbs
+## Operations
 
-| Verb | Role | What it does |
+The v1 API has no host reclaim operations yet. Each is a gap, linked below.
+
+| Operation | Role | What it does |
 | --- | --- | --- |
-| `host.inventory` | any | Every resource on the host's engines: kind, state (`running`, `stopped`, `never_started`, `dangling`, `tagged`, `present`), age, unique and shared bytes, owner, users, labels, and any protection the provider reports. |
-| `host.usage` | any | Filesystem capacity and per-kind engine totals. |
-| `reclaim.plan` | any | Classifies every resource against the policy: what would go under which rule, what stays and why, and the bytes expected. |
-| `reclaim.apply` | admin | Applies the policy. With `--dry-run` it returns the plan and removes nothing. |
-| `reclaim.monitor` | any | Free-space and reclaimable-space findings with the reclaim that fixes them, and the schedule. |
-| `reclaim.policy.show` | any | The policy in effect on this host. |
-| `reclaim.policy.upsert` | admin | Stores the policy at `fleet`, `class:<name>` or `member:<id>`; the most specific scope applies whole. |
-
-Every verb is on the CLI, REST and MCP, and runs on another member with
-`--peer`. `--provider` limits a verb to one engine.
+| [inventory](dev/api-cutover-gaps/storage.md#hostinventory) | any | Every resource on the host's engines: kind, state (`running`, `stopped`, `never_started`, `dangling`, `tagged`, `present`), age, unique and shared bytes, owner, users, labels, and any protection the provider reports. |
+| [usage](dev/api-cutover-gaps/storage.md#hostusage) | any | Filesystem capacity and per-kind engine totals. |
+| [plan](dev/api-cutover-gaps/storage.md#reclaimplan) | any | Classifies every resource against the policy: what would go under which rule, what stays and why, and the bytes expected. |
+| [apply](dev/api-cutover-gaps/storage.md#reclaimapply) | admin | Applies the policy. A dry run returns the plan and removes nothing. |
+| [monitor](dev/api-cutover-gaps/storage.md#reclaimmonitor) | any | Free-space and reclaimable-space findings with the reclaim that fixes them, and the schedule. |
+| [policy show](dev/api-cutover-gaps/storage.md#reclaimpolicyshow) | any | The policy in effect on this host. |
+| [policy upsert](dev/api-cutover-gaps/storage.md#reclaimpolicyupsert) | admin | Stores the policy at `fleet`, `class:<name>` or `member:<id>`; the most specific scope applies whole. |
 
 ## Policy
 

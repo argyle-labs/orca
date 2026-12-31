@@ -28,7 +28,7 @@ What dev mode changes:
 | Dev-only tools (`code.search`, `code.files`, `web.search`) | not registered | registered, admin only |
 | `system.update` with no `--version` | may pull a release | skipped; a local build is never replaced |
 | `system.detail` summary `mode` | the daemon state (`daemon`/`parked`) | `dev` |
-| Refusal messages from `config.*` and `storage.quota.config.upsert` | generic | name the noun, path and rule |
+| Refusal messages from `config.*` | generic | name the noun, path and rule |
 | `mesh/dev-sync` from a peer | `skipped` | pulls and rebuilds |
 
 ## The dev-only tool gate
@@ -51,12 +51,12 @@ Both file tools search only the configured roots. Config row `dev`/`search_roots
 {"roots": [
   {"name": "orca", "path": "~/code/argyle-labs/orca"},
   {"name": "notes", "path": "/srv/notes"},
-  {"name": "nas-books", "mount": "<storage.mount id>", "network": true}
+  {"name": "nas-books", "mount": "<share placement id>", "network": true}
 ]}
 ```
 
 - A root has exactly one of `path` (absolute after `~/` expansion) or `mount` (an
-  orca-managed NFS/SMB placement id from `storage.mount.*`). Names are unique.
+  orca-managed NFS/SMB placement id from a share's `placements`, set with `shares.patch`). Names are unique.
 - Without the row there is one root, `orca`, at the source checkout the binary
   was built from.
 - Roots are canonicalized before a walk. The walk never follows symlinks, never
@@ -80,7 +80,7 @@ Both file tools search only the configured roots. Config row `dev`/`search_roots
 
 - One is searched when its row sets `network: true` or the call passes
   `network=true`. Otherwise it is reported `skipped`.
-- orca resolves the mount with `storage.mount.detail`. A disabled mount, or one
+- orca resolves the mount from its share's `placements`. A disabled mount, or one
   whose health is not `ok`/`write_denied`, is reported `unavailable`.
 - The search runs on the member that mounts it: locally if that is this host,
   otherwise as the same tool call on that member over mesh peer dispatch. The
