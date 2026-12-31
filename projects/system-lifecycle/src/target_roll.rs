@@ -5,7 +5,7 @@ use system_plugins::plugin_manager::{
     PluginList, PluginListArgs, PluginLoadStatus, PluginUpdate, PluginUpdateArgs,
 };
 
-use crate::commands::{SystemUpdate, SystemUpdateArgs, SystemUpdateResult};
+use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 use crate::fleet_update::{GateTiming, dispatch_at, health_gate};
 
 const PLUGIN_PAGE: u32 = 200;
@@ -145,7 +145,7 @@ impl MeshTarget<'_> {
             self_only: true,
             ..Default::default()
         };
-        match dispatch_at::<SystemUpdate>(self.target, probe, &self.probe_ctx()).await {
+        match crate::commands::update_at(self.target, probe, &self.probe_ctx()).await {
             Ok(SystemUpdateResult::Update(out)) => Ok(out.current_version),
             Ok(
                 SystemUpdateResult::Fleet(_)
@@ -235,7 +235,7 @@ impl TargetOps for MeshTarget<'_> {
         match self.artifact {
             RollArtifact::Daemon => {
                 let args = daemon_apply_args(version, digests);
-                match dispatch_at::<SystemUpdate>(self.target, args, self.ctx).await {
+                match crate::commands::update_at(self.target, args, self.ctx).await {
                     Ok(SystemUpdateResult::Update(out)) if out.errors.is_empty() => Ok(()),
                     Ok(SystemUpdateResult::Update(out)) => Err(out.errors.join("; ")),
                     Ok(

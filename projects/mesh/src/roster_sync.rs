@@ -1,6 +1,7 @@
-use crate::{MeshListResult, MeshMember, MeshPeerDto};
+use crate::MeshPeerDto;
+use crate::systems::RosterEntry;
 use anyhow::Result;
-use contract::api::Mutation;
+use contract::paging::Page;
 use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
@@ -214,27 +215,26 @@ async fn fetch_roster(
     peer_id: &str,
     addr: &str,
 ) -> Result<(Vec<MeshPeerDto>, Option<crate::discovery::MeshIdentity>)> {
-    let result = super::exec(
-        addr,
-        "systems.roster.create",
-        serde_json::json!({ "id": peer_id }),
-    )
-    .await?;
-    let Mutation::Applied {
-        value: MeshListResult::List(list),
-    } = serde_json::from_value(result.result)?
-    else {
-        anyhow::bail!("{addr} answered its roster with another shape");
-    };
-    let members = list
-        .members
-        .into_iter()
-        .filter_map(|m| match m {
-            MeshMember::Joined(p) => Some(*p),
-            MeshMember::Handshaking(_) | MeshMember::Discovered(_) => None,
-        })
-        .collect();
-    Ok((members, list.mesh))
+    let mut members = Vec::new();
+    let mut mesh = None;
+    let mut cursor: Option<String> = None;
+    loop {
+        let result = super::exec(
+            addr,
+            "systems.roster.list",
+            serde_json::json!({ "id": peer_id, "limit": 200, "cursor": cursor }),
+        )
+        .await?;
+        let page: Page<RosterEntry> = serde_json::from_value(result.result)?;
+        for entry in page.items {
+            mesh = mesh.or(entry.mesh);
+            members.push(entry.peer);
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            return Ok((members, mesh));
+        }
+    }
 }
 
 fn ingest_roster(own_peer_id: &str, source_label: &str, list: Vec<MeshPeerDto>) -> Result<usize> {

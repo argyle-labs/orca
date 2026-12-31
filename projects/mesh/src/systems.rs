@@ -2,8 +2,9 @@ use std::future::Future;
 
 use anyhow::Result;
 use contract::api::{Mutation, Singleton};
+use contract::paging::{Page, PageParams};
 use contract::resource::{
-    ChangeFeed, Listed, Resource, ResourceStore, SubResource, SubResourceDecl, Watchable,
+    ChangeFeed, Listed, Resource, ResourceStore, SubList, SubResource, SubResourceDecl, Watchable,
 };
 use contract::{OrcaError, ToolCtx};
 use serde::Serialize;
@@ -11,10 +12,11 @@ use serde::de::DeserializeOwned;
 use system::system_id::SystemId;
 use utils::BoxFuture;
 
+use crate::discovery::MeshIdentity;
 use crate::{
-    CallOrigin, MeshCreateAction, MeshCreateArgs, MeshCreateOutput, MeshInstance, MeshListArgs,
-    MeshListResult, MeshTierAction, MeshTierArgs, MeshUpdateAction, MeshUpdateArgs,
-    MeshUpdateOutput, PromotionGrant, SystemFilter, SystemSortKey,
+    CallOrigin, MeshCreateAction, MeshCreateArgs, MeshCreateOutput, MeshInstance, MeshPeerDto,
+    MeshTierAction, MeshTierArgs, MeshUpdateAction, MeshUpdateArgs, MeshUpdateOutput,
+    PromotionGrant, SystemFilter, SystemSortKey,
 };
 
 #[orca::object(args, no_default, description = "Address a system by its id.")]
@@ -158,9 +160,17 @@ async fn on_system<T: DeserializeOwned>(
     if is_local(&key.id) {
         return applied(tool, &key.id, summary, ctx, run).await;
     }
-    let mut args = serde_json::to_value(body)?;
-    args["id"] = serde_json::Value::String(key.id.as_str().to_owned());
-    let reply = crate::exec::exec(key.id.as_str(), tool, args, CallOrigin::of(ctx), None).await?;
+    forward(&key.id, tool, serde_json::to_value(body)?, ctx).await
+}
+
+async fn forward<T: DeserializeOwned>(
+    id: &SystemId,
+    tool: &str,
+    mut args: serde_json::Value,
+    ctx: &ToolCtx,
+) -> Result<T> {
+    args["id"] = serde_json::Value::String(id.as_str().to_owned());
+    let reply = crate::exec::exec(id.as_str(), tool, args, CallOrigin::of(ctx), None).await?;
     Ok(serde_json::from_value(reply.result)?)
 }
 
@@ -181,7 +191,7 @@ fn find(members: Vec<MeshInstance>, id: &str) -> Result<MeshInstance> {
 }
 
 async fn system(id: &str, ctx: &ToolCtx) -> Result<MeshInstance> {
-    find(crate::systems_roster(ctx).await?.members, id)
+    find(crate::visible_systems(ctx, true).await?.members, id)
 }
 
 impl Watchable for MeshInstance {
@@ -259,32 +269,40 @@ impl Resource for MeshInstance {
     }
 }
 
-#[derive(Debug)]
-pub struct Roster;
+#[orca::object(
+    aliases = camel,
+    verbatim,
+    description = "A joined member as the answering system holds it. The answering system's own row carries its `mesh` identity."
+)]
+pub struct RosterEntry {
+    #[orca(flatten)]
+    pub peer: MeshPeerDto,
+    #[orca(optional)]
+    pub mesh: Option<MeshIdentity>,
+}
 
-impl SubResource for Roster {
+impl SubList for RosterEntry {
     type Of = MeshInstance;
-    type Body = MeshListArgs;
-    type Output = MeshListResult;
-    const REQUIRED_ROLE: &'static str = "any";
+    type Item = Self;
+    const READ_ROLE: &'static str = "any";
 
-    fn post(
-        key: SystemKey,
-        body: MeshListArgs,
-        ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<Mutation<MeshListResult>>> {
+    fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
         Box::pin(async move {
-            let summary = format!("system `{}` would report its roster", key.id);
-            let args = serde_json::to_value(&body)?;
-            on_system(
-                Self::TOOL.name,
-                key,
-                args,
-                summary,
-                ctx,
-                crate::mesh_list(body, ctx),
-            )
-            .await
+            if !is_local(&key.id) {
+                let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
+                return forward(&key.id, Self::TOOL.name, args, ctx).await;
+            }
+            let roster = crate::exec::list_lite().await?;
+            let mesh = crate::discovery::own_mesh();
+            let mut entries: Vec<Self> = crate::with_trust_wire(roster.rows, roster.legacy)
+                .into_iter()
+                .map(|peer| Self {
+                    mesh: peer.local.then(|| mesh.clone()).flatten(),
+                    peer,
+                })
+                .collect();
+            entries.sort_by(|a, b| a.peer.peer_id.cmp(&b.peer.peer_id));
+            Ok(Page::from_slice(entries, &page))
         })
     }
 }

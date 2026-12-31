@@ -257,7 +257,7 @@ pub async fn health_gate(
             self_only: true,
             ..Default::default()
         };
-        match dispatch_at::<crate::commands::SystemUpdate>(t, probe, &probe_ctx).await {
+        match crate::commands::update_at(t, probe, &probe_ctx).await {
             Ok(SystemUpdateResult::Update(out)) if gate_converged(&out, target) => {
                 streak += 1;
                 if streak >= timing.stable {
@@ -323,9 +323,7 @@ async fn run_system(t: &Target, leg: Leg<'_>, ctx: &contract::ToolCtx) -> FleetS
         row.reason = Some(ASLEEP_SKIPPED.into());
         return row;
     }
-    match dispatch_at::<crate::commands::SystemUpdate>(t, leg_args(leg), &leg_ctx(ctx, execute))
-        .await
-    {
+    match crate::commands::update_at(t, leg_args(leg), &leg_ctx(ctx, execute)).await {
         Ok(SystemUpdateResult::Update(out)) => {
             row.current = Some(out.current_version.clone());
             row.target.clone_from(&out.latest);

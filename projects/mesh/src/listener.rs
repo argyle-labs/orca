@@ -832,21 +832,20 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         None => refuse!("mesh/exec requires params"),
     };
 
-    reject_remote_local_only_action(&params.tool, &params.args)?;
-    reject_insecure_secret_source(&params.tool, || {
-        db::pool::with_pooled_or_open(db::mesh::get_secure)
-    })?;
+    let legacy = crate::legacy_wire::translate(&params.tool, &params.args);
+    let (tool, args) = legacy
+        .as_ref()
+        .map_or((params.tool.as_str(), &params.args), |l| (l.tool, &l.args));
+
+    reject_remote_local_only_action(tool, args)?;
+    reject_insecure_secret_source(tool, || db::pool::with_pooled_or_open(db::mesh::get_secure))?;
 
     let required_role = remote_role_gate(
-        &params.tool,
-        dispatch::tool_roles::known_role(&params.tool),
-        is_mutating_tool(&params.tool),
+        tool,
+        dispatch::tool_roles::known_role(tool),
+        is_mutating_tool(tool),
     )?;
-    let needs_auth = remote_ok_gate(
-        &params.tool,
-        dispatch::remote_ok::is_allowed(&params.tool),
-        required_role,
-    )?;
+    let needs_auth = remote_ok_gate(tool, dispatch::remote_ok::is_allowed(tool), required_role)?;
     let caller = if needs_auth {
         Some(db::pool::with_pooled_or_open(|conn| {
             authorize_role_gated(
@@ -868,16 +867,20 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         None
     };
 
-    let ca_proven = caller.is_some() && dispatch::tool_roles::is_custody(&params.tool);
+    let ca_proven = caller.is_some() && dispatch::tool_roles::is_custody(tool);
     let relay = crate::dispatcher::Relay {
         correlation_id: params.correlation_id.clone(),
         caller,
         relaying_peer: peer_cn,
         ca_proven,
     };
-    let result = crate::dispatcher::dispatch_proven(&params.tool, params.args.clone(), relay)
+    let result = crate::dispatcher::dispatch_proven(tool, args.clone(), relay)
         .await
-        .map_err(|e| relayed_tool_error(&params.tool, e))?;
+        .map_err(|e| relayed_tool_error(tool, e))?;
+    let result = match &legacy {
+        Some(l) => crate::legacy_wire::reply(l.reply, result)?,
+        None => result,
+    };
 
     Ok(MeshExecResult {
         tool: params.tool,
@@ -1440,8 +1443,11 @@ mod tests {
             };
             let background = [
                 req_no_params(MESH_PING_METHOD),
-                exec("system.detail", serde_json::json!({})),
-                exec("system.update", serde_json::json!({ "self_only": true })),
+                exec("systems.get", serde_json::json!({ "id": peer })),
+                exec(
+                    "systems.update.create",
+                    serde_json::json!({ "id": peer, "self_only": true }),
+                ),
                 exec("systems.roster.create", serde_json::json!({ "id": peer })),
                 req_no_params(MESH_REPLICATE_ROOTS_METHOD),
                 req_with_params(
@@ -1475,7 +1481,7 @@ mod tests {
         ));
         assert!(!inbound_is_work(
             MESH_EXEC_METHOD,
-            Some(&exec("system.detail"))
+            Some(&exec("systems.get"))
         ));
         assert!(!inbound_is_work(MESH_PING_METHOD, None));
         assert!(inbound_is_work(

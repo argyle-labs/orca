@@ -8,6 +8,10 @@ use crate::install::{InstallReport, cmd_install_report, cmd_uninstall_report};
 use crate::sysadmin::{SystemKillOutput, kill_stale};
 use backup::retention_tools::{RetentionSetArgs, RetentionSetOutput, apply_retention_set};
 use contract::RemoteExec;
+use contract::api::Mutation;
+use contract::resource::SubResource;
+use mesh::systems::SystemKey;
+use orca::tool_registry::resource::SubPostTool;
 use std::sync::Arc;
 use system::capability_tools::CapabilityRow;
 use system::fleet::{PendingRestart, SystemUpdateOutput};
@@ -616,17 +620,88 @@ pub enum SystemUpdateResult {
     Retention(RetentionSetOutput),
 }
 
-#[orca::tool(
-    id = "1a7874cf-8e97-741f-bb79-e9abe23bf2ae",
-    domain = "system",
-    verb = "update",
-    refresh_runtime = true,
-    core_planned = false,
-    dry_run_aware = true,
-    dry_run_neutralize = neutralize_system_update,
-    description = "The single system-update tool. Covers orca binary updates, host identity (hostname/fqdn/addressing), and OS package upgrades. Fires by default — omit every arg to apply the channel-latest update; pass `dryRun`/`--dry-run` for a read-only preview instead.",
-)]
-async fn system_update(
+#[orca::object(plain, sub_of = "systems/update")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemsUpdate;
+
+impl SubResource for SystemsUpdate {
+    type Of = mesh::MeshInstance;
+    type Body = SystemUpdateArgs;
+    type Output = SystemUpdateResult;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: SystemKey,
+        mut body: SystemUpdateArgs,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, Result<Mutation<SystemUpdateResult>>> {
+        Box::pin(async move {
+            if ctx.dry_run() {
+                neutralize_system_update(&mut body);
+            }
+            body.id = Some(key.id);
+            Ok(Mutation::Applied {
+                value: system_update(body, ctx).await?,
+            })
+        })
+    }
+}
+
+#[orca::object(plain, sub_of = "systems/roll")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemsRoll;
+
+impl SubResource for SystemsRoll {
+    type Of = mesh::MeshInstance;
+    type Body = SystemUpdateArgs;
+    type Output = SystemUpdateResult;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        _key: SystemKey,
+        mut body: SystemUpdateArgs,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, Result<Mutation<SystemUpdateResult>>> {
+        Box::pin(async move {
+            if ctx.dry_run() {
+                neutralize_system_update(&mut body);
+            }
+            body.id = None;
+            body.self_only = false;
+            Ok(Mutation::Applied {
+                value: system_update(body, ctx).await?,
+            })
+        })
+    }
+}
+
+pub async fn update_on(
+    id: &system::system_id::SystemId,
+    body: SystemUpdateArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<SystemUpdateResult> {
+    let key = SystemKey { id: id.clone() };
+    let args = orca::tool_registry::resource::PostArgs { key, body };
+    match dispatch::cli::exec_remote::<SubPostTool<SystemsUpdate>>(id, args, ctx).await? {
+        Mutation::Applied { value } => Ok(value),
+        Mutation::Plan { .. } | Mutation::Unknown => {
+            anyhow::bail!("{id} answered its update with another shape")
+        }
+    }
+}
+
+pub async fn update_at(
+    t: &mesh::fleet_targets::Target,
+    body: SystemUpdateArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<SystemUpdateResult> {
+    if t.is_local {
+        return system_update(body, ctx).await;
+    }
+    update_on(&t.peer_id.parse()?, body, ctx).await
+}
+
+pub(crate) async fn system_update(
     args: SystemUpdateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<SystemUpdateResult> {
@@ -665,7 +740,7 @@ async fn system_update(
             refuse_a_pinned_system(&id.to_string(), &args)?;
             if !crate::system::addresses_this_system(id, ctx)? {
                 let leg = forwarded_leg(args);
-                return dispatch::cli::exec_remote::<SystemUpdate>(id, leg, ctx).await;
+                return update_on(id, leg, ctx).await;
             }
             true
         }
@@ -3192,9 +3267,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_bare_call_takes_the_fleet_path_not_this_host_only() {
-        use contract::OrcaTool;
         let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
-        let err = SystemUpdate::run(SystemUpdateArgs::default(), &ctx)
+        let err = system_update(SystemUpdateArgs::default(), &ctx)
             .await
             .map(|_| ())
             .expect_err("a bare update addresses every system and needs the hook");
@@ -3205,11 +3279,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_stale_scope_key_is_rejected_rather_than_silently_widened() {
-        use contract::OrcaTool;
         let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         let args: SystemUpdateArgs = serde_json::from_str(r#"{"scope":"host"}"#).unwrap();
         assert_eq!(args.scope.as_deref(), Some("host"));
-        let err = SystemUpdate::run(args, &ctx)
+        let err = system_update(args, &ctx)
             .await
             .map(|_| ())
             .expect_err("a stale scope key must be rejected");

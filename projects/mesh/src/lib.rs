@@ -230,29 +230,6 @@ mod legacy_id {
     }
 }
 
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct MeshListArgs {
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "Return the pre-classified `snapshot` rollup (members + candidates + stale + inbound offers + clusters) instead of the thin paged roster."
-    )]
-    pub snapshot: bool,
-    #[arg(long)]
-    #[orca(
-        description = "Return the fully-shaped `MeshInstance` roster for the systems UI instead of the thin paged roster. Wins over `snapshot` when both are set."
-    )]
-    pub instances: bool,
-}
-
 #[orca::object(aliases = camel, verbatim, no_clone)]
 pub struct MeshListOutput {
     pub members: Vec<MeshMember>,
@@ -273,18 +250,6 @@ pub struct MeshListOutput {
         description = "Unix seconds when the answering member last read this roster from its store; rows are served from memory between refreshes."
     )]
     pub snapshot_at: Option<i64>,
-}
-
-#[orca::object(
-    verbatim,
-    no_clone,
-    description = "Shape returned by `system.list`. Defaults to the thin paged roster ([`MeshListOutput`]); the `snapshot`/`instances` flags fold the former `system.list --snapshot` / `system.list --instances` rollups into this one verb. Untagged so the default roster shape stays wire-identical for existing consumers (roster-sync deserializes [`MeshListOutput`] directly)."
-)]
-#[orca(untagged)]
-pub enum MeshListResult {
-    Snapshot(Box<MeshSnapshotOutput>),
-    Instances(Box<MeshInstancesOutput>),
-    List(MeshListOutput),
 }
 
 #[orca::object(aliases = camel, omit_empty, verbatim, no_clone)]
@@ -725,8 +690,8 @@ pub enum SystemState {
     sort(name = SystemSortKey, description = "What a system list is ordered by."),
     resource = "systems",
     verbs(list, get, create, patch, watch),
+    sublist(roster = systems::RosterEntry),
     sub(
-        roster = systems::Roster,
         offer = systems::Offer,
         accept = systems::Accept,
         join_token = systems::JoinToken,
@@ -1709,53 +1674,19 @@ async fn assemble_members() -> Result<Vec<MeshMember>> {
     Ok(members)
 }
 
-pub(crate) async fn mesh_list(
-    args: MeshListArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<MeshListResult> {
-    let sees_update_state = may_see_update_state(ctx);
-    if args.instances {
-        return Ok(MeshListResult::Instances(Box::new(
-            systems_roster(ctx).await?,
-        )));
-    }
-    if args.snapshot {
-        let mut out = collect_mesh_snapshot(ctx).await?;
-        if !sees_update_state {
-            for member in &mut out.members {
-                if let MeshMember::Joined(peer) = member {
-                    peer.hide_update_state();
-                }
-            }
-        }
-        return Ok(MeshListResult::Snapshot(Box::new(out)));
-    }
-    let roster = exec::list_lite().await?;
-    let mut members: Vec<MeshMember> = with_trust_wire(roster.rows, roster.legacy)
-        .into_iter()
-        .map(|p| MeshMember::Joined(Box::new(p)))
-        .collect();
-    members.sort_by_key(member_sort_key);
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(members, &params);
-    Ok(MeshListResult::List(MeshListOutput {
-        members: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-        mesh: discovery::own_mesh(),
-        snapshot_at: Some(roster.at_unix),
-    }))
+pub async fn systems_roster(ctx: &contract::ToolCtx) -> Result<MeshInstancesOutput> {
+    visible_systems(ctx, false).await
 }
 
-pub async fn systems_roster(ctx: &contract::ToolCtx) -> Result<MeshInstancesOutput> {
+pub async fn visible_systems(
+    ctx: &contract::ToolCtx,
+    with_claims: bool,
+) -> Result<MeshInstancesOutput> {
     let sees_update_state = may_see_update_state(ctx);
     let reads_alerts = may_read_alerts(ctx);
     let mut out = collect_mesh_instances().await?;
     for member in &mut out.members {
-        if let Some(facts) = member.system.as_mut() {
+        if !with_claims && let Some(facts) = member.system.as_mut() {
             facts.claims = None;
         }
         if !sees_update_state {
@@ -1769,7 +1700,7 @@ pub async fn systems_roster(ctx: &contract::ToolCtx) -> Result<MeshInstancesOutp
 }
 
 fn may_see_update_state(ctx: &contract::ToolCtx) -> bool {
-    let required = dispatch::required_role("system.update").unwrap_or("super-admin");
+    let required = dispatch::required_role("systems.update.create").unwrap_or("super-admin");
     ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies(required))
 }
 
@@ -1798,14 +1729,14 @@ fn may_read_alerts(ctx: &contract::ToolCtx) -> bool {
     ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies(required))
 }
 
-fn with_trust_wire(mut peers: Vec<MeshPeerDto>, legacy: bool) -> Vec<MeshPeerDto> {
+pub(crate) fn with_trust_wire(mut peers: Vec<MeshPeerDto>, legacy: bool) -> Vec<MeshPeerDto> {
     for p in &mut peers {
         p.trust_wire = legacy.then(MemberTrustWire::default);
     }
     peers
 }
 
-fn member_sort_key(m: &MeshMember) -> (u8, String) {
+pub(crate) fn member_sort_key(m: &MeshMember) -> (u8, String) {
     match m {
         MeshMember::Joined(p) => (0, p.peer_id.clone()),
         MeshMember::Handshaking(o) => (1, o.offer_id.clone()),
@@ -2397,6 +2328,7 @@ pub mod discovery;
 pub mod dispatcher;
 #[cfg(test)]
 mod fresh_home;
+mod legacy_wire;
 pub(crate) mod listener;
 pub mod mdns;
 pub mod mesh_listener;
@@ -4621,17 +4553,6 @@ mod added_coverage {
     }
 
     #[test]
-    fn mesh_list_args_default_and_camel_case() {
-        let d = MeshListArgs::default();
-        assert!(d.limit.is_none() && d.cursor.is_none() && !d.snapshot && !d.instances);
-        let a: MeshListArgs =
-            serde_json::from_str(r#"{"limit":10,"cursor":"c1","snapshot":true}"#).unwrap();
-        assert_eq!(a.limit, Some(10));
-        assert_eq!(a.cursor.as_deref(), Some("c1"));
-        assert!(a.snapshot && !a.instances);
-    }
-
-    #[test]
     fn mesh_tier_args_deserializes_camel_case_peer_id() {
         let a: MeshTierArgs = serde_json::from_str(
             r#"{"action":"promote","peerId":"019f0000-0000-7000-8000-000000000000"}"#,
@@ -4824,8 +4745,8 @@ mod added_coverage {
 
     #[test]
     fn exec_params_default_optional_fields() {
-        let p: MeshExecParams = serde_json::from_str(r#"{"tool":"system.list"}"#).unwrap();
-        assert_eq!(p.tool, "system.list");
+        let p: MeshExecParams = serde_json::from_str(r#"{"tool":"systems.list"}"#).unwrap();
+        assert_eq!(p.tool, "systems.list");
         assert!(p.caller_role.is_none() && p.caller_token.is_none());
         assert!(p.correlation_id.is_none());
     }
@@ -5073,22 +4994,6 @@ mod added_coverage {
             !json.contains("\"addr\""),
             "legacy addr must not serialize: {json}"
         );
-    }
-
-    #[test]
-    fn mesh_list_result_untagged_list_is_wire_identical_to_output() {
-        let out = MeshListOutput {
-            members: vec![MeshMember::Joined(Box::new(peer(
-                "p", "h", "active", false,
-            )))],
-            next_cursor: Some("cur".into()),
-            total: Some(1),
-            mesh: None,
-            snapshot_at: None,
-        };
-        let direct = serde_json::to_value(&out).unwrap();
-        let wrapped = serde_json::to_value(MeshListResult::List(out)).unwrap();
-        assert_eq!(direct, wrapped);
     }
 }
 
@@ -5776,7 +5681,7 @@ mod handler_dispatch_tests {
     async fn exec_peer_unknown_peer_id_errors_before_dial() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
-            let err = expect_err(exec_peer("ghost", "system.list", serde_json::json!({})).await);
+            let err = expect_err(exec_peer("ghost", "systems.list", serde_json::json!({})).await);
             assert!(
                 format!("{err:#}").contains("no such peer: ghost"),
                 "got: {err:#}"
@@ -5792,7 +5697,7 @@ mod handler_dispatch_tests {
     fn exec_without_mesh_client_bundle_errors_on_load() {
         with_fresh_home(|rt| {
             let err =
-                expect_err(rt.block_on(exec("10.0.255.1", "system.list", serde_json::json!({}))));
+                expect_err(rt.block_on(exec("10.0.255.1", "systems.list", serde_json::json!({}))));
             assert!(
                 format!("{err:#}").contains("load mesh client bundle"),
                 "got: {err:#}"

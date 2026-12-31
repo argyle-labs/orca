@@ -151,10 +151,18 @@ fn exec_as_node(
     tool: &'static str,
     args: &'static str,
 ) -> contract::BoxFuture<'static, Result<crate::MeshExecResult>> {
-    Box::pin(async move { crate::exec_peer(&peer_id, tool, serde_json::from_str(args)?).await })
+    Box::pin(async move {
+        let mut args: serde_json::Value = serde_json::from_str(args)?;
+        args["id"] = serde_json::Value::String(peer_id.clone());
+        crate::exec_peer(&peer_id, tool, args).await
+    })
 }
 
+const DETAIL_PROBE: &str = "systems.get";
+
 const DETAIL_PROBE_ARGS: &str = "{}";
+
+const UPDATE_PROBE: &str = "systems.update.create";
 
 fn fetch_detail(
     peer_id: &str,
@@ -164,8 +172,9 @@ fn fetch_detail(
     move || {
         let owned = owned.clone();
         Box::pin(async move {
-            let res = exec(owned, "system.detail", DETAIL_PROBE_ARGS).await?;
-            serde_json::from_value(res.result).context("decode system.detail response")
+            let res = exec(owned, DETAIL_PROBE, DETAIL_PROBE_ARGS).await?;
+            let detail = crate::legacy_wire::reply(crate::legacy_wire::Reply::Detail, res.result)?;
+            serde_json::from_value(detail).context("decode systems.get response")
         })
     }
 }
@@ -180,9 +189,10 @@ fn fetch_update(
     move || {
         let owned = owned.clone();
         Box::pin(async move {
-            let res = exec(owned, "system.update", SELF_UPDATE_PROBE_ARGS).await?;
+            let res = exec(owned, UPDATE_PROBE, SELF_UPDATE_PROBE_ARGS).await?;
+            let update = crate::legacy_wire::reply(crate::legacy_wire::Reply::Applied, res.result)?;
             let out: system::fleet::SystemUpdateOutput =
-                serde_json::from_value(res.result).context("decode SystemUpdateOutput")?;
+                serde_json::from_value(update).context("decode SystemUpdateOutput")?;
             Ok(update_fields_from_output(out))
         })
     }
@@ -197,7 +207,7 @@ pub(crate) async fn detail_as_node(
         peer_id,
         force,
         fetch_detail(peer_id, exec_as_node),
-        "system.detail",
+        DETAIL_PROBE,
     )
     .await
 }
@@ -221,7 +231,7 @@ pub(crate) async fn update_as_node(
         peer_id,
         force,
         fetch_update(peer_id, exec_as_node),
-        "system.update",
+        UPDATE_PROBE,
     )
     .await
 }
@@ -373,11 +383,7 @@ mod tests {
             .await
             .unwrap_err();
         let sent = SENT.lock().unwrap().clone();
-        assert!(sent.contains(&(
-            "p-update".to_owned(),
-            "system.update",
-            SELF_UPDATE_PROBE_ARGS
-        )));
+        assert!(sent.contains(&("p-update".to_owned(), UPDATE_PROBE, SELF_UPDATE_PROBE_ARGS)));
     }
 
     fn observed(age_secs: u64, error: Option<&str>) -> ObservedAsNode<()> {

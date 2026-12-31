@@ -2367,7 +2367,7 @@ mod tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let Err(err) = exec(
                 "nope",
-                "system.list",
+                "systems.list",
                 serde_json::json!({}),
                 crate::CallOrigin::default(),
                 None,
