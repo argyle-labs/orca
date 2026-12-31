@@ -589,14 +589,13 @@ jobs:
         run: |
           set -euo pipefail
           deps="$REGISTRY/argyle-labs/orca-ci-deps:$TAG"
+          echo "image=$deps" >> "$GITHUB_OUTPUT"
           if docker buildx imagetools inspect "$deps" >/dev/null 2>&1; then
-            echo "image=$deps" >> "$GITHUB_OUTPUT"
             echo "missing=false" >> "$GITHUB_OUTPUT"
             echo "prebuilt dependencies: $deps"
           else
-            echo "image=$REGISTRY/argyle-labs/ci-rust:1.95.0" >> "$GITHUB_OUTPUT"
             echo "missing=true" >> "$GITHUB_OUTPUT"
-            echo "no $deps yet; this run uses ci-rust and deps-image-build publishes it"
+            echo "no $deps yet; deps-image-build publishes it before dependent jobs run"
           fi
 
   deps-image-build:
@@ -620,11 +619,11 @@ jobs:
           password: ${{ secrets.CI_REGISTRY_TOKEN }}
 
   build:
-    needs: deps-image
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [deps-image, deps-image-build]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'pull_request' }}
     runs-on: ci-large
     container:
-      image: ${{ needs.deps-image.outputs.image || 'gitea.scottkey.me/argyle-labs/ci-rust:1.95.0' }}
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/orca-ci-deps:${{ needs.deps-image.outputs.tag }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
@@ -850,12 +849,12 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   db-dialects:
-    needs: deps-image
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [deps-image, deps-image-build]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'pull_request' }}
     runs-on: ci-large
     timeout-minutes: 30
     container:
-      image: ${{ needs.deps-image.outputs.image || 'gitea.scottkey.me/argyle-labs/ci-rust:1.95.0' }}
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/orca-ci-deps:${{ needs.deps-image.outputs.tag }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
@@ -924,12 +923,12 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   feature-checks:
-    needs: deps-image
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    needs: [deps-image, deps-image-build]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' }}
     runs-on: ci-large
     timeout-minutes: 45
     container:
-      image: ${{ needs.deps-image.outputs.image || 'gitea.scottkey.me/argyle-labs/ci-rust:1.95.0' }}
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/orca-ci-deps:${{ needs.deps-image.outputs.tag }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
@@ -993,11 +992,11 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   coverage-build:
-    needs: deps-image
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    needs: [deps-image, deps-image-build]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' }}
     runs-on: ci-large
     container:
-      image: ${{ needs.deps-image.outputs.image || 'gitea.scottkey.me/argyle-labs/ci-rust:1.95.0' }}
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/orca-ci-deps:${{ needs.deps-image.outputs.tag }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
