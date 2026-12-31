@@ -139,54 +139,6 @@ pub struct MediaScopeArgs {
     pub title: Option<String>,
 }
 
-#[orca::tool(
-    id = "01a2ae58-9aa9-75a2-b013-7ea72a583e1e",
-    domain = "media.library",
-    verb = "scan",
-    description = "Scan/refresh a library scope (whole library, one section, one path, or one item) on every server of the media type that advertises `scan`, or on `--backend` only."
-)]
-async fn media_library_scan(
-    args: MediaScopeArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<MediaMutation>> {
-    let req = MediaScanRequest {
-        scope: scope(args.library, args.path, &args.ids, args.title)?,
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args, [Scan], |b| b.scan(&req))
-}
-
-#[orca::tool(
-    id = "01a2ae58-9aaa-7ab3-b3a2-8181decd85d6",
-    domain = "media.library",
-    verb = "status",
-    description = "What each server of the media type holds for a scope: item count and identity-keyed entries with the editions held."
-)]
-async fn media_library_status(
-    args: MediaScopeArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<LibraryState>> {
-    let s = scope(args.library, args.path, &args.ids, args.title)?;
-    fan_out!(args, [LibraryState], |b| b.library_state(&s))
-}
-
-#[orca::tool(
-    id = "01a2ae58-9aab-7ab8-b376-49d23b3f51e3",
-    domain = "media.library",
-    verb = "dedupe",
-    description = "Collapse duplicate copies of one identity within a scope. Each backend reports the changes it made, or under dry-run the changes it would make."
-)]
-async fn media_library_dedupe(
-    args: MediaScopeArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<MaintenanceReport>> {
-    let req = DedupeRequest {
-        scope: scope(args.library, args.path, &args.ids, args.title)?,
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args, [Dedupe], |b| b.dedupe(&req))
-}
-
 #[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct MediaSeriesArgs {
@@ -199,25 +151,6 @@ pub struct MediaSeriesArgs {
     #[arg(long)]
     #[orca(description = "Series name (case-insensitive).")]
     pub series: Option<String>,
-}
-
-#[orca::tool(
-    id = "01a2ae58-9ab7-7310-9748-c86c052bc935",
-    domain = "media.series",
-    verb = "renumber",
-    description = "Rewrite a series' sequence numbers to the canonical order. Each backend reports the changes it made, or under dry-run the changes it would make."
-)]
-async fn media_series_renumber(
-    args: MediaSeriesArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<MaintenanceReport>> {
-    let req = RenumberRequest {
-        series: args
-            .series
-            .ok_or_else(|| anyhow::anyhow!("`--series` is required"))?,
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args, [Renumber], |b| b.renumber(&req))
 }
 
 pub const SERIES_AUDIT: &str = contract::diagnostics::audits::MEDIA_SERIES;

@@ -18,15 +18,14 @@ leave, and the security model.
 | List mesh members | `orca system list` |
 | Promote a member to secure (run on a secure member) | `orca system mesh tier update --action promote --id <system-id>` |
 | Verify a peer end-to-end | `orca system health --id <system-id>` |
-| Show cert expiry / rotation status | `orca system certs list` |
+| Show cert expiry / rotation status | no v1 operation yet ([gap](dev/api-cutover-gaps/storage.md#systemcertslist)) |
 | Rotate the mesh CA (with overlap) | `orca system mesh update --action recover [--overlap-days 14]` |
 | Leave the mesh (keep local data) | `orca system mesh delete --action leave` |
 | Leave + wipe stored secrets | `orca system mesh delete --action leave --wipe-secrets` |
 | Leave + factory-reset (everything but binary + bootstrap identity) | `orca system mesh delete --action leave --wipe-all` |
 
 A `<system-id>` is the system's UUID, never its hostname or address. Look one
-up in the `id` column of `orca system list`. To run a verb with no id argument,
-such as `orca system certs list`, on another system, address the call with the
+up in the `id` column of `orca system list`. To run a verb with no id argument on another system, address the call with the
 interim selector (`--peer <system-id>` on the CLI, `peer` in MCP arguments, the
 `X-Orca-Peer` header on REST) until verbs address systems by id themselves
 (orca#815).
@@ -432,13 +431,8 @@ drops the previous slot from disk and trust automatically (see
 
 ### What you can verify
 
-```
-orca system certs list
-```
-
-Shows days-remaining for the CA, mesh server, mesh client, and bootstrap
-TLS certs, with rotation status (ok / due / EXPIRED). Run on every host
-in the mesh after a rotation event to confirm everyone caught up.
+Cert expiry and rotation status have no v1 operation yet; see
+[system.certs.list](dev/api-cutover-gaps/storage.md#systemcertslist).
 
 ## Internals
 

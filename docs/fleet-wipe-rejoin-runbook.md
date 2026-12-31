@@ -49,7 +49,7 @@ and roster together, so there are no ghost rows to chase.
 ## Procedure
 
 For each host, `<app_dir>` is the orca data dir (`/var/lib/orca/.local/share/orca`
-on Linux service installs; `system.certs.list` / logs show the resolved path).
+on Linux service installs; the logs show the resolved path).
 
 1. **Leave the mesh** (best-effort broadcast; ignore failures — the mesh is coming
    down anyway):

@@ -687,7 +687,7 @@ This merges `Requester` and `SeriesManager`.
   - `Content::{List, Delete}`;
   - `Share::*` and `Export::*` (exist);
   - `Mount::{List, Detail, Update, OrderBefore, Probe { Writable | Live }}`
-    (core `storage.mount.*` exists);
+    (core `shares.patch` placements exist);
   - `Replication::{List, Upsert, Run, Status}`;
   - `Bucket::{List, Detail, Create, Update, Delete, SetLifecycle, AbortUploads}`;
   - `Cluster::{Status, Layout, SetLayout}`.
@@ -1088,9 +1088,9 @@ Seams: backup, account, task, health observations.
 | `task.detail` | M | task | Detail |  |
 | `host.enroll` | M | account | Create{kind=ServiceToken, grants} | core enrolment composite |
 | `host.revoke` | M | account | Delete |  |
-| `config_backup.detail` | C | backup | backup.detail | BackupKindPlugin already registered |
-| `config_restore` | C | backup | backup.restore |  |
-| `config_recover` | C | backup | backup.restore (resume/rollback) | interrupted-restore settlement is core txn |
+| `config_backup.detail` | C | backup | `activities` ([gap](../dev/api-cutover-gaps/storage.md#backupdetail)) | BackupKindPlugin already registered |
+| `config_restore` | C | backup | `activities` ([gap](../dev/api-cutover-gaps/storage.md#backuprestore)) |  |
+| `config_recover` | C | backup | `activities` restore, resume/rollback ([gap](../dev/api-cutover-gaps/storage.md#backuprestore)) | interrupted-restore settlement is core txn |
 
 ### opnsense (26)
 

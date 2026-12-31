@@ -77,8 +77,8 @@ pushes one event; a finding that clears dismisses its notification.
 
 ### `disk.logs.repair`
 
-`orca disk logs repair --dry-run` audits and returns a plan that pins every
-repair. `orca activities patch --id <planId> --state completed` replays exactly those, in order:
+A dry run audits and returns a plan that pins every repair. Completing the
+plan with `activities.patch` replays exactly those, in order:
 engine defaults and the journal cap, the engine restart, then truncation,
 vacuum, logrotate, cache pruning and app levels, then container recreates,
 and the idle runner restart last. Root re-checks each one: a truncate must
@@ -115,20 +115,18 @@ exits on a full disk starts again once space is free.
 
 `disk.cleanup` never deletes without a pinned plan:
 
-1. `orca disk cleanup --dry-run` (or the "Free up space…" offer) surveys and
-   returns a plan. Each item is pinned with its class, kind, path, size and
+1. A dry run (or the "Free up space…" offer) surveys and returns a plan. Each item is pinned with its class, kind, path, size and
    last use, and for a worktree its repository, branch and head SHA. Without
-   pinned items the verb only plans, with or without `--dry-run`.
-2. `orca activities patch --id <planId> --state completed` replays exactly the pinned items. Each one
+   pinned items the verb only plans.
+2. Completing the plan with `activities.patch` replays exactly the pinned items. Each one
    is checked again first: it still exists and is still a directory; a build
    output is still eligible, unlocked and not used since the plan; a cache is
    still the configured cache directory; a worktree still passes every
    worktree test with the same head. An item that changed is skipped and
-   reported, never replaced by a new pick. Calling the verb directly with
-   `--item` runs the same checks.
+   reported, never replaced by a new pick.
 
-`--class` picks classes (repeatable). No `--class` means every class except
-`worktrees`, which is planned only when named.
+No class named means every class except `worktrees`, which is planned only
+when named.
 
 | Class | What goes |
 | --- | --- |
@@ -168,18 +166,17 @@ off by default.
 
 ## Configuration
 
-`orca disk guard config upsert` writes the `disk.guard` config row for this
-member (or `--scope fleet` / `class:<name>`; the most specific row applies
-whole). Every field is optional:
+The `disk.guard` config row is scoped to a member, `fleet` or `class:<name>`;
+the most specific row applies whole. Every field is optional:
 
 | Field | Default |
 | --- | --- |
 | `warnFreePct` / `warnFreeGb` | 15 / 30 |
 | `critFreePct` / `critFreeGb` | 5 / 10 |
-| `devRoots` (`--dev-root`, repeatable) | `~/code` |
+| `devRoots` | `~/code` |
 | `idleDays` | 7 |
 | `ciCache` | `~/Library/Caches/orca-ci` (macOS), `~/.cache/orca-ci` |
-| `ciCacheRoots` (`--ci-cache-root`, repeatable) | none |
+| `ciCacheRoots` | none |
 | `ciCacheBudgetGb` | 40 |
 | `ciCacheAutoPrune` | false |
 | `sccacheDir` | `~/Library/Caches/Mozilla.sccache` (macOS), `~/.cache/sccache` |
@@ -194,5 +191,13 @@ whole). Every field is optional:
 | `fillHorizonHours` | 24 |
 | `autoLogRepair` | false |
 
-Each verb is the same on the CLI, REST (`/api/v1/disk.cleanup`, `/api/v1/disk.logs.repair`,
-`/api/v1/disk.guard.config.upsert`) and MCP.
+## API
+
+The v1 API has no disk guard operations yet. Each is a gap:
+
+| Operation | Gap |
+| --- | --- |
+| cleanup | [disk.cleanup](dev/api-cutover-gaps/storage.md#diskcleanup) |
+| log repair | [disk.logs.repair](dev/api-cutover-gaps/storage.md#disklogsrepair) |
+| config | [disk.guard.config.upsert](dev/api-cutover-gaps/storage.md#diskguardconfigupsert) |
+| disk usage | [system.disk_usage](dev/api-cutover-gaps/storage.md#systemdisk_usage) |

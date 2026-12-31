@@ -108,47 +108,6 @@ fn breakdown(path: &Path, limit: usize, max_secs: u64) -> (Vec<DiskUsageEntry>, 
     (entries, truncated)
 }
 
-#[orca::tool(
-    id = "94f181d2-0032-755b-a3d8-6ec0418c1be2",
-    domain = "system",
-    verb = "disk_usage",
-    description = "Report the largest entries under a path, sorted by size."
-)]
-fn system_disk_usage(
-    args: DiskUsageArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<DiskUsageOutput> {
-    let requested = match args.path {
-        Some(p) => PathBuf::from(p),
-        None => ctx
-            .config
-            .env
-            .home
-            .clone()
-            .context("HOME is not set, so there is no default path")?,
-    };
-    let resolved = std::fs::canonicalize(&requested).unwrap_or(requested);
-    let limit = args
-        .limit
-        .unwrap_or(DEFAULT_LIMIT)
-        .clamp(MIN_LIMIT, MAX_LIMIT);
-    let max_secs = args
-        .max_secs
-        .unwrap_or(DEFAULT_MAX_SECS)
-        .clamp(MIN_MAX_SECS, MAX_MAX_SECS);
-
-    let disk = system::system_info::probe_disk(&resolved);
-    let (entries, truncated) = breakdown(&resolved, limit, max_secs);
-
-    Ok(DiskUsageOutput {
-        path: resolved.to_string_lossy().into_owned(),
-        entries,
-        filesystem_total_bytes: disk.as_ref().map(|d| d.total),
-        filesystem_available_bytes: disk.as_ref().map(|d| d.avail),
-        truncated,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

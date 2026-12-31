@@ -79,33 +79,6 @@ pub struct SecurityScanArgs {
     pub scanner: Option<String>,
 }
 
-#[orca::tool(
-    id = "818631a1-8737-7cb6-8118-70e7d8e94e23",
-    domain = "security",
-    verb = "scan",
-    role = "admin",
-    core_planned = true,
-    description = "Run registered security scanners against one unit and record their findings on this system. Requires the daemon."
-)]
-async fn security_scan(
-    args: SecurityScanArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ScanSummary> {
-    require_verified_dispatch()?;
-    let member = system::host_identity::try_machine_id().ok_or_else(|| {
-        anyhow::anyhow!("security.scan: this system's identity is not initialized")
-    })?;
-    require_known_unit(args.unit_id.as_str(), Some(member))?;
-    store::scan_into(
-        &store::store_path()?,
-        member,
-        &args.unit_id,
-        args.scanner.as_deref(),
-        retention(),
-    )
-    .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

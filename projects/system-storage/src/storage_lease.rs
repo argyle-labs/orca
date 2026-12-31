@@ -285,46 +285,11 @@ pub struct StorageLockArgs {
     pub ttl_secs: Option<u64>,
 }
 
-#[orca::tool(
-    id = "621150d1-a3be-7c2f-b5d1-cae334483184",
-    domain = "storage",
-    verb = "lock",
-    role = "admin",
-    description = "Lease a path on this member so the storage quota janitor leaves it, everything under it and anything containing it alone until the lease expires or is unlocked. Without orca, holding an exclusive flock on an `.orca-in-use` file inside a directory protects it the same way."
-)]
-async fn storage_lock(args: StorageLockArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Lease> {
-    let max = crate::storage_quota::max_lease_secs(ctx.config.env.home.as_deref())?;
-    let ttl = args
-        .ttl_secs
-        .unwrap_or_else(|| DEFAULT_LEASE_TTL_SECS.min(max));
-    let home = ctx.config.env.home.clone();
-    tokio::task::spawn_blocking(move || {
-        let path = Path::new(&args.path);
-        refuse_covering(path, &crate::storage_quota::janitor_roots(home.as_deref())?)?;
-        LeaseStore::local()?.grant(path, &args.holder, ttl, max)
-    })
-    .await?
-}
-
 #[orca::object(args, no_default)]
 pub struct StorageUnlockArgs {
     #[arg(long)]
     #[orca(description = "The lease id, from `storage lock`.")]
     pub id: utils::id::Id,
-}
-
-#[orca::tool(
-    id = "88403315-1d1b-7b54-91ba-dab093f0eb53",
-    domain = "storage",
-    verb = "unlock",
-    role = "admin",
-    description = "Release a storage lease by id."
-)]
-async fn storage_unlock(
-    args: StorageUnlockArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<Lease> {
-    tokio::task::spawn_blocking(move || LeaseStore::local()?.release(&args.id)).await?
 }
 
 #[orca::object(args, copy)]
@@ -335,24 +300,6 @@ pub struct StorageLockResetArgs {}
 pub struct StorageLockResetOutput {
     #[orca(description = "Where the unreadable lease file now lives.")]
     pub moved_to: String,
-}
-
-#[orca::tool(
-    id = "53f7d38b-c2cc-7af2-b312-f5bcd4dd7e71",
-    domain = "storage.lock",
-    verb = "reset",
-    role = "admin",
-    risk = "high",
-    description = "Move a corrupt lease file aside (as a uniquely named `.corrupt` file) and start with no leases. Every lease it held is dropped."
-)]
-async fn storage_lock_reset(
-    _args: StorageLockResetArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageLockResetOutput> {
-    let aside = tokio::task::spawn_blocking(|| LeaseStore::local()?.reset()).await??;
-    Ok(StorageLockResetOutput {
-        moved_to: aside.display().to_string(),
-    })
 }
 
 #[orca::object(args, copy)]
@@ -387,29 +334,6 @@ fn listing(leases: Vec<Lease>, now: u64, janitor_roots: &[PathBuf]) -> StorageLo
         expired,
         covering_root,
     }
-}
-
-#[orca::tool(
-    id = "3bb02849-a534-719b-9c2e-0b7df66b408a",
-    domain = "storage.lock",
-    verb = "list",
-    role = "admin",
-    description = "Storage leases on this member."
-)]
-async fn storage_lock_list(
-    _args: StorageLockListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageLockListOutput> {
-    let home = ctx.config.env.home.clone();
-    tokio::task::spawn_blocking(move || {
-        let leases = LeaseStore::local()?.load()?;
-        let janitor_roots = crate::storage_quota::janitor_roots(home.as_deref()).unwrap_or_else(|e| {
-            tracing::warn!(error = %e, "storage quota config failed to load; lock list cannot mark janitor roots");
-            Vec::new()
-        });
-        Ok(listing(leases, now_unix()?, &janitor_roots))
-    })
-    .await?
 }
 
 #[cfg(test)]

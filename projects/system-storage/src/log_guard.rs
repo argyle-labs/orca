@@ -1069,36 +1069,6 @@ fn plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
     .replaying(inputs))
 }
 
-#[orca::tool(
-    id = "01a2b640-afaa-7b92-b438-400de492c954",
-    domain = "disk.logs",
-    verb = "repair",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Plan, then apply, repairs for runaway logs on this system: set the engine's log default (`logMaxSizeMb` x `logMaxFiles`) and restart the engine through its runtime adapter, truncate oversized container logs in place without stopping the container, recreate containers through their runtime adapter so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `activities.patch` replays exactly the pinned actions, and host repairs are re-checked as root."
-)]
-async fn disk_logs_repair(
-    args: DiskLogsRepairArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<DiskLogsRepairOutput> {
-    if args.actions.is_empty() {
-        let cfg = tokio::task::spawn_blocking(crate::disk_guard::load).await?;
-        let found = audit(&cfg).await;
-        if let Some(e) = found.errors.first() {
-            anyhow::bail!("log survey failed: {e}");
-        }
-        let actions = ordered(found.findings.into_iter().flat_map(|f| f.actions).collect());
-        return Ok(DiskLogsRepairOutput::Plan(Box::new(plan(
-            &DiskLogsRepairArgs { actions },
-        )?)));
-    }
-    if ctx.dry_run() {
-        return Ok(DiskLogsRepairOutput::Plan(Box::new(plan(&args)?)));
-    }
-    Ok(DiskLogsRepairOutput::Report(repair(args.actions).await))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -29,29 +29,3 @@ pub struct SystemHistoryOutput {
     )]
     pub next_cursor: Option<i64>,
 }
-
-#[orca::tool(
-    id = "c8a78dec-de4f-7ebe-9420-3d08fc4bc6a1",
-    domain = "system",
-    verb = "history",
-    description = "Read a cursor-paginated window of the host's `system` metric history."
-)]
-fn system_history(
-    args: SystemHistoryArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SystemHistoryOutput> {
-    let limit = args.limit.unwrap_or(200);
-    let end_ms = args.cursor.unwrap_or(i64::MAX);
-    let start_ms = args.since.map_or(0, |s| s.saturating_mul(1000));
-
-    let page = db::metrics::query(SERIES, start_ms, end_ms, limit)?;
-    let points = page
-        .samples
-        .into_iter()
-        .filter_map(|s| serde_json::from_str::<SystemHistoryPoint>(&s.payload).ok())
-        .collect();
-    Ok(SystemHistoryOutput {
-        points,
-        next_cursor: page.next_cursor,
-    })
-}

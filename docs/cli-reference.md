@@ -25,7 +25,9 @@ Example: `orca config list --peer <system-id>`.
 ## Tool nouns by area
 
 Core domains (always present). Verbs shown are representative — use
-`orca <noun> --help` for the full, current list.
+`orca <noun> --help` for the full, current list. Backup, files, db, disk,
+reclaim, notify, media and security operations have no v1 command yet; see
+[api-cutover-gaps/storage.md](dev/api-cutover-gaps/storage.md).
 
 ### Config & data
 | Noun | Verbs | What |
@@ -33,8 +35,6 @@ Core domains (always present). Verbs shown are representative — use
 | `config` | list, detail, upsert, delete | declarative config rows (host-owned, mesh-routed) |
 | `schema` | list, detail, create, delete | JSON schemas for config nouns |
 | `spec` | list, detail, create, update, delete | OpenAPI / GraphQL spec registry |
-| `db` | detail, update | local SQLite maintenance (`detail` reports, `update` runs sweep/compact actions) |
-| `files` | list, read, update, delete, stat, search, tree | filesystem surface |
 | `models` | list, get, create, patch, bulk-patch, delete | the models agents talk to (backends themselves ship in plugins) |
 
 ### Identity & secrets
@@ -50,7 +50,7 @@ Core domains (always present). Verbs shown are representative — use
 ### Fleet & mesh
 | Noun | Verbs | What |
 |---|---|---|
-| `system` | list, join, mesh.update, mesh.delete, topology, certs.list, telemetry.list | the systems in the mesh, and membership |
+| `system` | list, join, mesh.update, mesh.delete, topology | the systems in the mesh, and membership |
 | `areas` | list, get, create, patch, bulk-patch, delete | homes, floors and rooms, filled from area providers such as Home Assistant |
 | `automations` | list, get, create, patch, bulk-patch, delete | automations kept by automation providers such as Home Assistant |
 | `devices` | list, get, patch, bulk-patch | every device the providers and workloads report, merged by identity |
@@ -64,15 +64,12 @@ model.
 ### Lifecycle & ops
 | Noun | Verbs | What |
 |---|---|---|
-| `system` | detail, health, install, uninstall, update, build, serve_release, history, logs | host + orca lifecycle (capabilities/retention are `detail`/`update` views + actions). `system health` reports on EVERY system in the mesh; `--id <id>` on one. |
+| `system` | detail, health, install, uninstall, update, build, serve_release, logs | host + orca lifecycle (capabilities/retention are `detail`/`update` views + actions). `system health` reports on EVERY system in the mesh; `--id <id>` on one. |
 | `schedule` | list, detail, create | cron / periodic jobs |
 | `service` | list, detail, create, update, health | managed services |
-| `backup` | list, detail, run | service backup jobs |
 | `alerts` | list, get, create, patch, bulk-patch | everything orca and external sources raised; `patch --state dismissed\|suppressed\|active` |
 | `titles` | list, get, create, patch, bulk-patch, delete | media titles across every media backend; create requests one |
-| `shares` | list, get, create, patch, bulk-patch, delete | shares mounts fail over between; `patch --repair <uuid>` repairs permission drift |
-| `storage` | list, detail, exports | NFS / SMB client mounts (`storage mount` owns mount CRUD; shares are the `shares` resource) |
-| `notify` | list, create, update | notification endpoint config |
+| `shares` | list, get, create, patch, bulk-patch, delete | shares mounts fail over between; `patch` sets `placements` (mounts) and `exported`; `list` filters on `exported`; `patch --repair <uuid>` repairs permission drift |
 | `activities` | list, get, patch, bulk-patch | what waits on a person: actions a blocked call raised ([plugin rules](plugin-authoring/action-required.md)) and the caller's recorded plans; `patch --state completed` completes an action or applies a plan, `--state dismissed` drops it |
 
 ### Extend

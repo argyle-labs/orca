@@ -57,50 +57,6 @@ pub struct MediaListOutput {
     pub total: Option<u64>,
 }
 
-#[orca::tool(
-    id = "2f2d1282-886e-7fdf-bea5-fa4fab5cda4c",
-    domain = "media",
-    verb = "list",
-    description = "Every registered media provider (app × media-type × role) and its capabilities. Empty before any media plugin has bootstrapped."
-)]
-fn media_list(args: MediaListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<MediaListOutput> {
-    let want_type = match args.media_type.as_deref() {
-        Some(s) => Some(parse_media_type(s)?),
-        None => None,
-    };
-    let want_role = match args.role.as_deref() {
-        Some("downloaded_by") => Some(MediaRole::DownloadedBy),
-        Some("served_by") => Some(MediaRole::ServedBy),
-        Some(other) => {
-            return Err(anyhow::anyhow!(
-                "unknown role `{other}` (expected `downloaded_by` or `served_by`)"
-            ));
-        }
-        None => None,
-    };
-    let mut providers: Vec<MediaProvider> = media::providers()
-        .into_iter()
-        .filter(|p| want_type.is_none_or(|t| p.media_type == t))
-        .filter(|p| want_role.is_none_or(|r| p.roles.contains(&r)))
-        .collect();
-    providers.sort_by(|a, b| {
-        a.media_type
-            .as_str()
-            .cmp(b.media_type.as_str())
-            .then_with(|| a.name.cmp(&b.name))
-    });
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(providers, &params);
-    Ok(MediaListOutput {
-        providers: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
-}
-
 #[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct MediaDetailArgs {
@@ -146,56 +102,4 @@ pub struct MediaDetailOutput {
         description = "Servers registered for this type. Multi-provider is normal (tv is served by BOTH plex and jellyfin)."
     )]
     pub served_by: Vec<ServedByEntry>,
-}
-
-#[orca::tool(
-    id = "1b1ca2c5-2599-7f36-ac0a-6cc305b458d5",
-    domain = "media",
-    verb = "detail",
-    description = "The media TYPE as an entity: both halves of the served-by/downloaded-by relation at the registration level — what *can* acquire and what *can* serve it, each server with its reachable URL and, with `--user`, the orca-managed per-user credentials to set up a device. `media detail --media-type audiobooks --user skey` returns skey's username + URL for Audiobookshelf alongside the acquirers that feed it."
-)]
-async fn media_detail(
-    args: MediaDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaDetailOutput> {
-    let ty = parse_media_type(&args.media_type)?;
-    let downloaded_by = media::downloaders_for(ty)
-        .iter()
-        .map(|b| b.provider())
-        .collect();
-    let mut servers = Vec::new();
-    for b in media::servers_for(ty) {
-        let mut entry = ServedByEntry {
-            provider: b.provider(),
-            url: None,
-            credentials: None,
-            error: None,
-        };
-        if b.supports(MediaCapability::Url) {
-            match b.url().await {
-                Ok(u) => entry.url = Some(u),
-                Err(e) => entry.error = Some(e.to_string()),
-            }
-        }
-        if let Some(user) = args.user.as_deref()
-            && b.supports(MediaCapability::Credentials)
-        {
-            match b.credentials(user).await {
-                Ok(c) => entry.credentials = Some(c),
-                Err(e) => {
-                    entry.error = Some(
-                        entry
-                            .error
-                            .map_or_else(|| e.to_string(), |p| format!("{p}; {e}")),
-                    );
-                }
-            }
-        }
-        servers.push(entry);
-    }
-    Ok(MediaDetailOutput {
-        media_type: ty.as_str().to_owned(),
-        downloaded_by,
-        served_by: servers,
-    })
 }

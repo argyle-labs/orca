@@ -28,7 +28,7 @@ What dev mode changes:
 | Tools declared `dev_only` | not registered | registered |
 | `system.update` with no `--version` | may pull a release | skipped; a local build is never replaced |
 | `system.detail` summary `mode` | the daemon state (`daemon`/`parked`) | `dev` |
-| Refusal messages from `config.*` and `storage.quota.config.upsert` | generic | name the noun, path and rule |
+| Refusal messages from `config.*` | generic | name the noun, path and rule |
 | `mesh/dev-sync` from a peer | `skipped` | pulls and rebuilds |
 
 ## The dev-only tool gate
