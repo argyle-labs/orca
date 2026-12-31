@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::plan::ExecutionPlan;
 
 use container_runtime::{
     ContainerLogFile, ContainerState, EngineLogPolicySetArg, ListFilter, RuntimeAdapter,
@@ -194,77 +194,6 @@ impl LogAction {
             self,
             Self::RestartEngine { .. } | Self::RecreateContainer { .. }
         )
-    }
-
-    fn change(&self) -> PlannedChange {
-        let (target, action, detail) = match self {
-            Self::SetEngineLogDefaults {
-                runtime,
-                max_size_mb,
-                max_files,
-            } => (
-                runtime.as_str().to_owned(),
-                "set engine log defaults",
-                format!("cap new container logs at {max_size_mb} MB x {max_files} files"),
-            ),
-            Self::RestartEngine { runtime, .. } => (
-                runtime.as_str().to_owned(),
-                "restart the engine",
-                "stops and restarts every container on this host so the new defaults load"
-                    .to_owned(),
-            ),
-            Self::TruncateContainerLog { path, bytes, .. } => (
-                path.clone(),
-                "truncate in place",
-                format!("frees {}; the container keeps running", gb(*bytes)),
-            ),
-            Self::RecreateContainer { name, .. } => (
-                name.clone(),
-                "recreate the container",
-                "it picks up the bounded log options".to_owned(),
-            ),
-            Self::CapJournal { max_use_mb } => (
-                "journald".to_owned(),
-                "cap the journal",
-                format!("SystemMaxUse={max_use_mb}M"),
-            ),
-            Self::VacuumJournal { max_use_mb } => (
-                "journald".to_owned(),
-                "vacuum the journal",
-                format!("down to {max_use_mb} MB"),
-            ),
-            Self::RotateLogs {
-                paths,
-                max_size_mb,
-                max_files,
-            } => (
-                paths.join(", "),
-                "add logrotate coverage",
-                format!("rotate at {max_size_mb} MB, keep {max_files}"),
-            ),
-            Self::PruneActCache { dir, max_age_hours } => (
-                dir.clone(),
-                "prune the act cache",
-                format!("removes entries older than {max_age_hours}h"),
-            ),
-            Self::RestartIdleRunner { unit } => (
-                unit.clone(),
-                "restart the runner when idle",
-                format!(
-                    "releases deleted files it holds open; skipped while a {RUNNER_TASK_PREFIX}* job runs"
-                ),
-            ),
-            Self::LowerAppLogLevel {
-                provider,
-                app,
-                level,
-            } => (
-                app.clone(),
-                "lower the log level",
-                format!("to {level} through {provider}"),
-            ),
-        };
-        PlannedChange::new(target, action).with_detail(detail)
     }
 }
 
@@ -1052,23 +981,6 @@ pub enum DiskLogsRepairOutput {
     Report(LogRepairReport),
 }
 
-fn plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
-    let host = system::host_identity::display_hostname();
-    let inputs: contract::JsonAny = serde_json::to_value(args)?.into();
-    let changes = args.actions.iter().map(LogAction::change).collect();
-    let plan = ExecutionPlan::generic(REPAIR_TOOL, inputs.clone());
-    Ok(if args.actions.is_empty() {
-        plan.detailed(format!("No log repairs needed on {host}"), changes)
-            .refuse(host, "no runaway logs right now")
-    } else {
-        plan.detailed(
-            format!("{} log repair(s) on {host}", args.actions.len()),
-            changes,
-        )
-    }
-    .replaying(inputs))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1224,20 +1136,5 @@ mod tests {
         assert!(!is_measured_filesystem("composefs", false));
         assert!(!is_measured_filesystem("overlay", true));
         assert!(is_measured_filesystem("btrfs", false));
-    }
-
-    #[test]
-    fn a_plan_pins_its_actions_as_the_replayed_args() {
-        let args = DiskLogsRepairArgs {
-            actions: vec![LogAction::VacuumJournal { max_use_mb: 1024 }],
-        };
-        let p = plan(&args).unwrap();
-        assert_eq!(p.changes.len(), 1);
-        let replay: DiskLogsRepairArgs = serde_json::from_value(p.replay.unwrap().0).unwrap();
-        assert_eq!(replay.actions, args.actions);
-        assert_eq!(
-            plan(&DiskLogsRepairArgs::default()).unwrap().refusals.len(),
-            1
-        );
     }
 }

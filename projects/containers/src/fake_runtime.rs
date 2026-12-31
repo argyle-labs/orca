@@ -70,12 +70,6 @@ impl FakeRuntime {
         Self::new(kind, Vec::new())
     }
 
-    pub(crate) fn failing_list(kind: RuntimeKind, err: AdapterError) -> Self {
-        let runtime = Self::empty(kind);
-        runtime.set_list_error(err);
-        runtime
-    }
-
     pub(crate) fn with_liveness(self, sequence: Vec<Liveness>) -> Self {
         *self.liveness.lock().expect("mutex poisoned") = sequence;
         self

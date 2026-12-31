@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use utils::json::JsonRpcValue;
 use utils::sync::LockExt;
 
 use crate::install_guard::{self, InstallOrigin};
@@ -2859,14 +2858,6 @@ mod tests {
         ctx
     }
 
-    #[tokio::test]
-    async fn sideload_refuses_reserved_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let err = sideload_refusal(&tmp, &ctx, "secrets").await;
-        assert!(err.contains("reserved"), "unexpected: {err}");
-    }
-
     async fn assert_wakes_the_update_checker() {
         tokio::time::timeout(
             std::time::Duration::from_secs(1),
@@ -3121,30 +3112,6 @@ mod tests {
             expires: std::time::Instant::now() + CATALOG_TTL,
             entries,
         };
-    }
-
-    #[tokio::test]
-    async fn sideload_refuses_name_matching_undotted_secret() {
-        let tmp = tempfile::tempdir().unwrap();
-        let ctx = guard_ctx(&tmp);
-        let dbf = tempfile::NamedTempFile::new().unwrap();
-        db::with_db_path(dbf.path().to_path_buf(), async move {
-            db::open_default()
-                .unwrap()
-                .execute(
-                    "INSERT INTO secrets (name, backend) VALUES ('komga', 'env')",
-                    [],
-                )
-                .unwrap();
-            let err = sideload_refusal(&tmp, &ctx, "komga").await;
-            assert!(err.contains("undotted secret"), "unexpected: {err}");
-            assert!(
-                !install_dir_in(tmp.path())
-                    .join(install_filename("komga"))
-                    .exists()
-            );
-        })
-        .await;
     }
 
     #[tokio::test]
@@ -3626,13 +3593,6 @@ mod tests {
         std::fs::write(&path, b"x").unwrap();
         make_executable(&path).unwrap();
         path
-    }
-
-    async fn lists_plugin(ctx: &ToolCtx, software: &str) -> bool {
-        current_plugin_rows(ctx)
-            .await
-            .iter()
-            .any(|row| row.name == software)
     }
 
     #[tokio::test]

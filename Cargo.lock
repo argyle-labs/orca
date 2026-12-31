@@ -4803,7 +4803,6 @@ dependencies = [
  "orca-db",
  "orca-dispatch",
  "orca-graphql",
- "orca-mcp",
  "orca-net",
  "orca-openapi",
  "orca-plugin-abi",
@@ -5017,7 +5016,6 @@ name = "orca-system-storage"
 version = "0.2.27"
 dependencies = [
  "anyhow",
- "async-trait",
  "clap",
  "glob",
  "inventory",

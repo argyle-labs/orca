@@ -5,7 +5,6 @@ pub mod capacity_diagnostics;
 pub mod certs_tools;
 pub mod config_parse_diagnostics;
 pub mod db_admin;
-pub mod disk_usage_tools;
 pub mod dns_diagnostics;
 pub mod history_tools;
 pub mod logs_tools;

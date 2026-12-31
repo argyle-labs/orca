@@ -594,7 +594,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Flags:** remote_admin=true
 - **Behaviour:** What this host *serves* to the network — the NFS/SMB server exports each registered backend publishes, distinct from the shares it mounts. Backends that don't advertise the `exports` capability are skipped; per-backend failures are collected into `errors` rather than failing the whole call. Empty until a backend implements `list_exports` (nfs reading `/etc/exports` / `showmount -e`, unraid reading share config).
 - **Callers:** generated CLI `orca storage exports`, MCP, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/system-storage/src/storage_tools.rs (tests)`
-- **Status:** gap -> shares (list/detail/lock/unlock)
+- **Status:** replaced-by `shares.list` (filter `exported`)
 
 ## storage.export.update
 

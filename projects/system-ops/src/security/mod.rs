@@ -2,73 +2,8 @@ pub mod store;
 
 use utils::id::Id;
 
-use store::{DAY_MS, Retention, ScanSummary};
-
 pub const RESOLVED_RETENTION_DAYS_SETTING: &str = "security.findings.resolved_retention_days";
 pub const MAX_RESOLVED_PER_UNIT_SETTING: &str = "security.findings.max_resolved_per_unit";
-
-fn setting<T: std::str::FromStr>(key: &str, valid: impl Fn(&T) -> bool) -> Option<T> {
-    let raw = match db::pool::with_pooled_or_open(|conn| db::settings::get(conn, key)) {
-        Ok(raw) => raw?,
-        Err(e) => {
-            tracing::warn!(setting = key, error = %e, "read security retention setting; using default");
-            return None;
-        }
-    };
-    match raw.trim().parse::<T>() {
-        Ok(v) if valid(&v) => Some(v),
-        _ => {
-            tracing::warn!(setting = key, value = %raw, "invalid security retention setting; using default");
-            None
-        }
-    }
-}
-
-fn retention() -> Retention {
-    let mut r = Retention::default();
-    if let Some(days) = setting::<i64>(RESOLVED_RETENTION_DAYS_SETTING, |d| *d >= 0) {
-        r.resolved_max_age_ms = days * DAY_MS;
-    }
-    if let Some(cap) = setting::<usize>(MAX_RESOLVED_PER_UNIT_SETTING, |c| *c > 0) {
-        r.max_resolved_per_unit = cap;
-    }
-    r
-}
-
-fn unit_known(id: &str, this_member: Option<&str>) -> anyhow::Result<bool> {
-    if this_member == Some(id) || system::unit_identity::exists(id)? {
-        return Ok(true);
-    }
-    db::pool::with_read_pooled_or_open(|conn| db::mesh::peerdb::peer_exists(conn, id))
-}
-
-fn require_known_unit(id: &str, this_member: Option<&str>) -> anyhow::Result<()> {
-    if unit_known(id, this_member)? {
-        Ok(())
-    } else {
-        Err(contract::OrcaError::not_found(format!("no unit with id {id}")).into())
-    }
-}
-
-fn require_verified_dispatch() -> anyhow::Result<()> {
-    let Some(verb) = utils::invocation_scope::current_core_verb() else {
-        return Err(contract::OrcaError::invalid(
-            "security.scan: daemon required; run it through the orca daemon",
-        )
-        .into());
-    };
-    if !dispatch::tool_roles::satisfies(
-        &verb.caller().role,
-        contract::roles::RoleName::Admin.as_str(),
-    ) {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-            "security.scan",
-            &format!("requires role 'admin'; caller has '{}'", verb.caller().role),
-        ))
-        .into());
-    }
-    Ok(())
-}
 
 #[orca::object(args, no_clone, no_default)]
 pub struct SecurityScanArgs {
@@ -81,7 +16,6 @@ pub struct SecurityScanArgs {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     fn verb(role: &str) -> utils::invocation_scope::CoreVerb {
         utils::invocation_scope::testing::verb(
@@ -96,88 +30,5 @@ mod tests {
                 .core_planned(true)
                 .local(true),
         )
-    }
-
-    #[test]
-    fn scan_refuses_without_verified_dispatch_or_below_admin() {
-        let err = require_verified_dispatch().unwrap_err();
-        assert!(err.to_string().contains("daemon required"), "{err}");
-        let err = utils::invocation_scope::testing::sync_core_verb(
-            verb("user"),
-            require_verified_dispatch,
-        )
-        .unwrap_err();
-        assert!(err.to_string().contains("permission denied (ref "), "{err}");
-        utils::invocation_scope::testing::sync_core_verb(verb("admin"), require_verified_dispatch)
-            .unwrap();
-    }
-
-    #[test]
-    fn known_units_are_minted_ids_this_member_and_peers() {
-        let dir = tempfile::tempdir().unwrap();
-        db::with_thread_db_path(&dir.path().join("orca.db"), || {
-            let unit = system::unit_identity::resolve_or_mint("docker@h/container/web")
-                .unwrap()
-                .to_string();
-            let member = utils::id::new();
-            let peer = utils::id::new();
-            {
-                let conn = db::open_default().unwrap();
-                db::mesh::peerdb::upsert_peer(
-                    &conn,
-                    db::mesh::peerdb::PeerEndpoint {
-                        peer_id: &peer,
-                        hostname: "p",
-                        addr: "10.0.0.12",
-                        port: 9443,
-                    },
-                    None,
-                    "",
-                )
-                .unwrap();
-            }
-            for id in [&unit, &member, &peer] {
-                require_known_unit(id, Some(&member)).unwrap();
-            }
-            let err = require_known_unit(&utils::id::new(), Some(&member)).unwrap_err();
-            let orca = err
-                .downcast_ref::<contract::OrcaError>()
-                .expect("OrcaError");
-            assert_eq!(orca.kind, contract::ErrorKind::NotFound, "{err}");
-        });
-    }
-
-    #[tokio::test]
-    async fn scan_dry_run_plans_without_running() {
-        const _: () = assert!(<SecurityScan as contract::OrcaToolDef>::CORE_PLANNED);
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
-            lmstudio_url: String::new(),
-            ollama_url: String::new(),
-            default_model: contract::config::Model::LMStudio {
-                id: String::new(),
-                url: String::new(),
-            },
-            app_dir: dir.path().to_path_buf(),
-            memory_root: dir.path().to_path_buf(),
-            db_path: dir.path().join("t.db"),
-            ports: contract::config::Ports::default(),
-            env: contract::config::OrcaEnv::default(),
-            dev_mode: contract::config::DevMode::Off,
-        }));
-        let plan = dispatch::dispatch(
-            "security.scan",
-            serde_json::json!({ "unitId": utils::id::new(), "dryRun": true }),
-            &ctx,
-        )
-        .await
-        .expect("a dry run plans instead of hitting the daemon gate");
-        assert!(plan.to_string().contains("security.scan"), "{plan}");
-    }
-
-    #[test]
-    fn scan_is_admin() {
-        use contract::OrcaToolDef;
-        assert_eq!(<SecurityScan as OrcaToolDef>::REQUIRED_ROLE, "admin");
     }
 }

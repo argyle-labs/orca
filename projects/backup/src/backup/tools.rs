@@ -1,4 +1,4 @@
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ use super::host::HostBackupProvider;
 use super::local::LocalTarget;
 use super::provider::{self, BackupProvider};
 use super::service_kind::ServiceKindProvider;
-use super::store::{self, BackupStore};
+use super::store::BackupStore;
 use super::target::{self, TargetLocation};
 
 const DEFAULT_INSTANCE: &str = "default";
@@ -96,44 +96,6 @@ pub enum BackupDetailOutput {
     Targets(TargetsOutput),
 }
 
-use contract::fanout::gather_cached;
-
-static LOCAL_PROVIDERS: std::sync::LazyLock<contract::swr::Swr<Vec<ProviderInfo>>> =
-    std::sync::LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
-
-static FLEET_PROVIDERS: std::sync::LazyLock<contract::swr::Swr<Vec<ProviderInfo>>> =
-    std::sync::LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
-
-static FLEET_TARGETS: std::sync::LazyLock<contract::swr::Swr<Vec<TargetInfo>>> =
-    std::sync::LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
-
-static LOCAL_BACKUPS: std::sync::LazyLock<contract::swr::Swr<Vec<BackupRecord>>> =
-    std::sync::LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
-
-static FLEET_BACKUPS: std::sync::LazyLock<contract::swr::Swr<Vec<BackupRecord>>> =
-    std::sync::LazyLock::new(|| contract::swr::Swr::per_system(std::time::Duration::from_secs(30)));
-
-fn forget_listed_backups() {
-    LOCAL_BACKUPS.clear();
-    FLEET_BACKUPS.clear();
-}
-
-async fn backup_providers() -> ProvidersOutput {
-    let cached = LOCAL_PROVIDERS
-        .read_filling("local", || async {
-            Ok(backup_providers_live().await.providers)
-        })
-        .await;
-    let not_ready = cached
-        .value
-        .is_none()
-        .then(|| format!("backup providers: {}", cached.missing_reason()));
-    ProvidersOutput {
-        providers: cached.value.map(|v| v.as_ref().clone()).unwrap_or_default(),
-        system_errors: cached.error.or(not_ready).into_iter().collect(),
-    }
-}
-
 async fn backup_providers_live() -> ProvidersOutput {
     let mut providers = Vec::new();
     for p in provider::providers() {
@@ -151,43 +113,6 @@ async fn backup_providers_live() -> ProvidersOutput {
     ProvidersOutput {
         providers,
         system_errors: Vec::new(),
-    }
-}
-
-async fn backup_providers_fleetwide(ctx: &ToolCtx) -> ProvidersOutput {
-    let local = backup_providers().await;
-    let cache = &FLEET_PROVIDERS;
-    let gathered = gather_cached(ctx, cache, "", local.providers, |id, ctx| async move {
-        let mut rows = exec_providers_at(&id, &ctx).await?.providers;
-        for r in &mut rows {
-            r.system.clone_from(&id);
-        }
-        Ok(rows)
-    })
-    .await;
-    let mut providers = gathered.rows;
-    providers.sort_by(|a, b| a.system.cmp(&b.system).then_with(|| a.kind.cmp(&b.kind)));
-    ProvidersOutput {
-        providers,
-        system_errors: gathered.system_errors,
-    }
-}
-
-async fn exec_providers_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<ProvidersOutput> {
-    let out = contract::fanout::exec_at::<BackupDetail>(
-        peer,
-        &BackupDetailArgs {
-            view: BackupDetailView::Providers,
-            local_only: true,
-        },
-        ctx,
-    )
-    .await?;
-    match out {
-        BackupDetailOutput::Providers(p) => Ok(p),
-        BackupDetailOutput::Targets(_) => {
-            anyhow::bail!("asked for providers, system answered with targets")
-        }
     }
 }
 
@@ -236,25 +161,6 @@ pub struct TargetsOutput {
     pub system_errors: Vec<String>,
 }
 
-static LOCAL_TARGETS: std::sync::LazyLock<contract::swr::Swr<TargetsOutput>> =
-    std::sync::LazyLock::new(|| contract::swr::Swr::new(std::time::Duration::from_secs(30)));
-
-async fn backup_targets(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
-    let key = contract::swr::caller_scoped_key("", ctx, "targets");
-    let ctx = ctx.for_shared_fetch();
-    let cached = LOCAL_TARGETS
-        .read_filling(&key, move || {
-            let ctx = ctx.clone();
-            async move { backup_targets_live(&ctx).await }
-        })
-        .await;
-    let targets = cached
-        .value
-        .as_deref()
-        .ok_or_else(|| cached.missing("backup targets"))?;
-    Ok(targets.clone())
-}
-
 async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
     let placement = target::placement();
     let mut registered = Vec::new();
@@ -282,45 +188,6 @@ async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
         placement,
         system_errors: Vec::new(),
     })
-}
-
-async fn backup_targets_fleetwide(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
-    let local = backup_targets(ctx).await?;
-    let cache = &FLEET_TARGETS;
-    let gathered = gather_cached(ctx, cache, "", local.registered, |id, ctx| async move {
-        let mut rows = exec_targets_at(&id, &ctx).await?.registered;
-        for r in &mut rows {
-            r.system.clone_from(&id);
-        }
-        Ok(rows)
-    })
-    .await;
-    let mut registered = gathered.rows;
-    registered.sort_by(|a, b| a.system.cmp(&b.system).then_with(|| a.kind.cmp(&b.kind)));
-    Ok(TargetsOutput {
-        registered,
-        configured: local.configured,
-        placement: local.placement,
-        system_errors: gathered.system_errors,
-    })
-}
-
-async fn exec_targets_at(peer: &str, ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
-    let out = contract::fanout::exec_at::<BackupDetail>(
-        peer,
-        &BackupDetailArgs {
-            view: BackupDetailView::Targets,
-            local_only: true,
-        },
-        ctx,
-    )
-    .await?;
-    match out {
-        BackupDetailOutput::Targets(t) => Ok(t),
-        BackupDetailOutput::Providers(_) => {
-            anyhow::bail!("asked for targets, system answered with providers")
-        }
-    }
 }
 
 #[orca::object(args, no_clone)]
@@ -365,38 +232,6 @@ pub struct BackupListOutput {
     pub next_cursor: Option<String>,
     #[orca(skip_if_none, description = "Total backups across all pages.")]
     pub total: Option<u64>,
-}
-
-async fn list_locally(args: &BackupListArgs, ctx: &ToolCtx) -> Result<Vec<BackupRecord>, String> {
-    let (kind, instance) = (args.kind.clone(), args.instance.clone());
-    let key = contract::swr::caller_scoped_key("", ctx, &format!("{kind:?}|{instance:?}"));
-    let shared = ctx.for_shared_fetch();
-    let cached = LOCAL_BACKUPS
-        .read(&key, move || {
-            let (kind, instance, shared) = (kind.clone(), instance.clone(), shared.clone());
-            async move { Ok(list_locally_live(kind.as_deref(), instance.as_deref(), &shared).await) }
-        })
-        .await;
-    cached
-        .value
-        .as_deref()
-        .cloned()
-        .ok_or_else(|| cached.missing_reason())
-}
-
-async fn list_locally_live(
-    kind: Option<&str>,
-    instance: Option<&str>,
-    ctx: &ToolCtx,
-) -> Vec<BackupRecord> {
-    let mut backups = Vec::new();
-    for (r, store) in open_targets(&configured_target_refs(), ctx, true).await {
-        match store.list(kind, instance) {
-            Ok(mut recs) => backups.append(&mut recs),
-            Err(e) => tracing::warn!("[backup] list on target {}/{}: {e:#}", r.kind, r.name),
-        }
-    }
-    backups
 }
 
 fn finish_list(
@@ -502,181 +337,6 @@ pub struct BackupRunArgs {
     pub local_only: bool,
 }
 
-async fn backup_run_fleetwide(
-    args: BackupRunArgs,
-    ctx: &ToolCtx,
-) -> anyhow::Result<BackupRunOutput> {
-    let mut out = run_here(
-        BackupRunArgs {
-            local_only: true,
-            ..clone_run_args(&args)
-        },
-        ctx,
-    )
-    .await?;
-
-    let remote = clone_run_args(&args);
-    let gathered = contract::fanout::gather(ctx, Vec::new(), move |id, ctx| {
-        let args = BackupRunArgs {
-            local_only: true,
-            ..clone_run_args(&remote)
-        };
-        async move {
-            let got = contract::fanout::exec_at::<BackupRun>(&id, &args, &ctx).await?;
-            Ok(vec![(id, got)])
-        }
-    })
-    .await;
-
-    for (system, mut got) in gathered.rows {
-        for r in &mut got.produced {
-            r.system.clone_from(&system);
-        }
-        for e in &mut got.errors {
-            e.system.clone_from(&system);
-        }
-        for u in &mut got.unchanged {
-            u.system.clone_from(&system);
-        }
-        out.produced.append(&mut got.produced);
-        out.errors.append(&mut got.errors);
-        out.unchanged.append(&mut got.unchanged);
-        for t in got.targets {
-            out.targets.push(format!("{system}:{t}"));
-        }
-    }
-    out.system_errors = gathered.system_errors;
-    Ok(out)
-}
-
-fn clone_run_args(a: &BackupRunArgs) -> BackupRunArgs {
-    BackupRunArgs {
-        kind: a.kind.clone(),
-        instance: a.instance.clone(),
-        all: a.all,
-        local_only: a.local_only,
-    }
-}
-
-async fn run_here(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRunOutput> {
-    let providers = resolve_run_providers(args.kind.as_deref(), args.all)?;
-    if args.kind.is_none() && args.all {
-        tracing::warn!("[backup] --all: backing up every registered kind");
-    }
-    let mut out = BackupRunOutput::default();
-    let refs = configured_target_refs();
-    let mut placed: HashSet<String> = HashSet::new();
-
-    for (r, store) in open_targets(&refs, ctx, false).await {
-        let label = format!("{}/{}", r.kind, r.name);
-        let bound: Vec<Arc<dyn BackupProvider>> = providers
-            .iter()
-            .filter(|p| r.accepts(p.name(), &refs))
-            .cloned()
-            .collect();
-        if bound.is_empty() {
-            continue;
-        }
-        placed.extend(bound.iter().map(|p| p.name().to_owned()));
-        let retention = target_retention(&r).await;
-        let mut sub = match store.lock_async().await {
-            Ok(_lock) => run_bound(&store, &bound, &args, &retention, ctx).await,
-            Err(e) => {
-                tracing::warn!("[backup] target {label}: {e:#}");
-                out.errors
-                    .push(target_error(&r.kind, &label, format!("{e:#}")));
-                continue;
-            }
-        };
-        tag_with_target(&mut sub, &label);
-        let wrote_something = !sub.produced.is_empty();
-        out.produced.append(&mut sub.produced);
-        out.errors.append(&mut sub.errors);
-        out.unchanged.append(&mut sub.unchanged);
-
-        if wrote_something {
-            sync_target(&r, &label, ctx, &mut out).await;
-        }
-        out.targets.push(label);
-    }
-
-    report_unplaced(&providers, &placed, args.kind.is_some(), &mut out);
-
-    if let Err(e) = refresh_and_check_collisions(ctx).await {
-        tracing::warn!("[backup] collision check failed: {e:#}");
-    }
-    Ok(out)
-}
-
-async fn run_bound(
-    store: &BackupStore,
-    bound: &[Arc<dyn BackupProvider>],
-    args: &BackupRunArgs,
-    retention: &Retention,
-    ctx: &ToolCtx,
-) -> BackupRunOutput {
-    let run = run_backups(store, bound, args.instance.as_deref(), retention, ctx);
-    match args.kind.as_deref() {
-        Some(kind) => utils::invocation_scope::targeting("backup_kind", kind, run).await,
-        None => run.await,
-    }
-}
-
-fn target_error(kind: &str, label: &str, error: String) -> BackupError {
-    BackupError {
-        system: String::new(),
-        kind: kind.to_owned(),
-        instance: String::new(),
-        target: Some(label.to_owned()),
-        error,
-    }
-}
-
-fn tag_with_target(sub: &mut BackupRunOutput, label: &str) {
-    for e in &mut sub.errors {
-        e.target.get_or_insert_with(|| label.to_owned());
-    }
-    for u in &mut sub.unchanged {
-        u.target.get_or_insert_with(|| label.to_owned());
-    }
-}
-
-async fn sync_target(r: &BackupTargetRef, label: &str, ctx: &ToolCtx, out: &mut BackupRunOutput) {
-    let Some(tp) = target::target(&r.kind) else {
-        return;
-    };
-    if let Err(e) =
-        utils::invocation_scope::targeting("backup_target", &r.kind, tp.sync(&r.name, ctx)).await
-    {
-        tracing::warn!("[backup] target {label} sync failed: {e:#}");
-        out.errors
-            .push(target_error(&r.kind, label, format!("sync: {e:#}")));
-    }
-}
-
-fn report_unplaced(
-    providers: &[Arc<dyn BackupProvider>],
-    placed: &HashSet<String>,
-    kind_requested: bool,
-    out: &mut BackupRunOutput,
-) {
-    for p in providers {
-        if placed.contains(p.name()) {
-            continue;
-        }
-        tracing::warn!("[backup] no configured target receives kind `{}`", p.name());
-        if kind_requested {
-            out.errors.push(BackupError {
-                system: String::new(),
-                kind: p.name().to_owned(),
-                instance: String::new(),
-                target: None,
-                error: "no configured target receives this kind".to_owned(),
-            });
-        }
-    }
-}
-
 #[orca::object(args, copy)]
 #[orca(default)]
 pub struct BackupCheckArgs {}
@@ -744,110 +404,9 @@ pub enum BackupRestoreOutput {
     Restored { record: Box<BackupRecord> },
 }
 
-async fn restore_where_held(
-    args: BackupRestoreArgs,
-    ctx: &ToolCtx,
-) -> anyhow::Result<BackupRestoreOutput> {
-    let instance = args.instance.as_deref().unwrap_or(DEFAULT_INSTANCE);
-    if args.local_only {
-        return restore_one(
-            &args.kind,
-            instance,
-            args.id.as_deref(),
-            args.approve_all,
-            ctx,
-        )
-        .await;
-    }
-
-    match resolve_backup_holder(&args, instance, ctx).await? {
-        Holder::Here => {
-            restore_one(
-                &args.kind,
-                instance,
-                args.id.as_deref(),
-                args.approve_all,
-                ctx,
-            )
-            .await
-        }
-        Holder::On(system) => {
-            contract::fanout::exec_at::<BackupRestore>(
-                &system,
-                &BackupRestoreArgs {
-                    kind: args.kind.clone(),
-                    instance: args.instance.clone(),
-                    id: args.id.clone(),
-                    approve_all: args.approve_all,
-                    local_only: true,
-                },
-                ctx,
-            )
-            .await
-        }
-    }
-}
-
 enum Holder {
     Here,
     On(String),
-}
-
-async fn resolve_backup_holder(
-    args: &BackupRestoreArgs,
-    instance: &str,
-    ctx: &ToolCtx,
-) -> anyhow::Result<Holder> {
-    let Some(id) = args.id.as_deref() else {
-        return Ok(Holder::Here);
-    };
-    if id == "latest" {
-        return Ok(Holder::Here);
-    }
-
-    let listing = backup_list(
-        BackupListArgs {
-            kind: Some(args.kind.clone()),
-            instance: Some(instance.to_owned()),
-            limit: None,
-            cursor: None,
-            local_only: false,
-        },
-        ctx,
-    )
-    .await?;
-
-    let matching: Vec<&BackupRecord> = listing.backups.iter().filter(|b| b.id == id).collect();
-    let holders = backup_holders(&matching);
-
-    match holders.as_slice() {
-        [] if !listing.system_errors.is_empty() => anyhow::bail!(
-            "backup `{id}` not found, but {} could not be asked: {}. \
-             Refusing rather than reporting it absent.",
-            if listing.system_errors.len() == 1 {
-                "one system"
-            } else {
-                "some systems"
-            },
-            listing.system_errors.join("; ")
-        ),
-        [] => anyhow::bail!("no backup `{id}` for {}/{instance}", args.kind),
-        [one] if one.is_empty() => Ok(Holder::Here),
-        [one] => Ok(Holder::On(one.clone())),
-        many => anyhow::bail!(
-            "backup `{id}` exists on {} systems ({}); a restore must name one \
-             unambiguously rather than pick",
-            many.len(),
-            many.iter()
-                .map(|s| if s.is_empty() {
-                    "this system"
-                } else {
-                    s.as_str()
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    }
 }
 
 #[orca::object(args, no_clone)]
@@ -926,83 +485,6 @@ struct SyncScope<'a> {
     ctx: &'a ToolCtx,
 }
 
-async fn sync_instance(
-    scope: &SyncScope<'_>,
-    instance: &str,
-    changed: &mut HashSet<usize>,
-) -> SyncInstanceOutcome {
-    let SyncScope {
-        provider: p,
-        opened,
-        me,
-        ctx,
-    } = *scope;
-    let kind = p.name();
-    let mut io = SyncInstanceOutcome {
-        instance: instance.to_owned(),
-        ..Default::default()
-    };
-
-    let mut newest: Option<(&(BackupTargetRef, BackupStore), BackupRecord)> = None;
-    for target in opened {
-        if let Ok(rec) = target.1.resolve(kind, instance, &BackupSelector::Latest)
-            && newest.as_ref().is_none_or(|(_, b)| rec.id > b.id)
-        {
-            newest = Some((target, rec));
-        }
-    }
-    if let Some(((r, store), rec)) = newest
-        && !rec.writer.as_ref().is_some_and(|w| w.same_host(me))
-    {
-        match restore_from(p, store, instance, &rec.id, ctx).await {
-            Ok(rec) => io.restored = Some(rec),
-            Err(e) => {
-                io.errors
-                    .push(format!("restore from {}/{}: {e:#}", r.kind, r.name));
-                return io;
-            }
-        }
-    }
-
-    for (i, (r, store)) in opened.iter().enumerate() {
-        let label = format!("{}/{}", r.kind, r.name);
-        let retention = target_retention(r).await;
-        let mut sub = BackupRunOutput::default();
-        match store.lock_async().await {
-            Ok(_lock) => {
-                run_one(
-                    InstanceRun {
-                        store,
-                        provider: p,
-                        instance,
-                        retention: &retention,
-                    },
-                    ctx,
-                    &mut sub,
-                )
-                .await;
-            }
-            Err(e) => {
-                io.errors.push(format!("{label}: {e:#}"));
-                continue;
-            }
-        }
-        if !sub.produced.is_empty() {
-            changed.insert(i);
-        }
-        io.produced.append(&mut sub.produced);
-        if !sub.unchanged.is_empty() {
-            io.unchanged.push(label.clone());
-        }
-        io.errors.extend(
-            sub.errors
-                .into_iter()
-                .map(|e| format!("{label}: {}", e.error)),
-        );
-    }
-    io
-}
-
 fn backup_holders(matching: &[&BackupRecord]) -> Vec<String> {
     let one_backup = matching
         .first()
@@ -1056,19 +538,6 @@ fn resolve_run_providers(
 fn resolve_target_retention(r: &BackupTargetRef) -> Retention {
     let storage = target::target(&r.kind).and_then(|tp| tp.default_retention(&r.name));
     contract::backup::resolve_retention(None, storage).value
-}
-
-async fn target_retention(r: &BackupTargetRef) -> Retention {
-    let owned = r.clone();
-    utils::task::blocking(
-        || "backup retention".to_owned(),
-        move || resolve_target_retention(&owned),
-    )
-    .await
-    .unwrap_or_else(|e| {
-        tracing::warn!("[backup] retention for {}/{}: {e:#}", r.kind, r.name);
-        contract::backup::resolve_retention(None, None).value
-    })
 }
 
 async fn run_backups(
@@ -1371,18 +840,6 @@ async fn open_targets_reporting(
 struct DestinationsRow {
     #[orca(default)]
     destinations: Vec<Destination>,
-}
-
-async fn refresh_and_check_collisions(ctx: &ToolCtx) -> anyhow::Result<Vec<collision::Collision>> {
-    let owner = system::host_identity::cli_hostname_or_fallback();
-    let local = resolve_local_destinations(ctx).await;
-    if let Err(e) = persist_destinations(&owner, &local) {
-        tracing::warn!("[backup] persist destinations failed: {e:#}");
-    }
-    let all = gather_fleet_destinations()?;
-    let collisions = collision::detect_collisions(&all);
-    reconcile_collision_notifications(&collisions)?;
-    Ok(collisions)
 }
 
 async fn resolve_local_destinations(ctx: &ToolCtx) -> Vec<Destination> {

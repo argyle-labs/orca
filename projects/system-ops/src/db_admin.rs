@@ -1,22 +1,3 @@
-fn run_migrate(
-    direction: db::MigrateDirection,
-    steps: usize,
-    label: &str,
-) -> anyhow::Result<DbMigrateReport> {
-    let conn = db::open_default()?;
-    let before_applied = db::applied_count(&conn)?;
-    let before = db::schema_version(&conn)?;
-    let after = db::migrate(&conn, direction, steps)?;
-    let after_applied = db::applied_count(&conn)?;
-    let applied = after_applied.abs_diff(before_applied);
-    Ok(DbMigrateReport {
-        before,
-        after,
-        applied,
-        direction: label.into(),
-    })
-}
-
 #[orca::object(copy, verbatim)]
 pub struct DbStatusReport {
     #[orca(
@@ -144,44 +125,6 @@ pub enum DbUpdateOutput {
     Migrate(DbMigrateReport),
     Sweep(DbSweepReport),
     Compact(DbCompactReport),
-}
-
-fn db_sweep(table: Option<&str>, days: u32) -> anyhow::Result<DbSweepReport> {
-    let table = table.ok_or_else(|| anyhow::anyhow!("`table` is required for action=sweep"))?;
-    let conn = db::open_default()?;
-    let rows_removed = match table {
-        "session_events" => db::maintenance::sweep_session_events(&conn, days)?,
-        other => anyhow::bail!("unknown sweep table '{other}' (supported: session_events)"),
-    };
-    Ok(DbSweepReport {
-        table: table.to_owned(),
-        days,
-        rows_removed,
-    })
-}
-
-fn db_compact(compaction: Compaction) -> anyhow::Result<DbCompactReport> {
-    let conn = db::open_default()?;
-    let bytes_before: i64 = conn.query_row(
-        "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
-        [],
-        |r| r.get(0),
-    )?;
-    match compaction {
-        Compaction::Incremental => db::maintenance::incremental_vacuum(&conn, INCREMENTAL_PAGES)?,
-        Compaction::Full => db::maintenance::vacuum(&conn)?,
-    }
-    let mode = compaction.as_str().to_owned();
-    let bytes_after: i64 = conn.query_row(
-        "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(DbCompactReport {
-        mode,
-        bytes_before,
-        bytes_after,
-    })
 }
 
 #[orca::object]

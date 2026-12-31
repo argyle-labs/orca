@@ -1,12 +1,8 @@
 use std::sync::Arc;
 
 use plugin_toolkit::media::{
-    self, DedupeRequest, LibraryState, MaintenanceReport, MediaBackend, MediaCapability,
-    MediaError, MediaIdentity, MediaMutation, MediaScanRequest, ParityEntry, ParityRequest,
-    RenumberRequest, Scope, SeriesAuditRequest,
+    self, MediaBackend, MediaCapability, ParityEntry, ParityRequest, SeriesAuditRequest,
 };
-
-use crate::media_tools::{parse_external_id, parse_media_type};
 
 #[orca::object(
     omit_empty,
@@ -29,91 +25,6 @@ pub struct MediaFanOut<T> {
         description = "One row per backend asked. Empty is a legitimate answer: no backend of this type advertises the verb."
     )]
     pub results: Vec<MediaBackendResult<T>>,
-}
-
-fn targets(
-    ty: media::MediaType,
-    backend: Option<&str>,
-    caps: &[MediaCapability],
-) -> anyhow::Result<Vec<Arc<dyn MediaBackend>>> {
-    let capable = |b: &Arc<dyn MediaBackend>| caps.iter().any(|c| b.supports(*c));
-    if let Some(name) = backend {
-        let b = media::backend(name, ty).ok_or_else(|| {
-            anyhow::anyhow!(
-                "no media backend `{name}` is registered for `{}`",
-                ty.as_str()
-            )
-        })?;
-        anyhow::ensure!(
-            capable(&b),
-            "`{name}` does not advertise `{}` for `{}`",
-            caps.first().copied().map_or("", MediaCapability::as_str),
-            ty.as_str()
-        );
-        return Ok(vec![b]);
-    }
-    Ok(media::backends()
-        .into_iter()
-        .filter(|b| b.media_type() == ty && capable(b))
-        .collect())
-}
-
-fn row<T>(b: &dyn MediaBackend, out: Result<T, MediaError>) -> MediaBackendResult<T> {
-    let (result, error) = match out {
-        Ok(r) => (Some(r), None),
-        Err(e) => (None, Some(e.to_string())),
-    };
-    MediaBackendResult {
-        provider: b.name().to_owned(),
-        result,
-        error,
-    }
-}
-
-macro_rules! fan_out {
-    ($args:expr, [$($cap:ident),+], |$b:ident| $call:expr) => {{
-        let ty = parse_media_type(&$args.media_type)?;
-        let mut results = Vec::new();
-        for backend in targets(ty, $args.backend.as_deref(), &[$(MediaCapability::$cap),+])? {
-            let $b = backend.as_ref();
-            results.push(row($b, $call.await));
-        }
-        Ok(MediaFanOut {
-            media_type: ty.as_str().to_owned(),
-            results,
-        })
-    }};
-}
-
-fn identity(ids: &[String], title: Option<String>) -> anyhow::Result<MediaIdentity> {
-    anyhow::ensure!(
-        !ids.is_empty() || title.is_some(),
-        "name the item with at least one `--id <source>:<id>` or a `--title`"
-    );
-    Ok(MediaIdentity {
-        title: title.unwrap_or_default(),
-        year: None,
-        external_ids: ids
-            .iter()
-            .map(|raw| parse_external_id(raw))
-            .collect::<anyhow::Result<_>>()?,
-        series: None,
-    })
-}
-
-fn scope(
-    library: Option<String>,
-    path: Option<String>,
-    ids: &[String],
-    title: Option<String>,
-) -> anyhow::Result<Scope> {
-    Ok(match (library, path) {
-        (Some(_), Some(_)) => anyhow::bail!("give `--library` or `--path`, not both"),
-        (Some(l), None) => Scope::Library(l),
-        (None, Some(p)) => Scope::Path(p),
-        (None, None) if ids.is_empty() && title.is_none() => Scope::All,
-        (None, None) => Scope::Item(identity(ids, title)?),
-    })
 }
 
 #[orca::object(args, no_clone)]
@@ -240,31 +151,4 @@ pub fn register_audits() {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn scope_follows_the_locator_given() {
-        assert_eq!(scope(None, None, &[], None).unwrap(), Scope::All);
-        assert_eq!(
-            scope(Some("7".into()), None, &[], None).unwrap(),
-            Scope::Library("7".into())
-        );
-        assert_eq!(
-            scope(None, Some("/m".into()), &[], None).unwrap(),
-            Scope::Path("/m".into())
-        );
-        assert!(matches!(
-            scope(None, None, &["isbn:1".into()], None).unwrap(),
-            Scope::Item(i) if i.external_ids.len() == 1
-        ));
-        assert!(scope(Some("7".into()), Some("/m".into()), &[], None).is_err());
-    }
-
-    #[test]
-    fn identity_needs_a_locator() {
-        assert!(identity(&[], None).is_err());
-        assert!(identity(&["bad".into()], None).is_err());
-        assert_eq!(identity(&[], Some("T".into())).unwrap().title, "T");
-    }
-}
+mod tests {}

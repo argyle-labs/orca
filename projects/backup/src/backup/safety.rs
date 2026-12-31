@@ -23,11 +23,7 @@ pub struct BackupSafetyArgs {
     pub instance: Option<String>,
 }
 
-#[orca::object(
-    omit_empty,
-    no_clone,
-    description = "One test restore `backup.verify` ran."
-)]
+#[orca::object(omit_empty, no_clone, description = "One test restore that ran.")]
 pub struct BackupVerifyRow {
     pub kind: String,
     pub instance: String,
@@ -108,7 +104,7 @@ pub struct BackupAuditEntry {
     pub replicated: SafetyCheck,
     #[orca(description = "The newest backup recorded a payload digest at commit.")]
     pub checksum: SafetyCheck,
-    #[orca(description = "The newest `backup.verify` test restore of this kind/instance passed.")]
+    #[orca(description = "The newest test restore of this kind/instance passed.")]
     pub test_restore: SafetyCheck,
     #[orca(
         description = "3-2-1: at least 3 copies (the live data plus every verified holder of a backup)."
@@ -245,7 +241,7 @@ fn audit_entry(held: &[HeldTarget], kind: String, instance: String) -> BackupAud
             "the newest backup has no payload digest",
         ),
         test_restore: tested.map_or_else(
-            || SafetyCheck::fail("no test restore has run (`backup.verify`)"),
+            || SafetyCheck::fail("no test restore has run"),
             |v| {
                 SafetyCheck::when(
                     v.passed,

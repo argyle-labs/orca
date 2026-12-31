@@ -31,7 +31,6 @@ use ::pki as _;
 use ::plugin_abi as _;
 use ::plugin_proto as _;
 use ::plugin_toolkit as _;
-use ::plugins as _;
 use ::replicate as _;
 use ::rollout as _;
 use ::service as _;

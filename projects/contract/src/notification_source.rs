@@ -33,10 +33,7 @@ pub struct FixLink {
         description = "Diagnostics provider that owns an in-orca repair (pairs with `repair_id`)."
     )]
     pub provider: Option<String>,
-    #[orca(
-        optional,
-        description = "`RepairSpec` id to invoke via `diagnostics.repair`."
-    )]
+    #[orca(optional, description = "`RepairSpec` id of the fix.")]
     pub repair_id: Option<String>,
     #[orca(
         optional,

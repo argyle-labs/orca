@@ -1,11 +1,7 @@
-use std::sync::Arc;
-
 use contract::host_reclaim::{HostInventory, HostReclaimProvider, HostUsage};
-use system::policy_scope::ScopeWrite;
 
-use super::monitor::{self, MonitorReport};
-use super::policy::{self, CONFIG_NOUN, ReclaimPolicy};
-use super::{ProviderReclaim, run, targets};
+use super::ProviderReclaim;
+use super::policy::ReclaimPolicy;
 
 #[orca::object(
     omit_empty,
@@ -43,27 +39,6 @@ pub struct HostUsageOutput {
 pub struct ReclaimOutput {
     pub policy: ReclaimPolicy,
     pub providers: Vec<ProviderReclaim>,
-}
-
-type Ask<T> = fn(Arc<dyn HostReclaimProvider>) -> contract::BoxFuture<'static, anyhow::Result<T>>;
-
-async fn gather<T>(
-    provider: Option<&str>,
-    ask: Ask<T>,
-) -> anyhow::Result<(Vec<T>, Vec<ProviderError>)> {
-    let mut ok = Vec::new();
-    let mut errors = Vec::new();
-    for p in targets(provider)? {
-        let name = p.name().to_owned();
-        match ask(p).await {
-            Ok(v) => ok.push(v),
-            Err(e) => errors.push(ProviderError {
-                provider: name,
-                error: format!("{e:#}"),
-            }),
-        }
-    }
-    Ok((ok, errors))
 }
 
 #[orca::object(omit_empty, args, default)]

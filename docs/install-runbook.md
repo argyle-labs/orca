@@ -115,11 +115,11 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
 
 - **Linux only.** Privileged ops exist only on Linux. On macOS (and any other
   OS) every privileged op fails with "… is Linux-only"; orca installs no helper
-  and no sudoers grant there, and `orca identity privilege repair` reports that
+  and no sudoers grant there, and privilege repair reports that
   the drop-in is only managed on Linux.
 - **The helper must be installed.** If `/usr/local/libexec/orca/orca` is
   missing, every privileged op fails with an error naming it. orca never falls
-  back to the running binary. Fix: `sudo orca identity privilege repair`.
+  back to the running binary. Fix: run [privilege repair](dev/api-cutover-gaps/system.md#identityprivilegerepair) as root; it has no v1 operation yet.
 - **The helper must be trusted.** The seam elevates only an absolute path that
   is a real file, not a symlink, and that file and every parent directory must
   be owned by root and not writable by group or other. `repair`, the sudoers
@@ -172,7 +172,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
 - **Workstation power grants.** A member is a workstation only when root lists
   `workstation` in `/etc/orca/member-classes` (root-owned, not group- or
   world-writable, one class per line) and logind's `seat0` reports
-  `CAN_GRAPHICAL=1`. On a workstation, `orca identity privilege repair` grants
+  `CAN_GRAPHICAL=1`. On a workstation, [privilege repair](dev/api-cutover-gaps/system.md#identityprivilegerepair) grants
   the service user exactly what wake-on-LAN and idle sleep need. On any other
   member, `repair` removes the polkit rule, the helper and the sudoers line.
   - `/etc/polkit-1/rules.d/50-orca-power.rules` answers `yes` for the service
@@ -195,7 +195,6 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
     ```sh
     sha256sum -c orca-wol-<version>-<target>.sha256
     sudo install -D -m 0750 -o root -g root orca-wol-<version>-<target> /usr/local/libexec/orca-wol
-    sudo orca identity privilege repair
     ```
 
     `repair` then sets the group to the service user's, mode `0750`, and the

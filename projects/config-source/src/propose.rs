@@ -1,12 +1,8 @@
 use anyhow::{Context, Result};
 use contract::change_host::{ChangeRef, ChangeRequest, ChangeStatus};
-use contract::plan::{ExecutionPlan, PlannedChange};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use crate::fleet_docs::{self, FleetDocument};
-use crate::git::{FileCommit, Git};
-use crate::repo::ConfigRepo;
-use crate::sync;
+use crate::fleet_docs::FleetDocument;
 
 pub const BRANCH_PREFIX: &str = "orca/propose/";
 
@@ -18,36 +14,6 @@ pub struct ProposableSetting {
 }
 
 inventory::collect!(ProposableSetting);
-
-fn proposable(name: &str) -> Option<&'static ProposableSetting> {
-    inventory::iter::<ProposableSetting>
-        .into_iter()
-        .find(|s| s.name == name)
-}
-
-fn check_setting(args: &ProposeArgs) -> Result<()> {
-    match (&args.setting, &args.value) {
-        (None, None) => Ok(()),
-        (Some(name), Some(value)) => {
-            let setting = proposable(name)
-                .with_context(|| format!("`{name}` is not a setting orca declares"))?;
-            anyhow::ensure!(
-                setting.document == args.document,
-                "`{name}` lives in {}, not {}",
-                setting.document,
-                args.document
-            );
-            anyhow::ensure!(
-                setting.choices.contains(&value.as_str()),
-                "`{value}` is not a choice of `{name}`"
-            );
-            Ok(())
-        }
-        _ => anyhow::bail!("`setting` and `value` go together"),
-    }
-}
-const AUTHOR_NAME: &str = "orca";
-const MAX_TITLE_LEN: usize = 200;
 
 const PROPOSALS_SQL: &str = "CREATE TABLE IF NOT EXISTS config_source_proposals (
     id TEXT PRIMARY KEY,
@@ -152,103 +118,6 @@ pub fn validate(file: &str, text: &str) -> Result<()> {
     Ok(())
 }
 
-fn check(args: &ProposeArgs) -> Result<()> {
-    anyhow::ensure!(
-        (1..=MAX_TITLE_LEN).contains(&args.title.len()) && !args.title.contains(char::is_control),
-        "the title must be 1-{MAX_TITLE_LEN} characters without control characters"
-    );
-    anyhow::ensure!(
-        args.base.len() == 40 && args.base.chars().all(|c| c.is_ascii_hexdigit()),
-        "`base` must be a full commit id"
-    );
-    check_setting(args)?;
-    validate(&args.document, &args.text)
-}
-
-fn document_path(file: &str) -> String {
-    fleet_docs::fleet_document_path(std::path::Path::new(""), file)
-        .display()
-        .to_string()
-}
-
-fn plan(args: &ProposeArgs, repo_url: &str) -> Result<ExecutionPlan> {
-    let path = document_path(&args.document);
-    let inputs: contract::JsonAny = serde_json::to_value(args)?.into();
-    Ok(ExecutionPlan::generic("config.source.propose", inputs.clone())
-        .detailed(
-            format!("Propose a change to {path} for review on {repo_url}"),
-            vec![
-                PlannedChange::new(&path, "commit")
-                    .with_detail(format!("on a new branch from {}", args.base)),
-                PlannedChange::new(repo_url, "open change request").with_detail(format!(
-                    "{}; nothing changes until a person with `admin` authority merges it and the merged commit is applied",
-                    args.title
-                )),
-            ],
-        )
-        .replaying(inputs))
-}
-
-fn body(args: &ProposeArgs, actor: &str) -> String {
-    let path = document_path(&args.document);
-    let wanted = match (&args.setting, &args.value) {
-        (Some(setting), Some(value)) => format!("Sets `{setting}` to `{value}`.\n\n"),
-        _ => String::new(),
-    };
-    format!(
-        "{wanted}Proposed by {actor} through orca. The commit is unsigned and orca's own identity carries no authority. Merge it with a merge commit (no fast-forward, squash or rebase) signed by a bound `admin` signer; the config pipeline applies it only then, and only while this commit changes nothing but `{path}`."
-    )
-}
-
-struct Pushed {
-    branch: String,
-    commit: String,
-    repo_url: String,
-    base_branch: String,
-}
-
-fn push(repo: &ConfigRepo, git: &Git<'_>, args: &ProposeArgs, id: &str) -> Result<Pushed> {
-    let system = db::pool::Db::process().read(sync::local_system)?;
-    let email = crate::authority::proposal_email(&system);
-    let path = document_path(&args.document);
-    let commit = git.commit_file(FileCommit {
-        base: &args.base,
-        path: &path,
-        text: &args.text,
-        message: &args.title,
-        author_name: AUTHOR_NAME,
-        author_email: &email,
-    })?;
-    let branch = format!("{BRANCH_PREFIX}{id}");
-    git.push_branch(&commit, &branch)?;
-    Ok(Pushed {
-        branch,
-        commit,
-        repo_url: web_url(&repo.url)?,
-        base_branch: repo.branch.clone(),
-    })
-}
-
-fn record(conn: &Connection, p: &Proposal) -> Result<()> {
-    conn.execute(
-        "INSERT INTO config_source_proposals (id, setting, value, document, branch, commit_sha, repo_url, number, url, status, opened_at_ms) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            p.id,
-            p.setting,
-            p.value,
-            p.document,
-            p.branch,
-            p.commit,
-            p.change.change.repo_url,
-            i64::try_from(p.change.change.number).unwrap_or(i64::MAX),
-            p.change.url,
-            status_word(p.change.status),
-            utils::time::now_millis_since_epoch(),
-        ],
-    )?;
-    Ok(())
-}
-
 const fn status_word(status: ChangeStatus) -> &'static str {
     match status {
         ChangeStatus::Open => "open",
@@ -341,100 +210,7 @@ mod tests {
         assert!(web_url("file:///srv/fleet").is_err());
     }
 
-    fn args(base: &str) -> ProposeArgs {
-        ProposeArgs {
-            document: "nothing-known.toml".into(),
-            text: String::new(),
-            base: base.into(),
-            title: "Set updates".into(),
-            setting: Some("updates.auto".into()),
-            value: Some("auto".into()),
-        }
-    }
-
-    #[test]
-    fn a_proposal_needs_a_full_base_commit_and_a_known_document() {
-        assert!(check(&args("abc")).is_err());
-        let unknown = check(&ProposeArgs {
-            setting: None,
-            value: None,
-            ..args(&"a".repeat(40))
-        })
-        .unwrap_err();
-        assert!(format!("{unknown:#}").contains("not a fleet document"));
-    }
-
-    #[test]
-    fn the_body_says_what_the_setting_becomes_and_how_it_lands() {
-        let b = body(&args(&"a".repeat(40)), "maria");
-        assert!(b.starts_with("Sets `updates.auto` to `auto`."));
-        assert!(b.contains(
-            "merge commit (no fast-forward, squash or rebase) signed by a bound `admin` signer"
-        ));
-        assert!(b.contains("config/_fleet/nothing-known.toml"));
-    }
-
-    #[test]
-    fn a_recorded_proposal_stays_pending_until_its_change_request_is_merged() {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(PROPOSALS_SQL).unwrap();
-        let p = Proposal {
-            id: "p1".into(),
-            document: "rollout.toml".into(),
-            branch: format!("{BRANCH_PREFIX}p1"),
-            commit: "c".repeat(40),
-            change: ChangeRequest {
-                change: ChangeRef {
-                    repo_url: "https://g/o/r".into(),
-                    number: 7,
-                },
-                url: "https://g/o/r/pulls/7".into(),
-                status: ChangeStatus::Open,
-            },
-            setting: Some("updates.auto".into()),
-            value: Some("auto".into()),
-        };
-        record(&conn, &p).unwrap();
-        assert_eq!(pending_for(&conn, "updates.auto").unwrap(), Some(p));
-        assert_eq!(open_proposals(&conn).unwrap().len(), 1);
-        set_status(&conn, "p1", ChangeStatus::Merged).unwrap();
-        assert_eq!(pending_for(&conn, "updates.auto").unwrap(), None);
-        assert!(open_proposals(&conn).unwrap().is_empty());
-    }
-
-    #[test]
-    fn the_plan_names_the_commit_and_the_change_request_and_replays_the_reviewed_text() {
-        let a = args(&"a".repeat(40));
-        let p = plan(&a, "https://g/o/r").unwrap();
-        assert!(p.detailed);
-        assert_eq!(p.changes.len(), 2);
-        assert_eq!(p.changes[0].target, "config/_fleet/nothing-known.toml");
-        assert_eq!(p.changes[1].action, "open change request");
-        let replay = p.replay.unwrap();
-        assert_eq!(replay.0["base"], serde_json::json!("a".repeat(40)));
-        assert_eq!(replay.0["setting"], serde_json::json!("updates.auto"));
-    }
-
     inventory::submit! {
         ProposableSetting { name: "test.setting", document: "test-doc.toml", choices: &["on", "off"] }
-    }
-
-    #[test]
-    fn a_setting_must_be_declared_for_its_document_and_take_one_of_its_choices() {
-        let with = |setting: Option<&str>, value: Option<&str>, document: &str| ProposeArgs {
-            document: document.into(),
-            setting: setting.map(str::to_owned),
-            value: value.map(str::to_owned),
-            ..args(&"a".repeat(40))
-        };
-        assert!(check_setting(&with(Some("test.setting"), Some("on"), "test-doc.toml")).is_ok());
-        assert!(check_setting(&with(None, None, "test-doc.toml")).is_ok());
-        assert!(
-            check_setting(&with(Some("test.setting"), Some("maybe"), "test-doc.toml")).is_err()
-        );
-        assert!(check_setting(&with(Some("test.setting"), Some("on"), "rollout.toml")).is_err());
-        assert!(check_setting(&with(Some("nothing.here"), Some("on"), "test-doc.toml")).is_err());
-        assert!(check_setting(&with(Some("test.setting"), None, "test-doc.toml")).is_err());
-        assert!(check_setting(&with(None, Some("on"), "test-doc.toml")).is_err());
     }
 }

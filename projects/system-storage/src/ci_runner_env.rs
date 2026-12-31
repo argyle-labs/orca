@@ -2,20 +2,18 @@ use std::collections::{BTreeSet, HashMap};
 use std::future::Future;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::runner_host::{RunnerActivity, RunnerStatusRequest};
+use contract::plan::ExecutionPlan;
+use contract::runner_host::RunnerActivity;
 use system::supervisor::Init;
 
-use crate::autofs::{PrivilegedOp, PrivilegedResult};
-use crate::ci_runner::{DEFAULT_CONFIG_DIR, config_dirs, envs, parse_registration};
+use crate::autofs::PrivilegedResult;
+use crate::ci_runner::{DEFAULT_CONFIG_DIR, envs};
 
 pub const ENV_TOOL: &str = "ci.runner.env.set";
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
-const IDLE_POLL: Duration = Duration::from_secs(5);
 const CONFIG_FILE: &str = "config.yaml";
 const SYSTEMD_UNIT_DIRS: &[&str] = &[
     "/etc/systemd/system",
@@ -71,28 +69,7 @@ pub struct CiRunnerEnvSetArgs {
     pub idle_timeout_secs: Option<u64>,
 }
 
-impl CiRunnerEnvSetArgs {
-    fn idle_timeout(&self) -> Duration {
-        Duration::from_secs(self.idle_timeout_secs.unwrap_or(DEFAULT_IDLE_TIMEOUT_SECS))
-    }
-
-    fn masked(&self) -> Self {
-        Self {
-            set: self
-                .set
-                .iter()
-                .map(|a| EnvAssignment {
-                    key: a.key.clone(),
-                    value: scrub::REDACTED.to_owned(),
-                })
-                .collect(),
-            unset: self.unset.clone(),
-            endpoint: self.endpoint.clone(),
-            forge: self.forge.clone(),
-            idle_timeout_secs: self.idle_timeout_secs,
-        }
-    }
-}
+impl CiRunnerEnvSetArgs {}
 
 #[orca::object(
     eq,
@@ -114,15 +91,7 @@ pub enum EnvChangeKind {
     Unset,
 }
 
-impl EnvChangeKind {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Set => "set",
-            Self::Changed => "changed",
-            Self::Unset => "unset",
-        }
-    }
-}
+impl EnvChangeKind {}
 
 #[orca::object(
     eq,
@@ -133,11 +102,7 @@ pub struct EnvChange {
     pub change: EnvChangeKind,
 }
 
-impl EnvChange {
-    fn describe(&self) -> String {
-        format!("{}: {}", self.key, self.change.label())
-    }
-}
+impl EnvChange {}
 
 #[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RestartState {
@@ -516,27 +481,6 @@ fn safe_mode(path: &Path) -> Result<u32> {
     Ok(mode)
 }
 
-fn locate_runner(orca_home: Option<&Path>) -> Result<PathBuf> {
-    let found: Vec<PathBuf> = config_dirs(orca_home)
-        .into_iter()
-        .filter(|d| d.join(".runner").is_file())
-        .collect();
-    match found.as_slice() {
-        [one] => Ok(one.clone()),
-        [] => {
-            Err(contract::OrcaError::not_found("no act_runner is registered on this system").into())
-        }
-        many => Err(contract::OrcaError::invalid(format!(
-            "several runners are registered here ({}); edit one by hand",
-            many.iter()
-                .map(|d| d.display().to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ))
-        .into()),
-    }
-}
-
 #[must_use]
 pub fn find_service(dirs: &[PathBuf], suffix: &str, needle: &str) -> Option<String> {
     dirs.iter().find_map(|dir| {
@@ -657,46 +601,6 @@ pub fn restart_root_service() -> PrivilegedResult {
     }
 }
 
-fn helper_outcome(r: PrivilegedResult) -> Result<Vec<String>, String> {
-    if r.errors.is_empty() {
-        Ok(r.changed)
-    } else {
-        Err(r.errors.join("; "))
-    }
-}
-
-async fn write_config(path: &Path, edits: Vec<EnvEdit>) -> Result<()> {
-    let meta = std::fs::metadata(path).with_context(|| format!("stat {}", path.display()))?;
-    if utils::privileged::is_root() || meta.uid() == rustix::process::geteuid().as_raw() {
-        let path = path.to_path_buf();
-        return tokio::task::spawn_blocking(move || rewrite_in_place(&path, &edits)).await?;
-    }
-    anyhow::ensure!(
-        path == root_config_path(),
-        "{} belongs to another user and is not the root runner config orca may write",
-        path.display()
-    );
-    let op = PrivilegedOp::RunnerConfigWrite { edits };
-    helper_outcome(crate::autofs::run_privileged(&op).await)
-        .map(drop)
-        .map_err(|e| anyhow::anyhow!(e))
-}
-
-async fn restart_service(init: Init, service: String) -> Result<Vec<String>, String> {
-    if matches!(init, Init::Openrc | Init::Systemd) && !utils::privileged::is_root() {
-        return helper_outcome(crate::autofs::run_privileged(&PrivilegedOp::RunnerRestart).await);
-    }
-    check_service(&service)?;
-    let argv = restart_argv(init, &service, rustix::process::getuid().as_raw())
-        .ok_or_else(|| format!("cannot restart services under {init:?}"))?;
-    utils::task::blocking(
-        || "restart service".to_owned(),
-        move || run_argv(&argv).map(|()| vec![argv.join(" ")]),
-    )
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub struct Settled {
     pub state: RestartState,
@@ -757,103 +661,6 @@ where
         }
         tokio::time::sleep(poll).await;
     }
-}
-
-const fn pending(service: Option<String>, detail: String) -> RunnerRestart {
-    RunnerRestart {
-        state: RestartState::PendingRestart,
-        service,
-        steps: Vec::new(),
-        detail: Some(detail),
-    }
-}
-
-async fn settle(
-    args: &CiRunnerEnvSetArgs,
-    init: Init,
-    service: Option<String>,
-    runner: &crate::ci_runner::Registration,
-) -> RunnerRestart {
-    let Some(service) = service else {
-        return pending(
-            None,
-            "no runner service definition references the runner's config directory".to_owned(),
-        );
-    };
-    let Some(endpoint) = args.endpoint.clone() else {
-        return pending(
-            Some(service),
-            "no forge endpoint given, so whether the runner is idle is unknown".to_owned(),
-        );
-    };
-    if runner.address.trim().is_empty() {
-        return pending(
-            Some(service),
-            "the runner's registration has no address to match the endpoint against".to_owned(),
-        );
-    }
-    let host = match contract::runner_host::pick_runner_host(args.forge.as_deref()) {
-        Ok(h) => h,
-        Err(e) => return pending(Some(service), format!("{e:#}")),
-    };
-    let request = RunnerStatusRequest {
-        endpoint,
-        runner_id: runner.id,
-        address: runner.address.clone(),
-    };
-    let status = || {
-        let host = Arc::clone(&host);
-        let request = request.clone();
-        async move { host.runner_status(request).await.map(|s| s.activity) }
-    };
-    let restart_target = service.clone();
-    let settled = restart_when_idle(
-        status,
-        || restart_service(init, restart_target),
-        args.idle_timeout(),
-        IDLE_POLL,
-    )
-    .await;
-    RunnerRestart {
-        state: settled.state,
-        service: Some(service),
-        steps: settled.steps,
-        detail: settled.detail,
-    }
-}
-
-fn plan(
-    args: &CiRunnerEnvSetArgs,
-    config: &Path,
-    changes: &[EnvChange],
-    service: Option<&str>,
-    runner_id: i64,
-) -> Result<ExecutionPlan> {
-    let host = system::host_identity::display_hostname();
-    let inputs: contract::JsonAny = serde_json::to_value(args.masked())?.into();
-    let plan = ExecutionPlan::generic(ENV_TOOL, inputs);
-    if changes.is_empty() {
-        return Ok(plan
-            .detailed(format!("runner.envs on {host} already matches"), Vec::new())
-            .refuse(host, "nothing to change"));
-    }
-    let target = config.display().to_string();
-    let mut steps: Vec<PlannedChange> = changes
-        .iter()
-        .map(|c| PlannedChange::new(target.clone(), c.change.label()).with_detail(c.describe()))
-        .collect();
-    steps.push(
-        PlannedChange::new(service.unwrap_or("runner service (not found)"), "restart").with_detail(
-            format!(
-                "once the forge reports runner {runner_id} idle, waiting up to {}s; otherwise left pending",
-                args.idle_timeout().as_secs()
-            ),
-        ),
-    );
-    Ok(plan.detailed(
-        format!("Changes {} runner env key(s) on {host}", changes.len()),
-        steps,
-    ))
 }
 
 #[cfg(test)]
@@ -1007,40 +814,6 @@ mod tests {
     #[test]
     fn inline_envs_with_entries_are_refused_rather_than_mangled() {
         assert!(edit_envs("runner:\n  envs: {A: \"1\"}\n", &[set("RUST_LOG", "2")]).is_err());
-    }
-
-    #[test]
-    fn reports_and_plans_never_carry_values() {
-        let before = envs(MINT).unwrap();
-        let edits = edits_for(
-            &before,
-            &[
-                assign("SCCACHE_WRAP_TIMEOUT", "hidden-1"),
-                assign("RUST_LOG", "hidden-2"),
-            ],
-            &[],
-        )
-        .unwrap();
-        let changes = changes_of(&before, &edits);
-        assert_eq!(
-            changes.iter().map(|c| c.change).collect::<Vec<_>>(),
-            vec![EnvChangeKind::Changed, EnvChangeKind::Set]
-        );
-        let args = CiRunnerEnvSetArgs {
-            set: vec![assign("RUST_LOG", "hidden-2")],
-            ..CiRunnerEnvSetArgs::default()
-        };
-        let plan = plan(
-            &args,
-            Path::new("/x/config.yaml"),
-            &changes,
-            Some("act_runner"),
-            7,
-        )
-        .unwrap();
-        let shown = serde_json::to_string(&(&plan, &changes)).unwrap();
-        assert!(!shown.contains("hidden-"), "{shown}");
-        assert!(plan.replay.is_none());
     }
 
     #[test]

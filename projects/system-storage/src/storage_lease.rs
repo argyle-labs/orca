@@ -139,62 +139,6 @@ impl LeaseStore {
             Ok(gone)
         })
     }
-
-    pub(crate) fn grant(
-        &self,
-        path: &Path,
-        holder: &str,
-        ttl_secs: u64,
-        max_secs: u64,
-    ) -> anyhow::Result<Lease> {
-        if holder.trim().is_empty() {
-            anyhow::bail!("holder is required");
-        }
-        if ttl_secs == 0 || ttl_secs > max_secs {
-            anyhow::bail!("ttl must be between 1 and {max_secs} seconds");
-        }
-        let path = std::fs::canonicalize(path)
-            .map_err(|e| anyhow::anyhow!("cannot lease {}: {e}", path.display()))?;
-        let lease = Lease {
-            id: utils::id::Id::mint(),
-            path: path.display().to_string(),
-            holder: holder.trim().to_owned(),
-            expires_unix: now_unix()?.saturating_add(ttl_secs),
-        };
-        self.update(|leases| {
-            leases.push(lease.clone());
-            Ok(lease)
-        })
-    }
-
-    pub(crate) fn reset(&self) -> anyhow::Result<PathBuf> {
-        let lock = std::fs::File::create(self.file(LEASES_LOCK_FILE)?)?;
-        lock.lock()?;
-        match self.load() {
-            Ok(_) => anyhow::bail!("the lease file is readable; nothing to reset"),
-            Err(LoadError::Io { path, error }) => anyhow::bail!(
-                "cannot read {}: {error}; fix access to it rather than drop its leases",
-                path.display()
-            ),
-            Err(LoadError::Corrupt { .. }) => {}
-        }
-        let file = self.dir.join(LEASES_FILE);
-        let aside = self
-            .dir
-            .join(format!("{LEASES_FILE}.{}.corrupt", utils::id::new()));
-        std::fs::rename(&file, &aside)?;
-        Ok(aside)
-    }
-
-    pub(crate) fn release(&self, id: &utils::id::Id) -> anyhow::Result<Lease> {
-        self.update(|leases| {
-            let i = leases
-                .iter()
-                .position(|l| l.id == *id)
-                .ok_or_else(|| anyhow::anyhow!("no lease `{id}`"))?;
-            Ok(leases.remove(i))
-        })
-    }
 }
 
 #[derive(Debug)]
@@ -257,19 +201,6 @@ pub(crate) enum Hold {
     LeasedBy(String),
 }
 
-pub(crate) fn refuse_covering(path: &Path, janitor_roots: &[PathBuf]) -> anyhow::Result<()> {
-    let path = std::fs::canonicalize(path)
-        .map_err(|e| anyhow::anyhow!("cannot lease {}: {e}", path.display()))?;
-    match janitor_roots.iter().find(|r| r.starts_with(&path)) {
-        Some(root) => anyhow::bail!(
-            "cannot lease {}: it is or contains the quota root {}",
-            path.display(),
-            root.display()
-        ),
-        None => Ok(()),
-    }
-}
-
 #[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct StorageLockArgs {
@@ -321,21 +252,6 @@ pub struct StorageLockListOutput {
     pub covering_root: Vec<Lease>,
 }
 
-fn listing(leases: Vec<Lease>, now: u64, janitor_roots: &[PathBuf]) -> StorageLockListOutput {
-    let (expired, active): (Vec<Lease>, Vec<Lease>) =
-        leases.into_iter().partition(|l| l.expired(now));
-    let covering_root = active
-        .iter()
-        .filter(|l| l.covers_a_root(janitor_roots))
-        .cloned()
-        .collect();
-    StorageLockListOutput {
-        active,
-        expired,
-        covering_root,
-    }
-}
-
 #[cfg(test)]
 pub(crate) fn own_store() -> (tempfile::TempDir, LeaseStore) {
     let dir = tempfile::tempdir().unwrap();
@@ -346,32 +262,6 @@ pub(crate) fn own_store() -> (tempfile::TempDir, LeaseStore) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_lease_covers_its_subtree_and_its_ancestors_until_it_expires() {
-        let (_state, store) = own_store();
-        let dir = tempfile::tempdir().unwrap();
-        let leased = dir.path().join("ws/target");
-        std::fs::create_dir_all(&leased).unwrap();
-        let leased = std::fs::canonicalize(leased).unwrap();
-        let lease = store
-            .grant(&leased, "job-1", 60, DEFAULT_MAX_LEASE_SECS)
-            .unwrap();
-        assert!(store.is_leased(&leased.join("debug")));
-        assert!(store.is_leased(leased.parent().unwrap()));
-        assert!(!store.is_leased(&leased.with_file_name("other")));
-        store.release(&lease.id).unwrap();
-        assert!(!store.is_leased(&leased));
-    }
-
-    #[test]
-    fn ttl_is_required_to_fit_the_max_lease_age() {
-        let (_state, store) = own_store();
-        let dir = tempfile::tempdir().unwrap();
-        assert!(store.grant(dir.path(), "job", 0, 60).is_err());
-        assert!(store.grant(dir.path(), "job", 61, 60).is_err());
-        assert!(store.grant(dir.path(), " ", 60, 60).is_err());
-    }
 
     #[test]
     fn expired_leases_protect_nothing_and_are_reported_once_removed() {
@@ -394,97 +284,6 @@ mod tests {
         assert!(store.expired().unwrap().contains(&lease));
         assert!(store.remove_expired().unwrap().contains(&lease));
         assert!(!store.expired().unwrap().contains(&lease));
-    }
-
-    #[test]
-    fn an_unreadable_lease_file_protects_everything_and_is_never_overwritten() {
-        let (_state, store) = own_store();
-        let dir = tempfile::tempdir().unwrap();
-        let file = store.file(LEASES_FILE).unwrap();
-        std::fs::write(&file, b"not json").unwrap();
-        assert!(store.is_leased(dir.path()));
-        assert!(store.grant(dir.path(), "job", 60, 60).is_err());
-        assert!(store.remove_expired().is_err());
-        assert!(store.expired().is_err());
-        let named = store
-            .release(&utils::id::Id::mint())
-            .unwrap_err()
-            .to_string();
-        assert!(named.contains(&file.display().to_string()), "{named}");
-        assert!(store.hold_unleased(dir.path(), &[]).is_err());
-        assert_eq!(std::fs::read(&file).unwrap(), b"not json");
-    }
-
-    #[test]
-    fn no_lease_is_granted_while_a_path_is_held_unleased() {
-        let (_state, store) = own_store();
-        let dir = tempfile::tempdir().unwrap();
-        let path = std::fs::canonicalize(dir.path()).unwrap();
-        let Ok(Hold::Unleased(freeze)) = store.hold_unleased(&path, &[]) else {
-            panic!("an unleased path is held");
-        };
-        let writer = std::fs::File::create(store.file(LEASES_LOCK_FILE).unwrap()).unwrap();
-        assert!(writer.try_lock().is_err());
-        drop(freeze);
-        writer.try_lock().unwrap();
-        writer.unlock().unwrap();
-        let lease = store.grant(&path, "job", 60, 60).unwrap();
-        assert!(matches!(store.hold_unleased(&path, &[]), Ok(Hold::LeasedBy(h)) if h == "job"));
-        store.release(&lease.id).unwrap();
-    }
-
-    #[test]
-    fn reset_moves_only_an_unreadable_lease_file_aside() {
-        let (_state, store) = own_store();
-        let dir = tempfile::tempdir().unwrap();
-        store.grant(dir.path(), "job", 60, 60).unwrap();
-        assert!(store.reset().is_err());
-        std::fs::write(store.file(LEASES_FILE).unwrap(), b"not json").unwrap();
-        let aside = store.reset().unwrap();
-        assert_eq!(std::fs::read(&aside).unwrap(), b"not json");
-        assert!(aside.to_string_lossy().ends_with(".corrupt"));
-        assert!(store.load().unwrap().is_empty());
-        store.grant(dir.path(), "job", 60, 60).unwrap();
-    }
-
-    #[test]
-    fn reset_refuses_a_lease_file_it_cannot_read() {
-        let (_state, store) = own_store();
-        std::fs::create_dir_all(store.file(LEASES_FILE).unwrap()).unwrap();
-        let refused = store.reset().unwrap_err().to_string();
-        assert!(refused.contains(LEASES_FILE), "{refused}");
-        assert!(store.file(LEASES_FILE).unwrap().is_dir());
-    }
-
-    #[test]
-    fn a_lease_covering_a_root_shields_nothing_and_is_listed() {
-        let root = PathBuf::from("/srv/ci");
-        let lease = |path: &str| Lease {
-            id: utils::id::Id::mint(),
-            path: path.into(),
-            holder: "job".into(),
-            expires_unix: 100,
-        };
-        let above = lease("/srv");
-        let inside = lease("/srv/ci/unit");
-        let roots = [root.clone()];
-        assert!(!above.shields(&root.join("unit"), 0, &roots));
-        assert!(inside.shields(&root.join("unit"), 0, &roots));
-        let listed = listing(vec![above.clone(), inside], 0, &roots);
-        assert_eq!(listed.active.len(), 2);
-        assert_eq!(listed.covering_root, vec![above]);
-    }
-
-    #[test]
-    fn a_lease_at_or_above_a_janitor_root_is_refused() {
-        let dir = tempfile::tempdir().unwrap();
-        let base = std::fs::canonicalize(dir.path()).unwrap();
-        let root = base.join("ci");
-        std::fs::create_dir_all(root.join("unit")).unwrap();
-        let roots = [root.clone()];
-        assert!(refuse_covering(&base, &roots).is_err());
-        assert!(refuse_covering(&root, &roots).is_err());
-        assert!(refuse_covering(&root.join("unit"), &roots).is_ok());
     }
 
     #[test]

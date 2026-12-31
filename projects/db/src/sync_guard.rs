@@ -245,7 +245,7 @@ fn finding_steps(stream: Stream, peer: &str, error: &str) -> contract::ManualSte
         "Check the pairing",
         "An authorization refusal means this system is not allowed to sync with the peer; re-pair it or grant the role it needs.",
     )
-    .command(format!("orca system health --id {peer}"))
+    .command("orca workloads list")
     .verify(format!(
         "orca retries {} with {peer} at most every {} minutes and clears this once it succeeds",
         stream.label(),
@@ -266,7 +266,7 @@ fn raise_finding(stream: Stream, peer: &str, error: &str) {
             conn,
             crate::action_items::Raise {
                 dedup_key: &dedup_key,
-                tool: "system.health",
+                tool: "workloads.list",
                 code: Some(FINDING_CODE),
                 detail: &detail,
                 steps: &steps,
@@ -401,7 +401,7 @@ mod tests {
             &conn,
             crate::action_items::Raise {
                 dedup_key: &key,
-                tool: "system.health",
+                tool: "workloads.list",
                 code: Some(FINDING_CODE),
                 detail: "d",
                 steps: &steps,

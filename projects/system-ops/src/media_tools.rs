@@ -1,21 +1,4 @@
-use plugin_toolkit::media::{
-    self, MediaCapability, MediaCredentials, MediaProvider, MediaRole, MediaType, MediaUrl,
-};
-
-pub(crate) fn parse_media_type(s: &str) -> anyhow::Result<MediaType> {
-    match s {
-        "movies" => Ok(MediaType::Movies),
-        "tv" => Ok(MediaType::Tv),
-        "music" => Ok(MediaType::Music),
-        "podcasts" => Ok(MediaType::Podcasts),
-        "audiobooks" => Ok(MediaType::Audiobooks),
-        "ebooks" => Ok(MediaType::Ebooks),
-        "comics" => Ok(MediaType::Comics),
-        other => Err(anyhow::anyhow!(
-            "unknown media type `{other}` (expected one of: movies, tv, music, podcasts, audiobooks, ebooks, comics)"
-        )),
-    }
-}
+use plugin_toolkit::media::{self, MediaCredentials, MediaProvider, MediaUrl};
 
 pub(crate) fn parse_external_id(raw: &str) -> anyhow::Result<media::ExternalId> {
     let (source, id) = raw.split_once(':').ok_or_else(|| {

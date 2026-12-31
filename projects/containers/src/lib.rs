@@ -527,6 +527,4 @@ pub(crate) mod tests {
         assert_eq!(kinds, vec![RuntimeKind::Lxc, RuntimeKind::Podman]);
         reset_registry();
     }
-
-    type SpyCalls = Arc<std::sync::Mutex<Vec<(String, String)>>>;
 }

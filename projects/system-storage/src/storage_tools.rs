@@ -1,6 +1,4 @@
-use plugin_toolkit::storage::{
-    self, ExportEntry, MountOutcome, StorageCapability, StorageProvider, Usage,
-};
+use plugin_toolkit::storage::{self, MountOutcome, StorageCapability, StorageProvider};
 use utils::id::Id;
 
 use system::system_id::SystemId;
@@ -66,71 +64,6 @@ pub struct ActiveRouteState {
     pub drift: bool,
 }
 
-fn mount_view(
-    row: &crate::mounts::EndpointRow,
-    share: Option<&crate::shares::ShareRow>,
-    local: bool,
-) -> MountView {
-    let routes = share
-        .map(|s| mount_routes(row, s, local))
-        .unwrap_or_default();
-    MountView {
-        id: row.id.clone(),
-        name: row.name.clone(),
-        share: MountRef {
-            id: row.share_id.clone(),
-        },
-        host: MountRef {
-            id: row.host.clone(),
-        },
-        target: row.target.clone(),
-        remount_policy: row.remount_policy,
-        health: if local {
-            row.health
-        } else {
-            storage::MountHealth::Unknown
-        },
-        routes,
-        multi_mounted: local && row.multi_mounted,
-        enabled: row.enabled,
-    }
-}
-
-fn mount_routes(
-    row: &crate::mounts::EndpointRow,
-    share: &crate::shares::ShareRow,
-    local: bool,
-) -> Vec<MountRoute> {
-    let active_src = row.active_route.as_deref();
-    share
-        .routes
-        .iter()
-        .map(|r| {
-            let source = crate::mount_converge::source_of_route(&share.fstype, r);
-            let active = (local && active_src == Some(source.as_str())).then(|| ActiveRouteState {
-                options: row.active_options.clone(),
-                drift: row.drift.is_drifted(),
-            });
-            MountRoute {
-                kind: r.kind.clone(),
-                value: r.value.clone(),
-                port: r.port,
-                path: r.path.clone(),
-                enabled: r.enabled,
-                active,
-            }
-        })
-        .collect()
-}
-
-fn shares_by_id() -> std::collections::HashMap<String, crate::shares::ShareRow> {
-    crate::shares::endpoint_db::list()
-        .unwrap_or_default()
-        .into_iter()
-        .map(|s| (s.id.clone(), s))
-        .collect()
-}
-
 #[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageListArgs {
@@ -180,11 +113,6 @@ pub struct StorageReplicationDetailOutput {
         description = "Observed sync health with per-member detail, resolved on read. `None` = unknown (no provider registered, or the relationship's provider has no adapter loaded)."
     )]
     pub status: Option<storage::ReplicationStatus>,
-}
-
-fn replication_row(name: &str) -> anyhow::Result<crate::replication::ReplicationRow> {
-    crate::replication::endpoint_db::get(name)?
-        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.replication", name))
 }
 
 pub async fn audit_relationship(
@@ -352,44 +280,6 @@ pub struct StorageExportWriteOutput {
     pub after: Option<ExportRow>,
 }
 
-fn export_row(provider: &str, e: ExportEntry) -> ExportRow {
-    ExportRow {
-        provider: provider.to_owned(),
-        path: e.path,
-        allowed_clients: e.allowed_clients,
-        options: e.options,
-        fsid: e.fsid,
-    }
-}
-
-fn export_write_backend(
-    provider: &str,
-) -> anyhow::Result<std::sync::Arc<dyn storage::StorageBackend>> {
-    let b = storage::backends()
-        .into_iter()
-        .find(|b| b.name() == provider)
-        .ok_or_else(|| anyhow::anyhow!("no storage backend named `{provider}`"))?;
-    anyhow::ensure!(
-        b.supports(StorageCapability::ExportWrite),
-        "storage backend `{provider}` does not support export writes"
-    );
-    Ok(b)
-}
-
-async fn current_export(
-    b: &dyn storage::StorageBackend,
-    path: &str,
-) -> anyhow::Result<Option<ExportRow>> {
-    if !b.supports(StorageCapability::Exports) {
-        return Ok(None);
-    }
-    Ok(b.list_exports()
-        .await?
-        .into_iter()
-        .find(|e| e.path == path)
-        .map(|e| export_row(b.name(), e)))
-}
-
 #[orca::object(no_clone)]
 pub struct StorageMountOutput {
     #[orca(description = "Number of enabled network-share mounts rendered into the autofs map.")]
@@ -410,83 +300,6 @@ pub struct StorageMountOutput {
     pub userspace_unmounted: Vec<String>,
     #[orca(description = "Non-fatal errors during apply/trigger.")]
     pub errors: Vec<String>,
-}
-
-fn desired_to_render_mount(
-    d: &crate::mount_converge::DesiredMount,
-) -> crate::managed_mounts::ManagedMount {
-    let (source, failover_sources) = match d.sources.split_first() {
-        Some((first, rest)) if !rest.is_empty() => (first.clone(), Some(rest.join("\n"))),
-        Some((first, _)) => (first.clone(), None),
-        None => (String::new(), None),
-    };
-    let kind =
-        if d.fstype.starts_with("nfs") || d.fstype.contains("cifs") || d.fstype.contains("smb") {
-            "network_share"
-        } else {
-            "object"
-        };
-    crate::managed_mounts::ManagedMount {
-        name: d.target.clone(),
-        backend: d.backend.clone(),
-        kind: kind.into(),
-        source,
-        failover_sources,
-        target: d.target.clone(),
-        fstype: d.fstype.clone(),
-        options: (!d.options.is_empty()).then(|| d.options.clone()),
-        credential: d.credential.clone(),
-        remount_policy: None,
-        routes: utils::route::Routes::default(),
-        enabled: true,
-    }
-}
-
-async fn mount_apply(trigger: Option<bool>) -> anyhow::Result<StorageMountOutput> {
-    let host = system::host_identity::machine_id();
-    let desired = crate::mount_converge::desired_for_host(host)?;
-    let mounts: Vec<crate::managed_mounts::ManagedMount> =
-        desired.iter().map(desired_to_render_mount).collect();
-
-    let elected: std::collections::HashMap<String, String> = desired
-        .iter()
-        .filter_map(|d| d.sources.first().map(|s| (d.target.clone(), s.clone())))
-        .collect();
-    let rendered = crate::autofs::render_map_elected(&mounts, &elected)
-        .lines()
-        .filter(|l| !l.starts_with('#'))
-        .count();
-
-    let applied = crate::autofs::apply_elected(&mounts, &elected).await;
-
-    let mut triggered = Vec::new();
-    let mut errors = applied.errors;
-    if trigger.unwrap_or(true) {
-        let targets: Vec<String> = mounts
-            .iter()
-            .filter(|m| m.enabled && m.kind == "network_share")
-            .map(|m| m.target.clone())
-            .collect();
-        crate::autofs::kick(
-            &targets,
-            std::time::Duration::from_secs(crate::mount_converge::PROBE_TIMEOUT_SECS),
-        )
-        .await;
-        triggered = targets;
-    }
-
-    let usp = crate::userspace_mounts::reconcile(&mounts).await;
-    errors.extend(usp.errors);
-
-    Ok(StorageMountOutput {
-        rendered,
-        changed: applied.changed,
-        reloaded: applied.reloaded,
-        triggered,
-        userspace_mounted: usp.mounted,
-        userspace_unmounted: usp.unmounted,
-        errors,
-    })
 }
 
 #[derive(Debug, Default, Clone)]
@@ -613,37 +426,6 @@ pub struct StorageRecoverOutput {
     pub no_stale_found: bool,
 }
 
-async fn mount_recover(health_timeout_secs: Option<u64>) -> anyhow::Result<StorageRecoverOutput> {
-    let mounts: Vec<crate::managed_mounts::ManagedMount> =
-        crate::managed_mounts::endpoint_db::list()?
-            .into_iter()
-            .filter(|m| m.enabled && m.kind == "network_share")
-            .collect();
-
-    let timeout = std::time::Duration::from_secs(health_timeout_secs.unwrap_or(5));
-    let mut r = recover_via_backends(&mounts, timeout).await;
-
-    r.recovered.append(&mut r.remounted);
-    r.still_stale.append(&mut r.still_missing);
-
-    Ok(StorageRecoverOutput {
-        recovered: r.recovered,
-        still_stale: r.still_stale,
-        healthy: r.healthy,
-        errors: r.errors,
-        no_stale_found: r.no_stale_found,
-    })
-}
-
-async fn mount_unmount(provider: &str, target: &str) -> anyhow::Result<MountOutcome> {
-    let b = storage::backend(provider)
-        .ok_or_else(|| anyhow::anyhow!("no storage backend named `{provider}`"))?;
-    if !b.supports(StorageCapability::Unmount) {
-        anyhow::bail!("backend `{provider}` does not support unmount");
-    }
-    Ok(utils::invocation_scope::targeting("storage", provider, b.unmount(target)).await?)
-}
-
 #[orca::object(
     args,
     copy,
@@ -734,160 +516,6 @@ pub enum StorageMountUpdateOutput {
     Recover(StorageRecoverOutput),
 }
 
-fn parse_remount_policy_arg(v: &str) -> anyhow::Result<Option<storage::RemountPolicy>> {
-    let t = v.trim();
-    if t.is_empty() {
-        return Ok(None);
-    }
-    let policy = serde_json::from_str::<storage::RemountPolicy>(t)
-        .map_err(|e| anyhow::anyhow!("invalid remount policy JSON: {e}"))?;
-    Ok(Some(policy))
-}
-
-fn mount_row_edit(args: &StorageMountUpdateArgs) -> anyhow::Result<StorageMountEditOutput> {
-    let id = args
-        .id
-        .as_deref()
-        .ok_or_else(|| anyhow::anyhow!("`id` is required to edit a mount placement"))?;
-    let mut row = crate::mounts::endpoint_db::get_by_id(id)?
-        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.mount", id))?;
-    let mut applied: Vec<String> = Vec::new();
-    if let Some(v) = args.name.clone() {
-        row.name = v;
-        applied.push("name".to_owned());
-    }
-    if let Some(v) = args.share_id.clone() {
-        row.share_id = v.into();
-        applied.push("share_id".to_owned());
-    }
-    if let Some(v) = args.host.clone() {
-        row.host = v.into();
-        applied.push("host".to_owned());
-    }
-    if let Some(v) = args.target.clone() {
-        row.target = v;
-        applied.push("target".to_owned());
-    }
-    if let Some(v) = args.remount_policy.clone() {
-        row.remount_policy = parse_remount_policy_arg(&v)?;
-        applied.push("remount_policy".to_owned());
-    }
-    if let Some(v) = args.enabled {
-        row.enabled = v;
-        applied.push("enabled".to_owned());
-    }
-    if applied.is_empty() {
-        anyhow::bail!("no fields to update; pass at least one flag");
-    }
-    if (applied.iter().any(|a| a == "host" || a == "target"))
-        && let Some(other) = mount_at_target(&row.host, &row.target)?
-        && other.id != row.id
-    {
-        anyhow::bail!(
-            "host `{}` already mounts `{}` at `{}`; two mounts at one target is \
-             blocked",
-            row.host,
-            other.name,
-            row.target
-        );
-    }
-    let changed = crate::mounts::endpoint_db::update(&row)?;
-    if !changed {
-        anyhow::bail!("update reported no row change for `{}`", row.id);
-    }
-    let share = crate::shares::endpoint_db::list()
-        .unwrap_or_default()
-        .into_iter()
-        .find(|s| s.id == row.share_id);
-    let local = row.host == system::host_identity::machine_id();
-    Ok(StorageMountEditOutput {
-        mount: mount_view(&row, share.as_ref(), local),
-        applied,
-    })
-}
-
-async fn mount_apply_addressed(
-    args: &StorageMountUpdateArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageMountUpdateOutput> {
-    let Some(id) = args.id.as_deref() else {
-        return Ok(StorageMountUpdateOutput::Apply(
-            mount_apply(args.trigger).await?,
-        ));
-    };
-    let row = crate::mounts::endpoint_db::get_by_id(id)?
-        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.mount", id))?;
-    match system::owner::answers_for(&row.host, system::host_identity::machine_id()) {
-        system::owner::Answers::Locally => Ok(StorageMountUpdateOutput::Apply(
-            mount_apply(args.trigger).await?,
-        )),
-        system::owner::Answers::Owner(owner) => {
-            let forwarded = args.clone();
-            system::owner::tell_owner::<StorageMountUpdate>(&owner, forwarded, ctx)
-                .await
-                .map_err(|e| {
-                    anyhow::anyhow!("mount placement `{id}` is owned by `{owner}`; apply {e}")
-                })
-        }
-    }
-}
-
-async fn mount_unmount_addressed(
-    args: &StorageMountUpdateArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<StorageMountUpdateOutput> {
-    let Some(id) = args.id.as_deref() else {
-        let provider = args.provider.as_deref().ok_or_else(|| {
-            anyhow::anyhow!("pass `--id`, or both `--provider` and `--target`, for action=unmount")
-        })?;
-        let target = args.target.as_deref().ok_or_else(|| {
-            anyhow::anyhow!("pass `--id`, or both `--provider` and `--target`, for action=unmount")
-        })?;
-        return Ok(StorageMountUpdateOutput::Unmount(
-            mount_unmount(provider, target).await?,
-        ));
-    };
-    let row = crate::mounts::endpoint_db::get_by_id(id)?
-        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("storage.mount", id))?;
-    if let system::owner::Answers::Owner(owner) =
-        system::owner::answers_for(&row.host, system::host_identity::machine_id())
-    {
-        return system::owner::tell_owner::<StorageMountUpdate>(&owner, args.clone(), ctx)
-            .await
-            .map_err(|e| {
-                anyhow::anyhow!("mount placement `{id}` is owned by `{owner}`; unmount {e}")
-            });
-    }
-    if let Some(guest) = row
-        .guest
-        .as_deref()
-        .map(str::trim)
-        .filter(|g| !g.is_empty())
-    {
-        anyhow::bail!(
-            "mount placement `{id}` is applied inside guest `{guest}`; a host-level unmount would not release it"
-        );
-    }
-    let provider = match args.provider.as_deref() {
-        Some(p) => p.to_owned(),
-        None => crate::shares::endpoint_db::list()
-            .unwrap_or_default()
-            .into_iter()
-            .find(|s| s.id == row.share_id)
-            .map(|s| s.backend)
-            .ok_or_else(|| {
-                anyhow::anyhow!(
-                    "mount placement `{id}` references share `{}`, which no longer exists; pass `--provider` to unmount it anyway",
-                    row.share_id
-                )
-            })?,
-    };
-    let target = args.target.as_deref().unwrap_or(row.target.as_str());
-    Ok(StorageMountUpdateOutput::Unmount(
-        mount_unmount(&provider, target).await?,
-    ))
-}
-
 #[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct StorageMountListArgs {
@@ -896,65 +524,6 @@ pub struct StorageMountListArgs {
         description = "Restrict to placements targeting a single host (system id). Omit for all."
     )]
     pub host: Option<SystemId>,
-}
-
-const FOREIGN_READ_TIMEOUT_SECS: u64 = 5;
-
-static FOREIGN_MOUNTS: std::sync::LazyLock<contract::swr::Swr<Vec<MountView>>> =
-    std::sync::LazyLock::new(|| {
-        contract::swr::Swr::per_system(std::time::Duration::from_secs(
-            FOREIGN_READ_TIMEOUT_SECS * 6,
-        ))
-    });
-
-async fn authoritative_foreign_views(
-    foreign_hosts: std::collections::BTreeSet<String>,
-    ctx: &contract::ToolCtx,
-) -> std::collections::HashMap<String, MountView> {
-    use std::sync::Arc;
-    let mut out = std::collections::HashMap::new();
-    let Ok(svc) = ctx.service::<Arc<dyn contract::RemoteExec>>() else {
-        return out;
-    };
-    let mut set = tokio::task::JoinSet::new();
-    for host in foreign_hosts {
-        let key = contract::swr::caller_scoped_key(&host, ctx, "storage.mount.list");
-        let svc = Arc::clone(&svc);
-        let origin = contract::RemoteCallOrigin {
-            caller: ctx.relay_caller(),
-            correlation_id: ctx.correlation_id().map(str::to_owned),
-        };
-        set.spawn(async move {
-            FOREIGN_MOUNTS
-                .read(&key, move || {
-                    let (svc, host, origin) = (Arc::clone(&svc), host.clone(), origin.clone());
-                    async move {
-                        let answer = tokio::time::timeout(
-                            std::time::Duration::from_secs(FOREIGN_READ_TIMEOUT_SECS),
-                            svc.exec(
-                                &host,
-                                "storage.mount.list",
-                                serde_json::json!({ "host": host }),
-                                origin,
-                            ),
-                        )
-                        .await??;
-                        Ok(serde_json::from_value::<Vec<MountView>>(answer)?)
-                    }
-                })
-                .await
-        });
-    }
-    while let Some(joined) = set.join_next().await {
-        if let Ok(cached) = joined
-            && let Some(views) = cached.value.as_deref()
-        {
-            for v in views {
-                out.insert(v.id.clone(), v.clone());
-            }
-        }
-    }
-    out
 }
 
 #[orca::object(args, no_clone)]
@@ -1035,12 +604,6 @@ fn opt_non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String
     }
 }
 
-fn mount_at_target(host: &str, target: &str) -> anyhow::Result<Option<crate::mounts::EndpointRow>> {
-    Ok(crate::mounts::endpoint_db::list()?
-        .into_iter()
-        .find(|m| m.enabled && m.host == host && m.target == target))
-}
-
 #[orca::object(args, no_clone, no_default)]
 pub struct StorageMountDeleteArgs {
     #[arg(long)]
@@ -1086,70 +649,6 @@ pub struct StorageDetailArgs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use utils::json::JsonRpcValue;
-
-    fn desired(
-        target: &str,
-        fstype: &str,
-        sources: &[&str],
-        options: &str,
-    ) -> crate::mount_converge::DesiredMount {
-        crate::mount_converge::DesiredMount {
-            target: target.into(),
-            backend: "nfs".into(),
-            fstype: fstype.into(),
-            sources: sources.iter().map(ToString::to_string).collect(),
-            routes: Vec::new(),
-            remount_policy: storage::RemountPolicy::default(),
-            replication: None,
-            options: options.into(),
-            credential: None,
-        }
-    }
-
-    #[test]
-    fn render_adapter_splits_primary_and_failover_and_renders_map_line() {
-        let d = desired(
-            "/mnt/data",
-            "nfs4",
-            &["10.0.0.10:/mnt/user/data", "10.0.0.11:/mnt/user/data"],
-            "vers=4.2,soft,softreval,timeo=50,retrans=2",
-        );
-        let m = desired_to_render_mount(&d);
-        assert_eq!(m.source, "10.0.0.10:/mnt/user/data");
-        assert_eq!(
-            m.failover_sources.as_deref(),
-            Some("10.0.0.11:/mnt/user/data")
-        );
-        assert_eq!(m.kind, "network_share");
-        assert_eq!(m.target, "/mnt/data");
-        assert!(m.enabled);
-
-        let body = crate::autofs::render_map(&[m]);
-        let lines: Vec<&str> = body.lines().filter(|l| !l.starts_with('#')).collect();
-        assert_eq!(
-            lines.len(),
-            1,
-            "must render exactly one map line, not wipe to header-only"
-        );
-        assert!(
-            lines[0].contains("10.0.0.10:/mnt/user/data"),
-            "primary present"
-        );
-        assert!(
-            lines[0].contains("10.0.0.11:/mnt/user/data"),
-            "failover present"
-        );
-    }
-
-    #[test]
-    fn render_adapter_single_source_has_no_failover() {
-        let d = desired("/mnt/solo", "nfs4", &["10.0.0.10:/mnt/user/solo"], "");
-        let m = desired_to_render_mount(&d);
-        assert_eq!(m.source, "10.0.0.10:/mnt/user/solo");
-        assert!(m.failover_sources.is_none());
-        assert!(m.options.is_none(), "empty options render as None");
-    }
 
     fn mm(name: &str, backend: &str) -> crate::managed_mounts::ManagedMount {
         crate::managed_mounts::ManagedMount {
@@ -1309,10 +808,6 @@ mod tests {
         assert_eq!(v["noStaleFound"], false);
     }
 
-    fn share_row(routes: Vec<plugin_toolkit::route::Route>) -> crate::shares::ShareRow {
-        crate::test_storage::nfs_share_row("share-1", "data", routes)
-    }
-
     #[test]
     fn list_output_serializes() {
         let out = StorageListOutput {
@@ -1322,174 +817,6 @@ mod tests {
         };
         let v = serde_json::to_value(&out).unwrap();
         assert!(v["providers"].as_array().unwrap().is_empty());
-    }
-
-    fn mount_row(
-        active_route: Option<&str>,
-        active_options: Option<&str>,
-    ) -> crate::mounts::EndpointRow {
-        crate::mounts::EndpointRow {
-            guest: None,
-            id: "m1".into(),
-            name: "data".into(),
-            share_id: "share-1".into(),
-            host: "01900000-0000-7000-8000-0000000000a1".into(),
-            target: "/mnt/data".into(),
-            remount_policy: None,
-            health: storage::MountHealth::Ok,
-            active_route: active_route.map(str::to_owned),
-            active_options: active_options.map(str::to_owned),
-            drift: crate::mounts::OptionsDrift::InSync,
-            multi_mounted: false,
-            enabled: true,
-        }
-    }
-
-    #[test]
-    fn mount_route_self_annotates_active_with_options_and_drift() {
-        use plugin_toolkit::route::Route;
-        let share = share_row(vec![
-            Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049)),
-            Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049)),
-        ]);
-        let row = crate::mounts::EndpointRow {
-            drift: crate::mounts::OptionsDrift::Drifted,
-            ..mount_row(Some("10.0.0.2"), Some("soft,timeo=50"))
-        };
-        let routes = mount_routes(&row, &share, true);
-        assert_eq!(routes.len(), 2);
-        assert_eq!(routes[0].value, "10.0.0.1");
-        assert!(routes[0].active.is_none());
-        assert_eq!(routes[1].value, "10.0.0.2");
-        assert_eq!(
-            routes[1].active,
-            Some(ActiveRouteState {
-                options: Some("soft,timeo=50".into()),
-                drift: true,
-            })
-        );
-    }
-
-    #[test]
-    fn mount_route_none_active_when_unmounted() {
-        use plugin_toolkit::route::Route;
-        let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
-        let row = mount_row(None, None);
-        let routes = mount_routes(&row, &share, true);
-        assert!(routes.iter().all(|r| r.active.is_none()));
-    }
-
-    #[test]
-    fn mount_view_without_share_has_empty_routes() {
-        let row = mount_row(Some("10.0.0.1"), Some("soft"));
-        let view = mount_view(&row, None, true);
-        assert!(view.routes.is_empty());
-    }
-
-    #[test]
-    fn mount_view_surfaces_multi_mounted_camel_case() {
-        use plugin_toolkit::route::Route;
-        let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
-        let row = crate::mounts::EndpointRow {
-            multi_mounted: true,
-            ..mount_row(Some("10.0.0.1"), Some("soft"))
-        };
-        let view = mount_view(&row, Some(&share), true);
-        assert!(view.multi_mounted);
-        let v = serde_json::to_value(&view).unwrap();
-        assert_eq!(v["multiMounted"], true);
-        assert!(v.get("activeRoute").is_none());
-        assert_eq!(v["routes"][0]["active"]["options"], "soft");
-        assert_eq!(v["routes"][0]["active"]["drift"], false);
-    }
-
-    #[test]
-    fn foreign_projection_is_unknown_with_no_active_route() {
-        use plugin_toolkit::route::Route;
-        let share = share_row(vec![
-            Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049)),
-            Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049)),
-        ]);
-        let row = crate::mounts::EndpointRow {
-            drift: crate::mounts::OptionsDrift::Drifted,
-            multi_mounted: true,
-            ..mount_row(Some("10.0.0.2"), Some("soft,timeo=50"))
-        };
-
-        let local = mount_view(&row, Some(&share), true);
-        assert_eq!(local.health, storage::MountHealth::Ok);
-        assert!(local.multi_mounted);
-        assert!(local.routes.iter().any(|r| r.active.is_some()));
-
-        let foreign = mount_view(&row, Some(&share), false);
-        assert_eq!(foreign.health, storage::MountHealth::Unknown);
-        assert!(!foreign.multi_mounted);
-        assert!(foreign.routes.iter().all(|r| r.active.is_none()));
-    }
-
-    #[test]
-    fn parse_remount_policy_empty_and_blank_clear_to_none() {
-        assert!(parse_remount_policy_arg("").unwrap().is_none());
-        assert!(parse_remount_policy_arg("   ").unwrap().is_none());
-        assert!(parse_remount_policy_arg("\t\n ").unwrap().is_none());
-    }
-
-    #[test]
-    fn parse_remount_policy_valid_default_object() {
-        let p = parse_remount_policy_arg("{}").unwrap();
-        assert!(p.is_some());
-        assert_eq!(p.unwrap(), storage::RemountPolicy::default());
-    }
-
-    #[test]
-    fn parse_remount_policy_valid_with_fields() {
-        let p = parse_remount_policy_arg(r#"{"aggression":"force"}"#)
-            .unwrap()
-            .expect("some policy");
-        assert_eq!(p.aggression, storage::RemountAggression::Force);
-    }
-
-    #[test]
-    fn parse_remount_policy_malformed_is_hard_error() {
-        let err = parse_remount_policy_arg("{not json").unwrap_err();
-        assert!(
-            err.to_string().contains("invalid remount policy JSON"),
-            "error should name the failing arg: {err}"
-        );
-    }
-
-    #[test]
-    fn parse_remount_policy_wrong_type_errors() {
-        assert!(parse_remount_policy_arg("42").is_err());
-    }
-
-    #[test]
-    fn render_adapter_cifs_and_smb_are_network_share() {
-        let cifs = desired_to_render_mount(&desired("/mnt/c", "cifs", &["//nas/c"], ""));
-        assert_eq!(cifs.kind, "network_share");
-        let smb = desired_to_render_mount(&desired("/mnt/s", "smb3", &["//nas/s"], ""));
-        assert_eq!(smb.kind, "network_share");
-    }
-
-    #[test]
-    fn render_adapter_non_network_fstype_is_object() {
-        let obj = desired_to_render_mount(&desired("/mnt/o", "s3", &["s3://bucket/x"], ""));
-        assert_eq!(obj.kind, "object");
-    }
-
-    #[test]
-    fn render_adapter_empty_sources_yields_empty_source_and_no_failover() {
-        let d = desired("/mnt/none", "nfs4", &[], "");
-        let m = desired_to_render_mount(&d);
-        assert_eq!(m.source, "");
-        assert!(m.failover_sources.is_none());
-        assert!(m.enabled);
-    }
-
-    #[test]
-    fn render_adapter_options_preserved_when_present() {
-        let m = desired_to_render_mount(&desired("/mnt/x", "nfs4", &["h:/e"], "soft,timeo=50"));
-        assert_eq!(m.options.as_deref(), Some("soft,timeo=50"));
     }
 
     #[test]
@@ -1731,67 +1058,6 @@ mod tests {
     }
 
     #[test]
-    fn mount_view_maps_refs_and_scalar_fields() {
-        use plugin_toolkit::route::Route;
-        let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
-        let row = mount_row(Some("10.0.0.1"), Some("soft"));
-        let view = mount_view(&row, Some(&share), true);
-        assert_eq!(view.id, "m1");
-        assert_eq!(view.name, "data");
-        assert_eq!(view.share.id, "share-1");
-        assert_eq!(view.host.id, "01900000-0000-7000-8000-0000000000a1");
-        assert_eq!(view.target, "/mnt/data");
-        assert!(view.enabled);
-        assert!(!view.multi_mounted);
-        assert_eq!(view.routes.len(), 1);
-    }
-
-    #[test]
-    fn mount_routes_active_matches_nfs_source_with_path() {
-        use plugin_toolkit::route::Route;
-        let mut r = Route::new("lan_v4", "nfs", "10.0.0.5", Some(2049));
-        r.path = Some("/export/data".into());
-        let share = share_row(vec![r]);
-        let row = mount_row(Some("10.0.0.5:/export/data"), Some("hard"));
-        let routes = mount_routes(&row, &share, true);
-        assert_eq!(routes.len(), 1);
-        let active = routes[0]
-            .active
-            .as_ref()
-            .expect("rendered nfs source matched active_route");
-        assert_eq!(routes[0].path.as_deref(), Some("/export/data"));
-        assert_eq!(active.options.as_deref(), Some("hard"));
-    }
-
-    #[test]
-    fn mount_routes_active_matches_cifs_source_with_path() {
-        use plugin_toolkit::route::Route;
-        let mut r = Route::new("lan_v4", "smb", "nas", None);
-        r.path = Some("/media".into());
-        let mut share = share_row(vec![r]);
-        share.fstype = "cifs".into();
-        let row = mount_row(Some("//nas/media"), None);
-        let routes = mount_routes(&row, &share, true);
-        let active = routes[0]
-            .active
-            .as_ref()
-            .expect("rendered cifs source matched active_route");
-        assert!(active.options.is_none());
-    }
-
-    #[test]
-    fn mount_routes_active_route_mismatch_leaves_all_inactive() {
-        use plugin_toolkit::route::Route;
-        let share = share_row(vec![Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))]);
-        let row = crate::mounts::EndpointRow {
-            drift: crate::mounts::OptionsDrift::Drifted,
-            ..mount_row(Some("10.0.9.9:/nope"), Some("soft"))
-        };
-        let routes = mount_routes(&row, &share, true);
-        assert!(routes.iter().all(|r| r.active.is_none()));
-    }
-
-    #[test]
     fn mount_route_omits_none_port_path_options() {
         let r = MountRoute {
             kind: "lan_v4".into(),
@@ -1835,39 +1101,6 @@ mod tests {
         };
         let s = serde_json::to_string(&r).unwrap();
         assert_eq!(s, r#"{"id":"share-1"}"#);
-    }
-
-    #[test]
-    fn mount_view_omits_none_remount_policy() {
-        let row = mount_row(None, None);
-        let view = mount_view(&row, None, true);
-        assert!(view.remount_policy.is_none());
-        let s = serde_json::to_string(&view).unwrap();
-        assert!(!s.contains("remountPolicy"));
-        assert!(s.contains("health"));
-    }
-
-    #[test]
-    fn mount_view_emits_present_remount_policy() {
-        let mut row = mount_row(None, None);
-        row.remount_policy = Some(storage::RemountPolicy::default());
-        let view = mount_view(&row, None, true);
-        assert!(view.remount_policy.is_some());
-        let s = serde_json::to_string(&view).unwrap();
-        assert!(s.contains("remountPolicy"));
-    }
-
-    #[test]
-    fn mount_edit_output_serializes() {
-        let row = mount_row(None, None);
-        let out = StorageMountEditOutput {
-            mount: mount_view(&row, None, true),
-            applied: vec!["target".into(), "enabled".into()],
-        };
-        let s = serde_json::to_string(&out).unwrap();
-        assert!(s.contains(r#""applied":["target","enabled"]"#));
-        assert!(s.contains(r#""mount""#));
-        assert!(s.contains(r#""id":"m1""#));
     }
 
     #[test]
@@ -1921,40 +1154,6 @@ mod tests {
         )
         .unwrap();
         assert_eq!(a.remount_policy.as_deref(), Some("{}"));
-    }
-
-    #[test]
-    fn render_adapter_propagates_backend_and_credential() {
-        let d = crate::mount_converge::DesiredMount {
-            target: "/mnt/sec".into(),
-            backend: "smb".into(),
-            fstype: "cifs".into(),
-            sources: vec!["//nas/sec".into()],
-            routes: Vec::new(),
-            remount_policy: storage::RemountPolicy::default(),
-            replication: None,
-            options: "vers=3.0".into(),
-            credential: Some("cred-ref".into()),
-        };
-        let m = desired_to_render_mount(&d);
-        assert_eq!(m.backend, "smb");
-        assert_eq!(m.credential.as_deref(), Some("cred-ref"));
-        assert_eq!(m.name, "/mnt/sec", "name mirrors target");
-        assert!(m.remount_policy.is_none());
-    }
-
-    #[test]
-    fn render_adapter_three_sources_newline_joins_failover() {
-        let d = desired("/mnt/t", "nfs4", &["a:/e", "b:/e", "c:/e"], "");
-        let m = desired_to_render_mount(&d);
-        assert_eq!(m.source, "a:/e");
-        assert_eq!(m.failover_sources.as_deref(), Some("b:/e\nc:/e"));
-    }
-
-    #[test]
-    fn render_adapter_nfs3_is_network_share() {
-        let m = desired_to_render_mount(&desired("/mnt/n3", "nfs3", &["h:/e"], ""));
-        assert_eq!(m.kind, "network_share");
     }
 
     #[test]
@@ -2019,321 +1218,11 @@ mod tests {
         assert!(!backend_recover_capable("definitely-not-a-real-backend"));
     }
 
-    fn with_db<F: FnOnce()>(name: &str, f: F) {
-        let dir = tempfile::tempdir().expect("tempdir");
-        system::host_identity::init(dir.path()).ok();
-        let path = dir.path().join(name);
-        db::with_thread_db_path(&path, || {
-            let conn = db::open_default().expect("open temp db");
-            db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
-            drop(conn);
-            f();
-        });
-    }
-
-    fn seed_share() -> crate::shares::ShareRow {
-        let row = crate::shares::ShareRow {
-            id: "01900000-0000-7000-8000-0000000000f1".into(),
-            name: "data".into(),
-            backend: "nfs".into(),
-            fstype: "nfs4".into(),
-            options: "vers=4.2".into(),
-            credential: None,
-            replication: None,
-            sync_targets: "[]".to_owned(),
-            fleet_export: false,
-            repaired: None,
-            routes: utils::route::Routes::default(),
-            enabled: true,
-        };
-        crate::shares::endpoint_db::insert(&row).expect("insert share");
-        row
-    }
-
-    fn seed_mount(id: &str, host: &str, target: &str) -> crate::mounts::EndpointRow {
-        let row = crate::mounts::EndpointRow {
-            guest: None,
-            id: id.into(),
-            name: format!("m-{id}"),
-            share_id: "01900000-0000-7000-8000-0000000000f1".into(),
-            host: host.into(),
-            target: target.into(),
-            remount_policy: None,
-            health: storage::MountHealth::Ok,
-            active_route: None,
-            active_options: None,
-            drift: crate::mounts::OptionsDrift::InSync,
-            multi_mounted: false,
-            enabled: true,
-        };
-        crate::mounts::endpoint_db::insert(&row).expect("insert mount");
-        row
-    }
-
-    #[test]
-    fn mount_row_edit_requires_id() {
-        with_db("mount_noid.db", || {
-            let args: StorageMountUpdateArgs =
-                serde_json::from_str(r#"{"target":"/mnt/x"}"#).unwrap();
-            let err = mount_row_edit(&args).unwrap_err();
-            assert!(err.to_string().contains("`id` is required"));
-        });
-    }
-
-    #[test]
-    fn mount_row_edit_applies_and_persists() {
-        with_db("mount_edit.db", || {
-            seed_share();
-            seed_mount(
-                "01900000-0000-7000-8000-000000000001",
-                "01900000-0000-7000-8000-0000000000a1",
-                "/mnt/data",
-            );
-            let args: StorageMountUpdateArgs = serde_json::from_str(
-                r#"{"id":"01900000-0000-7000-8000-000000000001","name":"data2","target":"/mnt/data2","remountPolicy":"{\"aggression\":\"force\"}","enabled":false}"#,
-            )
-            .unwrap();
-            let out = mount_row_edit(&args).expect("edit ok");
-            for f in ["name", "target", "remount_policy", "enabled"] {
-                assert!(out.applied.iter().any(|a| a == f), "missing applied {f}");
-            }
-            let stored =
-                crate::mounts::endpoint_db::get_by_id("01900000-0000-7000-8000-000000000001")
-                    .unwrap()
-                    .unwrap();
-            assert_eq!(stored.target, "/mnt/data2");
-            assert!(!stored.enabled);
-            assert_eq!(
-                stored.remount_policy.unwrap().aggression,
-                storage::RemountAggression::Force
-            );
-        });
-    }
-
-    #[test]
-    fn mount_row_edit_missing_row_is_error() {
-        with_db("mount_missing.db", || {
-            let args: StorageMountUpdateArgs = serde_json::from_str(
-                r#"{"id":"01900000-0000-7000-8000-000000000005","enabled":true}"#,
-            )
-            .unwrap();
-            let err = mount_row_edit(&args).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("01900000-0000-7000-8000-000000000005")
-            );
-        });
-    }
-
-    #[test]
-    fn mount_row_edit_blocks_collision_at_target() {
-        with_db("mount_collision.db", || {
-            seed_share();
-            seed_mount(
-                "m-existing",
-                "01900000-0000-7000-8000-0000000000a1",
-                "/mnt/shared",
-            );
-            seed_mount(
-                "01900000-0000-7000-8000-000000000004",
-                "01900000-0000-7000-8000-0000000000a1",
-                "/mnt/other",
-            );
-            let args: StorageMountUpdateArgs = serde_json::from_str(
-                r#"{"id":"01900000-0000-7000-8000-000000000004","target":"/mnt/shared"}"#,
-            )
-            .unwrap();
-            let err = mount_row_edit(&args).unwrap_err();
-            assert!(
-                err.to_string().contains("two mounts at one target is"),
-                "expected collision guard: {err}"
-            );
-        });
-    }
-
-    #[test]
-    fn mount_at_target_finds_and_misses() {
-        with_db("mount_at_target.db", || {
-            seed_share();
-            seed_mount(
-                "01900000-0000-7000-8000-000000000001",
-                "01900000-0000-7000-8000-0000000000a1",
-                "/mnt/data",
-            );
-            let hit = mount_at_target("01900000-0000-7000-8000-0000000000a1", "/mnt/data").unwrap();
-            assert_eq!(hit.unwrap().id, "01900000-0000-7000-8000-000000000001");
-            assert!(
-                mount_at_target("01900000-0000-7000-8000-0000000000a1", "/mnt/nowhere")
-                    .unwrap()
-                    .is_none()
-            );
-            assert!(
-                mount_at_target("other-host", "/mnt/data")
-                    .unwrap()
-                    .is_none()
-            );
-        });
-    }
-
-    #[test]
-    fn shares_by_id_keys_rows_by_uuid() {
-        with_db("shares_by_id.db", || {
-            seed_share();
-            let map = shares_by_id();
-            assert_eq!(map.len(), 1);
-            assert_eq!(map["01900000-0000-7000-8000-0000000000f1"].name, "data");
-            assert!(!map.contains_key("missing"));
-        });
-    }
-
-    #[test]
-    fn shares_by_id_empty_db_is_empty_map() {
-        with_db("shares_by_id_empty.db", || {
-            assert!(shares_by_id().is_empty());
-        });
-    }
-
-    fn test_ctx() -> contract::ToolCtx {
-        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))
-    }
-
     fn rt() -> tokio::runtime::Runtime {
         tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
             .expect("build current-thread runtime")
-    }
-
-    fn seed_local_mount(id: &str, share_id: &str, guest: Option<&str>) {
-        let row = crate::mounts::EndpointRow {
-            guest: guest.map(str::to_owned),
-            id: id.into(),
-            name: format!("m-{id}"),
-            share_id: share_id.into(),
-            host: system::host_identity::machine_id().to_owned(),
-            target: "/mnt/data".into(),
-            remount_policy: None,
-            health: storage::MountHealth::Ok,
-            active_route: None,
-            active_options: None,
-            drift: crate::mounts::OptionsDrift::InSync,
-            multi_mounted: false,
-            enabled: true,
-        };
-        crate::mounts::endpoint_db::insert(&row).expect("insert mount");
-    }
-
-    #[test]
-    fn unmount_addressed_at_a_foreign_placement_never_releases_anything_here() {
-        with_db("mount_unmount_foreign.db", || {
-            seed_share();
-            seed_mount(
-                "01900000-0000-7000-8000-000000000001",
-                "h-other",
-                "/mnt/data",
-            );
-            let ctx = test_ctx();
-            let args: StorageMountUpdateArgs = serde_json::from_str(
-                r#"{"action":"unmount","id":"01900000-0000-7000-8000-000000000001"}"#,
-            )
-            .unwrap();
-            let err = rt()
-                .block_on(mount_unmount_addressed(&args, &ctx))
-                .unwrap_err();
-            let msg = err.to_string();
-            assert!(msg.contains("owned by `h-other`"), "{msg}");
-            assert!(msg.contains("nothing ran"), "{msg}");
-        });
-    }
-
-    #[test]
-    fn unmount_refuses_a_guest_placement_rather_than_unmounting_the_host() {
-        with_db("mount_unmount_guest.db", || {
-            seed_share();
-            seed_local_mount(
-                "01900000-0000-7000-8000-000000000002",
-                "01900000-0000-7000-8000-0000000000f1",
-                Some("101"),
-            );
-            let ctx = test_ctx();
-            let args: StorageMountUpdateArgs = serde_json::from_str(
-                r#"{"action":"unmount","id":"01900000-0000-7000-8000-000000000002"}"#,
-            )
-            .unwrap();
-            let err = rt()
-                .block_on(mount_unmount_addressed(&args, &ctx))
-                .unwrap_err();
-            let msg = err.to_string();
-            assert!(msg.contains("inside guest `101`"), "{msg}");
-        });
-    }
-
-    #[test]
-    fn unmount_derives_the_backend_from_the_addressed_placements_share() {
-        with_db("mount_unmount_backend.db", || {
-            let share = crate::shares::ShareRow {
-                id: "sh-odd".into(),
-                name: "odd".into(),
-                backend: "not-a-real-backend".into(),
-                fstype: "nfs4".into(),
-                options: String::new(),
-                credential: None,
-                replication: None,
-                sync_targets: "[]".to_owned(),
-                fleet_export: false,
-                repaired: None,
-                routes: utils::route::Routes::default(),
-                enabled: true,
-            };
-            crate::shares::endpoint_db::insert(&share).expect("insert share");
-            seed_local_mount("01900000-0000-7000-8000-000000000003", "sh-odd", None);
-            let ctx = test_ctx();
-            let args: StorageMountUpdateArgs = serde_json::from_str(
-                r#"{"action":"unmount","id":"01900000-0000-7000-8000-000000000003"}"#,
-            )
-            .unwrap();
-            let err = rt()
-                .block_on(mount_unmount_addressed(&args, &ctx))
-                .unwrap_err();
-            let msg = err.to_string();
-            assert!(msg.contains("not-a-real-backend"), "{msg}");
-        });
-    }
-
-    #[test]
-    fn unmount_without_an_id_still_requires_the_raw_provider_and_target() {
-        with_db("mount_unmount_raw.db", || {
-            let ctx = test_ctx();
-            let args: StorageMountUpdateArgs =
-                serde_json::from_str(r#"{"action":"unmount"}"#).unwrap();
-            let err = rt()
-                .block_on(mount_unmount_addressed(&args, &ctx))
-                .unwrap_err();
-            let msg = err.to_string();
-            assert!(msg.contains("--id"), "{msg}");
-            assert!(msg.contains("--provider"), "{msg}");
-        });
-    }
-
-    fn seed_replication(name: &str, id: &str) {
-        use plugin_toolkit::route::Route;
-        let rel = crate::replication::ReplicationRow {
-            id: id.into(),
-            name: name.into(),
-            provider: "syncthing".into(),
-            folder: "folder-1".into(),
-            mode: None,
-            source: None,
-            members: None,
-            routes: plugin_toolkit::route::Routes::from(vec![Route::new(
-                "lan_v4",
-                "nfs",
-                "10.0.0.7",
-                Some(2049),
-            )]),
-            enabled: true,
-        };
-        crate::replication::endpoint_db::insert(&rel).expect("insert relationship");
     }
 
     #[test]
@@ -2362,29 +1251,6 @@ mod tests {
         assert!(out.recovered.is_empty());
         assert!(out.errors.is_empty());
         assert!(out.no_stale_found);
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn recover_via_backends_empty_mounts_reports_no_stale() {
-        let out = rt().block_on(recover_via_backends(&[], std::time::Duration::from_secs(1)));
-        assert!(out.recovered.is_empty());
-        assert!(out.still_stale.is_empty());
-        assert!(out.healthy.is_empty());
-        assert!(out.no_stale_found);
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn mount_recover_empty_store_reports_no_stale() {
-        with_db("mount_recover_empty.db", || {
-            let out = rt().block_on(mount_recover(Some(1))).expect("recover ok");
-            assert!(out.recovered.is_empty());
-            assert!(out.still_stale.is_empty());
-            assert!(out.healthy.is_empty());
-            assert!(out.errors.is_empty());
-            assert!(out.no_stale_found);
-        });
     }
 
     struct FakeBackend {
@@ -2420,28 +1286,12 @@ mod tests {
                 health: storage::ShareHealth::Unknown,
             }])
         }
-        async fn list_exports(&self) -> Result<Vec<ExportEntry>, storage::StorageError> {
-            Ok(vec![ExportEntry {
-                path: "/srv/data".into(),
-                allowed_clients: vec!["10.0.0.0/24".into()],
-                options: vec!["rw".into(), "sync".into()],
-                fsid: Some("7".into()),
-            }])
-        }
         async fn unmount(&self, target: &str) -> Result<MountOutcome, storage::StorageError> {
             Ok(MountOutcome {
                 target: target.to_owned(),
                 mounted: false,
                 recovered: false,
                 detail: Some("unmounted by fake".into()),
-            })
-        }
-        async fn usage(&self, id: &str) -> Result<Usage, storage::StorageError> {
-            Ok(Usage {
-                id: id.to_owned(),
-                total_bytes: 100,
-                used_bytes: 40,
-                available_bytes: 60,
             })
         }
         async fn recover_stale(
@@ -2474,90 +1324,6 @@ mod tests {
             assert_eq!(dispatch::required_role(t), Some("admin"), "{t}");
             assert!(dispatch::remote_ok_names().contains(&t), "{t}");
         }
-    }
-
-    fn export_update_args(clients: &[&str], options: &[&str]) -> StorageExportUpdateArgs {
-        StorageExportUpdateArgs {
-            provider: "fake-exp-w".into(),
-            path: "/srv/data".into(),
-            clients: clients.iter().map(ToString::to_string).collect(),
-            options: options.iter().map(ToString::to_string).collect(),
-            fsid: Some("7".into()),
-            allow_unsafe: false,
-        }
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn export_update_forwarded_dry_run_parses_on_the_peer() {
-        use contract::RemoteExec;
-        use plugin_toolkit::storage::StorageCapability;
-        use std::sync::{Arc, Mutex};
-
-        struct Peer(Mutex<Option<(String, JsonRpcValue)>>);
-        #[async_trait::async_trait]
-        impl RemoteExec for Peer {
-            async fn exec(
-                &self,
-                _peer: &str,
-                tool: &str,
-                args: JsonRpcValue,
-                _origin: contract::RemoteCallOrigin,
-            ) -> anyhow::Result<JsonRpcValue> {
-                *self.0.lock().unwrap() = Some((tool.to_owned(), args));
-                Ok(JsonRpcValue::Null)
-            }
-        }
-
-        let mut ctx = test_ctx();
-        let peer = Arc::new(Peer(Mutex::new(None)));
-        let svc: Arc<dyn RemoteExec> = Arc::<Peer>::clone(&peer);
-        ctx.register_service(svc);
-        let args = export_update_args(&["10.0.0.13"], &["ro"]);
-        rt().block_on(dispatch::cli::exec_gated::<StorageExportUpdate>(
-            &dispatch::DISPATCHER,
-            args,
-            true,
-            Some("nas-11"),
-            &ctx,
-        ))
-        .expect("forward ok");
-        let (tool, body) = peer.0.lock().unwrap().take().expect("forwarded");
-        assert_eq!(body[contract::plan::DRY_RUN_FIELD], serde_json::json!(true));
-
-        let caps = [StorageCapability::Exports, StorageCapability::ExportWrite];
-        let out = with_backend("fake-exp-w", &caps, || {
-            rt().block_on(dispatch::dispatch(&tool, body, &test_ctx()))
-                .expect("peer accepts forwarded args")
-        });
-        assert_eq!(out["dryRun"], serde_json::json!(true));
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn mount_unmount_returns_backend_outcome() {
-        use plugin_toolkit::storage::StorageCapability;
-        let outcome = with_backend("fake-umount", &[StorageCapability::Unmount], || {
-            rt().block_on(mount_unmount("fake-umount", "/mnt/gone"))
-                .expect("unmount ok")
-        });
-        assert_eq!(outcome.target, "/mnt/gone");
-        assert!(!outcome.mounted);
-        assert_eq!(outcome.detail.as_deref(), Some("unmounted by fake"));
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn mount_unmount_backend_without_capability_errors() {
-        use plugin_toolkit::storage::StorageCapability;
-        let err = with_backend("fake-noumount", &[StorageCapability::List], || {
-            rt().block_on(mount_unmount("fake-noumount", "/mnt/gone"))
-                .unwrap_err()
-        });
-        assert!(
-            err.to_string().contains("does not support unmount"),
-            "{err}"
-        );
     }
 
     #[test]
@@ -2605,35 +1371,5 @@ mod tests {
         assert!(merged.recovered.contains(&"/mnt/data".to_owned()));
         assert!(merged.remounted.contains(&"/mnt/absent".to_owned()));
         assert!(!merged.no_stale_found);
-    }
-
-    #[test]
-    #[serial_test::serial(storage_registry)]
-    fn mount_recover_folds_backend_remounted_into_flat_surface() {
-        use plugin_toolkit::storage::StorageCapability;
-        with_db("mount_recover_backend.db", || {
-            let m = crate::managed_mounts::ManagedMount {
-                name: "/mnt/data".into(),
-                backend: "fake-recover4".into(),
-                kind: "network_share".into(),
-                source: "primary:/srv/data".into(),
-                failover_sources: None,
-                target: "/mnt/data".into(),
-                fstype: "nfs4".into(),
-                options: None,
-                credential: None,
-                remount_policy: None,
-                routes: utils::route::Routes::default(),
-                enabled: true,
-            };
-            crate::managed_mounts::endpoint_db::insert(&m).expect("insert managed mount");
-            let out = with_backend("fake-recover4", &[StorageCapability::RecoverStale], || {
-                rt().block_on(mount_recover(Some(1))).expect("recover ok")
-            });
-            assert!(out.recovered.contains(&"/mnt/data".to_owned()));
-            assert!(out.recovered.contains(&"/mnt/absent".to_owned()));
-            assert!(out.still_stale.contains(&"/mnt/stuck".to_owned()));
-            assert!(!out.no_stale_found);
-        });
     }
 }

@@ -47,8 +47,6 @@ fn every_verb_carrying_a_secret_is_sensitive() {
     for name in [
         "models.create",
         "models.patch",
-        "plugin.data.update",
-        "schema.create",
         "secrets.create",
         "secrets.patch",
         "secrets.reveals.create",

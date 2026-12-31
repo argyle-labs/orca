@@ -60,64 +60,10 @@ fn refuse_peer_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>, 
     }
 }
 
-fn this_system_id() -> anyhow::Result<&'static str> {
-    system::host_identity::try_machine_id().ok_or_else(|| {
-        contract::OrcaError::unavailable(
-            "this system has no id: host identity was not initialized in this process",
-        )
-        .into()
-    })
-}
-
-fn rows_to_dtos(
-    rows: Vec<hosts::host_status::HostStatusRow>,
-    system_id: &str,
-) -> Vec<TelemetrySnapshotRow> {
-    rows.into_iter()
-        .map(|r| {
-            let system = serde_json::from_str::<SystemInfoReport>(&r.payload_json).ok();
-            TelemetrySnapshotRow {
-                system_id: system_id.to_owned(),
-                snapshot_at_unix: r.snapshot_at_unix,
-                received_at_unix: r.received_at_unix,
-                source: "local".to_owned(),
-                system,
-            }
-        })
-        .collect()
-}
-
-fn only_rows_of(id: &str, out: TelemetrySnapshots) -> anyhow::Result<TelemetrySnapshots> {
-    if let Some(r) = out.0.iter().find(|r| !r.system_id.eq_ignore_ascii_case(id)) {
-        anyhow::bail!(
-            "system `{id}` answered with telemetry stamped `{}`; refusing to label it `{id}`",
-            r.system_id
-        );
-    }
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use utils::json::JsonRpcValue;
-
-    #[test]
-    fn a_host_status_row_persisted_in_snake_case_still_decodes() {
-        let rows = vec![hosts::host_status::HostStatusRow {
-            snapshot_at_unix: 1,
-            received_at_unix: 2,
-            payload_json: r#"{"os_name":"Debian","os_version":"12","kernel_version":"6.1",
-                "dmi_vendor":"Dell","mem_total_mb":4096,"cpu_model":"Xeon"}"#
-                .to_owned(),
-        }];
-        let dto = rows_to_dtos(rows, "p").pop().unwrap();
-        let sys = dto.system.expect("snake row decodes");
-        assert_eq!(sys.os_name.as_deref(), Some("Debian"));
-        assert_eq!(sys.kernel_version.as_deref(), Some("6.1"));
-        assert_eq!(sys.dmi_vendor.as_deref(), Some("Dell"));
-        assert_eq!(sys.cpu_model.as_deref(), Some("Xeon"));
-    }
 
     fn now() -> i64 {
         utils::time::now().unix_seconds()
@@ -132,42 +78,6 @@ mod tests {
     fn seed(conn: &db::Conn, t: i64) {
         hosts::host_status::insert_status(conn, t - 200, "not json at all", t, 86_400).unwrap();
         hosts::host_status::insert_status(conn, t - 100, "not json at all", t, 86_400).unwrap();
-    }
-
-    fn me() -> &'static str {
-        static HOME: std::sync::LazyLock<tempfile::TempDir> =
-            std::sync::LazyLock::new(|| tempfile::tempdir().expect("tempdir"));
-        system::host_identity::init(HOME.path()).expect("init host identity");
-        this_system_id().expect("this system's id")
-    }
-
-    fn detail(conn: &db::Conn, since_unix: Option<i64>, limit: usize) -> Vec<TelemetrySnapshotRow> {
-        let rows = hosts::host_status::rows_since(conn, since_unix, limit).unwrap();
-        rows_to_dtos(rows, me())
-    }
-
-    #[test]
-    fn telemetry_returns_snapshots_newest_first() {
-        let conn = metrics_conn();
-        let t = now();
-        seed(&conn, t);
-        let out = detail(&conn, None, 256);
-        assert_eq!(out.len(), 2);
-        assert_eq!(out[0].snapshot_at_unix, t - 100);
-        assert_eq!(out[1].snapshot_at_unix, t - 200);
-        assert!(out[0].system.is_none(), "unparseable payload → None");
-        assert_eq!(out[0].source, "local");
-    }
-
-    #[test]
-    fn rows_carry_this_systems_id() {
-        let conn = metrics_conn();
-        seed(&conn, now());
-        let me = me();
-        assert_eq!(me, system::host_identity::machine_id());
-        let out = detail(&conn, None, 256);
-        assert!(!out.is_empty());
-        assert!(out.iter().all(|r| r.system_id == me), "{me}");
     }
 
     #[test]
@@ -270,32 +180,5 @@ mod tests {
 
     fn addressed_to(id: &str) -> SystemTelemetryListArgs {
         serde_json::from_value(serde_json::json!({ "id": id, "limit": 5 })).unwrap()
-    }
-
-    #[test]
-    fn telemetry_honors_since_unix_watermark() {
-        let conn = metrics_conn();
-        let t = now();
-        seed(&conn, t);
-        let out = detail(&conn, Some(t - 150), 256);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].snapshot_at_unix, t - 100);
-    }
-
-    #[test]
-    fn telemetry_honors_limit() {
-        let conn = metrics_conn();
-        let t = now();
-        seed(&conn, t);
-        let out = detail(&conn, None, 1);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].snapshot_at_unix, t - 100);
-    }
-
-    #[test]
-    fn telemetry_empty_when_no_rows() {
-        let conn = metrics_conn();
-        let out = detail(&conn, None, 256);
-        assert_eq!(out.len(), 0);
     }
 }

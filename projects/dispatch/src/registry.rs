@@ -355,6 +355,7 @@ pub fn dispatchable(name: &str, args: &Value) -> bool {
         || args.get(SYSTEM_ID_KEY).is_some()
 }
 
+#[must_use]
 pub fn mcp_definitions() -> Vec<Value> {
     cache()
         .ordered

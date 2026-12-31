@@ -1,5 +1,3 @@
-use contract::plugin_instrument;
-
 #[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct ProfileArgs {
@@ -33,7 +31,6 @@ pub struct ProfileOutput {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     fn test_ctx() -> contract::ToolCtx {
         contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::isolated()))

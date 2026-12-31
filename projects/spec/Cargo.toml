@@ -16,7 +16,6 @@ orca = { workspace = true }
 contract = { workspace = true }
 db = { workspace = true, default-features = true }
 graphql = { workspace = true, default-features = true }
-mcp = { workspace = true, features = ["db"] }
 openapi = { workspace = true }
 secrets = { workspace = true }
 dispatch = { workspace = true }

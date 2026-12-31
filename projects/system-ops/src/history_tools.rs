@@ -1,4 +1,3 @@
-use system::system_info::history::SERIES;
 use system::system_info_types::SystemHistoryPoint;
 
 #[orca::object(args, copy)]
