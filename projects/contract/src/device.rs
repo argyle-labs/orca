@@ -12,7 +12,7 @@ pub const DEVICE_DOMAIN: &str = "device";
     rename_all = "kebab-case",
     description = "What sort of thing a device is."
 )]
-pub enum DeviceKind {
+pub enum DeviceClass {
     Network,
     Client,
     Compute,
@@ -39,7 +39,7 @@ pub struct DeviceReport {
     #[orca(optional)]
     pub name: Option<String>,
     #[orca(optional)]
-    pub kind: Option<DeviceKind>,
+    pub kind: Option<DeviceClass>,
     #[orca(optional)]
     pub manufacturer: Option<String>,
     #[orca(optional)]

@@ -5,7 +5,7 @@ use utils::sync::RwLockExt;
 
 use anyhow::Result;
 use contract::api::{Mutation, Singleton};
-use contract::device::{DEVICES, DeviceKind, DeviceReport};
+use contract::device::{DEVICES, DeviceClass, DeviceReport};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
@@ -73,7 +73,7 @@ pub struct OrcaDevice {
     #[orca(filter, sort(default, ci), search)]
     pub name: String,
     #[orca(filter, sort)]
-    pub kind: DeviceKind,
+    pub kind: DeviceClass,
     pub identities: Vec<String>,
     #[orca(optional, search)]
     pub manufacturer: Option<String>,
@@ -162,15 +162,15 @@ pub(crate) async fn refresh() {
     *OBSERVED.write_now() = observed;
 }
 
-const fn passthrough_kind(kind: &PassthroughKind) -> DeviceKind {
+const fn passthrough_kind(kind: &PassthroughKind) -> DeviceClass {
     match kind {
-        PassthroughKind::Gpu => DeviceKind::Compute,
-        PassthroughKind::Block => DeviceKind::Storage,
-        PassthroughKind::Net => DeviceKind::Network,
+        PassthroughKind::Gpu => DeviceClass::Compute,
+        PassthroughKind::Block => DeviceClass::Storage,
+        PassthroughKind::Net => DeviceClass::Network,
         PassthroughKind::Usb
         | PassthroughKind::Pci
         | PassthroughKind::Serial
-        | PassthroughKind::Other(_) => DeviceKind::Peripheral,
+        | PassthroughKind::Other(_) => DeviceClass::Peripheral,
     }
 }
 
