@@ -2,14 +2,34 @@
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-repo="$(cd "$(mktemp -d)" && pwd -P)"
-trap 'rm -rf "$repo"' EXIT
-cd "$repo"
-git init -q
-git config user.name t
-git config user.email t@t
-git config commit.gpgsign false
-mkdir -p a/src b/src c/src .cargo
+scratch="$(cd "$(mktemp -d)" && pwd -P)"
+trap 'rm -rf "$scratch"' EXIT
+repo="$scratch/repo"
+gdep="$scratch/gdep"
+export CARGO_HOME="$scratch/cargo-home"
+
+commit_all() {
+  git add -A
+  git commit -qm "$1"
+}
+
+init_repo() {
+  mkdir -p "$1"
+  cd "$1"
+  git init -q
+  git config user.name t
+  git config user.email t@t
+  git config commit.gpgsign false
+}
+
+init_repo "$gdep"
+mkdir src
+printf '[package]\nname = "g"\nversion = "1.0.0"\nedition = "2021"\n' >Cargo.toml
+: >src/lib.rs
+commit_all g
+
+init_repo "$repo"
+mkdir -p a/src b/src c/src d/src .cargo
 vendor() {
   mkdir -p "vendor/ext-$1/src"
   printf '[package]\nname = "ext"\nversion = "%s"\nedition = "2021"\n' "$1" >"vendor/ext-$1/Cargo.toml"
@@ -20,7 +40,7 @@ vendor 1.0.0
 printf '[source.crates-io]\nreplace-with = "vendored"\n\n[source.vendored]\ndirectory = "vendor"\n' >.cargo/config.toml
 cat >Cargo.toml <<'T'
 [workspace]
-members = ["a", "b", "c"]
+members = ["a", "b", "c", "d"]
 resolver = "2"
 
 [workspace.package]
@@ -33,19 +53,26 @@ T
 printf '[package]\nname = "a"\nversion.workspace = true\nedition.workspace = true\n' >a/Cargo.toml
 printf '[package]\nname = "b"\nversion = "0.2.26"\nedition = "2021"\n\n[dependencies]\na = { workspace = true }\n' >b/Cargo.toml
 printf '[package]\nname = "c"\nversion = "0.2.26"\nedition = "2021"\n\n[dependencies]\next = "1"\n' >c/Cargo.toml
+printf '[package]\nname = "d"\nversion = "0.2.26"\nedition = "2021"\n\n[dependencies]\ng = { git = "file://%s" }\n' "$gdep" >d/Cargo.toml
 echo 'pub fn a() {}' >a/src/lib.rs
 echo 'pub fn b() {}' >b/src/lib.rs
 : >c/src/lib.rs
-cargo generate-lockfile -q --offline
-git add -A
-git commit -qm base
+: >d/src/lib.rs
+: >clippy.toml
+cargo generate-lockfile -q
+commit_all base
 base="$(git rev-parse HEAD)"
+
+crates() {
+  local purpose=$1 name
+  shift
+  for name in "$@"; do echo "crate $name for=$purpose"; done
+}
 
 fail=0
 expect() {
   local name=$1 expected=$2 actual
-  git add -A
-  git commit -qm "$name"
+  commit_all "$name"
   actual="$("$root/scripts/prepush-scope.sh" "$base" HEAD)"
   if [ "$actual" = "$expected" ]; then
     echo "ok $name"
@@ -54,26 +81,54 @@ expect() {
     fail=1
   fi
   git reset -q --hard "$base"
+  git clean -qfd
 }
 
-sed -i.bak 's/0\.2\.26/0.2.27/' Cargo.toml b/Cargo.toml c/Cargo.toml
+sed -i.bak 's/0\.2\.26/0.2.27/' Cargo.toml b/Cargo.toml c/Cargo.toml d/Cargo.toml
 rm -f ./*.bak ./*/*.bak
 cargo update -q --workspace --offline
 expect "a version-only change selects no crate" ""
 
 echo 'pub fn b2() {}' >>b/src/lib.rs
-expect "a source change selects its crate" "clippy crate b"
+expect "a source change selects its crate" "$(crates clippy b; crates test b)"
 
 printf '[features]\nx = []\n' >>b/Cargo.toml
-expect "a non-version manifest change selects its crate" "clippy crate b"
+expect "a non-version manifest change selects its crate" "$(crates clippy b; crates test b)"
 
 echo 'pub fn a2() {}' >>a/src/lib.rs
-expect "a source change selects its crate and its dependents" "clippy crate a
-clippy crate b"
+expect "a source change selects its crate and its dependents" "$(crates clippy a b; crates test a b)"
 
 vendor 1.0.1
 cargo update -q --offline -p ext
-expect "a lockfile bump selects only the crates using it" "clippy crate c"
+expect "a lockfile bump selects only the crates using it" "$(crates clippy c; crates test c)"
+
+mkdir -p ext-local/src
+printf '[package]\nname = "ext"\nversion = "1.0.0"\nedition = "2021"\n' >ext-local/Cargo.toml
+: >ext-local/src/lib.rs
+printf '\n[patch.crates-io]\next = { path = "ext-local" }\n' >>Cargo.toml
+cargo update -q --offline -p ext
+expect "a patch selects only the crates using the patched crate" "$(crates clippy c; crates test c)"
+
+(cd "$gdep" && echo 'pub fn g2() {}' >>src/lib.rs && commit_all g2)
+cargo update -q -p g
+expect "a git rev bump selects only the crates using it" "$(crates clippy d; crates test d)"
+
+printf '\n[profile.dev.package.ext]\nopt-level = 1\n' >>Cargo.toml
+expect "a per-package profile change selects the crates using that package" "$(crates clippy c; crates test c)"
+
+printf '\n[workspace.lints.clippy]\nall = "warn"\n' >>Cargo.toml
+expect "a workspace lints change widens clippy only" "scope for=clippy workspace lints apply to every crate
+$(crates clippy a b c d)"
+
+echo 'msrv = "1.80"' >clippy.toml
+expect "a lint-only change selects no test" "scope for=clippy lint config applies to every crate
+$(crates clippy a b c d)"
+
+mkdir crates
+git mv b crates/b
+sed -i.bak 's/"b", /"crates\/b", /' Cargo.toml
+rm -f Cargo.toml.bak
+expect "a moved crate selects only that crate" "$(crates clippy b; crates test b)"
 
 mkdir -p .github/workflows docs
 echo 'on: push' >.github/workflows/ci.yml

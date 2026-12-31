@@ -116,7 +116,7 @@ stamped() {
 parallel() {
   local name pids=() names=() failed=0 i
   for name in "$@"; do
-    if [ "$name" = clippy ] || [ "$name" = tests ]; then
+    if [ "$name" = crates ]; then
       "check_$name" >"$GATE_TMP/$name.log" 2>&1 &
     else
       stamped "$name" >"$GATE_TMP/$name.log" 2>&1 &
@@ -147,15 +147,17 @@ check_workspace_hack() {
   cargo hakari manage-deps --dry-run >/dev/null || { echo "workspace-hack deps are stale: run cargo hakari manage-deps" >&2; return 1; }
 }
 
-selected_crates() { awk '$1 == "clippy" && $2 == "crate" { print $3 }' <<<"$scope"; }
+selected_crates() { awk -v want="for=$1" '$1 == "crate" && $3 == want { print $2 }' <<<"$scope"; }
+
+scope_note() { awk -v want="$1" '$1 == "scope" && index($2, want) { $1 = $2 = ""; print "    every crate:" $0 }' <<<"$scope"; }
 
 check_clippy() {
   local ratchet=() name
-  awk '$1 == "scope" && $2 == "workspace" { $1 = $2 = ""; print "    every crate:" $0 }' <<<"$scope"
+  scope_note clippy
   while read -r name; do
     echo "    clippy: $name"
     ratchet+=(--crate "$name")
-  done < <(selected_crates)
+  done < <(selected_crates clippy)
   [ "${#ratchet[@]}" -gt 0 ] || return 0
   CARGO_TARGET_DIR="$GATE_DIR/tools" cargo-slot build --locked -q -p orca-lint-ratchet
   "$GATE_DIR/tools/debug/lint-ratchet" check --root . --baseline .config/lint-baseline.json "${ratchet[@]}" --exact
@@ -163,9 +165,16 @@ check_clippy() {
 
 check_tests() {
   local packages=() name
-  while read -r name; do packages+=(-p "$name"); done < <(selected_crates)
+  scope_note test
+  while read -r name; do packages+=(-p "$name"); done < <(selected_crates test)
   [ "${#packages[@]}" -gt 0 ] || return 0
+  echo "    tests: ${packages[*]} (features unify across the selected crates only; PR CI unifies across the workspace)"
   cargo-slot nextest run --locked --all-features --no-fail-fast --no-tests=pass "${packages[@]}"
+}
+
+check_crates() {
+  echo "    clippy then tests, in sequence: cargo-slot cannot share one slot between them"
+  check_clippy && check_tests
 }
 
 gate() {
@@ -185,7 +194,7 @@ gate() {
   gate_sha="$sha"
   scope="$(snapshot_git ./scripts/prepush-scope.sh "$base" "$sha")"
   if [ -n "$scope" ]; then
-    checks+=(clippy tests)
+    checks+=(crates)
   else
     echo "==> no crate affected, skipping clippy and tests"
   fi

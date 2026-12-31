@@ -47,17 +47,24 @@ root_changed() {
   grep -qx 'Cargo.toml' <<<"$changed" && [ "$(root_tables "$base" "$1")" != "$(root_tables "$sha" "$1")" ]
 }
 
-grow="def grow(f): ([.[], (.[] | f)] | unique) as \$n | if (\$n | length) == length then . else (\$n | grow(f)) end;"
+jq_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+scope_jq() { jq -L "$jq_lib" "${@:1:$#-1}" "include \"prepush-scope\"; ${*: -1}"; }
+toolchain="${RUSTUP_TOOLCHAIN:-$(sed -n -E "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" rust-toolchain.toml 2>/dev/null)}"
 
 resolved_graph() {
-  cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" | jq "$grow"'
-    (.packages | map({key: .id, value: ({name, source, edition, rust_version, links} + if .source == null then {} else {version} end)}) | from_entries) as $pkgs
-    | (.resolve.nodes | map({key: .id, value: .}) | from_entries) as $nodes
-    | [.workspace_members[] as $m
-        | {key: $pkgs[$m].name,
-           value: ([$m] | grow($nodes[.].deps[].pkg) | map($pkgs[.] + {features: $nodes[.].features}) | sort_by(.name, .source))}]
-    | from_entries
-  '
+  local meta
+  meta="$(RUSTUP_TOOLCHAIN="$toolchain" cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>&1)" || {
+    printf 'cargo metadata failed at %s: %s\n' "$2" "$(tail -1 <<<"$meta")" >&2
+    return 1
+  }
+  scope_jq resolved_graph <<<"$meta"
+}
+
+extract_base_manifests() {
+  local paths
+  mapfile -t paths < <(git ls-tree -r --name-only "$base" |
+    grep -E '^(Cargo\.lock|rust-toolchain\.toml|\.cargo/.*)$|(^|/)(Cargo\.toml|src/(lib|main)\.rs|src/bin/[^/]+\.rs|src/bin/[^/]+/main\.rs|build\.rs)$')
+  git archive "$base" -- "${paths[@]}" | tar -x -C "$1"
 }
 
 changed_profile_tables() {
@@ -67,43 +74,44 @@ changed_profile_tables() {
   done | sort | uniq -u | cut -f1 | sort -u | jq -R . | jq -s .
 }
 
-scope_reason=""
-if grep -qE '^(rust-toolchain(\.toml)?|\.cargo/.*|clippy\.toml|\.config/lint-baseline\.json)$' <<<"$changed"; then
-  scope_reason="lint config applies to every crate"
+every_clippy=""
+every_crate=""
+if grep -qE '^(clippy\.toml|\.config/lint-baseline\.json)$' <<<"$changed"; then
+  every_clippy="lint config applies to every crate"
 fi
 if root_changed '^[[:space:]]*\\[(workspace\\.)?lints'; then
-  scope_reason="workspace lints apply to every crate"
+  every_clippy="workspace lints apply to every crate"
+fi
+if grep -qE '^(rust-toolchain(\.toml)?|\.cargo/.*)$' <<<"$changed"; then
+  every_crate="toolchain or cargo config applies to every crate"
 fi
 
 graph_changed="[]"
 if grep -qE '^Cargo\.(toml|lock)$' <<<"$changed"; then
   base_tree="$(mktemp -d)"
   trap 'rm -rf "$base_tree"' EXIT
-  git archive "$base" | tar -x -C "$base_tree"
-  new_graph="$(resolved_graph "$PWD")"
+  extract_base_manifests "$base_tree"
   profiles="$(changed_profile_tables)"
-  if jq -e 'any(.[]; test("^\\[profile\\.[^.]+\\.package\\.\"[^*\"]+\"\\]$") | not)' <<<"$profiles" >/dev/null; then
-    scope_reason="profile settings apply to every crate"
+  if jq -e 'any(.[]; test("^\\[profile\\.[^.]+\\.package\\.(\"[^*\"]+\"|[A-Za-z0-9_-]+)\\]$") | not)' <<<"$profiles" >/dev/null; then
+    every_crate="profile settings apply to every crate"
   fi
-  graph_changed="$(jq -n --argjson old "$(resolved_graph "$base_tree")" --argjson new "$new_graph" --argjson profiles "$profiles" '
-    ($profiles | map(capture("package\\.\"(?<n>[^\"]+)\"").n)) as $tuned
-    | [$new | to_entries[] | select(.value != $old[.key] or any(.value[]; .name as $n | $tuned | index($n))) | .key]
-  ')"
+  if old_graph="$(resolved_graph "$base_tree" base)" && new_graph="$(resolved_graph "$PWD" HEAD)"; then
+    graph_changed="$(jq -n --argjson old "$old_graph" --argjson new "$new_graph" --argjson profiles "$profiles" '
+      ($profiles | map(capture("package\\.\"?(?<n>[^\"\\]]+)").n)) as $tuned
+      | [$new | to_entries[] | select(.value != $old[.key] or any(.value[]; .name as $n | $tuned | index($n))) | .key]
+    ')"
+  else
+    every_crate="the resolved dependency graph could not be compared"
+  fi
 fi
 
 meta="$(cargo metadata --no-deps --format-version 1 --locked)"
-selection="$(printf '%s\n' "$meta" | jq -r --arg root "$PWD/" --arg files "$changed" --argjson graph "$graph_changed" --arg every "$scope_reason" "$grow"'
-  (.packages | map({name, dir: (.manifest_path | sub("/Cargo.toml$"; "/") | ltrimstr($root)), deps: [.dependencies[] | select(.path != null) | .name]})
-    | if any(.[]; .dir | startswith("/")) then error("manifest outside the snapshot") else . end) as $pkgs
-  | ($files | split("\n") | map(select(length > 0))) as $fs
-  | if $every != "" then [$pkgs[].name]
-    else [$fs[] as $f | [$pkgs[] | select(.dir as $d | $f | startswith($d))] | max_by(.dir | length) | .name? // empty] + $graph
-      | grow(. as $d | $pkgs[] | select(.deps | index($d)) | .name)
-    end
-  | .[]
-')"
+selection="$(printf '%s\n' "$meta" | scope_jq -r --arg root "$PWD/" --arg files "$changed" --argjson graph "$graph_changed" \
+  --arg every_clippy "$every_clippy" --arg every_crate "$every_crate" selection)"
 
-if [ -n "$scope_reason" ]; then
-  echo "scope workspace $scope_reason"
+if [ -n "$every_crate" ]; then
+  echo "scope for=clippy,test $every_crate"
+elif [ -n "$every_clippy" ]; then
+  echo "scope for=clippy $every_clippy"
 fi
-awk 'NF { print "clippy crate " $1 }' <<<"$selection"
+[ -z "$selection" ] || printf '%s\n' "$selection"
