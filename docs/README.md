@@ -32,7 +32,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`CAPABILITY-REGISTRIES.md`](CAPABILITY-REGISTRIES.md) — canonical repo-wide capability-registry architecture.
 - [`MANAGED-UNIT.md`](MANAGED-UNIT.md) — the universal `contract::unit` capability surface.
 - [`auth.md`](auth.md) — sessions, API tokens, native client sign-in.
-- [`quick-view.md`](quick-view.md) — the compact panel thin clients render.
+- [`quick-view.md`](quick-view.md) — retired; see the cutover gaps.
 - [`disk-guard.md`](disk-guard.md) — the low-disk monitor and the cleanup plan.
 - [`host-reclaim.md`](host-reclaim.md) — reclaiming engine disk: inventory, policy, plan, apply and monitor.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.

@@ -2,6 +2,8 @@
 
 A git repository declares the fleet's configuration. Every system that has the repo configured watches it, and applies the part of each new commit that belongs to that system. Each commit is validated, planned and authorized, then either applied or held for an approver. Nothing in orca names the repository; it is one typed setting.
 
+The `orca config source` commands below are retired with their API tools; their `settings` replacements are listed in [`dev/api-cutover-gaps/config.md`](dev/api-cutover-gaps/config.md).
+
 ## The setting
 
 The `configRepo` field of the settings resource (`PATCH /v1/settings`, `settings_patch` over MCP, `orca settings patch --config-repo '<json>'`; setting it needs `super-admin` and a caller on the local system) stores `config_source.repo`:
@@ -96,8 +98,8 @@ A noun is declared by registering its schema with `db::config_store::register_sc
    - A `super-admin` approves it with `orca config source apply --commit <held commit>`.
    - The approval is refused unless the plan computed now has exactly the held plan's changes (object, action, authority and introducing commit).
    - It records an approval for each introducing commit, at the highest authority its held changes need, inside the apply transaction, so the same changes stay authorized under later commits. A later approval never lowers one already recorded.
-   - `config.source.apply` without `dryRun` needs `commit` set to the reviewed head.
-   - `config.source.apply` with `dryRun` returns an `ExecutionPlan` with a `planId`. `activities.patch` runs exactly that plan, and refuses it when it is held or when the head or the changes have moved.
+   - The `config-repo.apply` settings action without `dryRun` needs `commit` set to the reviewed head.
+   - The `config-repo.apply` settings action with `dryRun` returns an `ExecutionPlan` with a `planId`. `activities.patch` runs exactly that plan, and refuses it when it is held or when the head or the changes have moved.
    - All git work (reading the tree, walking the history, reading signatures) runs before the database write lock is taken, once per commit however many changes there are. Under the lock the plan is computed again, and when the applied commit or the live rows have moved it is prepared again.
    - A head whose apply is refused is recorded as failed and is not retried until a new commit arrives.
    - A transient failure (a git process that cannot start, a busy database, or the live configuration moving between plan and apply) is not recorded against the head. The watcher retries it after 5 seconds, doubling up to the poll interval.
@@ -130,7 +132,7 @@ Every step is recorded with its commit and actor: webhook, pull, plan, reject, h
 
 ## Proposing a change
 
-`config.source.propose` (admin, `dryRun` plans) writes to the config repo
+The `config-repo.propose` settings action (admin, `dryRun` plans) writes to the config repo
 without ever holding admin signing authority. It takes a fleet `document`
 under `config/_fleet/`, the whole new `text`, the `base` commit the edit was
 made against and a `title`. It validates the text against the document's typed
@@ -140,10 +142,10 @@ applied branch) and opens a change request through the registered
 `change_host` backend. A forge plugin provides that backend with two ops,
 `open` (`ChangeProposal` to `ChangeRequest`) and `status` (`ChangeRef` to
 `ChangeRequest`), so core knows no forge. Open proposals are rechecked through
-`status` every quick-view refresh.
+`status`.
 
 The config repo must require signed commits; with `allow_unsigned` set,
-`config.source.propose` refuses. `setting` and `value`, when given, must name a
+`config-repo.propose` refuses. `setting` and `value`, when given, must name a
 setting declared for that document and one of its choices.
 
 ### Merging a proposal

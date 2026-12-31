@@ -10,9 +10,7 @@ name = "config_source"
 path = "src/lib.rs"
 
 [dependencies]
-fleet-config = { workspace = true }
 orca = { workspace = true }
-dispatch = { workspace = true, default-features = true }
 contract = { workspace = true }
 db = { workspace = true, default-features = true }
 

@@ -10,7 +10,6 @@ name = "system_services"
 path = "src/lib.rs"
 
 [dependencies]
-mesh = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
@@ -20,7 +19,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }
-net = { workspace = true }
 scrub = { workspace = true }
 db = { workspace = true, default-features = true }
 notifications = { workspace = true, default-features = true }
@@ -33,7 +31,6 @@ anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 tracing = { workspace = true }
-clap = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]

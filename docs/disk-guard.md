@@ -42,9 +42,7 @@ notification backends when the level rises or recovers. A drop from critical
 to warn updates the row without a push. Recovery dismisses the row.
 
 The fullest volume, with `availGb`, travels to every member in
-`system.detail`'s `disk`. `home.view` "Needs you", `quick.view` "Needs
-attention" and the storage overview each show low-disk members with a "Free up
-space…" plan offer for that member.
+`system.detail`'s `disk`.
 
 ## Growth prediction
 

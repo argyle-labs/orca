@@ -965,13 +965,6 @@ fn the_native_format_writes_what_it_reads() {
 }
 
 #[test]
-fn status_and_diff_need_admin() {
-    for verb in ["config.source.status", "config.source.diff"] {
-        assert_eq!(dispatch::required_role(verb), Some("admin"), "{verb}");
-    }
-}
-
-#[test]
 fn a_control_character_in_the_author_never_forges_a_signature() {
     let h = Harness::new().unwrap();
     h.bind_super_admin().unwrap();

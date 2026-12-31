@@ -1,25 +1,6 @@
 use anyhow::{Context, Result};
 use contract::release_host::{ForgeRelease, ReleaseHost, ReleaseState, SetPrerelease};
 
-#[orca::object(args, verbatim)]
-pub struct ReleasePromoteArgs {
-    #[arg(long)]
-    #[orca(description = "Plain version to promote, e.g. `0.3.1` (leading `v` optional).")]
-    pub version: String,
-    #[arg(long, value_delimiter = ',')]
-    #[orca(
-        default,
-        description = "Plugin names whose release of the same version is promoted alongside orca."
-    )]
-    pub plugins: Vec<String>,
-    #[arg(long)]
-    #[orca(
-        optional,
-        description = "Release host to use. Omit when exactly one is registered."
-    )]
-    pub host: Option<String>,
-}
-
 #[orca::object(copy, eq)]
 pub enum PromoteAction {
     #[orca(description = "The prerelease flag is cleared; the release ships to stable.")]
@@ -34,15 +15,6 @@ pub struct PromoteStep {
     pub repo_url: String,
     pub tag: String,
     pub action: PromoteAction,
-}
-
-#[orca::object(no_clone)]
-pub struct ReleasePromoteOutput {
-    pub tag: String,
-    pub host: String,
-    #[orca(description = "`true` when the steps were applied; `false` for a dry run.")]
-    pub applied: bool,
-    pub steps: Vec<PromoteStep>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,36 +114,6 @@ async fn targets(ctx: &contract::ToolCtx, plugins: &[String]) -> Result<Vec<Prom
         });
     }
     Ok(out)
-}
-
-#[orca::tool(
-    id = "019b5c3e-6a41-7d2e-9f0b-3c8e1a4d7b62",
-    domain = "release",
-    verb = "promote",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Promote one plain version from beta to stable by clearing the prerelease flag on its orca release and on the same version of each named plugin, through the registered release host. Nothing rebuilds: stable gets the assets beta already has. Every release must be published with assets before anything changes. `dryRun` returns the plan without changing anything."
-)]
-async fn release_promote(
-    args: ReleasePromoteArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<ReleasePromoteOutput> {
-    let ReleasePromoteArgs {
-        version,
-        plugins,
-        host,
-    } = args;
-    let tag = plain_tag(&version)?;
-    let host = contract::release_host::select_host(host.as_deref())?;
-    let targets = targets(ctx, &plugins).await?;
-    let steps = promote(host.as_ref(), &tag, &targets, ctx.dry_run()).await?;
-    Ok(ReleasePromoteOutput {
-        tag,
-        host: host.name().to_owned(),
-        applied: !ctx.dry_run(),
-        steps,
-    })
 }
 
 #[cfg(test)]
