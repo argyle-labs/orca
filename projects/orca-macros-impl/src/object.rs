@@ -94,9 +94,11 @@ impl ObjectAttr {
                 }
             }
         }
-        if !out.table_extras.is_empty() && !matches!(out.body, ObjectKind::Row(_)) {
+        if let Some(first) = out.table_extras.first()
+            && !matches!(out.body, ObjectKind::Row(_))
+        {
             return Err(syn::Error::new_spanned(
-                &out.table_extras[0],
+                first,
                 "`index` and `trigger` belong to a `table = \"...\"` row",
             ));
         }

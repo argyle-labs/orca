@@ -108,8 +108,8 @@ pub struct ModelRow {
 ```
 
 - **The row struct is the only source of truth for the schema.** It lives in the domain crate, next to that domain's store. It may hold internal columns the API never shows.
-- **Column keys**: `key` (exactly one), `unique`, `index`, `references = Row`, `default = <literal>` or `default = now`, `optional` (nullable), `was = "old"` (rename), `drop` (remove; the field reads as its `Default`).
-- **Table keys**: `index(name = "x", columns = ["a", "b"], unique, where = "a = 1")` declares a named, unique or partial index; `trigger(name = "x", sql = "CREATE TRIGGER ...")` declares a trigger.
+- **Column keys**: one of `key` (exactly one per table), `unique` or `index`; `references = Row`, `default = <literal>` or `default = now`, `optional` (nullable), `was = "old"` (rename), `drop` (remove; the field reads as its `Default`).
+- **Table keys**: `index(name = "x", columns = ["a", "b"], unique, filter = "a = 1")` declares a named, unique or partial index; `trigger(name = "x", sql = "CREATE TRIGGER ...")` declares a trigger.
 - **Columns follow field types.** `String`, `Id` and `Timestamp` are `TEXT`; integers and `bool` are `INTEGER`; `f64` is `REAL`; `Option<T>` is nullable. Enums are `TEXT`: `db::text_column!` for a serde enum, or `impl db::schema::Column` with `KIND = Text` for an `orca::object` enum, which already reads and writes its string and refuses an unknown one with an error naming it. Any other type is a compile error.
 - **Each table gets a typed store**, `db::table::Table<Row>`: `get`, `matching`, `page` (filter, search, sort and keyset cursor in SQL), `insert`, `update(key, changes)`, `upsert`, `delete`. `update` writes only the fields set in the generated `<Row>Changes`, where every column but the key is an `Option`. `db::table::in_transaction(|tx| ...)` runs writes to several tables in one transaction; `db::table::reading(|tx| ...)` reads. Callers never see a connection.
 - **The resource composes the tables.** Its `Resource` impl loads and stores through the table stores, with every write in one transaction. Draft, Changes and the response type stay separate from the rows. A plain hand-written `From` is fine where a resource maps from one row. A resource whose fields differ from its columns overrides `Resource::list` and builds a `db::table::Listing` that names the columns.
@@ -118,7 +118,8 @@ pub struct ModelRow {
 - **What it generates**: create and drop table, add column, rename column, create and drop index. A change SQLite cannot `ALTER` (type, nullability, key, reference or default) rebuilds the table: create, copy, drop, rename, then recreate every index and trigger. Its down file is marked `-- irreversible`.
 - **Refused**: a column removed without `drop`, a rename without `was`, a new required column without `default`.
 - **The drift gate**: each table-declaring crate has a test that `include_str!`s `schema.lock` and fails when its declarations disagree, so a change to the lock, the db crate or the crate selects that test in pre-push and in CI's crate hashes. `scripts/check-migration-order.sh` fails pre-push and CI when a new migration is not newer than main's newest.
-- **Hand-written migrations** carry data reshapes (backfills), next to the generated ones. 
+- **A table that predates the generator** gets its lock entry seeded to match the live table, so its first `migrate` writes nothing for it.
+- **Hand-written migrations** carry data reshapes (backfills), next to the generated ones, with a later timestamp.
 - **At startup** each database runs pending migrations once, records them in `schema_migrations`, and rolls back any that fail.
 
 ## Store and caching

@@ -416,8 +416,11 @@ fn cmd_db_migrate(name: Option<&str>, check: bool) -> Result<()> {
     }
     let name = name.ok_or_else(|| anyhow::anyhow!("give the migration a `--name`"))?;
     match db::schema::migrate(&root, name)? {
-        Some(stem) => println!("wrote {}.{{up,down}}.sql and schema.lock", stem.display()),
-        None => println!("no schema change; schema.lock is current"),
+        Some(stem) => say(format_args!(
+            "wrote {}.{{up,down}}.sql and schema.lock",
+            stem.display()
+        ))?,
+        None => say("no schema change; schema.lock is current")?,
     }
     Ok(())
 }
@@ -550,6 +553,16 @@ async fn run() -> Result<()> {
     dispatch::init()?;
     system::init()?;
 
+    if let Ok(Cli {
+        command:
+            Some(Command::Db {
+                action: DbAction::Migrate { name, check },
+            }),
+    }) = Cli::try_parse()
+    {
+        return cmd_db_migrate(name.as_deref(), check);
+    }
+
     if let Some(result) = route_registered_op(&env, dev_mode).await {
         return result;
     }
@@ -558,12 +571,6 @@ async fn run() -> Result<()> {
 
     if let Some(Command::Hook { action }) = cli.command {
         return hook_cmd::cmd_hook(action, &env);
-    }
-    if let Some(Command::Db {
-        action: DbAction::Migrate { name, check },
-    }) = cli.command
-    {
-        return cmd_db_migrate(name.as_deref(), check);
     }
 
     let config =

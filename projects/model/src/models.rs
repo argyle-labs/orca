@@ -357,7 +357,7 @@ fn all() -> anyhow::Result<Vec<OrcaModel>> {
     crate::rows::all()?.into_iter().map(item).collect()
 }
 
-fn sort_column(key: ModelSortKey) -> &'static str {
+const fn sort_column(key: ModelSortKey) -> &'static str {
     match key {
         ModelSortKey::Name => "id",
         ModelSortKey::Provider => "provider",
@@ -414,9 +414,9 @@ fn listing(query: &Query<OrcaModel>) -> anyhow::Result<Option<Listing>> {
     }))
 }
 
-fn listed(query: Query<OrcaModel>) -> anyhow::Result<Page<OrcaModel>> {
-    let Some(listing) = listing(&query)? else {
-        return contract::paging::paged::<OrcaModel>(all()?, &query);
+fn listed(query: &Query<OrcaModel>) -> anyhow::Result<Page<OrcaModel>> {
+    let Some(listing) = listing(query)? else {
+        return contract::paging::paged::<OrcaModel>(all()?, query);
     };
     let page = Table::<ModelRow>::page(&listing)?;
     let items = page
@@ -444,7 +444,7 @@ fn named(name: &str) -> anyhow::Result<OrcaModel> {
     item(row)
 }
 
-fn store_key(tx: &db::table::Tx<'_>, name: &str, api_key: Option<&str>) -> anyhow::Result<()> {
+fn store_key(tx: db::table::Tx<'_>, name: &str, api_key: Option<&str>) -> anyhow::Result<()> {
     match api_key.map(str::trim) {
         Some("") => forget_key(tx, name),
         Some(key) => {
@@ -459,7 +459,7 @@ fn store_key(tx: &db::table::Tx<'_>, name: &str, api_key: Option<&str>) -> anyho
     }
 }
 
-fn forget_key(tx: &db::table::Tx<'_>, name: &str) -> anyhow::Result<()> {
+fn forget_key(tx: db::table::Tx<'_>, name: &str) -> anyhow::Result<()> {
     if let Some(secret) = tx.get::<ModelSecretRow, _>(&name)? {
         tx.delete::<ModelSecretRow, _>(&name)?;
         tx.secret_delete(&secret.secret)?;
@@ -471,7 +471,7 @@ fn written(
     is_default: bool,
     api_key: Option<&str>,
     name: &str,
-    write: impl FnOnce(&db::table::Tx<'_>) -> anyhow::Result<()>,
+    write: impl FnOnce(db::table::Tx<'_>) -> anyhow::Result<()>,
 ) -> anyhow::Result<()> {
     db::table::in_transaction(|tx| {
         if is_default {
@@ -540,7 +540,7 @@ impl Resource for OrcaModel {
     fn list(query: Query<Self>, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Page<Self>>> {
         Box::pin(async move {
             Self::require(Method::List)?;
-            listed(query)
+            listed(&query)
         })
     }
 
@@ -807,13 +807,11 @@ mod tests {
                 )
                 .await,
             );
-            let row = db::table::Table::<ModelRow>::get(&"rows").unwrap().unwrap();
+            let row = Table::<ModelRow>::get(&"rows").unwrap().unwrap();
             assert_eq!(row.provider, ModelProvider::Backend);
             assert_eq!(row.endpoint.as_deref(), Some("remote"));
             assert!(row.is_default && row.enabled);
-            let secret = db::table::Table::<ModelSecretRow>::get(&"rows")
-                .unwrap()
-                .unwrap();
+            let secret = Table::<ModelSecretRow>::get(&"rows").unwrap().unwrap();
             assert_eq!(secret.secret, "model.rows.api_key");
             assert_eq!(
                 backend_api_key("remote", "m").as_deref(),
@@ -938,6 +936,47 @@ mod tests {
                 .unwrap_err()
                 .to_string();
             assert!(err.contains("no model"), "{err}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_list_filters_sorts_and_pages_by_keyset_in_sql() {
+        with_db(|| async {
+            let ctx = test_ctx();
+            for name in ["a", "b", "c"] {
+                applied(
+                    OrcaModel::create(draft(name, ModelProvider::Ollama, Some("http://h")), &ctx)
+                        .await,
+                );
+            }
+            applied(
+                OrcaModel::create(draft("z", ModelProvider::Lmstudio, Some("http://h")), &ctx)
+                    .await,
+            );
+            let query = |cursor: Option<String>| Query::<OrcaModel> {
+                cursor,
+                limit: Some(2),
+                q: None,
+                filter: ModelFilter {
+                    provider: Some(ModelProvider::Ollama),
+                    ..ModelFilter::default()
+                },
+                sort: Some(contract::api::Sort {
+                    key: ModelSortKey::Name,
+                    dir: SortDir::Desc,
+                }),
+            };
+            let names = |page: &Page<OrcaModel>| -> Vec<String> {
+                page.items.iter().map(|m| m.name.clone()).collect()
+            };
+            let first = OrcaModel::list(query(None), &ctx).await.unwrap();
+            assert_eq!(names(&first), ["c", "b"]);
+            let second = OrcaModel::list(query(first.next_cursor.clone()), &ctx)
+                .await
+                .unwrap();
+            assert_eq!(names(&second), ["a"]);
+            assert!(first.next_cursor.is_some() && second.next_cursor.is_none());
         })
         .await;
     }

@@ -116,7 +116,7 @@ fn a_column_removed_without_drop_is_refused() {
 
 #[orca::object(
     table = "gadgets",
-    index(name = "gadgets_one_main", columns = ["main"], unique, where = "main = 1"),
+    index(name = "gadgets_one_main", columns = ["main"], unique, filter = "main = 1"),
     trigger(
         name = "gadgets_stamp",
         sql = "CREATE TRIGGER gadgets_stamp AFTER INSERT ON gadgets BEGIN SELECT 1; END"
@@ -131,7 +131,7 @@ struct GadgetV1 {
 
 #[orca::object(
     table = "gadgets",
-    index(name = "gadgets_one_main", columns = ["main"], unique, where = "main = 1"),
+    index(name = "gadgets_one_main", columns = ["main"], unique, filter = "main = 1"),
     trigger(
         name = "gadgets_stamp",
         sql = "CREATE TRIGGER gadgets_stamp AFTER INSERT ON gadgets BEGIN SELECT 1; END"
@@ -160,5 +160,20 @@ fn a_rebuild_recreates_named_indexes_and_triggers_after_the_copy() {
         ),
         "{}",
         v2.up
+    );
+}
+
+#[test]
+fn a_dropped_column_reads_as_its_default() {
+    use crate::table::TableRow;
+    let conn = rusqlite::Connection::open_in_memory().unwrap();
+    let row = conn
+        .query_row("SELECT 'w' AS id, 't' AS title, 3 AS count", [], |row| {
+            WidgetV3::read(row)
+        })
+        .unwrap();
+    assert_eq!(
+        (row.id.as_str(), row.title.as_str(), row.count, row.note),
+        ("w", "t", Some(3), None)
     );
 }

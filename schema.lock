@@ -1,0 +1,80 @@
+[table.model_secrets]
+indexes = []
+triggers = []
+
+[[table.model_secrets.columns]]
+name = "model"
+type = "text"
+nullable = false
+constraint = "key"
+references = "models(id)"
+
+[[table.model_secrets.columns]]
+name = "secret"
+type = "text"
+nullable = false
+
+[[table.models.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.models.columns]]
+name = "provider"
+type = "text"
+nullable = false
+
+[[table.models.columns]]
+name = "endpoint"
+type = "text"
+nullable = true
+
+[[table.models.columns]]
+name = "model_name"
+type = "text"
+nullable = false
+
+[[table.models.columns]]
+name = "is_default"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.models.columns]]
+name = "enabled"
+type = "integer"
+nullable = false
+default = "1"
+
+[[table.models.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.models.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.models.columns]]
+name = "uuid"
+type = "text"
+nullable = true
+constraint = "unique"
+
+[[table.models.indexes]]
+name = "models_one_default"
+columns = ["is_default"]
+unique = true
+filter = "is_default = 1"
+
+[[table.models.indexes]]
+name = "idx_models_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.models.triggers]]
+name = "models_uuidv7_autofill"
+sql = "CREATE TRIGGER models_uuidv7_autofill AFTER INSERT ON models WHEN NEW.uuidv7 IS NULL BEGIN UPDATE models SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"

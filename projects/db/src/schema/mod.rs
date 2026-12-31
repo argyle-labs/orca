@@ -17,6 +17,13 @@ pub enum ColumnKind {
     Real,
 }
 
+#[orca::object(no_schema, copy, eq, no_default, rename_all = "kebab-case")]
+pub enum Constraint {
+    Key,
+    Unique,
+    Index,
+}
+
 impl ColumnKind {
     #[must_use]
     pub const fn sql(self) -> &'static str {
@@ -54,20 +61,18 @@ impl<R> Column for utils::id::Id<R> {
     const KIND: ColumnKind = ColumnKind::Text;
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ColumnSchema {
     pub name: &'static str,
     pub kind: ColumnKind,
     pub nullable: bool,
-    pub key: bool,
-    pub unique: bool,
-    pub index: bool,
+    pub constraint: Option<Constraint>,
     pub references: Option<&'static TableSchema>,
     pub default: Option<&'static str>,
     pub was: Option<&'static str>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct IndexSchema {
     pub name: &'static str,
     pub columns: &'static [&'static str],
@@ -75,13 +80,13 @@ pub struct IndexSchema {
     pub filter: Option<&'static str>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct TriggerSchema {
     pub name: &'static str,
     pub sql: &'static str,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct TableSchema {
     pub name: &'static str,
     pub columns: &'static [ColumnSchema],
@@ -94,7 +99,7 @@ pub trait Declared {
     const SCHEMA: TableSchema;
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Registered(pub &'static TableSchema);
 
 inventory::collect!(Registered);
@@ -158,7 +163,8 @@ pub fn check(root: &Path) -> anyhow::Result<()> {
 
 pub fn check_drift(lock: &str) -> anyhow::Result<()> {
     let lock = Lock::parse(lock)?;
-    let stale: Vec<&str> = declarations()
+    let declared = declarations();
+    let stale: Vec<&str> = declared
         .iter()
         .filter(|declared| lock.table.get(&declared.name) != Some(&declared.table))
         .map(|declared| declared.name.as_str())

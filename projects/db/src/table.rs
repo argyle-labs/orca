@@ -157,12 +157,12 @@ impl<R: TableRow> Table<R> {
 #[derive(Debug, Clone, Copy)]
 pub struct Tx<'a>(&'a rusqlite::Connection);
 
-pub fn in_transaction<T>(f: impl FnOnce(&Tx<'_>) -> Result<T>) -> Result<T> {
-    Db::process().tx(|tx| f(&Tx(tx)))
+pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
+    Db::process().tx(|tx| f(Tx(tx)))
 }
 
-pub fn reading<T>(f: impl FnOnce(&Tx<'_>) -> Result<T>) -> Result<T> {
-    Db::process().read(|conn| f(&Tx(conn)))
+pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
+    Db::process().read(|conn| f(Tx(conn)))
 }
 
 impl Tx<'_> {
@@ -221,11 +221,11 @@ impl Tx<'_> {
     }
 
     pub fn update<R: Changeable, K: ToSql>(&self, key: &K, changes: &R::Changes) -> Result<bool> {
-        let changed = R::changed(changes)?;
-        if changed.is_empty() {
+        let columns = R::changed(changes)?;
+        if columns.is_empty() {
             return Ok(self.get::<R, K>(key)?.is_some());
         }
-        let sets = changed
+        let sets = columns
             .iter()
             .enumerate()
             .map(|(i, (c, _))| format!("{c} = ?{}", i + 1))
@@ -235,9 +235,9 @@ impl Tx<'_> {
             "UPDATE {} SET {sets} WHERE {} = ?{}",
             R::TABLE,
             R::KEY,
-            changed.len() + 1
+            columns.len() + 1
         );
-        let mut values: Vec<Value> = changed.into_iter().map(|(_, v)| v).collect();
+        let mut values: Vec<Value> = columns.into_iter().map(|(_, v)| v).collect();
         values.push(value(key)?);
         Ok(self.0.execute(&sql, params_from_iter(values))? > 0)
     }

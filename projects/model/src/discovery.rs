@@ -187,7 +187,7 @@ pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
             if let Some(url) = m.endpoint.filter(|u| u.starts_with("http"))
                 && !endpoints.iter().any(|(_, u)| u == &url)
             {
-                endpoints.push((m.provider, url));
+                endpoints.push((m.provider.as_str().to_owned(), url));
             }
         }
     }

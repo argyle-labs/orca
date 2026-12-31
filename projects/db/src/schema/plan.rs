@@ -4,8 +4,8 @@ use std::fmt::Write as _;
 use anyhow::{Result, bail};
 
 use super::{
-    ColumnSchema, IndexSchema, Lock, LockedColumn, LockedIndex, LockedTable, LockedTrigger,
-    TableSchema, TriggerSchema,
+    ColumnSchema, Constraint, IndexSchema, Lock, LockedColumn, LockedIndex, LockedTable,
+    LockedTrigger, TableSchema, TriggerSchema,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +25,7 @@ pub struct Plan {
 
 impl Plan {
     #[must_use]
-    pub fn is_empty(&self) -> bool {
+    pub const fn is_empty(&self) -> bool {
         self.up.is_empty()
     }
 }
@@ -34,7 +34,7 @@ fn reference(target: &TableSchema) -> String {
     let keys: Vec<&str> = target
         .columns
         .iter()
-        .filter(|c| c.key)
+        .filter(|c| c.constraint == Some(Constraint::Key))
         .map(|c| c.name)
         .collect();
     format!("{}({})", target.name, keys.join(", "))
@@ -45,9 +45,7 @@ fn locked(column: &ColumnSchema) -> LockedColumn {
         name: column.name.to_owned(),
         kind: column.kind,
         nullable: column.nullable,
-        key: column.key,
-        unique: column.unique,
-        index: column.index,
+        constraint: column.constraint,
         references: column.references.map(reference),
         default: column.default.map(str::to_owned),
     }
@@ -155,7 +153,7 @@ impl Pair<'_> {
         self.old.is_some_and(|old| {
             old.kind != self.new.kind
                 || old.nullable != self.new.nullable
-                || old.key != self.new.key
+                || (old.is_key() != self.new.is_key())
                 || old.references != self.new.references
                 || old.default != self.new.default
         })
@@ -163,7 +161,7 @@ impl Pair<'_> {
 
     fn added_in_place(&self) -> bool {
         self.old.is_none()
-            && !self.new.key
+            && !self.new.is_key()
             && !self
                 .new
                 .default
@@ -189,9 +187,9 @@ impl Step {
             .iter()
             .filter(|o| !pairs.iter().any(|p| p.old == Some(*o)))
             .collect();
-        let rebuild = pairs.iter().any(|p| p.reshaped())
+        let rebuild = pairs.iter().any(Pair::reshaped)
             || pairs.iter().any(|p| p.old.is_none() && !p.added_in_place())
-            || dropped.iter().any(|d| d.key || d.references.is_some());
+            || dropped.iter().any(|d| d.is_key() || d.references.is_some());
         if rebuild {
             return Ok(Self {
                 up: rebuild_table(name, &declaration.table, &pairs),
@@ -278,7 +276,7 @@ fn pair<'a>(declaration: &'a Declaration, old: &'a LockedTable) -> Result<Vec<Pa
         }
     }
     for p in pairs.iter().filter(|p| p.old.is_none()) {
-        if !p.new.nullable && !p.new.key && p.new.default.is_none() {
+        if !p.new.nullable && !p.new.is_key() && p.new.default.is_none() {
             bail!(
                 "new column `{name}.{}` is required: give it a `default`, or make it optional",
                 p.new.name
@@ -297,7 +295,7 @@ fn column_def(column: &LockedColumn, inline_key: bool) -> String {
     if inline_key {
         sql.push_str(" PRIMARY KEY");
     }
-    if !column.nullable && !column.key {
+    if !column.nullable && !column.is_key() {
         sql.push_str(" NOT NULL");
     }
     if let Some(default) = &column.default {
@@ -330,8 +328,16 @@ fn extras(name: &str, table: &LockedTable) -> Vec<Extra> {
     let columns = table
         .columns
         .iter()
-        .filter(|c| (c.unique || c.index) && !c.key)
-        .map(|c| index(name, &format!("{name}_{}", c.name), &c.name, c.unique, None));
+        .filter(|c| matches!(c.constraint, Some(Constraint::Unique | Constraint::Index)))
+        .map(|c| {
+            index(
+                name,
+                &format!("{name}_{}", c.name),
+                &c.name,
+                c.constraint == Some(Constraint::Unique),
+                None,
+            )
+        });
     let named = table.indexes.iter().map(|i| {
         index(
             name,
@@ -351,12 +357,12 @@ fn extras(name: &str, table: &LockedTable) -> Vec<Extra> {
 fn create_table_only(name: &str, columns: &[LockedColumn]) -> String {
     let keys: Vec<&str> = columns
         .iter()
-        .filter(|c| c.key)
+        .filter(|c| c.is_key())
         .map(|c| c.name.as_str())
         .collect();
     let mut lines: Vec<String> = columns
         .iter()
-        .map(|c| column_def(c, c.key && keys.len() == 1))
+        .map(|c| column_def(c, c.is_key() && keys.len() == 1))
         .collect();
     if keys.len() > 1 {
         lines.push(format!("PRIMARY KEY ({})", keys.join(", ")));

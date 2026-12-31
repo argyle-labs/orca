@@ -10,7 +10,7 @@ impl Column for ModelProvider {
 
 #[orca::object(
     table = "models",
-    index(name = "models_one_default", columns = ["is_default"], unique, where = "is_default = 1"),
+    index(name = "models_one_default", columns = ["is_default"], unique, filter = "is_default = 1"),
     index(name = "idx_models_uuidv7", columns = ["uuidv7"], unique),
     trigger(
         name = "models_uuidv7_autofill",
@@ -59,7 +59,7 @@ pub fn default() -> Result<Option<ModelRow>> {
     Ok(Table::<ModelRow>::matching(&IS_DEFAULT)?.into_iter().next())
 }
 
-pub fn clear_default(tx: &Tx<'_>) -> Result<()> {
+pub fn clear_default(tx: Tx<'_>) -> Result<()> {
     for current in tx.matching::<ModelRow>(&IS_DEFAULT)? {
         tx.update::<ModelRow, _>(
             &current.id,
