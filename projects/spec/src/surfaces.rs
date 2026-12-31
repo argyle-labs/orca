@@ -5,7 +5,7 @@ use utils::json::UpstreamJson;
 use anyhow::{Context, Result, anyhow, bail};
 use contract::invocation_scope::{VerbGate, VerbGates};
 use contract::{CallerIdentity, ToolCtx};
-use openapi::surface::{ApiOp, ApiSurface, EndpointBinding, SurfaceKind};
+use openapi::surface::{ApiOp, ApiSurface, EndpointBinding, EndpointColumn, SurfaceKind};
 use plugin_abi::{DbOp, DbRow, DbValue, SecretOp, ToolRole};
 use utils::route::Route;
 
@@ -555,13 +555,17 @@ fn resolve_endpoint(
 ) -> Result<EndpointTarget> {
     let row =
         utils::reactor::off_async_worker(|| endpoint_row(plugin, &surface.endpoint, endpoint))?;
-    let fields = &surface.endpoint.fields;
-    if row.get(&fields.enabled).is_some_and(|v| !truthy(v)) {
+    if row
+        .get(EndpointColumn::Enabled.as_str())
+        .is_some_and(|v| !truthy(v))
+    {
         bail!("{tool}: endpoint `{endpoint}` is disabled");
     }
     Ok(EndpointTarget {
-        insecure: row.get(&fields.insecure).is_some_and(truthy),
-        routes: routes_of(&row, &fields.routes)
+        insecure: row
+            .get(EndpointColumn::Insecure.as_str())
+            .is_some_and(truthy),
+        routes: routes_of(&row, EndpointColumn::Routes.as_str())
             .map_err(|e| anyhow!("{tool}: endpoint `{endpoint}`: {e:#}"))?,
         columns: auth_columns(surface, &row)
             .map_err(|e| anyhow!("{tool}: endpoint `{endpoint}`: {e:#}"))?,

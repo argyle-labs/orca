@@ -7,7 +7,7 @@ use ::openapi::surface::{
     SurfaceKind, ToolRole,
 };
 pub use ::openapi::surface::{
-    Auth as SurfaceAuth, AuthScheme, EndpointBinding, EndpointFields, ResponseRules,
+    Auth as SurfaceAuth, AuthScheme, EndpointBinding, EndpointColumn, ResponseRules,
 };
 use anyhow::{Context, Result, bail};
 use serde_json::Map;

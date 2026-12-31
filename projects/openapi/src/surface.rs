@@ -51,8 +51,6 @@ pub struct EndpointBinding {
     #[orca(default = "name")]
     pub key: String,
     #[orca(default)]
-    pub fields: EndpointFields,
-    #[orca(default)]
     pub columns: Vec<String>,
     #[orca(default)]
     pub public_columns: Vec<String>,
@@ -63,32 +61,17 @@ impl Default for EndpointBinding {
         Self {
             table: Self::orca_default_table(),
             key: Self::orca_default_key(),
-            fields: EndpointFields::default(),
             columns: Vec::new(),
             public_columns: Vec::new(),
         }
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[orca(deny_unknown_fields)]
-pub struct EndpointFields {
-    #[orca(default = "routes")]
-    pub routes: String,
-    #[orca(default = "insecure")]
-    pub insecure: String,
-    #[orca(default = "enabled")]
-    pub enabled: String,
-}
-
-impl Default for EndpointFields {
-    fn default() -> Self {
-        Self {
-            routes: Self::orca_default_routes(),
-            insecure: Self::orca_default_insecure(),
-            enabled: Self::orca_default_enabled(),
-        }
-    }
+#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+pub enum EndpointColumn {
+    Routes,
+    Insecure,
+    Enabled,
 }
 
 #[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
@@ -945,18 +928,16 @@ mod tests {
         let s = ApiSurface::parse(
             &json!({
                 "format": FORMAT, "surface": "s", "kind": "openapi", "ops": [],
-                "endpoint": {"table": "hosts", "key": "id", "fields": {"routes": "addrs"}}
+                "endpoint": {"table": "hosts", "key": "id"}
             })
             .to_string(),
         )
         .unwrap();
         assert_eq!(s.endpoint.table, "hosts");
         assert_eq!(s.endpoint.key, "id");
-        assert_eq!(s.endpoint.fields.routes, "addrs");
-        assert_eq!(s.endpoint.fields.insecure, "insecure");
         let bad = json!({
             "format": FORMAT, "surface": "s", "kind": "openapi", "ops": [],
-            "endpoint": {"fields": {"bogus": "x"}}
+            "endpoint": {"fields": {"routes": "addrs"}}
         });
         assert!(ApiSurface::parse(&bad.to_string()).is_err());
     }
