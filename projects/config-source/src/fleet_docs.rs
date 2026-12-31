@@ -126,24 +126,6 @@ pub fn check_source(doc: &FleetDocument, source: Option<&str>) -> FleetDocumentC
     }
 }
 
-#[must_use]
-pub fn check_tree(tree: &crate::git::Tree) -> Vec<FleetDocumentCheck> {
-    let mut checks: Vec<FleetDocumentCheck> = inventory::iter::<FleetDocument>
-        .into_iter()
-        .map(|doc| {
-            let path = Path::new("config").join(FLEET_DIR).join(doc.file);
-            let source = tree
-                .files
-                .iter()
-                .find(|f| f.path == path)
-                .map(|f| f.text.as_str());
-            check_source(doc, source)
-        })
-        .collect();
-    checks.sort_by(|a, b| a.file.cmp(&b.file));
-    checks
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

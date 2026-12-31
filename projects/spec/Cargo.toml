@@ -15,7 +15,6 @@ clap = { workspace = true }
 orca = { workspace = true }
 contract = { workspace = true }
 db = { workspace = true, default-features = true }
-db-remote = { workspace = true }
 graphql = { workspace = true, default-features = true }
 mcp = { workspace = true, features = ["db"] }
 openapi = { workspace = true }
@@ -26,7 +25,6 @@ plugin-abi = { workspace = true }
 
 serde_json = { workspace = true }
 anyhow = { workspace = true }
-tracing = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
 scrub = { workspace = true }

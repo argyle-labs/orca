@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use contract::change_host::{ChangeProposal, ChangeRef, ChangeRequest, ChangeStatus};
+use contract::change_host::{ChangeRef, ChangeRequest, ChangeStatus};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use rusqlite::{Connection, OptionalExtension, params};
 
@@ -106,13 +106,6 @@ pub struct Proposal {
     pub setting: Option<String>,
     #[orca(optional)]
     pub value: Option<String>,
-}
-
-#[orca::object(verbatim, no_clone)]
-#[orca(untagged)]
-pub enum ProposeOutput {
-    Plan(Box<ExecutionPlan>),
-    Proposed(Proposal),
 }
 
 pub fn web_url(clone_url: &str) -> Result<String> {
@@ -321,86 +314,6 @@ pub fn set_status(conn: &Connection, id: &str, status: ChangeStatus) -> Result<(
         params![id, status_word(status)],
     )?;
     Ok(())
-}
-
-pub async fn refresh_open() -> Result<()> {
-    let open = db::pool::Db::process().read(open_proposals)?;
-    if open.is_empty() {
-        return Ok(());
-    }
-    let host = contract::change_host::select_host(None)?;
-    for p in open {
-        match host.status(p.change.change.clone()).await {
-            Ok(now) if now.status != p.change.status => {
-                db::pool::Db::process().write(|c| set_status(c, &p.id, now.status))?;
-            }
-            Ok(_) => {}
-            Err(e) => tracing::debug!(proposal = %p.id, "change request status unknown: {e:#}"),
-        }
-    }
-    Ok(())
-}
-
-#[orca::tool(
-    id = "019f8d43-6e5c-7f0a-9b32-4c5d6e7f8093",
-    domain = "config.source",
-    verb = "propose",
-    role = "admin",
-    local_only = true,
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Propose a change to a fleet document under `config/_fleet/` for review: validate the new document against its typed schema, commit it on a new `orca/propose/<id>` branch from `base` as orca's own unsigned, non-admin identity, push the branch, and open a change request on the config repo's forge through the registered change host. Nothing changes until a person with `admin` authority merges it with a signed commit and the config pipeline applies it. `dryRun` validates and plans without writing."
-)]
-async fn config_source_propose(
-    args: ProposeArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<ProposeOutput> {
-    check(&args)?;
-    let repo = db::pool::Db::process().read(sync::configured)?;
-    anyhow::ensure!(
-        repo.require_signed,
-        "proposals need a config repo that requires signed commits: with unsigned commits allowed, a merged proposal would apply without an admin's signature"
-    );
-    let repo_url = web_url(&repo.url)?;
-    if ctx.dry_run() {
-        return Ok(ProposeOutput::Plan(Box::new(plan(&args, &repo_url)?)));
-    }
-    let host = contract::change_host::select_host(None)?;
-    let actor = ctx
-        .caller()
-        .map_or_else(|| sync::WATCHER.to_owned(), |c| c.username);
-    let id = utils::id::new();
-    let env = ctx.config.env.clone();
-    let pushed = {
-        let (args, id) = (args.clone(), id.clone());
-        tokio::task::spawn_blocking(move || {
-            sync::serialized(|| {
-                let git = sync::open_git(&repo, &env)?;
-                push(&repo, &git, &args, &id)
-            })
-        })
-        .await??
-    };
-    let change = host
-        .open(ChangeProposal {
-            repo_url: pushed.repo_url,
-            head: pushed.branch.clone(),
-            base: pushed.base_branch,
-            title: args.title.clone(),
-            body: body(&args, &actor),
-        })
-        .await?;
-    let proposal = Proposal {
-        id,
-        document: args.document,
-        branch: pushed.branch,
-        commit: pushed.commit,
-        change,
-        setting: args.setting,
-        value: args.value,
-    };
-    db::pool::Db::process().write(|c| record(c, &proposal))?;
-    Ok(ProposeOutput::Proposed(proposal))
 }
 
 #[cfg(test)]

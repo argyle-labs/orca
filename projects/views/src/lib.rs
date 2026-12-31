@@ -1,16 +1,1 @@
-mod actions;
-pub mod args;
-mod build;
-mod home;
-pub mod model;
-mod nav;
-mod overviews;
-pub mod plugin_updates;
-pub mod quick;
-mod service;
-pub mod settings;
-mod source;
-mod storage;
-mod topology;
-pub mod updates;
 pub mod workload_logs;

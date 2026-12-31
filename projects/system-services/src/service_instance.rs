@@ -87,108 +87,12 @@ pub struct ServiceInstanceListArgs {
     pub cursor: Option<String>,
 }
 
-#[orca::object(default, no_clone)]
-#[orca(default)]
-pub struct ServiceInstanceListOutput {
-    pub endpoints: Vec<ServiceInstanceView>,
-    #[orca(skip_if_none)]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none)]
-    pub total: Option<u64>,
-}
-
-#[orca::tool(
-    id = "77bf7c5c-0ebd-7421-8bba-590dbcb4b4fc",
-    domain = "service.instance",
-    verb = "list",
-    description = "List registered service instances with their typed endpoints."
-)]
-fn service_instance_list(
-    args: ServiceInstanceListArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<ServiceInstanceListOutput> {
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(db::pool::Db::process().read(views)?, &params);
-    Ok(ServiceInstanceListOutput {
-        endpoints: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
-}
-
-#[orca::object(args, no_clone, no_default)]
-pub struct ServiceInstanceDetailArgs {
-    #[arg(long)]
-    #[orca(description = "Instance id or `<provider>/<instance>` name.")]
-    #[arg(help = "Instance id or `<provider>/<instance>` name")]
-    pub name: String,
-}
-
-#[orca::object(no_clone)]
-pub struct ServiceInstanceDetailOutput {
-    pub endpoint: ServiceInstanceView,
-}
-
-#[orca::tool(
-    id = "834dc98f-e71c-75d4-9bde-a9935ea5a325",
-    domain = "service.instance",
-    verb = "detail",
-    description = "Show one service instance with its typed endpoints."
-)]
-fn service_instance_detail(
-    args: ServiceInstanceDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<ServiceInstanceDetailOutput> {
-    let ServiceInstanceDetailArgs { name } = args;
-    let key = name.trim();
-    let endpoint = db::pool::Db::process()
-        .read(views)?
-        .into_iter()
-        .find(|v| v.id == key || v.name == key)
-        .ok_or_else(|| plugin_toolkit::runtime::missing_row_error("service.instance", &name))?;
-    Ok(ServiceInstanceDetailOutput { endpoint })
-}
-
 pub async fn remove(ctx: &contract::ToolCtx, key: &str) -> Result<bool> {
     let Some((id, name)) = endpoint_db::find_key(key.trim())? else {
         return Ok(false);
     };
     crate::service_endpoint::delete_for_instance(ctx, &id).await?;
     endpoint_db::remove(&name)
-}
-
-#[orca::object(args, no_clone, no_default)]
-pub struct ServiceInstanceDeleteArgs {
-    #[arg(long)]
-    #[orca(description = "Instance id or `<provider>/<instance>` name.")]
-    #[arg(help = "Instance id or `<provider>/<instance>` name")]
-    pub name: String,
-}
-
-#[orca::object(no_clone)]
-pub struct ServiceInstanceDeleteOutput {
-    pub name: String,
-    pub changed: bool,
-}
-
-#[orca::tool(
-    id = "d20aea4e-8460-75ea-9369-efca22303b9f",
-    domain = "service.instance",
-    verb = "delete",
-    description = "Remove a service instance and its typed endpoints."
-)]
-async fn service_instance_delete(
-    args: ServiceInstanceDeleteArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<ServiceInstanceDeleteOutput> {
-    let changed = remove(ctx, &args.name).await?;
-    Ok(ServiceInstanceDeleteOutput {
-        name: args.name,
-        changed,
-    })
 }
 
 #[orca::object(

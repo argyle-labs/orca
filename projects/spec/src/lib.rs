@@ -193,55 +193,6 @@ mod mcp_sync {
     }
 }
 
-#[orca::tool(
-    id = "d287de48-fbed-7f58-b650-0b436a27f27d",
-    domain = "spec",
-    verb = "list",
-    description = "List every registered OpenAPI / GraphQL spec — filesystem-resident, DB-backed, and plugin-declared — with per-source metadata."
-)]
-async fn list_specs(args: ListSpecsArgs, ctx: &contract::ToolCtx) -> Result<ListSpecsOutput> {
-    let mut specs = registry::list_specs_in(&SpecsDir::for_ctx(ctx).0).await?;
-    specs.sort_by(|a, b| a.repo.cmp(&b.repo));
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(specs, &params);
-    Ok(ListSpecsOutput {
-        specs: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
-}
-
-#[orca::tool(
-    id = "936eb0a1-3a46-74d4-938b-3e4123749981",
-    domain = "spec",
-    verb = "create",
-    description = "Fetch a JSON OpenAPI spec from `url` and persist it under `name` in orca.db."
-)]
-async fn spec_create(
-    args: RegisterSpecArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<RegisterSpecResult> {
-    registry::register_spec(&args.name, &args.url).await
-}
-
-#[orca::tool(
-    id = "d1ee7969-c098-744b-b1f9-10ecc82e1646",
-    domain = "spec",
-    verb = "delete",
-    description = "Remove a spec from orca.db. Returns `removed: true` when a row was deleted."
-)]
-async fn spec_delete(
-    args: UnregisterSpecArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<UnregisterSpecOutput> {
-    Ok(UnregisterSpecOutput {
-        removed: registry::unregister_spec(&args.name).await?,
-    })
-}
-
 #[derive(Debug, Clone)]
 pub struct SpecsDir(pub std::path::PathBuf);
 
@@ -371,66 +322,6 @@ impl std::fmt::Debug for SpecUpdateOutput {
             Self::Registry(r) => f.debug_tuple("Registry").field(r).finish(),
             Self::SyncMcp(r) => f.debug_tuple("SyncMcp").field(r).finish(),
             Self::Graphql(_) => f.debug_tuple("Graphql").finish_non_exhaustive(),
-        }
-    }
-}
-
-#[orca::tool(
-    id = "8b074d46-be21-7bf1-ba34-fc4f706171d0",
-    domain = "spec",
-    verb = "update",
-    description = "Update a spec surface. `format=openapi` (default) drives the registry: `action=refresh` re-fetches a registered OpenAPI spec from its stored URL; `action=sync_mcp` connects to an MCP server and upserts every advertised repo. `format=graphql` proxies a GraphQL request to a Shopify shop using the supplied shop+token and returns the raw upstream JSON body."
-)]
-async fn spec_update(args: SpecUpdateArgs, ctx: &contract::ToolCtx) -> Result<SpecUpdateOutput> {
-    match args.format {
-        SpecFormat::Graphql => {
-            let repo = args
-                .repo
-                .ok_or_else(|| anyhow!("`repo` is required for format=graphql"))?;
-            let shop = args
-                .shop
-                .ok_or_else(|| anyhow!("`shop` is required for format=graphql"))?;
-            let token = args
-                .token
-                .ok_or_else(|| anyhow!("`token` is required for format=graphql"))?;
-            let query = args
-                .query
-                .ok_or_else(|| anyhow!("`query` is required for format=graphql"))?;
-            let result = graphql::shopify_proxy::proxy_graphql(
-                graphql::shopify_proxy::ShopifyTarget {
-                    repo: &repo,
-                    shop: &shop,
-                    token: &token,
-                },
-                &query,
-                args.variables,
-                args.operation_name.as_deref(),
-            )
-            .await?;
-            Ok(SpecUpdateOutput::Graphql(result))
-        }
-        SpecFormat::Openapi => {
-            let action = args.action.ok_or_else(|| {
-                anyhow!("`action` is required for format=openapi (refresh|sync_mcp)")
-            })?;
-            match action {
-                SpecUpdateAction::Refresh => {
-                    let name = args
-                        .name
-                        .ok_or_else(|| anyhow!("`name` is required for action=refresh"))?;
-                    Ok(SpecUpdateOutput::Registry(
-                        registry::refresh_spec(&name).await?,
-                    ))
-                }
-                SpecUpdateAction::SyncMcp => {
-                    let server = args
-                        .server
-                        .ok_or_else(|| anyhow!("`server` is required for action=sync_mcp"))?;
-                    Ok(SpecUpdateOutput::SyncMcp(
-                        mcp_sync::sync_mcp_specs(&server, &ctx.config).await?,
-                    ))
-                }
-            }
         }
     }
 }

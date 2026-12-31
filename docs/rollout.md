@@ -232,8 +232,8 @@ operator and the per-system result.
 
 A control changes the recorded plan only; the controller acts on it within a
 minute. `--dry-run` checks that the action is allowed without changing anything.
-The same verbs are on REST (`/api/v1/rollout.control` and so on) and MCP
-(`rollout_control` and so on).
+Their REST and MCP tools are retired; see
+[`dev/api-cutover-gaps/config.md`](dev/api-cutover-gaps/config.md).
 
 To stop everything automatic, set the systems to `manual` (or
 `defaults.update = "manual"`) and re-apply. Every system is checked against the
