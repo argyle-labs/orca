@@ -3,7 +3,7 @@ use std::sync::Arc;
 use contract::{CallerIdentity, PeerRef, RemoteExec};
 
 const NEXT_HOP: &str = "019f0000-0000-7000-8000-0000000000c3";
-const AUDIT: &str = "service.instance.audit";
+const READ: &str = "service.instance.list";
 const RELAY: &str = "019f0000-0000-7000-8000-0000000000b2";
 
 fn relayed_ctx(transport: Arc<dyn RemoteExec>) -> contract::ToolCtx {
@@ -133,7 +133,7 @@ async fn a_relay_cannot_sign_the_original_caller_onward() -> anyhow::Result<()> 
     let mut ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy));
     ctx.set_verified_caller(Some(identity("admin", "admin")));
 
-    let Err(err) = dispatch::dispatch(AUDIT, serde_json::json!({}), &ctx).await else {
+    let Err(err) = dispatch::dispatch(READ, serde_json::json!({}), &ctx).await else {
         anyhow::bail!("a relayed caller was re-signed by the relay");
     };
 
@@ -151,7 +151,7 @@ async fn a_relay_never_forwards_its_host_operator_as_the_caller() -> anyhow::Res
     let mut ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy));
     ctx.set_caller(Some(identity("operator", "super-admin")));
 
-    dispatch::dispatch(AUDIT, serde_json::json!({}), &ctx).await?;
+    dispatch::dispatch(READ, serde_json::json!({}), &ctx).await?;
 
     assert_eq!(spy.seen().await, vec![None]);
     Ok(())
@@ -165,7 +165,7 @@ async fn a_local_call_forwards_its_real_caller() -> anyhow::Result<()> {
     ctx.set_peer(Some(NEXT_HOP.into()));
     ctx.set_caller(Some(identity("operator", "super-admin")));
 
-    dispatch::dispatch(AUDIT, serde_json::json!({}), &ctx).await?;
+    dispatch::dispatch(READ, serde_json::json!({}), &ctx).await?;
 
     assert_eq!(spy.seen().await, vec![Some(String::from("operator"))]);
     Ok(())
@@ -176,7 +176,7 @@ async fn a_relayed_forward_with_no_caller_dials_with_no_token() -> anyhow::Resul
     let spy = CallerSpy::around_relay();
     let ctx = relayed_ctx(Arc::<CallerSpy>::clone(&spy));
 
-    let Err(err) = dispatch::dispatch(AUDIT, serde_json::json!({}), &ctx).await else {
+    let Err(err) = dispatch::dispatch(READ, serde_json::json!({}), &ctx).await else {
         anyhow::bail!("{NEXT_HOP} is not a member, so the dial cannot succeed");
     };
 
@@ -219,13 +219,13 @@ async fn a_relayed_fan_out_says_it_cannot_fan_out_further() -> anyhow::Result<()
     ctx.set_verified_caller(Some(identity("admin", "admin")));
 
     let gathered = contract::fanout::gather(&ctx, Vec::new(), |id, ctx| async move {
-        contract::fanout::exec_at::<system_services::service_instance::ServiceInstanceAudit>(
+        contract::fanout::exec_at::<system_services::service_instance::ServiceInstanceList>(
             &id,
-            &system_services::service_instance::ServiceInstanceAuditArgs {},
+            &system_services::service_instance::ServiceInstanceListArgs::default(),
             &ctx,
         )
         .await
-        .map(|out| vec![out.loopback_upstreams.len()])
+        .map(|out| vec![out.endpoints.len()])
     })
     .await;
 

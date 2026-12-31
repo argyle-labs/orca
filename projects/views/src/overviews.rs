@@ -4,11 +4,11 @@ use contract::ToolCtx;
 use contract::account::AccountKind;
 use contract::backup::BackupRecord;
 use derive_tool::orca_tool;
+use notifications::dismissable::Notification as NotificationView;
 use notifications::dismissable::{Severity, State};
 use rollout::plan::PlanState;
 use rollout::release::Artifact;
 use rollout::tools::{PlanSummary, ReleaseWatch, RolloutListOutput};
-use system_ops::notify_tools::NotificationView;
 use system_plugins::plugin_manager::{PluginListRow, PluginLoadStatus};
 use tool_registry::NoArgs;
 
@@ -339,7 +339,7 @@ pub(crate) fn notifications(list: &[NotificationView], ctx: &ToolCtx) -> SeamPag
                     row(
                         ItemKey::of(&[&x.key]),
                         txt(&x.title),
-                        txt(&format!("{} · {}", x.source, when(x.created_at))),
+                        txt(&format!("{} · {}", x.source, x.created_at.to_rfc3339())),
                         RowParts {
                             status: Some(status(
                                 state_label(x.state),
@@ -799,15 +799,11 @@ async fn media_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<Sea
     ))
 }
 
-#[orca_tool(id = "019b5805-13d3-7a4c-8df5-32f450c6bace", domain = "notify", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["notify.list"], description = "What orca has raised, counted by severity, with active warnings and errors as attention.")]
+#[orca_tool(id = "019b5805-13d3-7a4c-8df5-32f450c6bace", domain = "notify", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["alerts.list"], description = "What orca has raised, counted by severity, with active warnings and errors as attention.")]
 async fn notify_overview_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
     Ok(notifications(
-        &fetch_all::<_, system_ops::notify_tools::NotifyListOutput>(
-            "notify.list",
-            &NoFilter {},
-            ctx,
-        )
-        .await?,
+        &fetch_all::<_, contract::paging::Page<NotificationView>>("alerts.list", &NoFilter {}, ctx)
+            .await?,
         ctx,
     ))
 }

@@ -831,11 +831,12 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
 }
 
 fn active_user_alerts() -> u32 {
-    let filter = notifications::dismissable::ListFilter {
+    let filter = notifications::dismissable::AlertFilter {
         state: Some(notifications::dismissable::State::Active),
         audience: Some(notifications::dismissable::Audience::User),
+        ..notifications::dismissable::AlertFilter::default()
     };
-    notifications::dismissable::list(filter)
+    notifications::dismissable::list(&filter)
         .map_or(0, |rows| u32::try_from(rows.len()).unwrap_or(u32::MAX))
 }
 

@@ -193,10 +193,6 @@ async fn service_instance_delete(
     })
 }
 
-#[derive::orca_struct(args, copy)]
-#[orca(default)]
-pub struct ServiceInstanceAuditArgs {}
-
 #[derive::orca_struct(
     eq,
     no_clone,
@@ -223,11 +219,6 @@ fn loopback_fix(instance: &str, host: &str) -> Option<String> {
         q(name),
         q(host)
     ))
-}
-
-#[derive::orca_struct(default, no_clone)]
-pub struct ServiceInstanceAuditOutput {
-    pub loopback_upstreams: Vec<LoopbackUpstream>,
 }
 
 fn is_loopback_host(value: &str) -> bool {
@@ -258,21 +249,41 @@ fn loopback_upstreams(views: &[ServiceInstanceView]) -> Vec<LoopbackUpstream> {
         .collect()
 }
 
-#[orca_tool(
-    id = "58c58f4f-cc6c-7868-ad90-b62f1b55fc13",
-    domain = "service.instance",
-    verb = "audit",
-    role = "any",
-    description = "Report the routes of orca-deployed service instances that point at loopback. Read-only: it changes no route and no workload."
-)]
-fn service_instance_audit(
-    _args: ServiceInstanceAuditArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<ServiceInstanceAuditOutput> {
-    let conn = db::open_default()?;
-    Ok(ServiceInstanceAuditOutput {
-        loopback_upstreams: loopback_upstreams(&views(&conn)?),
+const AUDIT: &str = "service-instance-loopback";
+
+fn audit_findings() -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>>
+{
+    Box::pin(async {
+        let conn = db::open_default()?;
+        Ok(loopback_upstreams(&views(&conn)?)
+            .into_iter()
+            .map(|u| contract::diagnostics::Finding {
+                id: format!("{}:{}", u.instance, u.route_value),
+                provider: AUDIT.to_owned(),
+                severity: contract::diagnostics::Severity::Warn,
+                title: format!("{} routes to loopback on {}", u.instance, u.host),
+                detail: u.fix.map_or_else(
+                    || {
+                        format!(
+                            "route {} {} points at loopback",
+                            u.route_kind, u.route_value
+                        )
+                    },
+                    |fix| {
+                        format!(
+                            "route {} {} points at loopback; run `{fix}`",
+                            u.route_kind, u.route_value
+                        )
+                    },
+                ),
+                repair: None,
+            })
+            .collect())
     })
+}
+
+pub fn register_audit() {
+    contract::diagnostics::register_audit(AUDIT, audit_findings);
 }
 
 #[cfg(test)]

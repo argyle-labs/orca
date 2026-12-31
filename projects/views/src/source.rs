@@ -133,11 +133,6 @@ paged!(
     media::MediaProvider
 );
 paged!(
-    system_ops::notify_tools::NotifyListOutput,
-    notifications,
-    system_ops::notify_tools::NotificationView
-);
-paged!(
     system_plugins::plugin_manager::PluginListOutput,
     plugins,
     system_plugins::plugin_manager::PluginListRow

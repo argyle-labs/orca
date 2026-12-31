@@ -1,11 +1,9 @@
 pub mod store;
 
-use contract::paging::{Page, PageParams};
-use contract::security::Severity;
 use derive_tool::orca_tool;
 use utils::id::Id;
 
-use store::{DAY_MS, DetailQuery, Finding, FindingQuery, Retention, ScanSummary};
+use store::{DAY_MS, Retention, ScanSummary};
 
 pub const RESOLVED_RETENTION_DAYS_SETTING: &str = "security.findings.resolved_retention_days";
 pub const MAX_RESOLVED_PER_UNIT_SETTING: &str = "security.findings.max_resolved_per_unit";
@@ -51,15 +49,6 @@ fn require_known_unit(id: &str, this_member: Option<&str>) -> anyhow::Result<()>
     } else {
         Err(contract::OrcaError::not_found(format!("no unit with id {id}")).into())
     }
-}
-
-fn severity_parser() -> clap::builder::PossibleValuesParser {
-    clap::builder::PossibleValuesParser::new(Severity::ALL.map(Severity::as_str))
-}
-
-fn parse_severity(raw: Option<String>) -> anyhow::Result<Option<Severity>> {
-    raw.map(|s| s.parse::<Severity>().map_err(|e| anyhow::anyhow!(e)))
-        .transpose()
 }
 
 fn require_verified_dispatch() -> anyhow::Result<()> {
@@ -116,90 +105,6 @@ async fn security_scan(
         retention(),
     )
     .await
-}
-
-#[derive::orca_struct(omit_empty, args, no_clone)]
-#[orca(default)]
-pub struct SecurityFindingsListArgs {
-    #[arg(long)]
-    pub unit_id: Option<Id>,
-    #[arg(long)]
-    pub scanner: Option<String>,
-    #[arg(long, value_parser = severity_parser())]
-    pub min_severity: Option<String>,
-    #[arg(long)]
-    pub include_resolved: bool,
-    #[arg(long)]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    pub cursor: Option<String>,
-}
-
-#[orca_tool(
-    id = "e05fbea8-0f04-7dcd-aaeb-9672e29ff58a",
-    domain = "security.findings",
-    verb = "list",
-    role = "admin",
-    remote_admin = true,
-    description = "Security findings recorded on this system, open by default, highest severity first."
-)]
-fn security_findings_list(
-    args: SecurityFindingsListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<Page<Finding>> {
-    let query = FindingQuery {
-        unit_id: args.unit_id,
-        scanner: args.scanner,
-        min_severity: parse_severity(args.min_severity)?,
-        include_resolved: args.include_resolved,
-        page: PageParams {
-            limit: args.limit,
-            cursor: args.cursor,
-        },
-    };
-    store::FindingsStore::load(&store::store_path()?)?.list(&query)
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct SecurityFindingsDetailArgs {
-    #[arg(long)]
-    pub unit_id: Id,
-    #[arg(long)]
-    pub scanner: String,
-    #[arg(long)]
-    pub id: String,
-    #[arg(long)]
-    #[orca(optional)]
-    pub package: Option<String>,
-}
-
-#[orca_tool(
-    id = "2f1cb52a-9a42-7a50-b57b-300942d30abf",
-    domain = "security.findings",
-    verb = "detail",
-    role = "admin",
-    description = "One security finding by unit, scanner, CVE/check id and package."
-)]
-fn security_findings_detail(
-    args: SecurityFindingsDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<Finding> {
-    let query = DetailQuery {
-        unit_id: args.unit_id,
-        scanner: args.scanner,
-        id: args.id,
-        package: args.package,
-    };
-    store::FindingsStore::load(&store::store_path()?)?
-        .detail(&query)
-        .cloned()
-        .ok_or_else(|| {
-            contract::OrcaError::not_found(format!(
-                "no finding {} from {} on unit {}",
-                query.id, query.scanner, query.unit_id
-            ))
-            .into()
-        })
 }
 
 #[cfg(test)]
@@ -300,32 +205,8 @@ mod tests {
     }
 
     #[test]
-    fn severity_flag_accepts_only_severity_names() {
-        use clap::Parser;
-        #[derive(clap::Parser)]
-        struct Cli {
-            #[command(flatten)]
-            args: SecurityFindingsListArgs,
-        }
-        let cli = Cli::try_parse_from(["t", "--min-severity", "high"]).unwrap();
-        assert_eq!(
-            parse_severity(cli.args.min_severity).unwrap(),
-            Some(Severity::High)
-        );
-        assert!(Cli::try_parse_from(["t", "--min-severity", "severe"]).is_err());
-    }
-
-    #[test]
-    fn all_three_verbs_are_admin() {
+    fn scan_is_admin() {
         use contract::OrcaToolDef;
         assert_eq!(<SecurityScan as OrcaToolDef>::REQUIRED_ROLE, "admin");
-        assert_eq!(
-            <SecurityFindingsList as OrcaToolDef>::REQUIRED_ROLE,
-            "admin"
-        );
-        assert_eq!(
-            <SecurityFindingsDetail as OrcaToolDef>::REQUIRED_ROLE,
-            "admin"
-        );
     }
 }

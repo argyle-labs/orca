@@ -5,25 +5,33 @@ use syn::{Data, DeriveInput, Fields, LitStr};
 struct Table {
     name: LitStr,
     key: LitStr,
+    resource: bool,
 }
 
 fn table(input: &DeriveInput) -> syn::Result<Table> {
     let mut name = None;
     let mut key = None;
+    let mut resource = false;
     for attr in input.attrs.iter().filter(|a| a.path().is_ident("sql")) {
         attr.parse_nested_meta(|meta| {
             if meta.path.is_ident("table") {
                 name = Some(meta.value()?.parse()?);
             } else if meta.path.is_ident("key") {
                 key = Some(meta.value()?.parse()?);
+            } else if meta.path.is_ident("resource") {
+                resource = true;
             } else {
-                return Err(meta.error("expected `table` or `key`"));
+                return Err(meta.error("expected `table`, `key` or `resource`"));
             }
             Ok(())
         })?;
     }
     match (name, key) {
-        (Some(name), Some(key)) => Ok(Table { name, key }),
+        (Some(name), Some(key)) => Ok(Table {
+            name,
+            key,
+            resource,
+        }),
         _ => Err(syn::Error::new_spanned(
             &input.ident,
             "SqlRow needs `#[sql(table = \"...\", key = \"...\")]`",
@@ -47,7 +55,11 @@ fn read_only(field: &syn::Field) -> syn::Result<bool> {
 }
 
 pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
-    let Table { name, key } = table(input)?;
+    let Table {
+        name,
+        key,
+        resource,
+    } = table(input)?;
     let Data::Struct(data) = &input.data else {
         return Err(syn::Error::new_spanned(
             &input.ident,
@@ -83,7 +95,25 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
         .ok_or_else(|| syn::Error::new_spanned(&key, "the key names no field of the struct"))?;
     let written_names: Vec<String> = written.iter().map(ToString::to_string).collect();
     let ident = &input.ident;
+    let store = resource.then(|| {
+        quote! {
+            impl ::contract::resource::ResourceStore<Self> for #ident {
+                fn all(
+                    _ctx: &::contract::ToolCtx,
+                ) -> ::utils::BoxFuture<'_, ::anyhow::Result<::contract::resource::Listed<Self>>> {
+                    ::std::boxed::Box::pin(async {
+                        ::std::result::Result::Ok((
+                            ::db::table::Table::<Self>::all()?,
+                            ::std::vec::Vec::new(),
+                        ))
+                    })
+                }
+            }
+        }
+    });
     Ok(quote! {
+        #store
+
         impl ::db::table::Row for #ident {
             const TABLE: &'static str = #name;
             const KEY: &'static str = #key;

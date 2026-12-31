@@ -142,6 +142,58 @@ pub trait DiagnosticsProvider: Send + Sync {
     fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>>;
 }
 
+pub type AuditRun = fn() -> BoxFuture<'static, Result<Vec<Finding>>>;
+
+pub struct Audit {
+    pub name: &'static str,
+    pub run: AuditRun,
+}
+
+impl DiagnosticsProvider for Audit {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
+        (self.run)()
+    }
+
+    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+        let name = self.name.to_owned();
+        Box::pin(async move {
+            Ok(RepairOutcome {
+                id: args.repair_id,
+                provider: name,
+                ok: false,
+                message: "this audit has no repair of its own; follow the finding's detail"
+                    .to_owned(),
+            })
+        })
+    }
+}
+
+pub fn register_audit(name: &'static str, run: AuditRun) {
+    register_provider(Arc::new(Audit { name, run }));
+}
+
+#[must_use]
+pub fn finding(
+    provider: &str,
+    id: impl Into<String>,
+    severity: Severity,
+    title: impl Into<String>,
+    detail: impl Into<String>,
+) -> Finding {
+    Finding {
+        id: id.into(),
+        provider: provider.to_owned(),
+        severity,
+        title: title.into(),
+        detail: detail.into(),
+        repair: None,
+    }
+}
+
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn DiagnosticsProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 

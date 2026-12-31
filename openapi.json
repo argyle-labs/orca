@@ -1466,30 +1466,6 @@
         ],
         "type": "object"
       },
-      "BridgeReport": {
-        "description": "Outcome of a bridge reconcile pass.",
-        "properties": {
-          "cleared": {
-            "description": "Keys auto-dismissed because their finding cleared.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "raised": {
-            "description": "Keys of notifications raised (created or reactivated) this pass.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "raised",
-          "cleared"
-        ],
-        "type": "object"
-      },
       "BuildCachePrune": {
         "properties": {
           "error": {
@@ -4952,158 +4928,6 @@
         },
         "type": "object"
       },
-      "Finding": {
-        "description": "One finding as a scanner reports it for a unit. `id` is a CVE or check id; `package`/`file` name what it was found in.",
-        "properties": {
-          "file": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "firstSeenMs": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "fixedVersion": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "id": {
-            "type": "string"
-          },
-          "installedVersion": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "lastSeenMs": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "memberId": {
-            "type": "string"
-          },
-          "package": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "reopenCount": {
-            "default": 0,
-            "format": "uint32",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "reopenedMs": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "resolvedMs": {
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "scanner": {
-            "type": "string"
-          },
-          "severity": {
-            "$ref": "#/components/schemas/Severity"
-          },
-          "title": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "unitId": {
-            "format": "uuid",
-            "type": "string"
-          }
-        },
-        "required": [
-          "memberId",
-          "unitId",
-          "scanner",
-          "id",
-          "severity",
-          "firstSeenMs",
-          "lastSeenMs"
-        ],
-        "type": "object"
-      },
-      "Finding2": {
-        "description": "Something about a resource that needs attention, with its cause and the actions that resolve it.",
-        "properties": {
-          "cause": {
-            "type": "string"
-          },
-          "dismissed": {
-            "default": false,
-            "description": "Dismissed by an operator; dismissing is a PATCH on the resource.",
-            "type": "boolean"
-          },
-          "id": {
-            "type": "string"
-          },
-          "remediation": {
-            "default": [],
-            "items": {
-              "$ref": "#/components/schemas/Remediation"
-            },
-            "type": "array"
-          }
-        },
-        "required": [
-          "id",
-          "cause"
-        ],
-        "type": "object"
-      },
-      "FixView": {
-        "properties": {
-          "action": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "provider": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "repairId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "unit": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "url": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "type": "object"
-      },
       "FleetDefaults": {
         "additionalProperties": false,
         "description": "Fleet-wide defaults every named system inherits unless it overrides them.",
@@ -7437,45 +7261,6 @@
           "idleSinceHintUsec",
           "idleAction",
           "idleActionUsec"
-        ],
-        "type": "object"
-      },
-      "LoopbackUpstream": {
-        "description": "A route of an orca-deployed instance that reaches it over loopback. Core binds publishes to the LAN, so its workload must be redeployed with `fix`.",
-        "properties": {
-          "fix": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "host": {
-            "type": "string"
-          },
-          "instance": {
-            "type": "string"
-          },
-          "routeKind": {
-            "type": "string"
-          },
-          "routePort": {
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "routeValue": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "instance",
-          "host",
-          "routeKind",
-          "routeValue"
         ],
         "type": "object"
       },
@@ -10397,137 +10182,12 @@
           }
         ]
       },
-      "NotificationSeverity": {
-        "description": "Severity ladder. Ordered so `>= Error` is meaningful for audience routing.",
-        "enum": [
-          "info",
-          "warn",
-          "error",
-          "critical"
-        ],
-        "type": "string"
-      },
-      "NotificationState": {
-        "description": "Lifecycle state.",
-        "oneOf": [
-          {
-            "const": "active",
-            "description": "Live and (if user-audience) shown to the user.",
-            "type": "string"
-          },
-          {
-            "const": "dismissed",
-            "description": "User dismissed it. A later re-raise reactivates it.",
-            "type": "string"
-          },
-          {
-            "const": "suppressed",
-            "description": "\"Ignore permanently\" — a later re-raise is a no-op.",
-            "type": "string"
-          }
-        ]
-      },
-      "NotificationView": {
-        "properties": {
-          "actionable": {
-            "type": "boolean"
-          },
-          "audience": {
-            "description": "`user` | `system`.",
-            "type": "string"
-          },
-          "body": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "createdAt": {
-            "description": "Unix milliseconds.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "fix": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/FixView"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "key": {
-            "type": "string"
-          },
-          "severity": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/NotificationSeverity"
-              },
-              {
-                "description": "`info` | `warn` | `error` | `critical`."
-              }
-            ]
-          },
-          "source": {
-            "type": "string"
-          },
-          "sourceRef": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "state": {
-            "allOf": [
-              {
-                "$ref": "#/components/schemas/NotificationState"
-              },
-              {
-                "description": "`active` | `dismissed` | `suppressed`."
-              }
-            ]
-          },
-          "title": {
-            "type": "string"
-          },
-          "updatedAt": {
-            "description": "Unix milliseconds.",
-            "format": "int64",
-            "type": "integer"
-          },
-          "userId": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "key",
-          "source",
-          "severity",
-          "actionable",
-          "title",
-          "audience",
-          "state",
-          "createdAt",
-          "updatedAt"
-        ],
-        "type": "object"
-      },
       "NotifyCreateAction": {
         "description": "The `notify.create` action.",
         "oneOf": [
           {
-            "const": "raise",
-            "description": "Raise (create or reactivate) a stateful dismissable notification.",
-            "type": "string"
-          },
-          {
             "const": "ingest",
-            "description": "Poll every registered external source and reconcile into the store.",
+            "description": "Poll every registered external source and reconcile into alerts.",
             "type": "string"
           },
           {
@@ -10536,33 +10196,6 @@
             "type": "string"
           }
         ]
-      },
-      "NotifyMutateOutput": {
-        "properties": {
-          "notification": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/NotificationView"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "The updated notification, or `null` if no notification had that key."
-          },
-          "sourceDismiss": {
-            "anyOf": [
-              {
-                "$ref": "#/components/schemas/SourceDismissResult"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "description": "Present when the dismissed notification was pushed back to its external source (the source is registered, supports dismiss-at-source, and the row carries a `source_ref`). Absent for local-only dismisses."
-          }
-        },
-        "type": "object"
       },
       "NotifySendBackendResult": {
         "properties": {
@@ -10603,26 +10236,6 @@
           "results"
         ],
         "type": "object"
-      },
-      "NotifyUpdateAction": {
-        "description": "The `notify.update` action.",
-        "oneOf": [
-          {
-            "const": "dismiss",
-            "description": "Dismiss a notification (user acknowledged it).",
-            "type": "string"
-          },
-          {
-            "const": "suppress",
-            "description": "Suppress a notification permanently (\"ignore permanently\").",
-            "type": "string"
-          },
-          {
-            "const": "sync_diagnostics",
-            "description": "Run the diagnostics→notification reconcile pass.",
-            "type": "string"
-          }
-        ]
       },
       "NumberRange": {
         "properties": {
@@ -12167,101 +11780,6 @@
           "debug"
         ],
         "type": "string"
-      },
-      "PrivilegeFinding": {
-        "description": "A finding worth acting on.",
-        "properties": {
-          "detail": {
-            "description": "What is wrong, in one sentence.",
-            "type": "string"
-          },
-          "kind": {
-            "description": "Machine-readable class: `dangling_target`, `sole_grant`, `nopasswd_all`, or `no_group_grant`.",
-            "type": "string"
-          },
-          "line": {
-            "format": "uint",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ]
-          },
-          "principal": {
-            "type": "string"
-          },
-          "severity": {
-            "description": "`high` | `medium` | `info`.",
-            "type": "string"
-          },
-          "source": {
-            "description": "Where it was found, when tied to a specific rule.",
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        },
-        "required": [
-          "kind",
-          "severity",
-          "principal",
-          "detail"
-        ],
-        "type": "object"
-      },
-      "PrivilegeRule": {
-        "description": "One parsed privilege rule, from either sudoers or doas.",
-        "properties": {
-          "commands": {
-            "description": "Commands granted. `[\"ALL\"]` means unrestricted.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "isGroup": {
-            "description": "True when `principal` names a group rather than a user.",
-            "type": "boolean"
-          },
-          "line": {
-            "description": "1-indexed line within that file.",
-            "format": "uint",
-            "minimum": 0,
-            "type": "integer"
-          },
-          "nopasswd": {
-            "description": "Whether the rule skips password entry (`NOPASSWD:` / doas `nopass`).",
-            "type": "boolean"
-          },
-          "principal": {
-            "description": "Who the rule grants to: a username, or `%group` / `:group` for a group.",
-            "type": "string"
-          },
-          "raw": {
-            "description": "Verbatim line, for operator context.",
-            "type": "string"
-          },
-          "source": {
-            "description": "File the rule came from.",
-            "type": "string"
-          },
-          "system": {
-            "description": "`sudoers` or `doas`.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "source",
-          "line",
-          "system",
-          "principal",
-          "isGroup",
-          "nopasswd",
-          "commands",
-          "raw"
-        ],
-        "type": "object"
       },
       "ProblemKind": {
         "enum": [
@@ -15975,16 +15493,6 @@
         ],
         "type": "object"
       },
-      "Severity": {
-        "enum": [
-          "unknown",
-          "low",
-          "medium",
-          "high",
-          "critical"
-        ],
-        "type": "string"
-      },
       "SignInStep": {
         "description": "One step of signing in to a media app. orca words each step.",
         "oneOf": [
@@ -16264,31 +15772,6 @@
             "type": "string"
           }
         ]
-      },
-      "SourceDismissResult": {
-        "description": "Outcome of pushing a dismiss back to the originating external source.",
-        "properties": {
-          "error": {
-            "description": "Failure detail when `ok == false`. The local dismiss still stands.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "ok": {
-            "description": "Whether the source acknowledged the dismiss.",
-            "type": "boolean"
-          },
-          "source": {
-            "description": "The source the dismiss was routed to.",
-            "type": "string"
-          }
-        },
-        "required": [
-          "source",
-          "ok"
-        ],
-        "type": "object"
       },
       "SourceEvent": {
         "description": "One audited step of the config repo pipeline.",
@@ -31574,137 +31057,6 @@
         "x-orca-sensitive": false
       }
     },
-    "/api/v1/identity.privilege.audit": {
-      "post": {
-        "description": "Report every sudo/doas grant on the host this runs on, flagging dangling targets and sole grants. Pure filesystem read: `audit` is a read-shaped verb, so it is neither gated nor a mutation. `role = \"read\"` because the grant list maps out which accounts can become root.",
-        "operationId": "identityPrivilegeAudit",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "root": {
-                    "default": null,
-                    "description": "Override the filesystem root to audit. Primarily for tests; defaults to `/`.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                },
-                "title": "IdentityPrivilegeAuditArgs",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "Result of an audit on one host.",
-                  "properties": {
-                    "complete": {
-                      "description": "True when every discovered file was readable.",
-                      "type": "boolean"
-                    },
-                    "findings": {
-                      "description": "Findings, most severe first.",
-                      "items": {
-                        "$ref": "#/components/schemas/PrivilegeFinding"
-                      },
-                      "type": "array"
-                    },
-                    "host": {
-                      "type": "string"
-                    },
-                    "rules": {
-                      "description": "Every rule parsed, in discovery order.",
-                      "items": {
-                        "$ref": "#/components/schemas/PrivilegeRule"
-                      },
-                      "type": "array"
-                    },
-                    "unreadable": {
-                      "description": "Files that exist but could not be read (usually `0440 root:root` while the daemon runs unprivileged). Coverage is PARTIAL whenever this is non-empty.",
-                      "items": {
-                        "type": "string"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "host",
-                    "rules",
-                    "findings",
-                    "unreadable",
-                    "complete"
-                  ],
-                  "title": "PrivilegeAudit",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Tool result"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Unknown tool"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Tool execution failed"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "The call failed; `kind` sets the status"
-          }
-        },
-        "summary": "identity.privilege.audit",
-        "tags": [
-          "identity.privilege"
-        ],
-        "x-codeSamples": [
-          {
-            "label": "CLI",
-            "lang": "shell",
-            "source": "orca identity privilege audit '<args-json>'"
-          },
-          {
-            "label": "MCP",
-            "lang": "json",
-            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"identity_privilege_audit\",\n    \"arguments\": {}\n  }\n}"
-          }
-        ],
-        "x-orca-local-only": false,
-        "x-orca-mutates": false,
-        "x-orca-risk": "low",
-        "x-orca-role": "read",
-        "x-orca-second-factor": false,
-        "x-orca-sensitive": false
-      }
-    },
     "/api/v1/identity.privilege.repair": {
       "post": {
         "description": "Rewrite only `/etc/sudoers.d/orca` (and its Unraid flash copy and boot block) for the service user. `dryRun` returns the current and rendered bodies and their line diff without writing.",
@@ -34740,7 +34092,7 @@
     },
     "/api/v1/notify.create": {
       "post": {
-        "description": "Create a notification. `action=raise` upserts a stateful dismissable notification (idempotent on `key`); `action=ingest` polls every registered external source and reconciles into the store; `action=send` fires an ephemeral event through the installed dispatcher (no persistent state).",
+        "description": "`action=ingest` polls every registered external source and reconciles what they report into alerts; `action=send` fires an ephemeral event through the installed dispatcher (no persistent state). Alerts themselves are the `alerts` resource.",
         "operationId": "notifyCreate",
         "parameters": [
           {
@@ -34770,16 +34122,11 @@
                       }
                     ],
                     "default": null,
-                    "description": "Which create action to run: `raise`, `ingest`, or `send`."
-                  },
-                  "actionable": {
-                    "default": false,
-                    "description": "`raise`: whether the user can act on this.",
-                    "type": "boolean"
+                    "description": "Which create action to run: `ingest` or `send`."
                   },
                   "body": {
                     "default": null,
-                    "description": "`raise`/`send`: optional body.",
+                    "description": "`send`: optional body.",
                     "type": [
                       "string",
                       "null"
@@ -34801,18 +34148,6 @@
                       "null"
                     ]
                   },
-                  "fix": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/components/schemas/FixView"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "default": null,
-                    "description": "`raise`: optional remediation link."
-                  },
                   "host": {
                     "default": null,
                     "description": "`send`: host this event is about (not necessarily this host).",
@@ -34821,17 +34156,9 @@
                       "null"
                     ]
                   },
-                  "key": {
-                    "default": null,
-                    "description": "`raise`: stable dedup id. `send`: ignored.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
                   "severity": {
                     "default": null,
-                    "description": "`raise`/`send`: severity `info`|`warn`|`error`|`critical`. Defaults to `info`.",
+                    "description": "`send`: severity `info`|`warn`|`error`|`critical`. Defaults to `info`.",
                     "type": [
                       "string",
                       "null"
@@ -34839,15 +34166,7 @@
                   },
                   "source": {
                     "default": null,
-                    "description": "`raise`/`send`: origin, e.g. `unraid@<host>` or `diagnostics:proxmox`.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "sourceRef": {
-                    "default": null,
-                    "description": "`raise`: the source's own id for this notification.",
+                    "description": "`send`: origin, e.g. `unraid@<host>` or `diagnostics:proxmox`.",
                     "type": [
                       "string",
                       "null"
@@ -34855,16 +34174,7 @@
                   },
                   "title": {
                     "default": null,
-                    "description": "`raise`/`send`: notification title (required for both).",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "userId": {
-                    "default": null,
-                    "description": "`raise`: optional user targeting.",
-                    "format": "uuid",
+                    "description": "`send`: notification title.",
                     "type": [
                       "string",
                       "null"
@@ -34886,9 +34196,6 @@
                   "anyOf": [
                     {
                       "anyOf": [
-                        {
-                          "$ref": "#/components/schemas/NotificationView"
-                        },
                         {
                           "$ref": "#/components/schemas/IngestReport"
                         },
@@ -34960,152 +34267,6 @@
         "x-orca-mutates": true,
         "x-orca-risk": "medium",
         "x-orca-role": "admin",
-        "x-orca-second-factor": false,
-        "x-orca-sensitive": false
-      }
-    },
-    "/api/v1/notify.list": {
-      "post": {
-        "description": "List dismissable notifications, newest first. Filters are ANDed.",
-        "operationId": "notifyList",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "audience": {
-                    "default": null,
-                    "description": "Filter by audience: `user` | `system`. Omit for both.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "cursor": {
-                    "default": null,
-                    "description": "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "limit": {
-                    "default": null,
-                    "description": "Max items to return this page (clamped to [1, 200]; default 50).",
-                    "format": "uint32",
-                    "minimum": 0,
-                    "type": [
-                      "integer",
-                      "null"
-                    ]
-                  },
-                  "state": {
-                    "default": null,
-                    "description": "Filter by lifecycle state: `active` | `dismissed` | `suppressed`. Omit for all states.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                },
-                "title": "NotifyListArgs",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "nextCursor": {
-                      "description": "Opaque cursor for the next page, or absent on the last page.",
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "notifications": {
-                      "items": {
-                        "$ref": "#/components/schemas/NotificationView"
-                      },
-                      "type": "array"
-                    },
-                    "total": {
-                      "description": "Total notifications across all pages.",
-                      "format": "uint64",
-                      "minimum": 0,
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "notifications"
-                  ],
-                  "title": "NotifyListOutput",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Tool result"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Unknown tool"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Tool execution failed"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "The call failed; `kind` sets the status"
-          }
-        },
-        "summary": "notify.list",
-        "tags": [
-          "notify"
-        ],
-        "x-codeSamples": [
-          {
-            "label": "CLI",
-            "lang": "shell",
-            "source": "orca notify list '<args-json>'"
-          },
-          {
-            "label": "MCP",
-            "lang": "json",
-            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"notify_list\",\n    \"arguments\": {}\n  }\n}"
-          }
-        ],
-        "x-orca-local-only": false,
-        "x-orca-mutates": false,
-        "x-orca-risk": "low",
-        "x-orca-role": "any",
         "x-orca-second-factor": false,
         "x-orca-sensitive": false
       }
@@ -35255,7 +34416,7 @@
     },
     "/api/v1/notify.update": {
       "post": {
-        "description": "Update notification state. `action=dismiss` acknowledges a notification (a later re-raise reactivates it, and an external source that supports it is pushed the dismiss); `action=suppress` ignores it permanently; and `action=sync_diagnostics` runs the diagnostics→notification reconcile pass.",
+        "description": "Run the diagnostics→alerts reconcile pass: every open diagnostics finding is raised as an alert and every alert whose finding cleared is dismissed.",
         "operationId": "notifyUpdate",
         "parameters": [
           {
@@ -35274,29 +34435,7 @@
             "application/json": {
               "schema": {
                 "additionalProperties": false,
-                "properties": {
-                  "action": {
-                    "anyOf": [
-                      {
-                        "$ref": "#/components/schemas/NotifyUpdateAction"
-                      },
-                      {
-                        "type": "null"
-                      }
-                    ],
-                    "default": null,
-                    "description": "Which update action to run."
-                  },
-                  "key": {
-                    "default": null,
-                    "description": "`dismiss`/`suppress`: key of the notification to act on.",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                },
-                "title": "NotifyUpdateArgs",
+                "title": "NoArgs",
                 "type": "object"
               }
             }
@@ -35310,16 +34449,29 @@
                 "schema": {
                   "anyOf": [
                     {
-                      "anyOf": [
-                        {
-                          "$ref": "#/components/schemas/NotifyMutateOutput"
+                      "description": "Outcome of a bridge reconcile pass.",
+                      "properties": {
+                        "cleared": {
+                          "description": "Keys auto-dismissed because their finding cleared.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
                         },
-                        {
-                          "$ref": "#/components/schemas/BridgeReport"
+                        "raised": {
+                          "description": "Keys of notifications raised (created or reactivated) this pass.",
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": "array"
                         }
+                      },
+                      "required": [
+                        "raised",
+                        "cleared"
                       ],
-                      "description": "`notify.update` payload — one variant per `action`.",
-                      "title": "NotifyUpdateOutput"
+                      "title": "BridgeReport",
+                      "type": "object"
                     },
                     {
                       "$ref": "#/components/schemas/ExecutionPlan"
@@ -41704,356 +40856,6 @@
         "x-orca-sensitive": false
       }
     },
-    "/api/v1/security.findings.detail": {
-      "post": {
-        "description": "One security finding by unit, scanner, CVE/check id and package.",
-        "operationId": "securityFindingsDetail",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "id": {
-                    "type": "string"
-                  },
-                  "package": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "scanner": {
-                    "type": "string"
-                  },
-                  "unitId": {
-                    "format": "uuid",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "unitId",
-                  "scanner",
-                  "id"
-                ],
-                "title": "SecurityFindingsDetailArgs",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "One finding as a scanner reports it for a unit. `id` is a CVE or check id; `package`/`file` name what it was found in.",
-                  "properties": {
-                    "file": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "firstSeenMs": {
-                      "format": "int64",
-                      "type": "integer"
-                    },
-                    "fixedVersion": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "id": {
-                      "type": "string"
-                    },
-                    "installedVersion": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "lastSeenMs": {
-                      "format": "int64",
-                      "type": "integer"
-                    },
-                    "memberId": {
-                      "type": "string"
-                    },
-                    "package": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "reopenCount": {
-                      "default": 0,
-                      "format": "uint32",
-                      "minimum": 0,
-                      "type": "integer"
-                    },
-                    "reopenedMs": {
-                      "format": "int64",
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
-                    },
-                    "resolvedMs": {
-                      "format": "int64",
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
-                    },
-                    "scanner": {
-                      "type": "string"
-                    },
-                    "severity": {
-                      "$ref": "#/components/schemas/Severity"
-                    },
-                    "title": {
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "unitId": {
-                      "format": "uuid",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "memberId",
-                    "unitId",
-                    "scanner",
-                    "id",
-                    "severity",
-                    "firstSeenMs",
-                    "lastSeenMs"
-                  ],
-                  "title": "Finding",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Tool result"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Unknown tool"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Tool execution failed"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "The call failed; `kind` sets the status"
-          }
-        },
-        "summary": "security.findings.detail",
-        "tags": [
-          "security.findings"
-        ],
-        "x-codeSamples": [
-          {
-            "label": "CLI",
-            "lang": "shell",
-            "source": "orca security findings detail '<args-json>'"
-          },
-          {
-            "label": "MCP",
-            "lang": "json",
-            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"security_findings_detail\",\n    \"arguments\": {}\n  }\n}"
-          }
-        ],
-        "x-orca-local-only": false,
-        "x-orca-mutates": false,
-        "x-orca-risk": "low",
-        "x-orca-role": "admin",
-        "x-orca-second-factor": false,
-        "x-orca-sensitive": false
-      }
-    },
-    "/api/v1/security.findings.list": {
-      "post": {
-        "description": "Security findings recorded on this system, open by default, highest severity first.",
-        "operationId": "securityFindingsList",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "properties": {
-                  "cursor": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "includeResolved": {
-                    "default": false,
-                    "type": "boolean"
-                  },
-                  "limit": {
-                    "format": "uint32",
-                    "minimum": 0,
-                    "type": [
-                      "integer",
-                      "null"
-                    ]
-                  },
-                  "minSeverity": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "scanner": {
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  },
-                  "unitId": {
-                    "format": "uuid",
-                    "type": [
-                      "string",
-                      "null"
-                    ]
-                  }
-                },
-                "title": "SecurityFindingsListArgs",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-                  "properties": {
-                    "findings": {
-                      "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-                      "items": {
-                        "$ref": "#/components/schemas/Finding2"
-                      },
-                      "type": "array"
-                    },
-                    "items": {
-                      "description": "Rows for this page (already limited to the effective page size).",
-                      "items": {
-                        "$ref": "#/components/schemas/Finding"
-                      },
-                      "type": "array"
-                    },
-                    "nextCursor": {
-                      "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-                      "type": [
-                        "string",
-                        "null"
-                      ]
-                    },
-                    "total": {
-                      "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-                      "format": "uint64",
-                      "minimum": 0,
-                      "type": [
-                        "integer",
-                        "null"
-                      ]
-                    }
-                  },
-                  "required": [
-                    "items"
-                  ],
-                  "title": "Page",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Tool result"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Unknown tool"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Tool execution failed"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "The call failed; `kind` sets the status"
-          }
-        },
-        "summary": "security.findings.list",
-        "tags": [
-          "security.findings"
-        ],
-        "x-codeSamples": [
-          {
-            "label": "CLI",
-            "lang": "shell",
-            "source": "orca security findings list '<args-json>'"
-          },
-          {
-            "label": "MCP",
-            "lang": "json",
-            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"security_findings_list\",\n    \"arguments\": {}\n  }\n}"
-          }
-        ],
-        "x-orca-local-only": false,
-        "x-orca-mutates": false,
-        "x-orca-risk": "low",
-        "x-orca-role": "admin",
-        "x-orca-second-factor": false,
-        "x-orca-sensitive": false
-      }
-    },
     "/api/v1/security.scan": {
       "post": {
         "description": "Run registered security scanners against one unit and record their findings on this system. Requires the daemon.",
@@ -42622,100 +41424,6 @@
             "label": "MCP",
             "lang": "json",
             "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"service_health\",\n    \"arguments\": {}\n  }\n}"
-          }
-        ],
-        "x-orca-local-only": false,
-        "x-orca-mutates": false,
-        "x-orca-risk": "low",
-        "x-orca-role": "any",
-        "x-orca-second-factor": false,
-        "x-orca-sensitive": false
-      }
-    },
-    "/api/v1/service.instance.audit": {
-      "post": {
-        "description": "Report the routes of orca-deployed service instances that point at loopback. Read-only: it changes no route and no workload.",
-        "operationId": "serviceInstanceAudit",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "title": "ServiceInstanceAuditArgs",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "loopbackUpstreams": {
-                      "items": {
-                        "$ref": "#/components/schemas/LoopbackUpstream"
-                      },
-                      "type": "array"
-                    }
-                  },
-                  "required": [
-                    "loopbackUpstreams"
-                  ],
-                  "title": "ServiceInstanceAuditOutput",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Tool result"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Unknown tool"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Tool execution failed"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "The call failed; `kind` sets the status"
-          }
-        },
-        "summary": "service.instance.audit",
-        "tags": [
-          "service.instance"
-        ],
-        "x-codeSamples": [
-          {
-            "label": "CLI",
-            "lang": "shell",
-            "source": "orca service instance audit '<args-json>'"
-          },
-          {
-            "label": "MCP",
-            "lang": "json",
-            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"service_instance_audit\",\n    \"arguments\": {}\n  }\n}"
           }
         ],
         "x-orca-local-only": false,
@@ -56753,9 +55461,6 @@
       "name": "security"
     },
     {
-      "name": "security.findings"
-    },
-    {
       "name": "service"
     },
     {
@@ -57065,8 +55770,7 @@
     {
       "name": "Security",
       "tags": [
-        "security",
-        "security.findings"
+        "security"
       ]
     },
     {

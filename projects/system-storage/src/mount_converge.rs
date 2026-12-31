@@ -1858,9 +1858,9 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
 }
 
 fn raised_keys() -> HashSet<String> {
-    notifications::dismissable::list(notifications::dismissable::ListFilter {
+    notifications::dismissable::list(&notifications::dismissable::AlertFilter {
         state: Some(State::Active),
-        audience: None,
+        ..notifications::dismissable::AlertFilter::default()
     })
     .map_or_else(
         |e| {
@@ -3930,9 +3930,10 @@ mod tests {
                     "again".to_owned(),
                 );
             }
-            let all =
-                notifications::dismissable::list(notifications::dismissable::ListFilter::default())
-                    .unwrap();
+            let all = notifications::dismissable::list(
+                &notifications::dismissable::AlertFilter::default(),
+            )
+            .unwrap();
             let matching = all
                 .iter()
                 .filter(|n| n.key == "remediation:converge:dup")

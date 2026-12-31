@@ -24,6 +24,11 @@ agent.detail
 agent.list
 agent_hook.approve
 agent_hook.list
+alerts.bulk_patch
+alerts.create
+alerts.get
+alerts.list
+alerts.patch
 auth.invite.create
 auth.invite.delete
 auth.invite.list
@@ -89,7 +94,6 @@ guest.write_file
 home.view
 host.inventory
 host.usage
-identity.privilege.audit
 identity.privilege.repair
 log.view
 lxc.dev_passthrough
@@ -126,7 +130,6 @@ network.get
 network.list
 network.patch
 notify.create
-notify.list
 notify.overview
 notify.update
 pki.create
@@ -192,13 +195,10 @@ secrets.get
 secrets.list
 secrets.patch
 secrets.reveals.create
-security.findings.detail
-security.findings.list
 security.scan
 service.create
 service.detail
 service.health
-service.instance.audit
 service.instance.create
 service.instance.delete
 service.instance.detail

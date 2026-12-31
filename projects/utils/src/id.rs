@@ -235,6 +235,23 @@ impl<R: IdRule> schemars::JsonSchema for Id<R> {
     }
 }
 
+#[cfg(feature = "sqlite")]
+impl<R: IdRule> rusqlite::types::FromSql for Id<R> {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|e: InvalidId| rusqlite::types::FromSqlError::Other(Box::new(e)))
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl<R> rusqlite::ToSql for Id<R> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::from(self.0.as_str()))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

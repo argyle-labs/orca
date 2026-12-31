@@ -338,6 +338,54 @@ refusals, and `confirmation_mismatch` on a wrong phrase. `PATCH {"state":
 "dismissed"}` drops either without running anything. Filters: `kind`, `state`,
 `tool`, `health`.
 
+## Alert
+
+Collection `alerts`: `/v1/alerts`, `alerts_<verb>`, `orca alerts <verb>`;
+list, get, create, patch, bulk patch.
+
+| Field | Meaning |
+|---|---|
+| `id` | the alert's UUID |
+| `key` | a stable dedup id, e.g. `unraid:<host>:<src_id>`, `diag:<provider>:<id>`, `security:<unit>:<scanner>:<id>:<package>` |
+| `source`, `sourceRef` | where it came from, and the source's own id for dismissing it there |
+| `severity` | `info`, `warn`, `error` or `critical` |
+| `actionable`, `fix` | the user can act on it; `fix` is a `url`, a diagnostics `provider`/`repairId`, or an `action` on a `unit` |
+| `title`, `body` | what happened |
+| `audience` | `user` when it is actionable or at least `error`, else `system` |
+| `state` | `active`, `dismissed` or `suppressed` |
+| `userId` | the user it is aimed at |
+| `createdAt`, `updatedAt` | RFC 3339 times |
+
+Creating an alert raises it, keyed by `key`: raising a key again updates the
+alert and reactivates a dismissed one, and a suppressed key stays suppressed.
+A raised user alert is also sent through the notification backends.
+`PATCH {"state": "dismissed"}` acknowledges it, and dismisses it at its source
+when the source can; `suppressed` ignores it for good; `active` reactivates
+it. Security scans raise each open finding as an alert and dismiss it once
+resolved, and diagnostics findings arrive through `notify.update`. Filters:
+`key`, `source`, `severity`, `actionable`, `audience`, `state`, `userId`.
+
+The rows live in `dismissable_notifications`, declared as a `db::table::Row`
+with `#[derive(SqlRow)]`; see [Table-backed resources](#table-backed-resources).
+
+## Table-backed resources
+
+A row type declares its table once:
+
+```rust
+#[derive(derive::SqlRow)]
+#[sql(table = "models", key = "id")]
+pub struct Model { ... }
+```
+
+`db::table::Table<R>` then gives `get`, `matching`, `all`, `insert`,
+`upsert`, `update`, `set` and `delete`; no caller writes SQL or holds a
+connection. Each field maps through its `ToSql`/`FromSql`; `db::text_column!`
+stores a string enum and `db::json_column!` a JSON value. `#[sql(read_only)]`
+marks a column the database fills. `#[sql(resource)]` also implements the
+resource's `ResourceStore`, so its list, filter, sort and paging come from the
+generated `Filter` and `SortKey`.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as

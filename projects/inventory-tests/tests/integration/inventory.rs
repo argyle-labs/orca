@@ -83,8 +83,8 @@ fn service_surface_is_collapsed() {
 }
 
 #[test]
-fn notify_list_is_registered_so_roster_alerts_have_a_gate() {
-    assert!(dispatch::required_role("notify.list").is_some());
+fn alerts_list_is_registered_so_roster_alerts_have_a_gate() {
+    assert!(dispatch::required_role("alerts.list").is_some());
 }
 
 #[test]
@@ -163,7 +163,7 @@ fn phase5_service_ish_domains_are_collapsed() {
         .map(|e| e.name)
         .collect();
     for present in [
-        "notify.list",
+        "alerts.list",
         "notify.create",
         "notify.update",
         "db.detail",
@@ -188,6 +188,7 @@ fn phase5_service_ish_domains_are_collapsed() {
         "notify.dismiss",
         "notify.suppress",
         "notify.sync_diagnostics",
+        "notify.list",
         "db.stats",
         "db.compact",
         "db.sweep",

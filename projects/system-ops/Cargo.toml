@@ -50,3 +50,6 @@ db = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["clap"]

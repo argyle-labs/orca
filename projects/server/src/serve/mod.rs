@@ -907,6 +907,8 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     backup::backup::register_builtin_providers();
     system_storage::storage_permissions::register();
+    system_services::service_instance::register_audit();
+    system_lifecycle::privilege_tools::register_audit();
     system_ops::config_parse_diagnostics::register(&env);
     system_ops::capacity_diagnostics::register();
     system_storage::mount_diagnostics::register();
@@ -941,6 +943,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     }
     mesh::power_state::spawn_expiry();
     system_lifecycle::maintenance::spawn_periodic();
+    system_ops::notify_bridge::spawn_periodic();
     crate::bulk_plans::spawn_prune();
     spawn_ctx_watchers();
     system_storage::storage_quota::spawn_periodic(env.home.clone());

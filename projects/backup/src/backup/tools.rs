@@ -1714,9 +1714,9 @@ fn reconcile_collision_notifications(collisions: &[collision::Collision]) -> any
             user_id: None,
         })?;
     }
-    let active = notify::list(notify::ListFilter {
+    let active = notify::list(&notify::AlertFilter {
         state: Some(notify::State::Active),
-        audience: None,
+        ..notify::AlertFilter::default()
     })?;
     for n in active {
         if n.source == "backup-collision" && !current.contains(&n.key) {
@@ -2703,9 +2703,9 @@ mod tests {
 
             reconcile_collision_notifications(std::slice::from_ref(&collision))
                 .expect("reconcile raise");
-            let active = notify::list(notify::ListFilter {
+            let active = notify::list(&notify::AlertFilter {
                 state: Some(notify::State::Active),
-                audience: None,
+                ..notify::AlertFilter::default()
             })
             .expect("list active");
             let raised = active
@@ -2715,9 +2715,9 @@ mod tests {
             assert_eq!(raised.source, "backup-collision");
 
             reconcile_collision_notifications(&[]).expect("reconcile clear");
-            let still_active = notify::list(notify::ListFilter {
+            let still_active = notify::list(&notify::AlertFilter {
                 state: Some(notify::State::Active),
-                audience: None,
+                ..notify::AlertFilter::default()
             })
             .expect("list active after clear");
             assert!(

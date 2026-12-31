@@ -55,16 +55,6 @@ pub struct PrivilegeAudit {
     pub complete: bool,
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct IdentityPrivilegeAuditArgs {
-    #[arg(long)]
-    #[orca(
-        description = "Override the filesystem root to audit. Primarily for tests; defaults to `/`."
-    )]
-    pub root: Option<String>,
-}
-
 fn strip_comment(line: &str) -> &str {
     line.split('#').next().unwrap_or("").trim()
 }
@@ -380,32 +370,50 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
     }
 }
 
-#[orca_tool(
-    id = "95841d87-3b23-7907-9b52-d9b0616abd34",
-    domain = "identity.privilege",
-    verb = "audit",
-    role = "read",
-    remote_admin = true,
-    description = "Report every sudo/doas grant on the host this runs on, flagging dangling targets and sole grants. Pure filesystem read: `audit` is a read-shaped verb, so it is neither gated nor a mutation. `role = \"read\"` because the grant list maps out which accounts can become root."
-)]
-fn identity_privilege_audit(
-    args: IdentityPrivilegeAuditArgs,
-    ctx: &contract::ToolCtx,
-) -> PrivilegeAudit {
-    let root = args
-        .root
-        .filter(|_| ctx.service::<mesh::RelayingPeer>().is_err());
-    let live = root.is_none();
-    let root = PathBuf::from(root.unwrap_or_else(|| "/".to_owned()));
-    let mut audit = audit_root(&root, system::host_identity::hostname().to_owned());
-    if live {
-        #[cfg(target_os = "linux")]
-        for check in crate::sysadmin::sudoers_drift() {
-            audit.findings.push(sudoers_finding(check));
-        }
-        audit.findings.sort_by_key(|f| severity_rank(&f.severity));
+const AUDIT: &str = "identity-privilege";
+
+fn live_audit() -> PrivilegeAudit {
+    let mut audit = audit_root(
+        std::path::Path::new("/"),
+        system::host_identity::hostname().to_owned(),
+    );
+    #[cfg(target_os = "linux")]
+    for check in crate::sysadmin::sudoers_drift() {
+        audit.findings.push(sudoers_finding(check));
     }
+    audit.findings.sort_by_key(|f| severity_rank(&f.severity));
     audit
+}
+
+fn audit_findings() -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>>
+{
+    Box::pin(async {
+        Ok(live_audit()
+            .findings
+            .into_iter()
+            .map(|f| contract::diagnostics::Finding {
+                id: format!(
+                    "{}:{}:{}",
+                    f.kind,
+                    f.principal,
+                    f.source.clone().unwrap_or_default()
+                ),
+                provider: AUDIT.to_owned(),
+                severity: match f.severity.as_str() {
+                    "high" => contract::diagnostics::Severity::Crit,
+                    "medium" => contract::diagnostics::Severity::Warn,
+                    _ => contract::diagnostics::Severity::Info,
+                },
+                title: format!("{} grant for {}", f.kind, f.principal),
+                detail: f.detail,
+                repair: None,
+            })
+            .collect())
+    })
+}
+
+pub fn register_audit() {
+    contract::diagnostics::register_audit(AUDIT, audit_findings);
 }
 
 #[derive::orca_struct(args, no_clone)]

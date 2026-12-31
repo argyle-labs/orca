@@ -84,6 +84,7 @@ model.
 | `schedule` | list, detail, create | cron / periodic jobs |
 | `service` | list, detail, create, update, health | managed services |
 | `backup` | list, detail, run | service backup jobs |
+| `alerts` | list, get, create, patch, bulk-patch | everything orca and external sources raised; `patch --state dismissed\|suppressed\|active` |
 | `titles` | list, get, create, patch, bulk-patch, delete | media titles across every media backend; create requests one |
 | `shares` | list, get, create, patch, bulk-patch, delete | shares mounts fail over between; `patch --repair <uuid>` repairs permission drift |
 | `storage` | list, detail, exports | NFS / SMB client mounts (`storage mount` owns mount CRUD; shares are the `shares` resource) |
