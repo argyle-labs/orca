@@ -1670,13 +1670,13 @@ mod surface_tests {
         let pins = declared_tool_calls(
             &HashMap::new(),
             &[
-                security_backend(&["system.topology", "guest.*"]),
+                security_backend(&["routes.list", "guest.*"]),
                 security_backend(&[]),
             ],
         );
         assert_eq!(pins.len(), 1);
         let entries = &pins["security.__backend.os-pkg"];
-        assert!(entries.contains("system.topology") && entries.contains("guest.*"));
+        assert!(entries.contains("routes.list") && entries.contains("guest.*"));
         assert!(check_tool_call_pins("p", &pins, &pins).is_ok());
         let err = check_tool_call_pins("p", &pins, &ToolCallPins::new())
             .unwrap_err()
@@ -1686,7 +1686,7 @@ mod surface_tests {
 
     #[test]
     fn a_bad_backend_tool_calls_entry_is_refused() {
-        let ok = [security_backend(&["guest.read_packages", "docker.*"])];
+        let ok = [security_backend(&["workloads.get", "docker.*"])];
         assert!(check_tool_calls("p", &HashMap::new(), &ok).is_ok());
         for bad in ["*", "a.*.b", ".*", ""] {
             let defs = [security_backend(&[bad])];
@@ -1721,7 +1721,7 @@ mod surface_tests {
 
     #[test]
     fn backend_invocations_carry_the_declared_tool_calls() {
-        let calls = vec!["guest.read_packages".to_owned()];
+        let calls = vec!["workloads.get".to_owned()];
         let inv = with_declared_tool_calls(Some(spec::surfaces::Invocation::system()), &calls);
         assert_eq!(inv.unwrap().tool_calls(), calls.as_slice());
         assert!(with_declared_tool_calls(None, &calls).is_none());
@@ -2790,23 +2790,23 @@ mod loader_tests {
                 .map(|(t, e)| (t.to_string(), e.iter().map(ToString::to_string).collect()))
                 .collect()
         };
-        let pinned = pins(&[("p.deploy", &["service.create", "deploy.list"])]);
-        check_tool_call_pins("p", &pins(&[("p.deploy", &["service.create"])]), &pinned).unwrap();
+        let pinned = pins(&[("p.deploy", &["workloads.create", "workloads.list"])]);
+        check_tool_call_pins("p", &pins(&[("p.deploy", &["workloads.create"])]), &pinned).unwrap();
         check_tool_call_pins("p", &ToolCallPins::new(), &pinned).unwrap();
-        let err = check_tool_call_pins("p", &pins(&[("p.deploy", &["service.update"])]), &pinned)
+        let err = check_tool_call_pins("p", &pins(&[("p.deploy", &["workloads.patch"])]), &pinned)
             .unwrap_err()
             .to_string();
         assert!(
-            err.contains("quarantined") && err.contains("service.update"),
+            err.contains("quarantined") && err.contains("workloads.patch"),
             "{err}"
         );
-        let err = check_tool_call_pins("p", &pins(&[("p.other", &["deploy.list"])]), &pinned)
+        let err = check_tool_call_pins("p", &pins(&[("p.other", &["workloads.list"])]), &pinned)
             .unwrap_err()
             .to_string();
         assert!(err.contains("p.other"), "{err}");
         let err = check_tool_call_pins(
             "p",
-            &pins(&[("p.deploy", &["deploy.list"])]),
+            &pins(&[("p.deploy", &["workloads.list"])]),
             &ToolCallPins::new(),
         )
         .unwrap_err()
@@ -2820,7 +2820,7 @@ mod loader_tests {
         let exe = dir.path().join("orca-plugin-p");
         assert!(read_tool_call_pins(&exe).unwrap().is_empty());
         let mut pins = ToolCallPins::new();
-        pins.insert("p.deploy".into(), ["service.create".to_owned()].into());
+        pins.insert("p.deploy".into(), ["workloads.create".to_owned()].into());
         write_tool_call_pins(&exe, &pins).unwrap();
         assert_eq!(read_tool_call_pins(&exe).unwrap(), pins);
         assert_eq!(

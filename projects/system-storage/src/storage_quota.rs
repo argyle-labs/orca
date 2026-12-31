@@ -127,12 +127,12 @@ pub struct QuotaConfig {
     pub prune_dangling_images: Option<bool>,
     #[arg(long)]
     #[orca(skip_if_none)]
-    #[orca(description = "Longest `storage.lock` lease this member grants. Default 24h.")]
+    #[orca(description = "Longest storage lease this member grants. Default 24h.")]
     pub max_lease_secs: Option<u64>,
     #[arg(long)]
     #[orca(skip_if_none)]
     #[orca(
-        description = "Let the scheduled janitor delete on its own. Default false: it proposes the plan to a grant holder, who applies it with `storage.quota.enforce`."
+        description = "Let the scheduled janitor delete on its own. Default false: it proposes the plan to a grant holder to apply."
     )]
     pub auto_apply: Option<bool>,
 }
@@ -2435,7 +2435,7 @@ async fn notify_enforce_outcome(out: &StorageQuotaEnforceOutput) {
         EventClass::Alert,
         severity,
         enforce_title(out, &host),
-        "storage.quota.enforce",
+        "storage.quota",
     )
     .with_host(host)
     .with_body(body);
@@ -2582,7 +2582,7 @@ async fn propose(out: &StorageQuotaEnforceOutput, items: &[String]) {
             .map(|d| d.reclaimed_bytes)
             .sum::<u64>();
     let body = scrub::scrub_line(&format!(
-        "Storage janitor on {host} proposes removing {} item(s), freeing about {} MiB; nothing was deleted. Review with `storage.quota.enforce --dry-run`, apply with `storage.quota.enforce`.",
+        "Storage janitor on {host} proposes removing {} item(s), freeing about {} MiB; nothing was deleted; a grant holder reviews and applies the plan.",
         items.len(),
         reclaimable / 1_048_576,
     ))
@@ -2591,7 +2591,7 @@ async fn propose(out: &StorageQuotaEnforceOutput, items: &[String]) {
         EventClass::Alert,
         Severity::Warn,
         format!("storage quota janitor proposes a cleanup on {host}"),
-        "storage.quota.enforce",
+        "storage.quota",
     )
     .with_host(host)
     .with_body(body);
@@ -4756,52 +4756,5 @@ mod tests {
         assert_eq!(a.config.build_cache_keep_bytes, Some(5));
         assert_eq!(a.config.budgets[0].class, PathClass::Sccache);
         assert_eq!(a.config.budgets[0].max_age_secs, Some(60));
-    }
-}
-
-#[cfg(test)]
-mod mesh_relay_tests {
-    use std::sync::Arc;
-
-    fn viewer() -> contract::CallerIdentity {
-        contract::CallerIdentity {
-            user_id: "u_vic".into(),
-            username: "vic".into(),
-            role: "viewer".into(),
-            can_mutate: true,
-        }
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
-    async fn a_relayed_viewer_gets_no_quota_policy() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::fresh_home();
-        system::host_identity::init(home.path()).ok();
-        dispatch::init().expect("core-verb key claimable in this test process");
-        mesh::dispatcher::install(Arc::new(system::test_caller::ctx_as(home.path(), "admin")));
-        let out = mesh::dispatcher::dispatch(
-            "storage.quota.list",
-            serde_json::json!({}),
-            None,
-            Some(viewer()),
-            "peer",
-        )
-        .await
-        .unwrap();
-        assert_eq!(out["floorPct"], serde_json::json!(0), "{out}");
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
-    async fn the_host_operator_keeps_quota_policy_off_the_mesh() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = system::test_env::fresh_home();
-        system::host_identity::init(home.path()).ok();
-        let host = system::test_caller::ctx_as(home.path(), "admin");
-        let out = dispatch::dispatch("storage.quota.list", serde_json::json!({}), &host)
-            .await
-            .unwrap();
-        assert_ne!(out["floorPct"], serde_json::json!(0), "{out}");
     }
 }

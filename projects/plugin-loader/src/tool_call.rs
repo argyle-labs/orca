@@ -16,7 +16,6 @@ pub const MAX_PER_REQUEST: usize = 64;
 pub const PER_USER_CONCURRENCY: usize = 2;
 pub const PER_PLUGIN_CONCURRENCY: usize = 8;
 const ACQUIRE_WAIT: Duration = Duration::from_secs(2);
-const ACTION_LIMITS: &[(&str, &[&str])] = &[("service.create", &["deploy"])];
 
 pub type CtxFactory = dyn Fn() -> Result<ToolCtx> + Send + Sync;
 
@@ -164,7 +163,6 @@ pub(crate) fn prepare(
     chain.push(principal.to_owned());
     refuse_loop(&call.tool, &chain, owner(&call.tool).as_deref())?;
     let caller = authorize_call(&call.tool, principal, inv)?;
-    refuse_action(&call.tool, &call.args)?;
     let (mut args, peer, correlation_id) = dispatch::take_ambient(call.args)?;
     if peer.is_some() || args.get(dispatch::SYSTEM_ID_KEY).is_some() {
         return Err(forbidden(
@@ -276,23 +274,6 @@ fn child_ctx(mut ctx: ToolCtx, inv: &spec::surfaces::Invocation, call: ChildCall
         relay.apply(&mut ctx);
     }
     ctx
-}
-
-fn refuse_action(tool: &str, args: &JsonRpcValue) -> Result<()> {
-    let Some((_, allowed)) = ACTION_LIMITS.iter().find(|(t, _)| *t == tool) else {
-        return Ok(());
-    };
-    let action = args
-        .get("action")
-        .and_then(JsonRpcValue::as_str)
-        .unwrap_or_default();
-    if !allowed.contains(&action) {
-        bail!(
-            "tool.call {tool} refused: action '{action}' is not available through tool.call (allowed: {})",
-            allowed.join(", ")
-        );
-    }
-    Ok(())
 }
 
 fn refuse_loop(tool: &str, chain: &[String], owner: Option<&str>) -> Result<()> {
@@ -452,14 +433,14 @@ mod tests {
         spec::surfaces::Invocation::from_ctx(&c)
             .unwrap()
             .for_plugin_invoke(true, "admin", &[], &args)
-            .with_tool_calls(&["service.create".to_owned(), "tcall.safe".to_owned()])
+            .with_tool_calls(&["tcall.custody".to_owned(), "tcall.safe".to_owned()])
     }
 
     #[test]
     fn a_mesh_relayed_tool_call_into_a_custody_tool_without_a_proof_is_refused() {
         dispatch::tool_roles::install_plugin_tools([
             (
-                "service.create".to_owned(),
+                "tcall.custody".to_owned(),
                 dispatch::tool_roles::PluginToolPolicy::from_manifest(
                     dispatch::tool_roles::ToolRole::Admin,
                 )
@@ -475,7 +456,7 @@ mod tests {
             ),
         ]);
         let err = refusal!(prepare(
-            call("service.create", &json!({ "action": "deploy" })),
+            call("tcall.custody", &json!({ "action": "deploy" })),
             "p",
             Some(&relayed_inv(false)),
             ctx(),
@@ -498,14 +479,14 @@ mod tests {
         );
 
         if let Err(e) = prepare(
-            call("service.create", &json!({ "action": "deploy" })),
+            call("tcall.custody", &json!({ "action": "deploy" })),
             "p",
             Some(&relayed_inv(true)),
             ctx(),
         ) {
             panic!("a proven relay must reach the custody tool: {e:#}");
         }
-        dispatch::tool_roles::remove_plugin_tools(["service.create", "tcall.safe"]);
+        dispatch::tool_roles::remove_plugin_tools(["tcall.custody", "tcall.safe"]);
     }
 
     #[test]
@@ -813,23 +794,6 @@ mod tests {
         assert!(!map.contains_key(&("idle".to_owned(), Some("u-z".to_owned()))));
         assert!(!map.contains_key(&("deadline".to_owned(), Some("u-a".to_owned()))));
         drop(map);
-    }
-
-    #[test]
-    fn service_create_is_limited_to_deploy() {
-        assert!(refuse_action("service.create", &json!({ "action": "deploy" })).is_ok());
-        for args in [
-            json!({ "action": "backup" }),
-            json!({ "action": "restore" }),
-            json!({ "action": "configure" }),
-            json!({}),
-        ] {
-            let err = refuse_action("service.create", &args)
-                .unwrap_err()
-                .to_string();
-            assert!(err.contains("not available through tool.call"), "{err}");
-        }
-        assert!(refuse_action("deploy.list", &json!({ "action": "anything" })).is_ok());
     }
 
     #[test]

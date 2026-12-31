@@ -10,143 +10,6 @@ use http::{oneshot_json, oneshot_raw};
 use utils::json::JsonRpcValue;
 
 #[tokio::test]
-async fn system_health_sweeps_every_system_with_admin_token() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/system.health",
-        Some(&token),
-        Some(serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    let systems = body["systems"]
-        .as_array()
-        .unwrap_or_else(|| panic!("mesh sweep must return `systems`: {body}"));
-    let local = systems
-        .first()
-        .unwrap_or_else(|| panic!("the local system is always reported: {body}"));
-    let health = &local["health"];
-    assert!(
-        health["healthy"].is_boolean(),
-        "healthy must be a bool: {body}"
-    );
-    assert!(
-        health["version"].as_str().is_some_and(|v| !v.is_empty()),
-        "version must be a non-empty string: {body}"
-    );
-    assert!(
-        health.get("daemon").is_some(),
-        "daemon runtime snapshot must be present: {body}"
-    );
-    assert!(
-        health.get("machineId").is_some(),
-        "machineId must be present: {body}"
-    );
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn system_health_by_id_returns_one_bare_report() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
-    std::fs::write(env.home.join("machine_id"), utils::id::new()).expect("seed machine_id");
-    let (_, sweep) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/system.health",
-        Some(&token),
-        Some(serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    let local = &sweep["systems"][0]["health"];
-    let machine_id = local["machineId"].as_str().unwrap_or_default().to_owned();
-    let display_name = local["displayName"].as_str().unwrap_or_default().to_owned();
-    assert!(
-        !machine_id.is_empty() && !display_name.is_empty(),
-        "sweep must identify the system: {sweep}"
-    );
-
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/system.health",
-        Some(&token),
-        Some(serde_json::json!({ "id": machine_id })),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert!(
-        body["healthy"].is_boolean(),
-        "a single-system answer is a bare HealthReport: {body}"
-    );
-    assert!(
-        body.get("systems").is_none(),
-        "a single-system answer must NOT be a mesh sweep: {body}"
-    );
-
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/system.health",
-        Some(&token),
-        Some(serde_json::json!({ "id": display_name })),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
-    assert!(
-        body.to_string().contains("expected a system id (UUIDv7)"),
-        "body: {body}"
-    );
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn blank_id_is_rejected_naming_the_argument() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
-    for (tool, args) in [
-        ("system.health", serde_json::json!({ "id": "" })),
-        ("system.health", serde_json::json!({ "id": "   " })),
-        (
-            "storage.mount.update",
-            serde_json::json!({ "id": "", "enabled": false }),
-        ),
-        (
-            "storage.mount.update",
-            serde_json::json!({ "id": "   ", "enabled": false }),
-        ),
-    ] {
-        let (status, body) = oneshot_json(
-            env.router().unwrap(),
-            "POST",
-            &format!("/api/v1/{tool}"),
-            Some(&token),
-            Some(args.clone()),
-        )
-        .await
-        .unwrap();
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{tool} {args}: {body}");
-        assert!(
-            body["message"]
-                .as_str()
-                .is_some_and(|m| m.contains(&format!("invalid args for {tool}: id:"))),
-            "{tool} {args}: {body}"
-        );
-    }
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
 async fn system_detail_capabilities_view_lists_capabilities() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
@@ -208,7 +71,7 @@ async fn missing_token_is_unauthorized() -> anyhow::Result<()> {
     let (status, bytes) = oneshot_raw(
         env.router().unwrap(),
         "POST",
-        "/api/v1/system.health",
+        "/api/v1/system.mesh.update",
         None,
         Some(serde_json::json!({})),
     )
@@ -231,7 +94,7 @@ async fn bad_token_is_unauthorized() -> anyhow::Result<()> {
     let (status, bytes) = oneshot_raw(
         env.router().unwrap(),
         "POST",
-        "/api/v1/system.health",
+        "/api/v1/system.mesh.update",
         Some("orca_not_a_real_token_deadbeef"),
         Some(serde_json::json!({})),
     )
@@ -251,7 +114,7 @@ async fn read_role_token_forbidden_on_admin_tool() -> anyhow::Result<()> {
     let (status, bytes) = oneshot_raw(
         env.router().unwrap(),
         "POST",
-        "/api/v1/config.upsert",
+        "/api/v1/system.mesh.update",
         Some(&token),
         Some(serde_json::json!({})),
     )
@@ -260,7 +123,7 @@ async fn read_role_token_forbidden_on_admin_tool() -> anyhow::Result<()> {
     assert_eq!(status, StatusCode::FORBIDDEN, "expected 403 for read role");
     let text = String::from_utf8_lossy(&bytes);
     assert!(
-        text.contains("config.upsert")
+        text.contains("system.mesh.update")
             && text.contains("permission denied (ref ")
             && !text.contains("admin"),
         "403 body names the tool, never the required role: {text}"
@@ -288,32 +151,6 @@ async fn read_role_token_allowed_on_any_role_tool() -> anyhow::Result<()> {
         "read role should pass on any-tool: {body}"
     );
     assert!(body["capabilities"].is_array(), "body: {body}");
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn blank_peer_selector_is_rejected() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
-    for peer in ["", "   "] {
-        let (status, body) = oneshot_json(
-            env.router().unwrap(),
-            "POST",
-            "/api/v1/system.health",
-            Some(&token),
-            Some(serde_json::json!({ "peer": peer })),
-        )
-        .await
-        .unwrap();
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{peer:?}: {body}");
-        assert!(
-            body["message"]
-                .as_str()
-                .is_some_and(|m| m.starts_with("peer: ")),
-            "{peer:?}: {body}"
-        );
-    }
     drop(env);
     Ok(())
 }
@@ -400,7 +237,7 @@ async fn oneshot_with_peer_header(
         router,
         common::RawRequest {
             method: "POST",
-            path: "/api/v1/system.health",
+            path: "/api/v1/system.mesh.update",
             bearer: Some(token),
             json_body: Some(body.to_string().into_bytes()),
             headers: &[("x-orca-peer", peer)],
@@ -795,7 +632,7 @@ async fn mcp_endpoint_tools_call_enforces_role() -> anyhow::Result<()> {
         Some(&token),
         Some(serde_json::json!({
             "jsonrpc": "2.0", "id": 5, "method": "tools/call",
-            "params": { "name": "config.upsert", "arguments": {} }
+            "params": { "name": "system.mesh.update", "arguments": {} }
         })),
     )
     .await
@@ -805,26 +642,6 @@ async fn mcp_endpoint_tools_call_enforces_role() -> anyhow::Result<()> {
         body["error"]["code"], -32000,
         "insufficient role must return an authz error: {body}"
     );
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn dry_run_query_plans_a_gated_tool() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/system.profile?dryRun=true",
-        Some(&token),
-        Some(serde_json::json!({ "plugin": "docker" })),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["dryRun"], serde_json::json!(true), "body: {body}");
-    assert_eq!(body["tool"], serde_json::json!("system.profile"));
     drop(env);
     Ok(())
 }
@@ -844,77 +661,6 @@ async fn dry_run_query_runs_an_aware_tool_in_plan_mode() -> anyhow::Result<()> {
     .unwrap();
     assert_eq!(status, StatusCode::OK, "body: {body}");
     assert_eq!(body["kind"], serde_json::json!("plan"), "body: {body}");
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn dry_run_query_is_refused_by_an_unaware_tool() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/system.health?dryRun=true",
-        Some(&token),
-        Some(serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
-    assert_eq!(
-        body["code"],
-        serde_json::json!("args.invalid"),
-        "body: {body}"
-    );
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn dry_run_query_rejects_non_boolean_values() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
-    for q in ["1", "yes", "TRUE", ""] {
-        let (status, body) = oneshot_json(
-            env.router().unwrap(),
-            "POST",
-            &format!("/api/v1/system.profile?dryRun={q}"),
-            Some(&token),
-            Some(serde_json::json!({ "plugin": "docker" })),
-        )
-        .await
-        .unwrap();
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{q}: {body}");
-        assert_eq!(
-            body["code"],
-            serde_json::json!("args.invalid"),
-            "{q}: {body}"
-        );
-    }
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn dry_run_query_and_body_must_agree() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/system.profile?dryRun=false",
-        Some(&token),
-        Some(serde_json::json!({ "plugin": "docker", "dryRun": true })),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
-    assert_eq!(
-        body["code"],
-        serde_json::json!("args.invalid"),
-        "body: {body}"
-    );
     drop(env);
     Ok(())
 }

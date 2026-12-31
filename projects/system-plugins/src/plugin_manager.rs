@@ -2335,11 +2335,11 @@ mod tests {
         let dest = dir.path().join("pinp");
         std::fs::write(&dest, b"new").unwrap();
         let mut old = plugin_loader::ToolCallPins::new();
-        old.insert("pinp.a".into(), ["deploy.list".to_owned()].into());
+        old.insert("pinp.a".into(), ["workloads.list".to_owned()].into());
         plugin_loader::write_tool_call_pins(&dest, &old).unwrap();
         std::fs::create_dir(dir.path().join(signature_filename("pinp"))).unwrap();
         let mut new = old.clone();
-        new.insert("pinp.b".into(), ["service.create".to_owned()].into());
+        new.insert("pinp.b".into(), ["workloads.create".to_owned()].into());
         assert!(commit_install_records(dir.path(), &dest, "pinp", Some("sig"), &new).is_err());
         assert_eq!(plugin_loader::read_tool_call_pins(&dest).unwrap(), old);
         assert!(!plugin_loader::staged_tool_call_pins_path(&dest).exists());
@@ -2351,7 +2351,7 @@ mod tests {
         let dest = dir.path().join("pinq");
         std::fs::write(&dest, b"new").unwrap();
         let mut pins = plugin_loader::ToolCallPins::new();
-        pins.insert("pinq.a".into(), ["service.create".to_owned()].into());
+        pins.insert("pinq.a".into(), ["workloads.create".to_owned()].into());
         commit_install_records(dir.path(), &dest, "pinq", Some("sig"), &pins).unwrap();
         assert_eq!(plugin_loader::read_tool_call_pins(&dest).unwrap(), pins);
         assert!(dir.path().join(signature_filename("pinq")).exists());
@@ -2365,10 +2365,10 @@ mod tests {
         std::fs::write(&backup, b"old").unwrap();
         std::fs::write(&dest, b"new").unwrap();
         let mut old = plugin_loader::ToolCallPins::new();
-        old.insert("pinr.a".into(), ["deploy.list".to_owned()].into());
+        old.insert("pinr.a".into(), ["workloads.list".to_owned()].into());
         plugin_loader::write_tool_call_pins(&dest, &old).unwrap();
         let mut new = old.clone();
-        new.insert("pinr.b".into(), ["service.create".to_owned()].into());
+        new.insert("pinr.b".into(), ["workloads.create".to_owned()].into());
         plugin_loader::stage_tool_call_pins(&dest, &new).unwrap();
         rollback_install(Some(&backup), &dest, "pinr", &OrcaEnv::default());
         assert_eq!(std::fs::read(&dest).unwrap(), b"old");

@@ -1269,13 +1269,13 @@ mod tests {
             description = "d",
             domain = "h",
             verb = "list",
-            tool_calls = ["service.create", "docker.*"]
+            tool_calls = ["workloads.create", "docker.*"]
         ))
         .unwrap();
         let out = expand(&attr, &ok_fn()).unwrap().to_string();
         assert!(
             out.contains(
-                "TOOL_CALLS : & 'static [& 'static str] = & [\"service.create\" , \"docker.*\"]"
+                "TOOL_CALLS : & 'static [& 'static str] = & [\"workloads.create\" , \"docker.*\"]"
             ),
             "got: {out}"
         );

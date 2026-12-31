@@ -253,27 +253,8 @@ impl LogFinding {
 
     #[must_use]
     pub fn remedy(&self) -> contract::Remedy {
-        let remedy = contract::Remedy::new(format!("disk.logs.{}", self.kind.token()), &self.title)
-            .cause(self.cause.clone());
-        let remedy = if self.actions.is_empty() {
-            remedy
-        } else {
-            remedy.action(contract::Remediation::Automatic {
-                tool: REPAIR_TOOL.into(),
-                args: serde_json::json!({ "actions": self.actions }).into(),
-            })
-        };
-        remedy.action(
-            contract::ManualSteps::new(
-                "every repair is planned first and applied only on approval",
-            )
-            .step(
-                format!("Review {}", self.subject),
-                "Run the dry run, check each pinned repair, then apply the plan.",
-            )
-            .command("orca disk logs repair --dry-run")
-            .verify("orca disk logs audit"),
-        )
+        contract::Remedy::new(format!("disk.logs.{}", self.kind.token()), &self.title)
+            .cause(self.cause.clone())
     }
 }
 

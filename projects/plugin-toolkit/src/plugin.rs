@@ -1335,13 +1335,13 @@ mod tests {
     #[test]
     fn tool_calls_apply_to_backends_added_after_them() {
         let spec = Plugin::named("security", crate::plugin_version!())
-            .tool_calls(&["guest.read_packages"])
+            .tool_calls(&["workloads.get"])
             .security(DemoScanner("img"))
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 1);
-        assert_eq!(defs[0].tool_calls, ["guest.read_packages"]);
+        assert_eq!(defs[0].tool_calls, ["workloads.get"]);
     }
 
     #[test]
@@ -1349,13 +1349,13 @@ mod tests {
         let spec = Plugin::named("security", crate::plugin_version!())
             .security(DemoScanner("img"))
             .security(DemoScanner("os-pkg"))
-            .tool_calls(&["system.topology", "guest.read_packages"])
+            .tool_calls(&["routes.list", "workloads.get"])
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 2);
         for d in &defs {
-            assert_eq!(d.tool_calls, ["system.topology", "guest.read_packages"]);
+            assert_eq!(d.tool_calls, ["routes.list", "workloads.get"]);
         }
     }
 

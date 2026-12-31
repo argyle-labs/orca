@@ -14,7 +14,6 @@ pub mod notify_bridge;
 pub mod notify_ingest;
 pub mod notify_tools;
 pub mod profile_tool;
-pub mod refusal_tools;
 pub mod security;
 pub mod telemetry_tools;
 pub mod titles;

@@ -1195,19 +1195,11 @@ mod tests {
     }
 
     #[test]
-    fn only_admin_may_set_refusal_detail() {
+    fn only_admin_may_list_users() {
         for role in ["viewer", "member"] {
-            assert!(!mcp_tool_role_allows(
-                "system.refusal_detail",
-                Some(role),
-                true
-            ));
+            assert!(!mcp_tool_role_allows("users.list", Some(role), true));
         }
-        assert!(mcp_tool_role_allows(
-            "system.refusal_detail",
-            Some("admin"),
-            false
-        ));
+        assert!(mcp_tool_role_allows("users.list", Some("admin"), false));
     }
 
     #[test]
@@ -1949,7 +1941,7 @@ mod tests {
     #[tokio::test]
     async fn unknown_and_forbidden_tools_answer_alike_below_admin() {
         for body in [b"{}".to_vec(), vec![b' '; TOOL_BODY_LIMIT + 1]] {
-            let forbidden = tool_role_response("system.refusal_detail", body.clone()).await;
+            let forbidden = tool_role_response("users.list", body.clone()).await;
             let unknown = tool_role_response("nope_not_a_tool.x", body).await;
             assert_eq!(forbidden, unknown);
         }

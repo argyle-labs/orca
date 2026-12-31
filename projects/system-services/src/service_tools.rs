@@ -63,7 +63,7 @@ impl std::fmt::Debug for EndpointArgs {
     copy,
     eq,
     rename_all = "snake_case",
-    description = "The `service.create` action."
+    description = "What a service create does."
 )]
 pub enum ServiceCreateAction {
     #[orca(description = "Build the backend's `WorkloadSpec` and place it on a deploy target.")]
@@ -82,7 +82,7 @@ pub struct ServiceCreateArgs {
     pub endpoint: EndpointArgs,
     #[arg(long)]
     #[orca(
-        description = "`deploy`: UUID of the deploy target to launch on (see `deploy.list`). Absent = the single target matching `--host` + `--runtime`."
+        description = "`deploy`: UUID of the deploy target to launch on. Absent = the single target matching `--host` + `--runtime`."
     )]
     pub target_id: Option<utils::id::Id>,
     #[arg(long)]
@@ -102,7 +102,7 @@ pub struct BackupOutput {
     copy,
     eq,
     rename_all = "snake_case",
-    description = "The `service.update` action."
+    description = "What a service update does."
 )]
 pub enum ServiceUpdateAction {
     #[orca(description = "Apply service-specific configuration to an instance idempotently.")]

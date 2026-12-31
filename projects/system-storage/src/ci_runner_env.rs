@@ -12,7 +12,6 @@ use system::supervisor::Init;
 use crate::autofs::PrivilegedResult;
 use crate::ci_runner::{DEFAULT_CONFIG_DIR, envs};
 
-pub const ENV_TOOL: &str = "ci.runner.env.set";
 pub const DEFAULT_IDLE_TIMEOUT_SECS: u64 = 600;
 const CONFIG_FILE: &str = "config.yaml";
 const SYSTEMD_UNIT_DIRS: &[&str] = &[

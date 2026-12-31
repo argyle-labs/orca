@@ -116,7 +116,7 @@ pub struct TargetId {
 
 #[orca_macros::object(
     verbatim,
-    description = "A deploy target as registered with orca: its composite [`TargetId`], the endpoint it reaches, and the capabilities it advertises. This is the row `deploy.list` surfaces and the topology aggregator turns into a node."
+    description = "A deploy target as registered with orca: its composite [`TargetId`], the endpoint it reaches, and the capabilities it advertises. The topology aggregator turns it into a node."
 )]
 pub struct Target {
     pub uuid: Id,
@@ -1650,7 +1650,7 @@ mod tests {
         let row = descriptors()
             .into_iter()
             .find(|t| t.id == id)
-            .expect("descriptor surfaces in deploy.list view");
+            .expect("descriptor surfaces in the listing");
         assert_eq!(row.id.runtime, Runtime::Lxc);
         assert_eq!(row.endpoint, "proxmox:pve/lxc");
 

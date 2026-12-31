@@ -275,7 +275,7 @@ mod tests {
 
     #[test]
     fn generic_plan_is_honest_about_having_no_detail() {
-        let p = ExecutionPlan::generic("backup.run", JsonAny::default());
+        let p = ExecutionPlan::generic("shares.patch", JsonAny::default());
         assert!(p.dry_run);
         assert!(!p.detailed, "generic plan must not claim to be detailed");
         assert!(
@@ -328,9 +328,9 @@ mod tests {
     #[test]
     fn redaction_survives_attaching_change_detail() {
         let inputs = serde_json::json!({ "token": "CANARY-VALUE-12345" });
-        let p = ExecutionPlan::generic("spec.update", inputs.into()).detailed(
-            "would replace 1 spec",
-            vec![PlannedChange::new("spec", "overwrite")],
+        let p = ExecutionPlan::generic("secrets.patch", inputs.into()).detailed(
+            "would replace 1 secret",
+            vec![PlannedChange::new("secret", "overwrite")],
         );
         let text = serde_json::to_string(&p).expect("serialize plan");
         assert!(!text.contains("CANARY-VALUE-12345"), "{text}");
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn detailed_plan_flips_the_flag_and_keeps_changes() {
-        let p = ExecutionPlan::generic("backup.restore", JsonAny::default()).detailed(
+        let p = ExecutionPlan::generic("shares.patch", JsonAny::default()).detailed(
             "would overwrite 2 paths",
             vec![
                 PlannedChange::new("ct/107:/config", "overwrite").with_detail("4669 files"),

@@ -35,11 +35,11 @@ mod tests {
             Box::new(|cap, op| {
                 assert_eq!(cap, crate::abi::TOOL_CALL);
                 let req: ToolCall = serde_json::from_str(op).unwrap();
-                assert_eq!(req.tool, "service.create");
+                assert_eq!(req.tool, "workloads.create");
                 assert_eq!(req.args, json!({ "action": "deploy" }));
                 Ok(json!({ "ok": true }).to_string())
             }),
-            || call("service.create", json!({ "action": "deploy" })),
+            || call("workloads.create", json!({ "action": "deploy" })),
         )
         .unwrap();
         assert_eq!(out, json!({ "ok": true }));
@@ -48,8 +48,8 @@ mod tests {
     #[test]
     fn a_refusal_is_an_error() {
         let err = with_cap_sink(
-            Box::new(|_, _| Err("service.create: permission denied (ref x)".into())),
-            || call_json("service.create", json!({})),
+            Box::new(|_, _| Err("workloads.create: permission denied (ref x)".into())),
+            || call_json("workloads.create", json!({})),
         )
         .unwrap_err()
         .to_string();
@@ -58,7 +58,7 @@ mod tests {
 
     #[test]
     fn without_a_sink_the_call_errors() {
-        let err = call_json("service.create", json!({}))
+        let err = call_json("workloads.create", json!({}))
             .unwrap_err()
             .to_string();
         assert!(err.contains("not running as an orca subprocess"), "{err}");
