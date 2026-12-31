@@ -2,6 +2,8 @@
 
 include!(concat!(env!("OUT_DIR"), "/link_all.rs"));
 
+use orca_inventory as _;
+
 mod bulk_plans;
 pub mod daemon_client;
 pub mod mcp;

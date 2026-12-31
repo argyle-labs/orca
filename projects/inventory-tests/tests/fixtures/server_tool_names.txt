@@ -20,6 +20,7 @@ activities.bulk_patch
 activities.get
 activities.list
 activities.patch
+agent.create
 agent.detail
 agent.list
 agent_hook.approve

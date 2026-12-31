@@ -12,6 +12,7 @@ use mesh as _;
 use model as _;
 use namespace as _;
 use notifications as _;
+use orca as _;
 use orca_inventory as _;
 use orca_server as _;
 use plugin_toolkit as _;
