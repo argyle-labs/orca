@@ -396,7 +396,6 @@ const RC11_CONTROLLER_LIMITS: &[&str] = &[
     "service.list",
     "spec.list",
     "storage.detail",
-    "storage.share.repair-permissions",
     "system.build",
     "system.certs.list",
     "system.info.detail",

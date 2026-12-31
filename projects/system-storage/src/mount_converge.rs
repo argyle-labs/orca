@@ -4126,6 +4126,7 @@ mod tests {
             replication: None,
             sync_targets: "[]".to_owned(),
             fleet_export: false,
+            repaired: None,
             routes: plugin_toolkit::route::Routes::from(vec![Route::new(
                 "local", "bind", path, None,
             )]),
@@ -4966,6 +4967,7 @@ mod tests {
                 replication: Some("rep-abc".to_owned()),
                 sync_targets: "[]".to_owned(),
                 fleet_export: false,
+                repaired: None,
                 routes: plugin_toolkit::route::Routes::from(vec![enabled_route, held_route]),
                 enabled: true,
             };

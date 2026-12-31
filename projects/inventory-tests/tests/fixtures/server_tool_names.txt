@@ -227,6 +227,12 @@ service.update
 service.view
 settings.get
 settings.patch
+shares.bulk_patch
+shares.create
+shares.delete
+shares.get
+shares.list
+shares.patch
 spec.create
 spec.delete
 spec.detail
@@ -261,12 +267,6 @@ storage.replication.overview
 storage.replication.reconcile
 storage.replication.repair
 storage.replication.update
-storage.share.create
-storage.share.delete
-storage.share.detail
-storage.share.list
-storage.share.repair-permissions
-storage.share.update
 storage.unlock
 system.build
 system.certs.list

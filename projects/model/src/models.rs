@@ -1,6 +1,5 @@
 use crate::discovery::{DiscoveredModel, EndpointProbe, claude_models, probe_endpoints};
 use contract::api::{Finding, Health, HealthState, Mutation};
-use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
@@ -309,16 +308,6 @@ fn store_key(conn: &rusqlite::Connection, name: &str, api_key: Option<&str>) -> 
     }
 }
 
-fn planned<T>(tool: &str, target: &str, summary: String, action: &str) -> Mutation<T> {
-    let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": target }).into()).detailed(
-        summary,
-        vec![PlannedChange::new(format!("models/{target}"), action)],
-    );
-    Mutation::Plan {
-        plan: Box::new(plan),
-    }
-}
-
 fn changed(mut row: db::models::Model, changes: &ModelChanges) -> db::models::Model {
     if let Some(provider) = changes.provider {
         provider.stored().clone_into(&mut row.provider);
@@ -397,8 +386,9 @@ impl Resource for OrcaModel {
                 .into());
             }
             if ctx.dry_run() {
-                return Ok(planned(
+                return Ok(Mutation::planned(
                     Self::TOOLS.create.name,
+                    Self::NAME,
                     &name,
                     format!("model `{name}` would be created"),
                     "create",
@@ -436,8 +426,9 @@ impl Resource for OrcaModel {
                 row.endpoint.as_deref(),
             )?;
             if ctx.dry_run() {
-                return Ok(planned(
+                return Ok(Mutation::planned(
                     Self::TOOLS.patch.name,
+                    Self::NAME,
                     key.id.as_str(),
                     format!("model `{}` would change as given", row.id),
                     "set",
@@ -460,8 +451,9 @@ impl Resource for OrcaModel {
                 item(conn, row)
             })?;
             if ctx.dry_run() {
-                return Ok(planned(
+                return Ok(Mutation::planned(
                     Self::TOOLS.delete.name,
+                    Self::NAME,
                     key.id.as_str(),
                     format!("model `{}` and its API key would be deleted", current.name),
                     "delete",

@@ -116,11 +116,6 @@ paged!(
     system_plugins::plugin_manager::PluginListRow
 );
 paged!(
-    system_storage::storage_tools::StorageShareRegisteredList,
-    shares,
-    system_storage::shares::EndpointEntry
-);
-paged!(
     system_storage::replication::StorageReplicationListOutput,
     endpoints,
     system_storage::replication::EndpointEntry

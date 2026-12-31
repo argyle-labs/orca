@@ -2,7 +2,7 @@ use contract::ToolCtx;
 use derive_tool::orca_tool;
 use storage::MountHealth;
 use system::host::DiskTone;
-use system_storage::shares::EndpointEntry as ShareEntry;
+use system_storage::shares::ShareItem;
 use system_storage::storage_tools::MountView;
 use uuid::Uuid;
 
@@ -111,7 +111,7 @@ fn mount_remedy(m: &MountView) -> Option<contract::remediation::Remedy> {
     }
 }
 
-fn protocol(share: Option<&ShareEntry>) -> Option<MountProtocol> {
+fn protocol(share: Option<&ShareItem>) -> Option<MountProtocol> {
     share.and_then(|s| MountProtocol::of_fstype(&s.fstype))
 }
 
@@ -119,11 +119,11 @@ fn protocol(share: Option<&ShareEntry>) -> Option<MountProtocol> {
 pub(crate) fn mount_summary(
     m: &MountView,
     roster: &[Member],
-    shares: &[ShareEntry],
+    shares: &[ShareItem],
     ctx: &ToolCtx,
 ) -> Option<MountSummary> {
     let (label, tone, health) = mount_state(m.health);
-    let share = shares.iter().find(|x| x.id == m.share.id);
+    let share = shares.iter().find(|x| x.id.as_str() == m.share.id);
     let mount = subject(RefKind::Mount, &m.id, &m.name)?;
     let share_ref = subject(
         RefKind::Share,
@@ -197,7 +197,7 @@ fn mount_attention(mounts: &[MountSummary]) -> Vec<Attention> {
 pub(crate) fn mount_list(
     mounts: &[MountView],
     roster: &[Member],
-    shares: &[ShareEntry],
+    shares: &[ShareItem],
     scope: Option<Uuid>,
     ctx: &ToolCtx,
 ) -> MountList {
@@ -580,7 +580,7 @@ struct History {
 
 async fn mount_inputs(
     ctx: &ToolCtx,
-) -> anyhow::Result<(Vec<MountView>, Vec<Member>, Vec<ShareEntry>)> {
+) -> anyhow::Result<(Vec<MountView>, Vec<Member>, Vec<ShareItem>)> {
     tokio::try_join!(
         Box::pin(fetch::<_, Vec<MountView>>(
             "storage.mount.list",
@@ -588,15 +588,11 @@ async fn mount_inputs(
             ctx
         )),
         crate::source::roster(ctx),
-        fetch_all::<_, system_storage::storage_tools::StorageShareRegisteredList>(
-            "storage.share.list",
-            &NoFilter {},
-            ctx
-        ),
+        fetch_all::<_, contract::paging::Page<ShareItem>>("shares.list", &NoFilter {}, ctx),
     )
 }
 
-#[orca_tool(id = "019b5818-cb2e-7b5f-aad6-11875ba6805a", domain = "storage", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.mount.list", "system.list", "storage.share.list", "system.history"], description = "Storage for the fleet or one system: each system's disk use and mount count, mounts and shares at a glance, disks filling up as attention, and this system's disk use over time.")]
+#[orca_tool(id = "019b5818-cb2e-7b5f-aad6-11875ba6805a", domain = "storage", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.mount.list", "system.list", "shares.list", "system.history"], description = "Storage for the fleet or one system: each system's disk use and mount count, mounts and shares at a glance, disks filling up as attention, and this system's disk use over time.")]
 async fn storage_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Result<StorageOverview> {
     let ((mounts, roster, shares), history) = tokio::try_join!(
         Box::pin(mount_inputs(ctx)),
@@ -619,13 +615,13 @@ async fn storage_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Result
     ))
 }
 
-#[orca_tool(id = "019b5802-f846-731d-8ca2-32df55008658", domain = "storage.mount", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.mount.list", "system.list", "storage.share.list"], description = "Every mount for the fleet or one system, with its sources in rank order, its health and the fix for any that is not mounted.")]
+#[orca_tool(id = "019b5802-f846-731d-8ca2-32df55008658", domain = "storage.mount", verb = "overview", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.mount.list", "system.list", "shares.list"], description = "Every mount for the fleet or one system, with its sources in rank order, its health and the fix for any that is not mounted.")]
 async fn storage_mount_overview_verb(args: ScopeArgs, ctx: &ToolCtx) -> anyhow::Result<MountList> {
     let (mounts, roster, shares) = Box::pin(mount_inputs(ctx)).await?;
     Ok(mount_list(&mounts, &roster, &shares, args.scope_id, ctx))
 }
 
-#[orca_tool(id = "019b57bb-2737-7c75-8dd3-891e5d6a8256", domain = "storage.mount", verb = "view", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.mount.list", "system.list", "storage.share.list"], description = "One mount: its sources in rank order, its health, where it is mounted and how.")]
+#[orca_tool(id = "019b57bb-2737-7c75-8dd3-891e5d6a8256", domain = "storage.mount", verb = "view", role = "admin", core_planned = false, data_mutation = false, tool_calls = ["storage.mount.list", "system.list", "shares.list"], description = "One mount: its sources in rank order, its health, where it is mounted and how.")]
 async fn storage_mount_view_verb(args: MountIdArgs, ctx: &ToolCtx) -> anyhow::Result<MountDetail> {
     let (mounts, roster, shares) = Box::pin(mount_inputs(ctx)).await?;
     let m = mounts

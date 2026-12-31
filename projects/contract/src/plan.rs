@@ -314,7 +314,7 @@ mod tests {
                 { "path": "/mnt/b", "nested": { "refresh_token": "CANARY-VALUE-12345" } },
             ],
         });
-        let p = ExecutionPlan::generic("storage.share.create", inputs.into());
+        let p = ExecutionPlan::generic("shares.create", inputs.into());
         let text = serde_json::to_string(&p).expect("serialize plan");
         assert!(
             !text.contains("CANARY-VALUE-12345"),
@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn plan_round_trips_and_keeps_dry_run_visible() {
-        let p = ExecutionPlan::generic("storage.share.delete", JsonAny::default());
+        let p = ExecutionPlan::generic("shares.delete", JsonAny::default());
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"dryRun\":true"), "got {json}");
         let back: ExecutionPlan = serde_json::from_str(&json).unwrap();

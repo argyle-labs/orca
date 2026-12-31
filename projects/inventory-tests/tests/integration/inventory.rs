@@ -136,9 +136,8 @@ fn storage_surface_is_collapsed() {
     assert!(names.contains(&"storage.detail"), "{names:?}");
     assert!(names.contains(&"storage.mount.create"), "{names:?}");
     assert!(names.contains(&"storage.mount.update"), "{names:?}");
-    assert!(names.contains(&"storage.share.list"), "{names:?}");
-    assert!(names.contains(&"storage.share.create"), "{names:?}");
-    assert!(names.contains(&"storage.share.update"), "{names:?}");
+    assert!(names.contains(&"shares.list"), "{names:?}");
+    assert!(names.contains(&"shares.patch"), "{names:?}");
     for gone in [
         "storage.shares",
         "storage.usage",
@@ -148,6 +147,8 @@ fn storage_surface_is_collapsed() {
         "storage_mount.list",
         "storage_mount.create",
         "storage_share.list",
+        "storage.share.list",
+        "storage.share.update",
         "mount.list",
         "mount.create",
     ] {

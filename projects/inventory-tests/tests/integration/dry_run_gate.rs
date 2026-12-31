@@ -100,7 +100,6 @@ const ALLOWED_DATA_MUTATIONS: &[&str] = &[
     "backup.restore",
     "backup.run",
     "backup.sync",
-    "storage.share.repair-permissions",
 ];
 
 #[test]

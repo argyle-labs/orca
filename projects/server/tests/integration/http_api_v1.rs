@@ -922,19 +922,17 @@ async fn dry_run_query_plans_a_gated_tool() -> anyhow::Result<()> {
 async fn dry_run_query_runs_an_aware_tool_in_plan_mode() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
-    let share = tempfile::tempdir().unwrap();
-    let path = share.path().to_string_lossy().to_string();
     let (status, body) = oneshot_json(
         env.router().unwrap(),
         "POST",
-        "/api/v1/storage.share.repair-permissions?dryRun=true",
+        "/api/v1/shares.create?dryRun=true",
         Some(&token),
-        Some(serde_json::json!({ "path": path, "apply": true, "mode": "0777" })),
+        Some(serde_json::json!({ "name": "data", "backend": "nfs", "fstype": "nfs4" })),
     )
     .await
     .unwrap();
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["applied"], serde_json::json!(false), "body: {body}");
+    assert_eq!(body["kind"], serde_json::json!("plan"), "body: {body}");
     drop(env);
     Ok(())
 }

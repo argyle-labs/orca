@@ -7,20 +7,8 @@ provider. Types live in the `storage` crate (re-exported as
 
 ## Shares
 
-`storage.share.list --live` lists what every registered `StorageBackend`
-exposes through `list_shares`. Each row is a `storage::Share`:
-
-| Field | Meaning |
-|---|---|
-| `id` | Stable id within the provider. |
-| `kind` | `folder` (Syncthing), `export` (NFS), `share` (SMB), `bucket` (S3/garage). |
-| `path` | Path the share holds on the serving side. |
-| `members` | Endpoint ids or names that hold or are granted the share. |
-| `access` | `read_write`, `read_only` or `unknown`. |
-| `health` | `healthy`, `degraded` or `unknown`. |
-| `source`, `target`, `fstype`, `mounted` | Mount view of the share. |
-
-A plugin implements `StorageBackend::list_shares`, advertises
+Shares are the v1 `shares` resource; see [`api-v1.md`](api-v1.md#share). A
+plugin implements `StorageBackend::list_shares`, advertises
 `StorageCapability::List`, and registers with `Plugin::storage(..)`.
 
 ## Replication

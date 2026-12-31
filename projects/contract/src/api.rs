@@ -1,7 +1,7 @@
 use crate::channel::Channel;
 use crate::error::ErrorKind;
 use crate::paging::{DEFAULT_LIMIT, MAX_LIMIT, PageParams};
-use crate::plan::ExecutionPlan;
+use crate::plan::{ExecutionPlan, PlannedChange};
 use crate::remediation::Remediation;
 
 #[derive::orca_struct(args, copy, eq, default, description = "Order of a sorted list.")]
@@ -98,6 +98,19 @@ pub enum Mutation<T> {
     Plan { plan: Box<ExecutionPlan> },
     #[orca(other, description = "A kind of result this client does not know.")]
     Unknown,
+}
+
+impl<T> Mutation<T> {
+    #[must_use]
+    pub fn planned(tool: &str, resource: &str, id: &str, summary: String, action: &str) -> Self {
+        let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": id }).into()).detailed(
+            summary,
+            vec![PlannedChange::new(format!("{resource}/{id}"), action)],
+        );
+        Self::Plan {
+            plan: Box::new(plan),
+        }
+    }
 }
 
 #[derive::orca_struct(

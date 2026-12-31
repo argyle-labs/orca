@@ -239,6 +239,36 @@ with an empty `apiKey` removes the stored key. An `anthropic` model without a
 key carries the finding `models.no_api_key`. Filters: `name`, `provider`,
 `isDefault`, `enabled`, `health`.
 
+## Share
+
+Collection `shares`: `/v1/shares`, `shares_<verb>`, `orca shares <verb>`;
+list, get, create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id` | the share's UUID; a mount references it |
+| `name` | the share's unique name |
+| `backend`, `fstype`, `options` | the storage backend and how a mount mounts it |
+| `credentialMasked` | the stored credential, masked |
+| `replication` | the replication whose observed health gates failover |
+| `syncTargets` | where the share is synced to |
+| `exported` | the share is exported to every system of the fleet |
+| `routes` | the routes a mount fails over between, in order |
+| `mounts` | every placement of the share: `id`, `host`, `target`, `enabled` |
+| `enabled` | a disabled share is not mounted |
+| `repaired` | the token of the last permission repair |
+
+`credential` is write-only; a patch with an empty one removes it. A patch that
+turns a route off drains it: convergence fails clients off it and, when the
+placement's remount policy drains, this system's placements are released.
+
+`PATCH {"repair": <uuid>}` repairs permission drift on every route path served
+by the system that receives it, applying the mode and owner sibling shares
+carry. Sending a token that already ran changes nothing. A placement on this
+system whose writes are denied leaves the finding `shares.write_denied:<target>`
+on the share. A share with placements cannot be deleted. Filters: `name`,
+`backend`, `fstype`, `replication`, `exported`, `enabled`, `health`.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as
