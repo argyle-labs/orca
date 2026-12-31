@@ -302,7 +302,7 @@ fn id_for<P: Provided>(name: &str) -> Result<Id> {
 }
 
 pub(crate) fn id_named<P: Provided>(name: &str) -> Option<Id> {
-    known_ids::<P>().ok()?.remove(name)
+    db::stable_ids::known(P::NAME).ok()?.remove(name)
 }
 
 pub(crate) fn name_of<P: Provided>(id: &Id) -> Result<String> {

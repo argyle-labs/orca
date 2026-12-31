@@ -182,9 +182,7 @@ pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
             }
         }
     }
-    if let Ok(conn) = db::open(&config.db_path)
-        && let Ok(models) = db::models::list(&conn)
-    {
+    if let Ok(models) = db::models::list() {
         for m in models.into_iter().filter(|m| m.enabled) {
             if let Some(url) = m.endpoint.filter(|u| u.starts_with("http"))
                 && !endpoints.iter().any(|(_, u)| u == &url)
