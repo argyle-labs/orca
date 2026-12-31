@@ -268,7 +268,7 @@ pub type Listed<T> = (Vec<T>, Vec<Finding>);
 pub trait ResourceStore<T>: Send + Sync + 'static {
     fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<T>>>;
 
-    fn list<R: Resource<Item = T>>(
+    fn page<R: Resource<Item = T>>(
         query: Query<R>,
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Page<T>>> {
@@ -454,7 +454,7 @@ pub trait Resource: ResourceDecl {
     fn list(query: Query<Self>, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
         Box::pin(async move {
             Self::require(Method::List)?;
-            <Self::Store as ResourceStore<Self::Item>>::list::<Self>(query, ctx).await
+            <Self::Store as ResourceStore<Self::Item>>::page::<Self>(query, ctx).await
         })
     }
 

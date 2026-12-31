@@ -109,7 +109,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                     })
                 }
 
-                fn list<Q: ::contract::resource::Resource<Item = Self>>(
+                fn page<Q: ::contract::resource::Resource<Item = Self>>(
                     query: ::contract::resource::Query<Q>,
                     _ctx: &::contract::ToolCtx,
                 ) -> ::utils::BoxFuture<'_, ::anyhow::Result<::contract::paging::Page<Self>>> {
