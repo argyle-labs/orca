@@ -31,7 +31,7 @@
     ["orca-system-lifecycle"],
     ["orca-rollout"],
     ["orca-views"],
-    ["orca-server"],
+    ["orca-server", "orca-wol-helper"],
     ["orca-inventory-tests"]
   ]
 }

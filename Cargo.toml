@@ -1,7 +1,7 @@
 [workspace.package]
 edition = "2024"
 license = "LicenseRef-PolyForm-Strict-1.0.0"
-version = "0.2.27"
+version = "0.2.28"
 
 [workspace.dependencies]
 anyhow = "1"
@@ -278,6 +278,7 @@ members = [
     "projects/pki",
     "projects/net",
     "projects/wol",
+    "projects/wol-helper",
     "projects/graphql",
     "projects/openapi",
     "projects/plugin-toolkit",
@@ -328,6 +329,7 @@ default-members = [
     "projects/pki",
     "projects/net",
     "projects/wol",
+    "projects/wol-helper",
     "projects/openapi",
     "projects/plugin-toolkit",
     "projects/plugin-toolkit-build",
