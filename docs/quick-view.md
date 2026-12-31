@@ -20,14 +20,14 @@ An offer is an `AllowedAction`. Its `opens.kind` is one of:
 
 * `open_url`: open `url` in a browser;
 * `copy`: copy `value` to the clipboard;
-* `plan`: run a fix through `action.plan` then `plan.apply`; the plan carries
+* `plan`: run a fix through `action.plan` then `activities.patch`; the plan carries
   any typed confirmation phrase;
 * `link`: navigate to a destination in the full UI;
 * `setting`: a choice. Render it as a toggle (two `choices`) or a picker. It
   carries the setting `name`, the `current` value, an optional `window`, the
   `choices` (`value` + `label`) and an optional `pending` change (`value`,
   `label`, `url`). To change it, call `settings.patch` with `dryRun` and run
-  the answered plan with `plan.apply`. When `available` is false, show the current
+  the answered plan with `activities.patch`. When `available` is false, show the current
   value and the `reason` instead of letting the person change it. While
   `pending` is present, show its `label` and link its `url`.
 
@@ -93,7 +93,7 @@ the offer:
 `orca settings get`) reads the settings the server declares.
 `settings.patch` with `dryRun` (REST `PATCH /v1/settings`, MCP
 `settings_patch`, CLI `orca settings patch --dry-run`) answers the plan for a
-change; `plan.apply` runs it. The setting's own verb checks the caller's role.
+change; `activities.patch` runs it. The setting's own verb checks the caller's role.
 
 `updates.auto` is the fleet rollout policy's `[defaults] update`
 (`manual`, `auto`, `protected`), read from the applied

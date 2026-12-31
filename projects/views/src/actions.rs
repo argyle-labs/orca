@@ -305,7 +305,7 @@ pub(crate) fn view_plan(plan: ExecutionPlan) -> anyhow::Result<PlanView> {
     local_only = true,
     core_planned = false,
     data_mutation = false,
-    description = "Plans a fix a view offered to the caller: runs that fix's verb as a dry run and answers the plan plan.apply runs. Only the person it was offered to can plan it, and the verb's own role and ownership checks apply."
+    description = "Plans a fix a view offered to the caller: runs that fix's verb as a dry run and answers the plan activities.patch runs. Only the person it was offered to can plan it, and the verb's own role and ownership checks apply."
 )]
 async fn action_plan_verb(args: ActionPlanArgs, ctx: &ToolCtx) -> anyhow::Result<PlanView> {
     let Some(offer) = offered(&person(ctx), args.offer_id)? else {

@@ -21,6 +21,33 @@ pub(crate) async fn fetch<A: Serialize + Sync, O: DeserializeOwned>(
     })
 }
 
+#[derive::orca_struct(serialize_only, no_schema, rename_all = "camelCase")]
+struct WaitingKinds {
+    kind: system_ops::activities::ActivityKind,
+    state: contract::ActionState,
+}
+
+#[derive::orca_struct(serialize_only, no_schema, rename_all = "camelCase")]
+struct WaitingFilter {
+    filter: WaitingKinds,
+}
+
+pub(crate) async fn waiting(
+    ctx: &ToolCtx,
+) -> anyhow::Result<Vec<system_ops::activities::ActivityItem>> {
+    fetch_all::<_, contract::paging::Page<system_ops::activities::ActivityItem>>(
+        "activities.list",
+        &WaitingFilter {
+            filter: WaitingKinds {
+                kind: system_ops::activities::ActivityKind::Action,
+                state: contract::ActionState::Pending,
+            },
+        },
+        ctx,
+    )
+    .await
+}
+
 pub(crate) trait Paged: DeserializeOwned {
     type Item;
     fn take_page(&mut self) -> (Vec<Self::Item>, Option<String>);

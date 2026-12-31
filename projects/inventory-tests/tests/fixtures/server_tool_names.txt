@@ -15,10 +15,11 @@ account.rotation.list
 account.update
 account.verify
 acquire.overview
-action.complete
-action.dismiss
-action.list
 action.plan
+activities.bulk_patch
+activities.get
+activities.list
+activities.patch
 agent.detail
 agent.list
 agent_hook.approve
@@ -130,7 +131,6 @@ notify.overview
 notify.update
 pki.create
 pki.list
-plan.apply
 plugin.create
 plugin.data.create
 plugin.data.delete

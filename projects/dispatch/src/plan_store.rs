@@ -44,6 +44,47 @@ pub struct PlanApplied {
     pub result: contract::JsonAny,
 }
 
+#[derive(Debug, Clone)]
+pub struct HeldPlan {
+    pub plan_id: Id,
+    pub tool: String,
+    pub summary: String,
+    pub changes: Vec<PlannedChange>,
+    pub confirmation: Confirmation,
+    pub refusals: Vec<PlanRefusal>,
+    pub expires_at_ms: i64,
+}
+
+#[must_use]
+pub fn held_by(ctx: &ToolCtx) -> Vec<HeldPlan> {
+    let Some(owner) = ctx.verified_caller().map(|c| c.user_id.clone()) else {
+        return Vec::new();
+    };
+    let now = utils::time::now_millis_since_epoch();
+    plans()
+        .iter()
+        .filter(|(_, p)| p.owner == owner && p.expires_at_ms > now)
+        .map(|(plan_id, p)| HeldPlan {
+            plan_id: plan_id.clone(),
+            tool: p.tool.clone(),
+            summary: p.summary.clone(),
+            changes: p.changes.clone(),
+            confirmation: p.confirmation.clone(),
+            refusals: p.refusals.clone(),
+            expires_at_ms: p.expires_at_ms,
+        })
+        .collect()
+}
+
+#[must_use]
+pub fn dismiss(plan_id: &Id, ctx: &ToolCtx) -> bool {
+    let Some(owner) = ctx.verified_caller().map(|c| c.user_id.clone()) else {
+        return false;
+    };
+    let now = utils::time::now_millis_since_epoch();
+    take_live(plan_id, now, &owner).is_some()
+}
+
 fn recordable_owner(ctx: &ToolCtx) -> Option<String> {
     let caller = ctx.verified_caller()?;
     (!ctx.relayed() && ctx.call_chain().is_empty() && !caller.user_id.is_empty())
@@ -187,7 +228,7 @@ fn take_live(plan_id: &Id, now: i64, owner: &str) -> Option<RecordedPlan> {
 fn take_for(plan_id: &Id, ctx: &ToolCtx, confirmation: Option<&str>) -> Result<RecordedPlan> {
     let Some(owner) = ctx.verified_caller().map(|c| c.user_id.clone()) else {
         return Err(OrcaError::forbidden(
-            "plan.apply needs a signed-in caller: plans belong to the user who made them",
+            "applying a plan needs a signed-in caller: plans belong to the user who made them",
         )
         .with_code(contract::ErrorCode::PlanCallerRequired)
         .into());

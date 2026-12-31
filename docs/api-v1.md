@@ -310,6 +310,34 @@ A patch takes:
 A failed request carries `titles.request_failed`. Filters: `mediaType`,
 `wanted`, `health`.
 
+## Activity
+
+Collection `activities`: `/v1/activities`, `activities_<verb>`, `orca
+activities <verb>`; list, get, patch, bulk patch. Reads and writes need `any`;
+`action` activities are listed and patched only by admins.
+
+An activity is something waiting on a person:
+
+- `action`: steps orca needs carried out before it retries a blocked call
+  (`steps`, `code`, `principal`, `outcome`). A pending one carries the finding
+  `activities.waiting`.
+- `plan`: a plan a dry run recorded for the caller (`changes`, `refusals`,
+  `confirmation`, `expiresAt`). Plans belong to the user who made them, expire
+  after 10 minutes and are not kept across restarts.
+
+Fields common to both: `id` (an action's id, or a plan's `planId`), `kind`,
+`state` (`pending`, `running`, `completed`, `dismissed`), `tool`, `detail`,
+`createdAt`, `updatedAt`.
+
+`PATCH {"state": "completed"}` completes an action, with `values` and
+`secretValues` as `name=value`, or applies a plan, with `confirmation` when it
+is `typed`; the reply's `result` is the output of the call that ran. A plan is
+planned again first and refused as `plan_stale` when it would now do something
+else, `plan_expired` when unknown, expired or applied, `plan_refused` with
+refusals, and `confirmation_mismatch` on a wrong phrase. `PATCH {"state":
+"dismissed"}` drops either without running anything. Filters: `kind`, `state`,
+`tool`, `health`.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as

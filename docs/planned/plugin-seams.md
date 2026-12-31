@@ -178,7 +178,7 @@ Three roles, and nothing crosses them:
    - `Target`: where it can go (a system, a cluster, or a cloud account and
      region) with a UUID. It is opaque to the artifact.
    - `Deployment = Artifact + Target + overrides`, planned (`deploy.plan`
-     returns a Plan) and applied (`plan.apply`).
+     returns a Plan) and applied (`activities.patch`).
    - `DeployProvider`: the seam a deployment plugin implements.
 2. **Deployment-provider plugins implement the generics.** Each one declares
    the artifact kinds it accepts and the target kinds it can place them on, as

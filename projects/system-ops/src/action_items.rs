@@ -2,7 +2,6 @@ use contract::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, CallerIdentity, ManualSteps, OrcaError,
     Remediation, SaveTarget,
 };
-use derive_tool::orca_tool;
 use plugin_loader::upstream_remediation::{ROUTING_KEYS, set_path};
 use serde_json::Map;
 use sha2::{Digest, Sha256};
@@ -162,86 +161,7 @@ pub fn install_sink() {
     dispatch::set_action_sink(Box::new(DbActionSink));
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct ActionListArgs {
-    #[arg(long)]
-    #[orca(description = "`pending` (default) | `running` | `completed` | `dismissed` | `all`.")]
-    pub state: Option<String>,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct ActionListOutput {
-    pub items: Vec<ActionItem>,
-}
-
-#[orca_tool(
-    id = "2d001a0a-3fc1-79eb-8752-a18b2c4861d6",
-    domain = "action",
-    verb = "list",
-    role = "admin",
-    description = "List operator action items: steps orca needs a person to carry out before it retries a blocked call. Pending items by default, newest first."
-)]
-fn action_list(args: ActionListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ActionListOutput> {
-    let ActionListArgs { state } = args;
-    let state = match state.as_deref() {
-        None => Some(ActionState::Pending),
-        Some("all") => None,
-        Some(s) => Some(ActionState::parse(s).ok_or_else(|| {
-            OrcaError::invalid(format!(
-                "state must be pending | running | completed | dismissed | all, got '{s}'"
-            ))
-        })?),
-    };
-    let conn = db::open_default()?;
-    Ok(ActionListOutput {
-        items: db::action_items::list(&conn, state)?,
-    })
-}
-
-#[derive::orca_struct(args, no_clone, no_debug, no_default)]
-pub struct ActionCompleteArgs {
-    #[arg(long)]
-    #[orca(description = "Id of the pending action item.")]
-    #[arg(help = "Id of the pending action item")]
-    pub id: utils::id::Id,
-    #[arg(long = "value")]
-    #[orca(
-        default,
-        description = "Plain values the item asks for, as `name=value`; repeatable."
-    )]
-    #[arg(help = "Plain values the item asks for, as `name=value`; repeatable")]
-    pub values: Vec<String>,
-    #[arg(long = "secret-value")]
-    #[orca(
-        default,
-        description = "Secret values the item asks for, as `name=value`; repeatable."
-    )]
-    #[arg(help = "Secret values the item asks for, as `name=value`; repeatable")]
-    pub secret_values: Vec<String>,
-}
-
-impl std::fmt::Debug for ActionCompleteArgs {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ActionCompleteArgs")
-            .field("id", &self.id)
-            .field("values", &self.values)
-            .field("secret_values", &"<redacted>")
-            .finish()
-    }
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct ActionCompleteOutput {
-    pub item: ActionItem,
-    #[orca(
-        optional,
-        description = "Output of the retried call, when the item retries one."
-    )]
-    pub retried: Option<contract::JsonAny>,
-}
-
-fn parse_values(values: &[String]) -> anyhow::Result<Map<String, JsonRpcValue>> {
+pub(crate) fn parse_values(values: &[String]) -> anyhow::Result<Map<String, JsonRpcValue>> {
     values
         .iter()
         .map(|kv| {
@@ -487,23 +407,14 @@ async fn run_completion(
     }
 }
 
-#[orca_tool(
-    id = "ed8d7a97-abb2-7060-8c04-feec9e44fe11",
-    domain = "action",
-    verb = "complete",
-    role = "admin",
-    description = "Mark an action item done: claim it, save the values it asks for, run its check, then retry the blocked call. The item returns to pending, with the failure recorded, when the check or the retry fails."
-)]
-async fn action_complete(
-    args: ActionCompleteArgs,
+pub(crate) async fn complete(
+    item: ActionItem,
+    plain: &Map<String, JsonRpcValue>,
+    secret: &Map<String, JsonRpcValue>,
     ctx: &contract::ToolCtx,
-) -> anyhow::Result<ActionCompleteOutput> {
+) -> anyhow::Result<Option<JsonRpcValue>> {
     let conn = db::open_default()?;
-    let item = db::action_items::get(&conn, &args.id)?
-        .ok_or_else(|| OrcaError::not_found(format!("no action item '{}'", args.id)))?;
-    let plain = parse_values(&args.values)?;
-    let secret = parse_values(&args.secret_values)?;
-    let values = collect_values(&item.steps, &plain, &secret)?;
+    let values = collect_values(&item.steps, plain, secret)?;
     retry_args(&item.steps, &values)?;
     let caller = ctx.relay_caller();
     authorize_completer(&item, caller.as_ref())?;
@@ -537,13 +448,10 @@ async fn action_complete(
                 release(&conn, &item.id, &format!("{e:#}"));
                 return Err(e);
             }
-            Ok(ActionCompleteOutput {
-                item: db::action_items::get(&conn, &item.id)?.unwrap_or(item),
-                retried: retried.map(Into::into),
-            })
+            Ok(retried)
         }
         Err(e) => {
-            let text = redact(&format!("{e:#}"), &plain, &secret);
+            let text = redact(&format!("{e:#}"), plain, secret);
             release(&conn, &item.id, &text);
             Err(OrcaError::unavailable(format!(
                 "action item '{}' is not done yet: {text}",
@@ -566,42 +474,20 @@ fn release(conn: &db::Conn, id: &str, outcome: &str) {
     }
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct ActionDismissArgs {
-    #[arg(long)]
-    pub id: utils::id::Id,
-}
-
-#[derive::orca_struct(copy)]
-pub struct ActionDismissOutput {
-    pub dismissed: bool,
-}
-
-#[orca_tool(
-    id = "f9b46a5a-9be4-7549-8f46-97e849537a9e",
-    domain = "action",
-    verb = "dismiss",
-    role = "admin",
-    description = "Drop a pending action item, or one stuck in running, without retrying its call."
-)]
-fn action_dismiss(
-    args: ActionDismissArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ActionDismissOutput> {
-    let ActionDismissArgs { id } = args;
+pub(crate) fn dismiss(id: &str) -> anyhow::Result<bool> {
     let conn = db::open_default()?;
     let mut dismissed = false;
     for from in [ActionState::Pending, ActionState::Running] {
         dismissed = dismissed
             || db::action_items::transition(
                 &conn,
-                &id,
+                id,
                 from,
                 ActionState::Dismissed,
                 Some("dismissed"),
             )?;
     }
-    Ok(ActionDismissOutput { dismissed })
+    Ok(dismissed)
 }
 
 #[cfg(test)]

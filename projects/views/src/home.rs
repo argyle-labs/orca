@@ -239,7 +239,7 @@ pub(crate) fn credentials(
 #[derive(Debug, Default)]
 pub(crate) struct AdminInputs {
     pub(crate) members: Vec<crate::source::Member>,
-    pub(crate) waiting: Vec<contract::remediation::ActionItem>,
+    pub(crate) waiting: Vec<system_ops::activities::ActivityItem>,
     pub(crate) held: Option<String>,
 }
 
@@ -249,7 +249,7 @@ fn needs_you(admin: &AdminInputs, ctx: &ToolCtx) -> Block {
         .iter()
         .map(|item| {
             row(
-                ItemKey::of(&["approval", &item.id]),
+                ItemKey::of(&["approval", item.id.as_str()]),
                 txt(&item.detail),
                 vec![word("Waiting call: "), word(&item.tool)],
                 RowParts {
@@ -403,7 +403,7 @@ async fn account_credential_overview_verb(
     local_only = true,
     core_planned = false,
     data_mutation = false,
-    tool_calls = ["service.instance.list", "system.list", "action.list", "config.source.status"],
+    tool_calls = ["service.instance.list", "system.list", "activities.list", "config.source.status"],
     description = "The one home for everyone: the person's own apps, and for admins what waits for their approval and how many systems answer."
 )]
 async fn home_view_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage> {
@@ -414,12 +414,12 @@ async fn home_view_verb(_args: NoArgs, ctx: &ToolCtx) -> anyhow::Result<SeamPage
     let (instances, members, waiting, config) = tokio::try_join!(
         instances(ctx),
         crate::source::roster(ctx),
-        fetch::<_, system_ops::action_items::ActionListOutput>("action.list", &NoFilter {}, ctx),
+        crate::source::waiting(ctx),
         fetch::<_, config_source::tools::StatusOutput>("config.source.status", &NoFilter {}, ctx),
     )?;
     let admin = AdminInputs {
         members,
-        waiting: waiting.items,
+        waiting,
         held: config.held.map(|h| h.plan.commit),
     };
     Ok(home(&owned, &instances, Some(&admin), ctx))
