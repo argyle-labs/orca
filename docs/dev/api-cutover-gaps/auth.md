@@ -267,4 +267,4 @@ These are kept for the owner of the named crate.
 - **`secret` overview view:** `views/src/overviews.rs:849`. Status: gap -> `secrets.list`.
 - **`identity.privilege.*`:** `system-lifecycle/src/privilege_tools.rs:426`. Status: gap -> `users` (privilege grants).
 - **`/api/auth/web/*` and `/api/auth/native/token`:** `server/src/serve/auth_routes.rs`. Status: BLOCKER. Web and native sign-in depend on them, and moving them to `sessions.create`/`users` means editing the server crate.
-- **`AuthErrorResponse`:** `server/src/serve/{auth_routes,discovery_routes,openapi}.rs`. Status: gap -> `OrcaError`. It lives in the server crate.
+- **`AuthErrorResponse`:** `server/src/serve/{auth_routes,discovery_routes,openapi}.rs`. Status: replaced-by the `Error` component (`contract::api::ApiError`). Every auth and discovery failure answers `{code, message, remediation}`; a 429 keeps its `Retry-After` header and answers `code: unavailable`.

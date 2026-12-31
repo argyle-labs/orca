@@ -8,7 +8,7 @@ use axum::{
 use mesh::discovery::DiscoveryAnswer;
 use std::net::{IpAddr, SocketAddr};
 
-use super::auth_routes::{AuthErrorResponse, too_many_requests};
+use super::auth_routes::{err, too_many_requests};
 use super::middleware::AuthIdentity;
 
 const PER_CLIENT_REQUESTS: usize = 120;
@@ -60,8 +60,8 @@ fn scope(a: Arrival) -> DiscoveryScope {
     operation_id = "discoveryGet",
     responses(
         (status = 200, description = "LAN, loopback, tailnet and authenticated callers get the signed statement: a member signs `payload` with its mesh leaf key and `proof` chains it to the mesh CA (`mesh_fp`); an unjoined instance signs with the bootstrap key behind `pubkey_fp`. Other callers, and any request to a public name, get only the mesh identity, the API version and the endpoint they arrived on", body = DiscoveryAnswer),
-        (status = 429, description = "Rate limited", body = AuthErrorResponse),
-        (status = 503, description = "Discovery facts are not computed yet", body = AuthErrorResponse),
+        (status = 429, description = "Rate limited"),
+        (status = 503, description = "Discovery facts are not computed yet"),
     ),
     tag = "discovery"
 )]
@@ -85,13 +85,10 @@ pub async fn discovery(
         return too_many_requests("too many discovery requests", retry_after_secs);
     }
     let Some(signed) = mesh::discovery::current() else {
-        return (
+        return err(
             StatusCode::SERVICE_UNAVAILABLE,
-            Json(AuthErrorResponse {
-                error: "discovery facts are not computed yet".into(),
-            }),
-        )
-            .into_response();
+            "discovery facts are not computed yet",
+        );
     };
     let host = headers.get(header::HOST).and_then(|h| h.to_str().ok());
     let public_host = host.is_some_and(|h| signed.is_public_host(h));

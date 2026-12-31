@@ -192,19 +192,25 @@ pub struct MeOk {
     pub role: String,
 }
 
-#[orca::object(serialize_only, no_schema, verbatim, no_clone)]
-#[derive(ToSchema)]
-pub struct AuthErrorResponse {
-    pub error: String,
+const fn error_kind(status: StatusCode) -> contract::ErrorKind {
+    match status.as_u16() {
+        400 => contract::ErrorKind::Invalid,
+        401 => contract::ErrorKind::Unauthorized,
+        403 => contract::ErrorKind::Forbidden,
+        404 => contract::ErrorKind::NotFound,
+        409 => contract::ErrorKind::Conflict,
+        429 | 503 => contract::ErrorKind::Unavailable,
+        _ => contract::ErrorKind::Internal,
+    }
 }
 
-#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
-struct ErrorBody {
-    error: String,
-}
-
-fn err(status: StatusCode, msg: &str) -> Response {
-    (status, Json(ErrorBody { error: msg.into() })).into_response()
+pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
+    let body = contract::api::ApiError {
+        code: error_kind(status),
+        message: msg.into(),
+        remediation: Vec::new(),
+    };
+    (status, Json(body)).into_response()
 }
 
 fn new_id() -> String {
@@ -326,7 +332,7 @@ fn internal(subject: &str, e: impl std::fmt::Display) -> Response {
     request_body = InviteStatusRequest,
     responses(
         (status = 200, description = "Whether the invite can be used, and who sent it", body = SignupStatus),
-        (status = 429, description = "Too many attempts from this address", body = AuthErrorResponse),
+        (status = 429, description = "Too many attempts from this address"),
     ),
     tag = "auth"
 )]
@@ -374,10 +380,10 @@ pub async fn invite_status(
     request_body = SignupRequest,
     responses(
         (status = 200, description = "Account created; session cookie set", body = SessionOk),
-        (status = 400, description = "Bad request (validation)", body = AuthErrorResponse),
-        (status = 403, description = "Public sign-up disabled, or the invite cannot be used", body = AuthErrorResponse),
-        (status = 429, description = "Too many invite attempts from this address", body = AuthErrorResponse),
-        (status = 409, description = "Username already taken", body = AuthErrorResponse),
+        (status = 400, description = "Bad request (validation)"),
+        (status = 403, description = "Public sign-up disabled, or the invite cannot be used"),
+        (status = 429, description = "Too many invite attempts from this address"),
+        (status = 409, description = "Username already taken"),
     ),
     tag = "auth"
 )]
@@ -533,10 +539,10 @@ async fn signup_with_invite(
     request_body = SigninRequest,
     responses(
         (status = 200, description = "Signed in. Browser: session cookie set. `native`: the `redirect` carrying a one-time code and the state. `client`: the body is a `NativeTokenOk` with a Bearer session bound to that client, and no cookie", body = SessionOk),
-        (status = 400, description = "Native sign-in parameters refused", body = AuthErrorResponse),
-        (status = 401, description = "Invalid credentials", body = AuthErrorResponse),
-        (status = 403, description = "Plain-http sign-in is disabled", body = AuthErrorResponse),
-        (status = 429, description = "Too many failed attempts", body = AuthErrorResponse),
+        (status = 400, description = "Native sign-in parameters refused"),
+        (status = 401, description = "Invalid credentials"),
+        (status = 403, description = "Plain-http sign-in is disabled"),
+        (status = 429, description = "Too many failed attempts"),
     ),
     tag = "auth"
 )]
@@ -781,7 +787,7 @@ fn redirect_to(location: String) -> Response {
     ),
     responses(
         (status = 200, description = "Signed in by session cookie: a confirmation page, \"Sign in to <client> as <user>?\", naming the client and `redirect_uri`, whose Allow and Deny buttons post to `POST /signin`. No code is ever issued by this GET. Without a session: the sign-in page, which signs in through `POST /api/auth/web/signin` with these parameters as `native` and follows the returned `redirect`"),
-        (status = 400, description = "Native sign-in parameters refused; nothing is redirected", body = AuthErrorResponse),
+        (status = 400, description = "Native sign-in parameters refused; nothing is redirected"),
     ),
     tag = "auth"
 )]
@@ -843,9 +849,9 @@ fn same_origin_post(headers: &HeaderMap) -> bool {
     operation_id = "authNativeSigninDecide",
     responses(
         (status = 303, description = "`decision=allow`: `Location` is `redirect_uri` with a one-time `code` and the `state`; redeem it at `POST /api/auth/native/token` with the PKCE verifier within one minute. `decision=deny`: `Location` is `redirect_uri` with `error=access_denied` and the `state`"),
-        (status = 400, description = "Native sign-in parameters or decision refused; nothing is redirected", body = AuthErrorResponse),
-        (status = 403, description = "No session, a `Sec-Fetch-Site` other than `same-origin` or `none`, or a CSRF token not minted for this session and these parameters", body = AuthErrorResponse),
-        (status = 429, description = "Too many pending sign-in codes", body = AuthErrorResponse),
+        (status = 400, description = "Native sign-in parameters or decision refused; nothing is redirected"),
+        (status = 403, description = "No session, a `Sec-Fetch-Site` other than `same-origin` or `none`, or a CSRF token not minted for this session and these parameters"),
+        (status = 429, description = "Too many pending sign-in codes"),
     ),
     tag = "auth"
 )]
@@ -923,8 +929,8 @@ static NATIVE_TOKEN_FAILURES: std::sync::LazyLock<InviteThrottle> =
     request_body = NativeTokenRequest,
     responses(
         (status = 200, description = "A session bound to the native client; send it as `Authorization: Bearer <session_token>`", body = NativeTokenOk),
-        (status = 400, description = "Unknown, expired or reused code, or a verifier that does not match", body = AuthErrorResponse),
-        (status = 429, description = "Too many failed exchanges", body = AuthErrorResponse),
+        (status = 400, description = "Unknown, expired or reused code, or a verifier that does not match"),
+        (status = 429, description = "Too many failed exchanges"),
     ),
     tag = "auth"
 )]
@@ -1137,13 +1143,7 @@ pub async fn signout(req: Request) -> Response {
             &utils::time::now_rfc3339(),
         ));
     }
-    let mut resp = (
-        StatusCode::OK,
-        Json(ErrorBody {
-            error: String::new(),
-        }),
-    )
-        .into_response();
+    let mut resp = Json(ChangePasswordOk { ok: true }).into_response();
     match clear_cookie_value().parse() {
         Ok(cookie) => {
             resp.headers_mut().insert(header::SET_COOKIE, cookie);
@@ -1160,8 +1160,8 @@ pub async fn signout(req: Request) -> Response {
     request_body = ChangePasswordRequest,
     responses(
         (status = 200, description = "Password changed", body = ChangePasswordOk),
-        (status = 400, description = "Bad request (validation)", body = AuthErrorResponse),
-        (status = 401, description = "Not signed in or current password wrong", body = AuthErrorResponse),
+        (status = 400, description = "Bad request (validation)"),
+        (status = 401, description = "Not signed in or current password wrong"),
     ),
     tag = "auth"
 )]
@@ -1217,7 +1217,7 @@ pub async fn change_password(
     operation_id = "authMe",
     responses(
         (status = 200, description = "Current identity", body = MeOk),
-        (status = 401, description = "Not signed in", body = AuthErrorResponse),
+        (status = 401, description = "Not signed in"),
     ),
     tag = "auth"
 )]
@@ -1416,14 +1416,6 @@ mod tests {
         assert_eq!(serde_json::to_string(&ok).unwrap(), r#"{"ok":true}"#);
     }
 
-    #[test]
-    fn auth_error_response_serializes_expected_shape() {
-        let e = AuthErrorResponse {
-            error: "nope".into(),
-        };
-        assert_eq!(serde_json::to_string(&e).unwrap(), r#"{"error":"nope"}"#);
-    }
-
     async fn assert_session_issued(resp: Response, username: &str, role: &str) {
         assert_eq!(resp.status(), StatusCode::OK);
         let set_cookie = resp
@@ -1442,6 +1434,12 @@ mod tests {
             "body={body}"
         );
         assert!(body.contains(&format!(r#""role":"{role}""#)), "body={body}");
+    }
+
+    async fn error_message(resp: Response) -> String {
+        let body: contract::api::ApiError =
+            serde_json::from_str(&body_string(resp).await).expect("error body");
+        body.message
     }
 
     async fn body_string(resp: Response) -> String {
@@ -1469,7 +1467,7 @@ mod tests {
     #[tokio::test]
     async fn err_body_is_serialized_error_object() {
         let resp = err(StatusCode::BAD_REQUEST, "bad");
-        assert_eq!(body_string(resp).await, r#"{"error":"bad"}"#);
+        assert_eq!(error_message(resp).await, "bad");
     }
 
     #[test]
@@ -1538,7 +1536,7 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(body_string(resp).await, r#"{"error":"username required"}"#);
+        assert_eq!(error_message(resp).await, "username required");
     }
 
     #[tokio::test]
@@ -1557,10 +1555,7 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-        assert_eq!(
-            body_string(resp).await,
-            r#"{"error":"username too long (max 64)"}"#
-        );
+        assert_eq!(error_message(resp).await, "username too long (max 64)");
     }
 
     #[tokio::test]
@@ -1580,8 +1575,8 @@ mod tests {
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
-            body_string(resp).await,
-            r#"{"error":"password must be at least 8 characters"}"#
+            error_message(resp).await,
+            "password must be at least 8 characters"
         );
     }
 
@@ -1605,7 +1600,7 @@ mod tests {
         )
         .await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(body_string(resp).await, r#"{"error":"session required"}"#);
+        assert_eq!(error_message(resp).await, "session required");
     }
 
     #[tokio::test]
@@ -1638,8 +1633,8 @@ mod tests {
         .await;
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
         assert_eq!(
-            body_string(resp).await,
-            r#"{"error":"new password must be at least 8 characters"}"#
+            error_message(resp).await,
+            "new password must be at least 8 characters"
         );
     }
 
@@ -1648,7 +1643,7 @@ mod tests {
         let req = Request::new(axum::body::Body::empty());
         let resp = me(req).await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(body_string(resp).await, r#"{"error":"not signed in"}"#);
+        assert_eq!(error_message(resp).await, "not signed in");
     }
 
     #[tokio::test]
@@ -1853,10 +1848,7 @@ mod tests {
         })
         .await;
         assert_eq!(resp.status(), StatusCode::CONFLICT);
-        assert_eq!(
-            body_string(resp).await,
-            r#"{"error":"username already taken"}"#
-        );
+        assert_eq!(error_message(resp).await, "username already taken");
         std::fs::remove_file(cleanup).ok();
     }
 
@@ -1908,10 +1900,7 @@ mod tests {
         })
         .await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            body_string(resp).await,
-            r#"{"error":"invalid credentials"}"#
-        );
+        assert_eq!(error_message(resp).await, "invalid credentials");
         std::fs::remove_file(cleanup).ok();
     }
 
@@ -2361,10 +2350,7 @@ mod tests {
         })
         .await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            body_string(resp).await,
-            r#"{"error":"current password incorrect"}"#
-        );
+        assert_eq!(error_message(resp).await, "current password incorrect");
         std::fs::remove_file(cleanup).ok();
     }
 
@@ -2384,10 +2370,7 @@ mod tests {
         })
         .await;
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        assert_eq!(
-            body_string(resp).await,
-            r#"{"error":"user no longer exists"}"#
-        );
+        assert_eq!(error_message(resp).await, "user no longer exists");
         std::fs::remove_file(cleanup).ok();
     }
 
@@ -2581,15 +2564,14 @@ mod tests {
                     invite_signup(user, tok),
                 )
                 .await;
-                out.push((resp.status(), body_string(resp).await));
+                out.push((resp.status(), error_message(resp).await));
             }
             out
         })
         .await;
-        let expected = format!(r#"{{"error":"{INVITE_REFUSED}"}}"#);
-        for (status, body) in bodies {
+        for (status, message) in bodies {
             assert_eq!(status, StatusCode::FORBIDDEN);
-            assert_eq!(body, expected);
+            assert_eq!(message, INVITE_REFUSED);
         }
         std::fs::remove_file(cleanup).ok();
     }

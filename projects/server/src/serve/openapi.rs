@@ -39,7 +39,6 @@ use ::mcp::client::McpPool;
         auth_routes::InviteStatusRequest,
         auth_routes::SignupStatus,
         auth_routes::MeOk,
-        auth_routes::AuthErrorResponse,
     )),
     tags(
         (name = "auth", description = "Browser and native-client sign-in / session management"),
