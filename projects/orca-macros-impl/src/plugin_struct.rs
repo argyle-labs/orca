@@ -608,10 +608,7 @@ fn clap_scope_import(attr: &PluginStructAttr) -> Option<TokenStream2> {
     if attr.crate_path.is_some() || crate::depends_directly("clap") {
         return None;
     }
-    let crate::DataPath::Reexport(lib) = crate::data_dependency_path("clap") else {
-        return None;
-    };
-    let lib = Ident::new(&lib, proc_macro2::Span::call_site());
+    let lib = Ident::new(crate::clap_scope_anchor()?, proc_macro2::Span::call_site());
     Some(quote! { use ::#lib::clap_in_scope::*; })
 }
 

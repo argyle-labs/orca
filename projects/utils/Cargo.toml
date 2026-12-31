@@ -17,6 +17,7 @@ sqlite = ["dep:rusqlite", "plugin-abi/sqlite"]
 
 [dependencies]
 anyhow = { workspace = true }
+clap = { workspace = true }
 orca-macros = { workspace = true }
 plugin-abi = { workspace = true }
 serde = { workspace = true }

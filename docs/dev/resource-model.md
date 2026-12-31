@@ -293,7 +293,7 @@ Four macros, all from `use orca::prelude::*;` and one `orca-macros` crate.
 
 Registration is collected at compile time and `link_all()` is generated; nothing is listed by hand. Every field and member key uses `#[orca(...)]`.
 
-A crate gets clap, serde and schemars through `orca::` and does not depend on them directly. clap's derives emit unqualified `clap::` paths, so for `args` types the macro also emits `use ::orca::clap_in_scope::*;` (or the toolkit's equivalent). That glob import is safe to repeat once per type in a module. The server's `link_all.rs` skips any crate that `src/lib.rs` already anchors with `use <crate> as _;`.
+A crate gets clap, serde and schemars through `orca::` and does not depend on them directly. clap's derives emit unqualified `clap::` paths, so for `args` types the macro also emits `use ::<anchor>::clap_in_scope::*;`. The anchor is the first of `orca`, `plugin_toolkit` and `utils` that the crate depends on. That glob import is safe to repeat once per type in a module. The server's `link_all.rs` skips any crate that `src/lib.rs` already anchors with `use <crate> as _;`.
 
 ## Recipes
 

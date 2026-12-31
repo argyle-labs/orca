@@ -1,6 +1,12 @@
+pub use clap;
 pub use plugin_abi::{enum_str, sql_text_enum};
 pub use schemars;
 pub use serde;
+
+#[doc(hidden)]
+pub mod clap_in_scope {
+    pub use ::clap;
+}
 
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 

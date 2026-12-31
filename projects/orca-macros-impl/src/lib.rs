@@ -150,7 +150,7 @@ const DATA_ANCHORS: [(&str, &str, &[&str]); 3] = [
             "inventory",
         ],
     ),
-    ("orca-utils", "utils", &["serde", "schemars"]),
+    ("orca-utils", "utils", &["serde", "schemars", "clap"]),
 ];
 
 #[derive(Debug, PartialEq, Eq)]
@@ -166,6 +166,24 @@ pub fn data_dependency_path(dependency: &str) -> DataPath {
         || DataPath::Reexport(TOOLKIT_LIB.to_owned()),
         |caller| data_path_in(&caller.manifest, caller.crate_name.as_deref(), dependency),
     )
+}
+
+#[must_use]
+pub fn clap_scope_anchor() -> Option<&'static str> {
+    let caller = calling_crate()?;
+    let dependencies = unconditional_dependencies(&caller.manifest);
+    [
+        ("orca", "orca"),
+        ("orca-plugin-toolkit", TOOLKIT_LIB),
+        ("orca-utils", "utils"),
+    ]
+    .into_iter()
+    .find(|&(anchor, _)| {
+        dependencies
+            .iter()
+            .any(|(key, spec)| depends_on(key, spec, anchor))
+    })
+    .map(|(_, lib)| lib)
 }
 
 #[must_use]
