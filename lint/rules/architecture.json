@@ -13,7 +13,7 @@
     ["orca-tls"],
     ["orca-scrub", "orca-wire", "orca-pki"],
     ["orca-net"],
-    ["orca-contract", "orca-lint-ratchet", "orca-graphql", "orca-openapi", "orca-media", "orca-storage", "orca-deploy-target", "orca-replicate", "orca-raft-store", "orca-fleet-config"],
+    ["orca-contract", "orca-lint-ratchet", "orca-graphql", "orca-openapi", "orca-api-docs", "orca-media", "orca-storage", "orca-deploy-target", "orca-replicate", "orca-raft-store", "orca-fleet-config"],
     ["orca-tool-registry"],
     ["orca"],
     ["orca-dispatch", "orca-container-runtime", "orca-acquisition", "orca-service"],

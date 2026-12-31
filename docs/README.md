@@ -54,6 +54,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`dev/01-primer/00-overview.md`](dev/01-primer/00-overview.md) — Rust primer index (ownership, enums, traits, async, errors, modules — files `01`–`06`).
 - [`learn/frontend-guide.md`](learn/frontend-guide.md) — where the web dashboard lives (the external **peacock** plugin) and how orca serves and exposes tools to it.
 - [`cli-reference.md`](cli-reference.md) — the `orca` command-line surface.
+- [`api/`](api/index.md) — the HTTP API reference, generated from `openapi.json` by `orca openapi docs`.
 
 ## Runbooks
 

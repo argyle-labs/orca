@@ -222,6 +222,21 @@ enum OpenapiAction {
         )]
         plugin_manifests: Vec<std::path::PathBuf>,
     },
+    #[command(about = "Regenerate the Markdown API reference from an OpenAPI spec")]
+    Docs {
+        #[arg(
+            long,
+            default_value = "openapi.json",
+            help = "The OpenAPI 3.1 JSON spec to render"
+        )]
+        spec: std::path::PathBuf,
+        #[arg(
+            long,
+            default_value = "docs/api",
+            help = "The directory to write the Markdown to"
+        )]
+        out: std::path::PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -556,6 +571,9 @@ async fn run() -> Result<()> {
         Some(Command::Openapi {
             action: OpenapiAction::Emit { plugin_manifests },
         }) => cmd_openapi_emit(&plugin_manifests),
+        Some(Command::Openapi {
+            action: OpenapiAction::Docs { spec, out },
+        }) => api_docs::write(&spec, &out),
         None => anyhow::bail!("no command given; run `orca --help`"),
     }
 }

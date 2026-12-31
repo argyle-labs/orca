@@ -355,6 +355,9 @@ a member without `[lints] workspace = true`, or rustflags that allow lints.
 Takes the workspace root and baseline path as arguments so plugin repos run the
 same checker. Depends only on serde/serde_json/thiserror.
 
+### `api-docs`  *(tooling)*
+Renders an OpenAPI 3.1 document to the Markdown API reference in `docs/api/`: an index plus one page per `/v1` resource. `orca openapi docs` writes it; a test fails when the committed pages differ from the committed `openapi.json`.
+
 ### Messaging / broker — decision: no broker domain
 Reconcile stays the **level-triggered source of truth** (self-healing; converges
 after missed events/partitions). A broker is edge-triggered and does not replace

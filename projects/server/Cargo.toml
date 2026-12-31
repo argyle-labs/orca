@@ -17,6 +17,7 @@ path = "src/main.rs"
 default = []
 pdf = ["dep:typst", "dep:typst-pdf", "dep:typst-assets"]
 [dependencies]
+api-docs = { workspace = true }
 tls = { workspace = true }
 tikv-jemallocator = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "jemalloc-stats"] }
