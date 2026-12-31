@@ -146,14 +146,14 @@ pub fn admits<R: Resource>(query: &Query<R>, item: &R::Item) -> bool {
 pub struct SortValue(utils::json::CursorJson);
 
 #[derive::orca_struct(eq, no_schema)]
-pub struct PageCursor {
+pub struct ListCursor {
     pub key: Option<String>,
     pub dir: SortDir,
     pub after: Vec<SortValue>,
     pub id: SortValue,
 }
 
-impl PageCursor {
+impl ListCursor {
     #[must_use]
     pub fn encode(&self) -> String {
         utils::encoding::base64url_encode(
@@ -205,7 +205,7 @@ pub fn paged<R: Resource>(
     let total = u64::try_from(items.len()).unwrap_or(u64::MAX);
     let name = sort_key_name(key)?;
     if let Some(cursor) = &query.cursor {
-        let cursor = PageCursor::decode(cursor, name.as_deref(), dir)?;
+        let cursor = ListCursor::decode(cursor, name.as_deref(), dir)?;
         let position = |item: &R::Item| {
             let by_id = <R::SortKey as Sortable<R::Item>>::compare_id(item, &cursor.id)?;
             let ordering = match key {
@@ -234,7 +234,7 @@ pub fn paged<R: Resource>(
     items.truncate(limit);
     let next_cursor = match items.last().filter(|_| more) {
         Some(last) => Some(
-            PageCursor {
+            ListCursor {
                 key: name,
                 dir,
                 after: key

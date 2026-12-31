@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use anyhow::Result;
 use contract::api::SortDir;
-use contract::paging::{Page, PageCursor, sort_field, sort_value};
+use contract::paging::{ListCursor, Page, sort_field, sort_value};
 use contract::resource::{
     ColumnMatch, ColumnValue, Filterable, Query, Resource, SortColumn, Sortable,
 };
@@ -318,7 +318,7 @@ fn escaped(needle: &str) -> String {
 
 fn cursor_of(listing: &Listing, cursor: &str) -> Result<(Value, Value)> {
     let bad = || contract::OrcaError::invalid_field("cursor", "this cursor is not from this list");
-    let cursor = PageCursor::decode(cursor, listing.key.as_deref(), listing.dir)?;
+    let cursor = ListCursor::decode(cursor, listing.key.as_deref(), listing.dir)?;
     let key = match listing.order {
         Some(_) => sort_field::<ColumnValue>(&cursor.after, 0).ok_or_else(bad)?,
         None => ColumnValue::Null,
@@ -328,7 +328,7 @@ fn cursor_of(listing: &Listing, cursor: &str) -> Result<(Value, Value)> {
 }
 
 fn next_cursor(listing: &Listing, key: Value, id: Value) -> Result<String> {
-    Ok(PageCursor {
+    Ok(ListCursor {
         key: listing.key.clone(),
         dir: listing.dir,
         after: match listing.order {
