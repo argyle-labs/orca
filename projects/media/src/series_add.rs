@@ -639,7 +639,7 @@ mod tests {
             .views("2", vec![numbered("a", 2, Some(2))])
             .views("3", vec![numbered("b", 1, Some(1))]);
         let policy = SearchPolicy {
-            request_pace_ms: 30_000,
+            request_pace: crate::RequestPace::Patient,
             ..SearchPolicy::default()
         };
         let start = tokio::time::Instant::now();

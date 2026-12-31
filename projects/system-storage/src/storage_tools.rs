@@ -740,7 +740,11 @@ fn set_route_enabled(
     found
 }
 
-async fn drain_local_placements(share_id: &str, this_host: &str, settle_secs: u32) -> Vec<String> {
+async fn drain_local_placements(
+    share_id: &str,
+    this_host: &str,
+    settle: std::time::Duration,
+) -> Vec<String> {
     let targets: Vec<String> = crate::mounts::endpoint_db::list()
         .unwrap_or_default()
         .into_iter()
@@ -760,7 +764,7 @@ async fn drain_local_placements(share_id: &str, this_host: &str, settle_secs: u3
             lazy.errors
         );
     }
-    tokio::time::sleep(std::time::Duration::from_secs(u64::from(settle_secs))).await;
+    tokio::time::sleep(settle).await;
     let forced = crate::autofs::run_privileged(&crate::autofs::PrivilegedOp::Unmount {
         targets: targets.clone(),
     })
@@ -880,7 +884,7 @@ async fn release_when_draining(
     steps: &mut Vec<String>,
 ) {
     if drain.enabled {
-        let released = drain_local_placements(share_id, this_host, drain.settle_secs).await;
+        let released = drain_local_placements(share_id, this_host, drain.settle).await;
         steps.push(format!("released local placements: {released:?}"));
     }
 }

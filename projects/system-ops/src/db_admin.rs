@@ -148,20 +148,30 @@ pub struct DbUpdateArgs {
     )]
     #[arg(help = "`sweep`: delete rows older than this many days. Default 14.")]
     pub days: u32,
-    #[arg(long, default_value_t = false)]
+    #[arg(long, value_enum, default_value_t)]
     #[orca(
         default,
-        description = "`compact`: run an `incremental_vacuum(pages)` instead of a full VACUUM."
+        description = "`compact`: a full VACUUM, or an incremental one that reclaims a fixed batch of pages."
     )]
-    #[arg(help = "`compact`: run an `incremental_vacuum(pages)` instead of a full VACUUM")]
-    pub incremental: bool,
-    #[arg(long)]
-    #[orca(
-        default = 4096,
-        description = "`compact`: pages to reclaim when `incremental=true`. Ignored for full VACUUM."
-    )]
-    #[arg(help = "`compact`: pages to reclaim when `incremental=true`. Ignored for full VACUUM.")]
-    pub pages: u32,
+    pub compaction: Compaction,
+}
+
+pub const INCREMENTAL_PAGES: u32 = 4096;
+
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "lowercase",
+    description = "How `compact` reclaims disk space."
+)]
+pub enum Compaction {
+    #[default]
+    #[orca(description = "A full `VACUUM`.")]
+    Full,
+    #[orca(description = "An `incremental_vacuum` of a fixed page batch.")]
+    Incremental,
 }
 
 #[derive::orca_struct(
@@ -187,8 +197,7 @@ fn db_update(args: DbUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbU
         action,
         table,
         days,
-        incremental,
-        pages,
+        compaction,
     } = args;
     match action {
         DbUpdateAction::Migrate => Ok(DbUpdateOutput::Migrate(run_migrate(
@@ -207,7 +216,7 @@ fn db_update(args: DbUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<DbU
             "down",
         )?)),
         DbUpdateAction::Sweep => Ok(DbUpdateOutput::Sweep(db_sweep(table.as_deref(), days)?)),
-        DbUpdateAction::Compact => Ok(DbUpdateOutput::Compact(db_compact(incremental, pages)?)),
+        DbUpdateAction::Compact => Ok(DbUpdateOutput::Compact(db_compact(compaction)?)),
     }
 }
 
@@ -225,20 +234,18 @@ fn db_sweep(table: Option<&str>, days: u32) -> anyhow::Result<DbSweepReport> {
     })
 }
 
-fn db_compact(incremental: bool, pages: u32) -> anyhow::Result<DbCompactReport> {
+fn db_compact(compaction: Compaction) -> anyhow::Result<DbCompactReport> {
     let conn = db::open_default()?;
     let bytes_before: i64 = conn.query_row(
         "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
         [],
         |r| r.get(0),
     )?;
-    let mode = if incremental {
-        db::maintenance::incremental_vacuum(&conn, pages)?;
-        "incremental".to_owned()
-    } else {
-        db::maintenance::vacuum(&conn)?;
-        "full".to_owned()
-    };
+    match compaction {
+        Compaction::Incremental => db::maintenance::incremental_vacuum(&conn, INCREMENTAL_PAGES)?,
+        Compaction::Full => db::maintenance::vacuum(&conn)?,
+    }
+    let mode = compaction.as_str().to_owned();
     let bytes_after: i64 = conn.query_row(
         "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
         [],
@@ -296,8 +303,7 @@ mod tests {
             action,
             table: None,
             days: DbUpdateArgs::orca_default_days(),
-            incremental: false,
-            pages: DbUpdateArgs::orca_default_pages(),
+            compaction: Compaction::default(),
         }
     }
 

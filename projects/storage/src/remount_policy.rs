@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 #[derive::orca_struct(
     copy,
     eq,
@@ -126,18 +128,24 @@ pub struct Drain {
     #[orca(default, description = "Lazy vs lazy-force unmount.")]
     pub mode: DrainMode,
     #[orca(
-        default = 15,
+        default = DRAIN_SETTLE,
+        rename = "settle_secs",
+        alias = "settleSecs",
+        with = "utils::time::whole_secs",
         description = "Seconds to wait after the lazy unmount before the forced one, letting in-flight I/O settle."
     )]
-    pub settle_secs: u32,
+    #[schemars(with = "u32")]
+    pub settle: Duration,
 }
+
+pub const DRAIN_SETTLE: Duration = Duration::from_secs(15);
 
 impl Default for Drain {
     fn default() -> Self {
         Self {
             enabled: true,
             mode: DrainMode::default(),
-            settle_secs: Self::orca_default_settle_secs(),
+            settle: DRAIN_SETTLE,
         }
     }
 }
@@ -197,7 +205,7 @@ mod tests {
         assert_eq!(p.failover.probe, SourceProbe::Auto);
         assert!(p.drain.enabled);
         assert_eq!(p.drain.mode, DrainMode::Lazy);
-        assert_eq!(p.drain.settle_secs, 15);
+        assert_eq!(p.drain.settle, DRAIN_SETTLE);
     }
 
     fn non_default_policy() -> RemountPolicy {
@@ -212,7 +220,7 @@ mod tests {
             drain: Drain {
                 enabled: true,
                 mode: DrainMode::Force,
-                settle_secs: 42,
+                settle: Duration::from_secs(42),
             },
         }
     }
@@ -275,7 +283,7 @@ mod tests {
             drain: Drain {
                 enabled: true,
                 mode: DrainMode::Force,
-                settle_secs: 30,
+                settle: Duration::from_secs(30),
             },
         };
         let s = serde_json::to_string(&p).unwrap();

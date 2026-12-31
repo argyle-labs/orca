@@ -2696,6 +2696,21 @@
         ],
         "type": "object"
       },
+      "Compaction": {
+        "description": "How `compact` reclaims disk space.",
+        "oneOf": [
+          {
+            "const": "full",
+            "description": "A full `VACUUM`.",
+            "type": "string"
+          },
+          {
+            "const": "incremental",
+            "description": "An `incremental_vacuum` of a fixed page batch.",
+            "type": "string"
+          }
+        ]
+      },
       "Completion": {
         "description": "What finishes the action: values to pass back, a read that proves the steps took effect, and the call orca retries once they have.",
         "properties": {
@@ -30457,21 +30472,20 @@
                       }
                     ]
                   },
+                  "compaction": {
+                    "allOf": [
+                      {
+                        "$ref": "#/components/schemas/Compaction"
+                      },
+                      {
+                        "default": "full",
+                        "description": "`compact`: a full VACUUM, or an incremental one that reclaims a fixed batch of pages."
+                      }
+                    ]
+                  },
                   "days": {
                     "default": 14,
                     "description": "`sweep`: delete rows older than this many days. Default 14.",
-                    "format": "uint32",
-                    "minimum": 0,
-                    "type": "integer"
-                  },
-                  "incremental": {
-                    "default": false,
-                    "description": "`compact`: run an `incremental_vacuum(pages)` instead of a full VACUUM.",
-                    "type": "boolean"
-                  },
-                  "pages": {
-                    "default": 4096,
-                    "description": "`compact`: pages to reclaim when `incremental=true`. Ignored for full VACUUM.",
                     "format": "uint32",
                     "minimum": 0,
                     "type": "integer"

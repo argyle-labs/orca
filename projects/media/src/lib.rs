@@ -37,7 +37,8 @@ pub mod blocklist;
 pub use blocklist::{BlocklistPolicy, BlocklistRecommendation, FailureRow, recommend_blocklist};
 pub mod search_driver;
 pub use search_driver::{
-    Budget, MIN_REQUEST_PACE, RateState, SearchDecision, SearchPolicy, WaitReason, plan_search,
+    Budget, MIN_REQUEST_PACE, RateState, RequestPace, SearchDecision, SearchPolicy, WaitReason,
+    plan_search,
 };
 pub mod editions;
 pub use editions::{EditionGap, EditionPolicy, compute_edition_gaps};

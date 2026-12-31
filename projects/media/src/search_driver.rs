@@ -6,8 +6,27 @@ pub struct SearchPolicy {
     pub min_interval_secs: u64,
     pub cooldown_secs: u64,
     pub prefer_global: bool,
-    #[orca(default = 2000)]
-    pub request_pace_ms: u64,
+    #[orca(default)]
+    pub request_pace: RequestPace,
+}
+
+#[derive::orca_struct(no_schema, copy, eq, default, rename_all = "snake_case")]
+pub enum RequestPace {
+    Brisk,
+    #[default]
+    Gentle,
+    Patient,
+}
+
+impl RequestPace {
+    #[must_use]
+    pub const fn duration(self) -> std::time::Duration {
+        match self {
+            Self::Brisk => MIN_REQUEST_PACE,
+            Self::Gentle => std::time::Duration::from_secs(2),
+            Self::Patient => std::time::Duration::from_secs(30),
+        }
+    }
 }
 
 impl Default for SearchPolicy {
@@ -16,16 +35,12 @@ impl Default for SearchPolicy {
             min_interval_secs: 300,
             cooldown_secs: 45,
             prefer_global: true,
-            request_pace_ms: Self::orca_default_request_pace_ms(),
+            request_pace: RequestPace::default(),
         }
     }
 }
 
 pub const MIN_REQUEST_PACE: std::time::Duration = std::time::Duration::from_millis(500);
-
-fn request_pace(policy: &SearchPolicy) -> std::time::Duration {
-    std::time::Duration::from_millis(policy.request_pace_ms).max(MIN_REQUEST_PACE)
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Budget {
@@ -43,7 +58,7 @@ impl Budget {
         }
         Ok(Self {
             limit,
-            pace: request_pace(policy),
+            pace: policy.request_pace.duration(),
             deadline: None,
             used: 0,
             _not_copy: utils::marker::NotCopy::default(),
@@ -54,7 +69,7 @@ impl Budget {
     pub fn unlimited(policy: &SearchPolicy) -> Self {
         Self {
             limit: usize::MAX,
-            pace: request_pace(policy),
+            pace: policy.request_pace.duration(),
             deadline: None,
             used: 0,
             _not_copy: utils::marker::NotCopy::default(),
