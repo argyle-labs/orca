@@ -76,6 +76,11 @@ pub use ::tikv_jemallocator;
 pub use ::utils;
 pub use ::utils::json;
 
+#[doc(hidden)]
+pub mod clap_in_scope {
+    pub use ::clap;
+}
+
 #[cfg(feature = "tools")]
 pub use ::contract;
 #[cfg(feature = "db-incore")]

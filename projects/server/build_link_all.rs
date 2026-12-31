@@ -30,7 +30,7 @@ pub(crate) fn generate(manifest_dir: &Path, out_dir: &Path) -> std::io::Result<(
         }
     }
     let mut out = String::new();
-    for lib in &anchors {
+    for lib in anchors.difference(&anchored_by_hand(manifest_dir)) {
         writeln!(out, "use ::{lib} as _;").map_err(std::io::Error::other)?;
     }
     out.push_str("\n#[must_use]\npub fn link_all() -> Vec<&'static str> {\n    [\n");
@@ -39,6 +39,16 @@ pub(crate) fn generate(manifest_dir: &Path, out_dir: &Path) -> std::io::Result<(
     }
     out.push_str("    ]\n    .concat()\n}\n");
     fs::write(out_dir.join("link_all.rs"), out)
+}
+
+fn anchored_by_hand(manifest_dir: &Path) -> BTreeSet<String> {
+    let path = manifest_dir.join("src/lib.rs");
+    println!("cargo:rerun-if-changed={}", path.display());
+    let lib = fs::read_to_string(path).unwrap_or_default();
+    lib.lines()
+        .filter_map(|line| line.strip_prefix("use ")?.strip_suffix(" as _;"))
+        .map(|lib| lib.trim_start_matches("::").to_owned())
+        .collect()
 }
 
 fn read_manifest(path: &Path) -> Option<toml::Table> {

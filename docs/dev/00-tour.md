@@ -12,7 +12,7 @@ is a domain surfaced through one uniform tool interface, and out-of-process
 plugins contribute most concrete functionality. It:
 
 - Exposes a uniform **tool surface** across CLI, HTTP, and MCP — every
-  `#[orca::tool]` verb (e.g. `config_detail`, `inventory_tree`, `agent_run`) is
+  `#[orca::tool]` verb (e.g. `config_detail`, `inventory_tree`) is
   projected to all three at once (see [`dispatch`](../../projects/dispatch)).
 - Serves a **web dashboard** for docs, logs, health checks, and API specs (the
   UI itself is the external `peacock` plugin).

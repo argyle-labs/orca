@@ -27,7 +27,6 @@ anyhow = { workspace = true }
 rusqlite = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
-clap = { workspace = true }
 tracing = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
@@ -38,6 +37,3 @@ tempfile = { workspace = true }
 
 [lints]
 workspace = true
-
-[package.metadata.cargo-machete]
-ignored = ["clap"]

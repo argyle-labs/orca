@@ -604,6 +604,17 @@ pub(crate) fn dependency_path(attr: &PluginStructAttr, dependency: &str) -> Depe
     }
 }
 
+fn clap_scope_import(attr: &PluginStructAttr) -> Option<TokenStream2> {
+    if attr.crate_path.is_some() || crate::depends_directly("clap") {
+        return None;
+    }
+    let crate::DataPath::Reexport(lib) = crate::data_dependency_path("clap") else {
+        return None;
+    };
+    let lib = Ident::new(&lib, proc_macro2::Span::call_site());
+    Some(quote! { use ::#lib::clap_in_scope::*; })
+}
+
 fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<()> {
     let args = attr.has(OrcaStructFlag::Args);
     reject_covered_derives(&item.attrs)?;
@@ -807,8 +818,10 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
 
     let is_enum = matches!(item.data, Data::Enum(_));
     let mut derives: Vec<TokenStream2> = Vec::new();
+    let mut clap_scope = None;
     if args {
         let clap = dependency_path(attr, "clap").path;
+        clap_scope = clap_scope_import(attr);
         derives.push(if is_enum {
             quote! { #clap::ValueEnum }
         } else {
@@ -865,6 +878,7 @@ pub fn expand(attr: &PluginStructAttr, mut item: DeriveInput) -> TokenStream2 {
         .map(|p| quote! { #[schemars(crate = #p)] });
 
     quote! {
+        #clap_scope
         #[derive( #( #derives ),* )]
         #serde_crate
         #schemars_crate

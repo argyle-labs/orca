@@ -1,10 +1,5 @@
 {
  "args": {
-  "agent.create": [
-   "action",
-   "agent",
-   "prompt"
-  ],
   "agent.detail": [
    "name"
   ],
@@ -881,10 +876,6 @@
   ]
  },
  "outputs": {
-  "agent.create": [
-   "delegated",
-   "output"
-  ],
   "agent.detail": [
    "name",
    "prompt"

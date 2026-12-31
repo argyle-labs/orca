@@ -168,6 +168,15 @@ pub fn data_dependency_path(dependency: &str) -> DataPath {
     )
 }
 
+#[must_use]
+pub fn depends_directly(dependency: &str) -> bool {
+    calling_crate().is_some_and(|caller| {
+        unconditional_dependencies(&caller.manifest)
+            .iter()
+            .any(|(key, _)| key.as_str() == dependency)
+    })
+}
+
 fn data_path_in(manifest: &toml::Table, crate_name: Option<&str>, dependency: &str) -> DataPath {
     let package = manifest
         .get("package")

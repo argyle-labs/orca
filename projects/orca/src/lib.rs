@@ -19,6 +19,11 @@ pub use tokio;
 #[cfg(feature = "replication")]
 pub use tracing;
 
+#[doc(hidden)]
+pub mod clap_in_scope {
+    pub use ::clap;
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct SchemaFragment {
     pub name: &'static str,

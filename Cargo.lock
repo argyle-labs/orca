@@ -4190,7 +4190,6 @@ name = "orca-inventory"
 version = "0.0.0"
 dependencies = [
  "anyhow",
- "clap",
  "inventory",
  "orca",
  "orca-contract",
@@ -5016,7 +5015,6 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
- "clap",
  "num-traits",
  "orca",
  "orca-contract",

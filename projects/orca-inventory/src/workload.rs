@@ -766,7 +766,7 @@ mod tests {
 
     #[test]
     fn every_sort_pages_through_inserts_without_duplicates_or_skips() {
-        use clap::ValueEnum;
+        use orca::clap::ValueEnum;
         for key in WorkloadSortKey::value_variants() {
             for dir in [SortDir::Asc, SortDir::Desc] {
                 let mut all = assemble(&fleet(), settings());
