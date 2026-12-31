@@ -1049,7 +1049,7 @@ mod tests {
             .build()
             .unwrap()
             .headers
-            .get(http::header::AUTHORIZATION)
+            .get("authorization")
             .map(|v| v.to_str().unwrap().to_owned())
     }
 

@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 #[cfg(feature = "in-process")]
 use tokio::process::Command;
+#[cfg(feature = "in-process")]
 use utils::enum_str::UnknownVariant;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
 use utils::sync::RwLockExt;
@@ -29,6 +30,7 @@ pub enum ServiceCapability {
     Status,
 }
 
+#[cfg(feature = "in-process")]
 fn unsupported_capability(unknown: &UnknownVariant) -> ServiceError {
     ServiceError::Other(format!(
         "{unknown} — this plugin declares a capability orca {orca} does not implement, which \
