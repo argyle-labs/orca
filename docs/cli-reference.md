@@ -62,7 +62,8 @@ Core domains (always present). Verbs shown are representative — use
 | Noun | Verbs | What |
 |---|---|---|
 | `secrets` | list, detail, upsert, delete | encrypted secret store |
-| `auth` | login, logout | session auth (`auth.session`, `auth.token`, `auth.invite` and `auth.trusted_proxies` sub-nouns manage sessions, API tokens, invite links and the proxies whose X-Forwarded-For is believed) |
+| `users` | list, get, create, patch, bulk-patch, delete, tokens create | users, invites, their roles, profiles and API tokens |
+| `auth` | login, logout | session auth (`auth.session` and `auth.trusted_proxies` sub-nouns manage provider credentials and the proxies whose X-Forwarded-For is believed) |
 | `pki` | list, create | CA / peer certificate material |
 | `account` | list, detail, create, update, delete, rotate, recover, verify | credentials on every unit; `account.holder` records which units hold a credential, `account.rotation` lists the rotation journal |
 
@@ -70,7 +71,7 @@ Core domains (always present). Verbs shown are representative — use
 | Noun | Verbs | What |
 |---|---|---|
 | `system` | list, join, mesh.update, mesh.delete, topology, certs.list, telemetry.list | the systems in the mesh, and membership |
-| `namespace` | list, detail, create, use, delete | per-user shareable workspaces (`namespace.access` grants sharing) |
+| `namespace` | list, detail, create, use, delete | per-user shareable workspaces (access is granted through a user's `profiles`) |
 
 There is no `pod` noun. A peer is just another **system**, reached locally or
 over a route, and membership lives on `system join` / `system mesh update` /

@@ -367,7 +367,6 @@ const RC11_DECODED_OUTPUTS: &[(&str, &str)] = &[
 
 const RC11_CONTROLLER_LIMITS: &[&str] = &[
     "auth.login",
-    "auth.token.list",
     "config.detail",
     "config.list",
     "config.source.diff",
@@ -383,7 +382,6 @@ const RC11_CONTROLLER_LIMITS: &[&str] = &[
     "media.unit.detail",
     "media.unit.list",
     "model.backends_check",
-    "namespace.access.list",
     "namespace.create",
     "namespace.detail",
     "namespace.list",

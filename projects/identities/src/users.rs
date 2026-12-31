@@ -10,6 +10,8 @@ pub struct User {
     pub password_updated_at: String,
     #[serde(default)]
     pub email: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,6 +20,7 @@ pub struct UserAuth {
     pub username: String,
     pub role: String,
     pub password_hash: String,
+    pub disabled: bool,
 }
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
@@ -34,6 +37,8 @@ pub struct ReplicaUser {
     pub updated_at: String,
     #[serde(default)]
     pub email: Option<String>,
+    #[serde(default)]
+    pub disabled: bool,
 }
 
 pub const NO_LOCAL_PASSWORD: &str = "!";
@@ -94,13 +99,14 @@ pub fn insert(conn: &Connection, user: &NewUser<'_>) -> Result<User> {
         created_at: now.to_owned(),
         password_updated_at: now.to_owned(),
         email: None,
+        disabled: false,
     })
 }
 
 pub fn find_by_id(conn: &Connection, id: &str) -> Result<Option<User>> {
     let r = conn
         .query_row(
-            "SELECT id, username, role, created_at, password_updated_at, email
+            "SELECT id, username, role, created_at, password_updated_at, email, disabled
              FROM users WHERE id = ?1",
             params![id],
             row_user,
@@ -113,7 +119,7 @@ pub fn find_auth_by_username(conn: &Connection, username: &str) -> Result<Option
     let key = username.to_lowercase();
     let r = conn
         .query_row(
-            "SELECT id, username, role, password_hash
+            "SELECT id, username, role, password_hash, disabled
              FROM users WHERE username_lower = ?1",
             params![key],
             |r| {
@@ -122,6 +128,7 @@ pub fn find_auth_by_username(conn: &Connection, username: &str) -> Result<Option
                     username: r.get(1)?,
                     role: r.get(2)?,
                     password_hash: r.get(3)?,
+                    disabled: r.get(4)?,
                 })
             },
         )
@@ -204,6 +211,31 @@ pub fn set_role(conn: &Connection, id: &str, role: &str, now: &str) -> Result<bo
     Ok(n > 0)
 }
 
+pub fn set_disabled(conn: &Connection, id: &str, disabled: bool, now: &str) -> Result<bool> {
+    if disabled {
+        let disabling_a_super_admin = conn
+            .query_row(
+                "SELECT role = 'super-admin' AND disabled = 0 FROM users WHERE id = ?1",
+                params![id],
+                |r| r.get::<_, bool>(0),
+            )
+            .optional()?
+            .unwrap_or(false);
+        anyhow::ensure!(
+            !disabling_a_super_admin || count_super_admins(conn)? > 1,
+            "refusing to disable the last super-admin on this system"
+        );
+    }
+    let n = conn.execute(
+        "UPDATE users SET disabled = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, disabled, now],
+    )?;
+    if n > 0 {
+        db::replicate::notify_write("users");
+    }
+    Ok(n > 0)
+}
+
 pub fn count(conn: &Connection) -> Result<i64> {
     let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
     Ok(n)
@@ -220,7 +252,7 @@ pub fn count_admins(conn: &Connection) -> Result<i64> {
 
 pub fn count_super_admins(conn: &Connection) -> Result<i64> {
     let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE role = 'super-admin'",
+        "SELECT COUNT(*) FROM users WHERE role = 'super-admin' AND disabled = 0",
         [],
         |r| r.get(0),
     )?;
@@ -285,7 +317,7 @@ pub fn list_full(conn: &Connection) -> Result<Vec<UserRow>> {
 pub fn first_admin(conn: &Connection) -> Result<Option<User>> {
     let r = conn
         .query_row(
-            "SELECT id, username, role, created_at, password_updated_at, email
+            "SELECT id, username, role, created_at, password_updated_at, email, disabled
              FROM users WHERE role IN ('admin','super-admin') ORDER BY created_at ASC LIMIT 1",
             [],
             row_user,
@@ -296,7 +328,7 @@ pub fn first_admin(conn: &Connection) -> Result<Option<User>> {
 
 pub fn list(conn: &Connection) -> Result<Vec<User>> {
     let mut stmt = conn.prepare(
-        "SELECT id, username, role, created_at, password_updated_at, email
+        "SELECT id, username, role, created_at, password_updated_at, email, disabled
          FROM users ORDER BY created_at ASC",
     )?;
     let rows = stmt.query_map([], row_user)?;
@@ -311,6 +343,7 @@ fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
         created_at: r.get(3)?,
         password_updated_at: r.get(4)?,
         email: r.get(5)?,
+        disabled: r.get(6)?,
     })
 }
 

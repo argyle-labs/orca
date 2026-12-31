@@ -239,6 +239,39 @@ with an empty `apiKey` removes the stored key. An `anthropic` model without a
 key carries the finding `models.no_api_key`. Filters: `name`, `provider`,
 `isDefault`, `enabled`, `health`.
 
+## User
+
+Collection `users`: `/v1/users`, `users_<verb>`, `orca users <verb>`; list,
+get, create, patch, bulk patch, delete. Reads and writes need `admin`, and no
+write grants a role above the caller's.
+
+| Field | Meaning |
+|---|---|
+| `id` | the user's id; an invite's id while it is `invited` |
+| `username` | the sign-in name; empty for an invite |
+| `role` | `read-only`, `user`, `admin` or `super-admin` |
+| `state` | `invited`, `active` or `disabled`; a disabled user cannot sign in and its sessions and tokens stop working |
+| `email` | the contact address |
+| `createdAt` | when it was created |
+| `tokens` | the user's API tokens, without their secrets |
+| `profiles` | the profiles the user owns or was given access to, with `owner`, `collaborator` or `viewer` access |
+| `invite` | an invite's terms: who sent it, its note, uses and expiry |
+
+A create with `state=invited` (the default) makes an invite and returns its
+signup `link` once; `active` takes a `username` and a `password`. A patch sets
+`role`, `state` (`active` or `disabled`), `email`, `profiles` (replacing every
+granted profile) and `tokens` (the ids to keep; the rest are revoked). Delete
+revokes an invite or removes a user; the last super-admin is never disabled or
+deleted. Filters: `username`, `role`, `state`.
+
+### Tokens
+
+`POST /v1/users/{id}/tokens` (`users_tokens_create`, `orca users tokens create
+--id <id> --name <name> --role <role>`) mints an API token for an active user
+and returns its secret once. Its role is `super-admin`, `admin` or `read` and
+never above the user's or the caller's. On a host with no tokens yet, a
+loopback caller may mint the first one.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as

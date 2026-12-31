@@ -28,12 +28,13 @@ pub enum ErrorCode {
     SecretsResolverMissing,
     ToolLocalOnly,
     ToolUnknown,
+    UsersNotFound,
     ViewNotImplemented,
     WorkloadsNotFound,
     Other(String),
 }
 
-static KNOWN: [ErrorCode; 30] = [
+static KNOWN: [ErrorCode; 31] = [
     ErrorCode::ActionUnknown,
     ErrorCode::ArgsConflict,
     ErrorCode::ArgsInvalid,
@@ -62,6 +63,7 @@ static KNOWN: [ErrorCode; 30] = [
     ErrorCode::SecretsResolverMissing,
     ErrorCode::ToolLocalOnly,
     ErrorCode::ToolUnknown,
+    ErrorCode::UsersNotFound,
     ErrorCode::ViewNotImplemented,
     ErrorCode::WorkloadsNotFound,
 ];
@@ -98,6 +100,7 @@ impl ErrorCode {
             Self::SecretsResolverMissing => "secrets.resolver_missing",
             Self::ToolLocalOnly => "tool.local_only",
             Self::ToolUnknown => "tool.unknown",
+            Self::UsersNotFound => "users.not_found",
             Self::ViewNotImplemented => "view.not_implemented",
             Self::WorkloadsNotFound => "workloads.not_found",
             Self::Other(code) => code,

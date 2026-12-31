@@ -23,7 +23,7 @@ pub fn verify_credentials(
         return Ok(VerifyOutcome::Invalid);
     };
 
-    if !password::verify_password(password, &row.password_hash).unwrap_or(false) {
+    if !password::verify_password(password, &row.password_hash).unwrap_or(false) || row.disabled {
         throttle::record_failure(ip, username);
         return Ok(VerifyOutcome::Invalid);
     }

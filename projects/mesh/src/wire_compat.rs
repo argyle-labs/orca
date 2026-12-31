@@ -6,7 +6,6 @@
 use anyhow::{Context, Result, bail};
 
 pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
-    ("auth.token.create", &["canMutate", "expiresInDays"]),
     ("pki.create", &["pluginId"]),
     ("plugin.data.detail", &["dataKey"]),
     (
@@ -113,13 +112,9 @@ mod tests {
 
     #[test]
     fn renamed_args_to_a_pre_cutover_peer_are_refused() {
-        let args = json!({ "name": "ci", "expiresInDays": 30 });
-        let why =
-            incompatibility("node-14", "auth.token.create", &args, Ok(false)).expect("refused");
-        assert!(
-            why.contains("node-14") && why.contains("expiresInDays"),
-            "{why}"
-        );
+        let args = json!({ "name": "ci", "pluginId": "p1" });
+        let why = incompatibility("node-14", "pki.create", &args, Ok(false)).expect("refused");
+        assert!(why.contains("node-14") && why.contains("pluginId"), "{why}");
         assert!(why.contains("Update that host first"), "{why}");
     }
 
@@ -131,16 +126,16 @@ mod tests {
 
     #[test]
     fn a_failed_ping_fails_closed() {
-        let args = json!({ "expiresInDays": 30 });
-        let why = incompatibility("p", "auth.token.create", &args, Err("timed out".into()))
-            .expect("refused");
+        let args = json!({ "pluginId": "p1" });
+        let why =
+            incompatibility("p", "pki.create", &args, Err("timed out".into())).expect("refused");
         assert!(why.contains("timed out"), "{why}");
     }
 
     #[test]
     fn camel_wire_peers_pass() {
-        let args = json!({ "expiresInDays": 30 });
-        assert!(incompatibility("p", "auth.token.create", &args, Ok(true)).is_none());
+        let args = json!({ "pluginId": "p1" });
+        assert!(incompatibility("p", "pki.create", &args, Ok(true)).is_none());
     }
 
     #[test]
@@ -163,10 +158,6 @@ mod tests {
                 json!({ "headers": { "X-Token": "t" }, "labels": { "Team": "a" } }),
             ),
             ("config.set", json!({ "value": { "MaxSize": 3 } })),
-            (
-                "auth.token.create",
-                json!({ "name": "ci", "role": "admin" }),
-            ),
         ] {
             assert!(
                 incompatibility("p", tool, &args, Ok(false)).is_none(),
@@ -177,8 +168,8 @@ mod tests {
 
     #[test]
     fn null_renamed_keys_pass() {
-        let args = json!({ "name": "ci", "expiresInDays": null });
-        assert!(incompatibility("p", "auth.token.create", &args, Ok(false)).is_none());
+        let args = json!({ "name": "ci", "pluginId": null });
+        assert!(incompatibility("p", "pki.create", &args, Ok(false)).is_none());
     }
 
     #[test]

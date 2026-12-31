@@ -11,6 +11,7 @@ pub mod pki;
 pub mod secret_refs;
 pub mod secrets;
 pub mod sessions;
+pub mod users;
 
 pub mod login;
 pub mod loopback_token;

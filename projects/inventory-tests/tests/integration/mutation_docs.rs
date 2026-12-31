@@ -47,7 +47,6 @@ fn every_verb_carrying_a_secret_is_sensitive() {
     for name in [
         "auth.login",
         "auth.session.create",
-        "auth.token.create",
         "models.create",
         "models.patch",
         "plugin.data.update",
@@ -56,6 +55,8 @@ fn every_verb_carrying_a_secret_is_sensitive() {
         "secrets.patch",
         "secrets.reveals.create",
         "storage.share.update",
+        "users.create",
+        "users.tokens.create",
     ] {
         assert!(sensitive(name), "{name} handles secret material");
     }

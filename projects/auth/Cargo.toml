@@ -27,6 +27,7 @@ scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 identities = { workspace = true }
+namespace = { workspace = true }
 secrets = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }

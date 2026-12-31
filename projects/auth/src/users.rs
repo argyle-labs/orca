@@ -1,0 +1,1049 @@
+use contract::api::Finding;
+use contract::api::{Mutation, parse_json};
+use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::remediation::ManualSteps;
+use contract::resource::{
+    Listed, Resource, ResourceDecl, ResourceStore, StdinField, SubResource, SubResourceDecl,
+};
+use contract::roles::{RoleName, role_rank};
+use contract::{CallerIdentity, OrcaError, ToolCtx};
+use rusqlite::Connection;
+use utils::BoxFuture;
+use utils::id::{Id, StoredId};
+
+use crate::invites::{DeviceAccess, InviteStatus, SendTo};
+
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    ord,
+    default,
+    rename_all = "kebab-case",
+    description = "Where a user is: invited and not signed up yet, active, or disabled."
+)]
+pub enum UserState {
+    Invited,
+    Active,
+    Disabled,
+    #[default]
+    #[orca(other)]
+    Unknown,
+}
+
+#[derive::orca_struct(
+    copy,
+    eq,
+    rename_all = "kebab-case",
+    description = "What a user may do in a profile."
+)]
+pub enum ProfileAccess {
+    Owner,
+    Collaborator,
+    Viewer,
+    #[orca(other)]
+    Unknown,
+}
+
+impl ProfileAccess {
+    fn of_stored(stored: &str) -> Self {
+        match stored {
+            "owner" => Self::Owner,
+            "collaborator" => Self::Collaborator,
+            "viewer" => Self::Viewer,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+#[derive::orca_struct(eq, description = "A profile the user owns or was given access to.")]
+pub struct UserProfile {
+    pub profile_id: String,
+    pub name: String,
+    pub access: ProfileAccess,
+}
+
+#[derive::orca_struct(eq, description = "Access to a profile given to a user.")]
+pub struct UserProfileGrant {
+    pub profile_id: Id,
+    #[orca(description = "`collaborator` or `viewer`.")]
+    pub access: ProfileAccess,
+}
+
+#[derive::orca_struct(
+    eq,
+    description = "An API token of the user. Its secret is never listed."
+)]
+pub struct UserToken {
+    pub id: StoredId,
+    pub name: String,
+    pub role: RoleName,
+    pub created_at: String,
+    #[orca(optional)]
+    pub last_used_at: Option<String>,
+    #[orca(optional)]
+    pub expires_at: Option<String>,
+    #[orca(description = "A `read` token may still run data writes.")]
+    pub can_mutate: bool,
+}
+
+#[derive::orca_struct(
+    no_debug,
+    description = "The terms of an invite nobody has accepted yet."
+)]
+pub struct UserInvite {
+    pub invited_by: String,
+    #[orca(optional)]
+    pub note: Option<String>,
+    #[orca(optional)]
+    pub send_to: Option<SendTo>,
+    #[orca(optional)]
+    pub device_access: Option<DeviceAccess>,
+    pub uses: u32,
+    pub max_uses: u32,
+    pub expires_at: String,
+    #[orca(
+        optional,
+        description = "`<web.public_url>/signup#invite=<token>`; returned only by the create that makes the invite."
+    )]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub link: Option<String>,
+}
+
+impl std::fmt::Debug for UserInvite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserInvite")
+            .field("invited_by", &self.invited_by)
+            .field("note", &self.note)
+            .field("send_to", &self.send_to)
+            .field("device_access", &self.device_access)
+            .field("uses", &self.uses)
+            .field("max_uses", &self.max_uses)
+            .field("expires_at", &self.expires_at)
+            .field("link", &self.link.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
+
+#[derive::orca_struct(
+    description = "A person who signs in to orca: their role, state, tokens and profiles. An invite is a user in the `invited` state.",
+    filter(name = UserFilter, description = "Which users a list returns."),
+    sort(name = UserSortKey, description = "What a user list is ordered by.")
+)]
+pub struct OrcaUser {
+    pub id: Id,
+    #[orca(
+        description = "The sign-in name; empty for an invite.",
+        filter,
+        sort(default),
+        search
+    )]
+    pub username: String,
+    #[orca(filter, sort)]
+    pub role: RoleName,
+    #[orca(filter, sort)]
+    pub state: UserState,
+    #[orca(optional, search)]
+    pub email: Option<String>,
+    #[orca(sort)]
+    pub created_at: String,
+    #[orca(default)]
+    pub tokens: Vec<UserToken>,
+    #[orca(default)]
+    pub profiles: Vec<UserProfile>,
+    #[orca(optional, description = "Present while `state` is `invited`.")]
+    pub invite: Option<UserInvite>,
+}
+
+#[derive::orca_struct(args, no_default, description = "Address a user by id.")]
+pub struct UserKey {
+    #[arg(long)]
+    pub id: Id,
+}
+
+#[derive::orca_struct(
+    args,
+    no_debug,
+    no_default,
+    description = "A new user. `invited` (the default) returns a signup link once; `active` signs up a user with a password."
+)]
+pub struct UserDraft {
+    #[arg(long)]
+    pub role: RoleName,
+    #[arg(long)]
+    #[orca(optional, description = "`invited` when omitted, or `active`.")]
+    pub state: Option<UserState>,
+    #[arg(long)]
+    #[orca(optional, description = "Required for an `active` user.")]
+    pub username: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Required for an `active` user. Write-only: it is never returned."
+    )]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub password: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The user's email; on an invite, an email or E.164 phone number to deliver the link to."
+    )]
+    pub email: Option<String>,
+    #[arg(long)]
+    #[orca(optional, description = "An invite's private note for admins.")]
+    pub note: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "An invite's lifetime as `<n>h` or `<n>d`, at most 30d; 7d when omitted."
+    )]
+    pub expires_in: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "How many accounts an invite can create, 1 to 100; 1 when omitted."
+    )]
+    pub max_uses: Option<u32>,
+    #[arg(long, value_parser = parse_json::<DeviceAccess>)]
+    #[orca(optional, description = "Device access an invitee is meant to get.")]
+    pub device_access: Option<DeviceAccess>,
+}
+
+impl std::fmt::Debug for UserDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserDraft")
+            .field("role", &self.role)
+            .field("state", &self.state)
+            .field("username", &self.username)
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("email", &self.email)
+            .field("note", &self.note)
+            .field("expires_in", &self.expires_in)
+            .field("max_uses", &self.max_uses)
+            .field("device_access", &self.device_access)
+            .finish()
+    }
+}
+
+#[derive::orca_struct(
+    args,
+    default,
+    description = "The user fields to set; every omitted field is left as it is."
+)]
+pub struct UserChanges {
+    #[arg(long)]
+    #[orca(optional)]
+    pub role: Option<RoleName>,
+    #[arg(long)]
+    #[orca(optional, description = "`active` or `disabled`.")]
+    pub state: Option<UserState>,
+    #[arg(long)]
+    #[orca(optional, description = "The email; an empty value removes it.")]
+    pub email: Option<String>,
+    #[arg(long = "token")]
+    #[orca(
+        optional,
+        description = "Every token the user keeps, by id; the tokens left out are revoked."
+    )]
+    pub tokens: Option<Vec<StoredId>>,
+    #[arg(long = "profile", value_parser = parse_json::<UserProfileGrant>)]
+    #[orca(
+        optional,
+        description = "Every profile the user is given access to; replaces the current grants. Owned profiles are untouched."
+    )]
+    pub profiles: Option<Vec<UserProfileGrant>>,
+}
+
+#[derive::orca_struct(args, no_default, description = "A new API token for the user.")]
+pub struct UserTokenBody {
+    #[arg(long)]
+    #[orca(description = "A label unique on this host, e.g. `ci-runner`.")]
+    pub name: String,
+    #[arg(long)]
+    #[orca(description = "`super-admin`, `admin` or `read`; never above the user's role.")]
+    pub role: RoleName,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Days until it expires; it never expires when omitted."
+    )]
+    pub expires_in_days: Option<u32>,
+    #[arg(long)]
+    #[orca(default, description = "Let a `read` token run data writes.")]
+    pub can_mutate: bool,
+}
+
+#[derive::orca_struct(
+    no_debug,
+    description = "A minted token and its secret, returned once."
+)]
+pub struct UserTokenSecret {
+    pub id: StoredId,
+    pub name: String,
+    #[schemars(extend("x-orca-secret" = true))]
+    pub token: String,
+}
+
+impl std::fmt::Debug for UserTokenSecret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserTokenSecret")
+            .field("id", &self.id)
+            .field("name", &self.name)
+            .field("token", &"<redacted>")
+            .finish()
+    }
+}
+
+tool_registry::orca_resource!(collection OrcaUser = "users", [list, get, create, patch, delete]);
+tool_registry::orca_subresource!(UserTokenSecret = "users" / "tokens");
+
+fn not_found(id: &str) -> anyhow::Error {
+    OrcaError::not_found(format!("no user has the id `{id}`"))
+        .with_code("users.not_found")
+        .into()
+}
+
+fn tokens_of(rows: &[crate::api_tokens::ApiToken], user_id: &str) -> Vec<UserToken> {
+    rows.iter()
+        .filter(|row| row.user_id.as_deref() == Some(user_id))
+        .map(|row| UserToken {
+            id: StoredId::stored(row.id.clone()),
+            name: row.name.clone(),
+            role: RoleName::of_stored(&row.role).unwrap_or(RoleName::Read),
+            created_at: row.created_at.clone(),
+            last_used_at: row.last_used_at.clone(),
+            expires_at: row.expires_at.clone(),
+            can_mutate: row.can_mutate,
+        })
+        .collect()
+}
+
+fn profiles_of(conn: &Connection, user_id: &str) -> anyhow::Result<Vec<UserProfile>> {
+    namespace::profiles::list_for_user(conn, user_id)?
+        .into_iter()
+        .map(|row| {
+            let access = namespace::profiles::role_for_user(conn, &row.id, user_id)?
+                .map_or(ProfileAccess::Unknown, |r| ProfileAccess::of_stored(&r));
+            Ok(UserProfile {
+                profile_id: row.id,
+                name: row.name,
+                access,
+            })
+        })
+        .collect()
+}
+
+fn invited(row: crate::invites::InviteRow) -> anyhow::Result<OrcaUser> {
+    let role = crate::invites::role_of(&row.grants)
+        .and_then(RoleName::of_stored)
+        .unwrap_or(RoleName::Read);
+    Ok(OrcaUser {
+        id: row.id.parse()?,
+        username: String::new(),
+        role,
+        state: UserState::Invited,
+        email: match &row.send_to {
+            Some(SendTo::Email { address }) => Some(address.clone()),
+            _ => None,
+        },
+        created_at: crate::invites::rfc3339_from_millis(row.created_at_ms),
+        tokens: Vec::new(),
+        profiles: Vec::new(),
+        invite: Some(UserInvite {
+            invited_by: row.created_by_name,
+            note: row.note,
+            send_to: row.send_to,
+            device_access: row.device_access,
+            uses: row.uses,
+            max_uses: row.max_uses,
+            expires_at: crate::invites::rfc3339_from_millis(row.expires_at_ms),
+            link: None,
+        }),
+    })
+}
+
+fn unaddressable(username: &str) -> Finding {
+    Finding {
+        id: "users.legacy_id".to_owned(),
+        cause: format!("User `{username}` has an id that is not a UUID, so it is not listed."),
+        remediation: vec![
+            ManualSteps::new("Recreate the user")
+                .step(
+                    "Invite them again",
+                    "Run `orca users create --role <role>`, then remove the old account from the host's database.",
+                )
+                .into(),
+        ],
+        dismissed: false,
+    }
+}
+
+fn all_in(conn: &Connection) -> anyhow::Result<Listed<OrcaUser>> {
+    let tokens = crate::api_tokens::list(conn)?;
+    let mut users = Vec::new();
+    let mut findings = Vec::new();
+    for user in identities::users::list(conn)? {
+        let Ok(id) = user.id.parse::<Id>() else {
+            findings.push(unaddressable(&user.username));
+            continue;
+        };
+        users.push(OrcaUser {
+            tokens: tokens_of(&tokens, &user.id),
+            profiles: profiles_of(conn, &user.id)?,
+            role: RoleName::of_stored(&user.role).unwrap_or(RoleName::Read),
+            state: if user.disabled {
+                UserState::Disabled
+            } else {
+                UserState::Active
+            },
+            id,
+            username: user.username,
+            email: user.email,
+            created_at: user.created_at,
+            invite: None,
+        });
+    }
+    let now_ms = utils::time::now_millis_since_epoch();
+    for row in crate::invites::list(conn)? {
+        if row.status(now_ms) == InviteStatus::Pending {
+            users.push(invited(row)?);
+        }
+    }
+    Ok((users, findings))
+}
+
+fn one_in(conn: &Connection, id: &Id) -> anyhow::Result<OrcaUser> {
+    all_in(conn)?
+        .0
+        .into_iter()
+        .find(|user| user.id == *id)
+        .ok_or_else(|| not_found(id.as_str()))
+}
+
+fn load(id: &Id) -> anyhow::Result<OrcaUser> {
+    db::pool::Db::process().read(|conn| one_in(conn, id))
+}
+
+fn caller_of(ctx: &ToolCtx) -> anyhow::Result<CallerIdentity> {
+    ctx.relay_caller()
+        .filter(|c| !c.user_id.is_empty() && !c.username.is_empty())
+        .ok_or_else(|| OrcaError::forbidden("a user write needs a signed-in caller").into())
+}
+
+fn token_minter(ctx: &ToolCtx) -> anyhow::Result<Option<CallerIdentity>> {
+    match caller_of(ctx) {
+        Ok(caller) => Ok(Some(caller)),
+        Err(refused) => {
+            let first_token = db::pool::Db::process().read(crate::api_tokens::count)? == 0;
+            if first_token { Ok(None) } else { Err(refused) }
+        }
+    }
+}
+
+fn within(tool: &str, role: RoleName, ceiling: &str) -> anyhow::Result<()> {
+    if role_rank(role.as_str()) > role_rank(ceiling) {
+        return Err(OrcaError::forbidden(contract::refusal::deny(
+            tool,
+            &format!("role `{}` outranks `{ceiling}`", role.as_str()),
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn plan<T>(tool: &str, id: &str, summary: String, changes: Vec<PlannedChange>) -> Mutation<T> {
+    let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": id }).into())
+        .detailed(summary, changes);
+    Mutation::Plan {
+        plan: Box::new(plan),
+    }
+}
+
+fn change(id: &str, field: &str) -> PlannedChange {
+    PlannedChange::new(format!("users/{id}.{field}"), "set")
+}
+
+fn planned_changes(id: &str, changes: &UserChanges) -> Vec<PlannedChange> {
+    [
+        ("role", changes.role.is_some()),
+        ("state", changes.state.is_some()),
+        ("email", changes.email.is_some()),
+        ("tokens", changes.tokens.is_some()),
+        ("profiles", changes.profiles.is_some()),
+    ]
+    .into_iter()
+    .filter(|(_, set)| *set)
+    .map(|(field, _)| change(id, field))
+    .collect()
+}
+
+fn invite(draft: UserDraft, caller: &CallerIdentity) -> anyhow::Result<OrcaUser> {
+    let grant = format!("role:{}", draft.role.as_str());
+    let defs = crate::invites::validate_grants(std::slice::from_ref(&grant), &caller.role)
+        .map_err(|e| OrcaError::invalid_field("role", e.to_string()))?;
+    let drafted = crate::invites::InviteDraft {
+        grants: defs.iter().map(|d| d.id.to_owned()).collect(),
+        note: draft.note,
+        expires_in: draft.expires_in,
+        max_uses: draft.max_uses,
+        send_to: draft.email,
+        device_access: draft.device_access,
+    };
+    let (id, link) = crate::invites::issue(drafted, caller)?;
+    let mut user = load(&id.parse()?)?;
+    if let Some(terms) = user.invite.as_mut() {
+        terms.link = Some(link);
+    }
+    Ok(user)
+}
+
+fn sign_up(draft: &UserDraft) -> anyhow::Result<OrcaUser> {
+    let username = draft
+        .username
+        .as_deref()
+        .map(str::trim)
+        .filter(|u| identities::users::is_valid_username(u))
+        .ok_or_else(|| {
+            OrcaError::invalid_field(
+                "username",
+                "an active user needs a username of letters, digits, '.', '_' or '-'",
+            )
+        })?;
+    let password = draft
+        .password
+        .as_deref()
+        .filter(|p| !p.is_empty())
+        .ok_or_else(|| OrcaError::invalid_field("password", "an active user needs a password"))?;
+    let hash = crate::password::hash_password(password)?;
+    let id = utils::id::new();
+    let now = utils::time::now_rfc3339();
+    let email = draft
+        .email
+        .as_deref()
+        .map(str::trim)
+        .filter(|e| !e.is_empty());
+    db::pool::Db::process().tx(|tx| {
+        if identities::users::find_auth_by_username(tx, username)?.is_some() {
+            return Err(
+                OrcaError::conflict(format!("a user named `{username}` already exists")).into(),
+            );
+        }
+        identities::users::insert(
+            tx,
+            &identities::users::NewUser {
+                id: &id,
+                username,
+                password_hash: &hash,
+                role: draft.role.as_str(),
+                now: &now,
+            },
+        )?;
+        identities::users::set_email(tx, &id, email, &now)?;
+        one_in(tx, &id.parse()?)
+    })
+}
+
+fn set_profiles(
+    conn: &Connection,
+    user_id: &str,
+    grants: &[UserProfileGrant],
+) -> anyhow::Result<()> {
+    let current = namespace::profiles::list_for_user(conn, user_id)?;
+    for row in current.iter().filter(|row| row.owner_user_id != user_id) {
+        if !grants.iter().any(|g| g.profile_id.as_str() == row.id) {
+            namespace::profiles::unshare(conn, &row.id, user_id)?;
+        }
+    }
+    for grant in grants {
+        let access = match grant.access {
+            ProfileAccess::Collaborator => "collaborator",
+            ProfileAccess::Viewer => "viewer",
+            ProfileAccess::Owner | ProfileAccess::Unknown => {
+                return Err(OrcaError::invalid_field(
+                    "profiles",
+                    "a profile grant is `collaborator` or `viewer`",
+                ));
+            }
+        };
+        let owner = namespace::profiles::get(conn, grant.profile_id.as_str())?
+            .ok_or_else(|| {
+                OrcaError::invalid_field(
+                    "profiles",
+                    format!("no profile has the id `{}`", grant.profile_id),
+                )
+            })?
+            .owner_user_id;
+        if owner != user_id {
+            namespace::profiles::share(conn, grant.profile_id.as_str(), user_id, access)?;
+        }
+    }
+    Ok(())
+}
+
+fn apply(conn: &Connection, user: &OrcaUser, changes: &UserChanges) -> anyhow::Result<()> {
+    let id = user.id.as_str();
+    let now = utils::time::now_rfc3339();
+    if let Some(role) = changes.role {
+        identities::users::set_role(conn, id, role.as_str(), &now)
+            .map_err(|e| OrcaError::invalid_field("role", e.to_string()))?;
+    }
+    match changes.state {
+        Some(UserState::Active) => {
+            identities::users::set_disabled(conn, id, false, &now)?;
+        }
+        Some(UserState::Disabled) => {
+            identities::users::set_disabled(conn, id, true, &now)
+                .map_err(|e| OrcaError::invalid_field("state", e.to_string()))?;
+        }
+        Some(UserState::Invited | UserState::Unknown) => {
+            return Err(OrcaError::invalid_field(
+                "state",
+                "a user is set `active` or `disabled`",
+            ));
+        }
+        None => {}
+    }
+    if let Some(email) = &changes.email {
+        let email = Some(email.trim()).filter(|e| !e.is_empty());
+        identities::users::set_email(conn, id, email, &now)
+            .map_err(|e| OrcaError::invalid_field("email", e.to_string()))?;
+    }
+    if let Some(keep) = &changes.tokens {
+        for token in user.tokens.iter().filter(|t| !keep.contains(&t.id)) {
+            crate::api_tokens::revoke(conn, token.id.as_str())?;
+        }
+    }
+    if let Some(grants) = &changes.profiles {
+        set_profiles(conn, id, grants)?;
+    }
+    Ok(())
+}
+
+impl ResourceStore<Self> for OrcaUser {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Listed<Self>>> {
+        Box::pin(async { db::pool::Db::process().read_async(all_in).await })
+    }
+}
+
+impl Resource for OrcaUser {
+    type Item = Self;
+    type Filter = UserFilter;
+    type SortKey = UserSortKey;
+    type Store = Self;
+    type Key = UserKey;
+    type Draft = UserDraft;
+    type Changes = UserChanges;
+    const READ_ROLE: &'static str = "admin";
+    const STDIN_FIELDS: &'static [StdinField] = &[StdinField {
+        field: "password",
+        flag: "password-stdin",
+    }];
+
+    fn check_bulk_changes(changes: &UserChanges) -> anyhow::Result<()> {
+        if changes.tokens.is_some() {
+            return Err(OrcaError::invalid_field(
+                "tokens",
+                "tokens are revoked by a PATCH of one user, never a bulk patch",
+            ));
+        }
+        Ok(())
+    }
+
+    fn get(key: UserKey, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
+        Box::pin(async move { load(&key.id) })
+    }
+
+    fn create(draft: UserDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let caller = caller_of(ctx)?;
+            within(Self::TOOLS.create.name, draft.role, &caller.role)?;
+            let state = draft.state.unwrap_or(UserState::Invited);
+            if !matches!(state, UserState::Invited | UserState::Active) {
+                return Err(OrcaError::invalid_field(
+                    "state",
+                    "a new user is `invited` or `active`",
+                ));
+            }
+            if ctx.dry_run() {
+                let target = draft.username.clone().unwrap_or_default();
+                return Ok(plan(
+                    Self::TOOLS.create.name,
+                    &target,
+                    format!("a `{}` user would be created", draft.role.as_str()),
+                    vec![PlannedChange::new("users", "create")],
+                ));
+            }
+            let value = if state == UserState::Invited {
+                invite(draft, &caller)?
+            } else {
+                sign_up(&draft)?
+            };
+            tracing::info!(target: "audit", caller = %caller.username, user_id = %value.id.as_str(), state = ?value.state, "user create");
+            Ok(Mutation::Applied { value })
+        })
+    }
+
+    fn patch(
+        key: UserKey,
+        changes: UserChanges,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let caller = caller_of(ctx)?;
+            if let Some(role) = changes.role {
+                within(Self::TOOLS.patch.name, role, &caller.role)?;
+            }
+            let current = load(&key.id)?;
+            if current.state == UserState::Invited {
+                return Err(OrcaError::invalid(
+                    "an invite is not patched; delete it and invite again",
+                )
+                .into());
+            }
+            if ctx.dry_run() {
+                return Ok(plan(
+                    Self::TOOLS.patch.name,
+                    key.id.as_str(),
+                    format!("user `{}` would change as listed", current.username),
+                    planned_changes(key.id.as_str(), &changes),
+                ));
+            }
+            let value = db::pool::Db::process().tx(|tx| {
+                apply(tx, &current, &changes)?;
+                one_in(tx, &key.id)
+            })?;
+            tracing::info!(target: "audit", caller = %caller.username, user_id = %key.id.as_str(), "user patch");
+            Ok(Mutation::Applied { value })
+        })
+    }
+
+    fn delete(key: UserKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let caller = caller_of(ctx)?;
+            let current = load(&key.id)?;
+            if ctx.dry_run() {
+                return Ok(plan(
+                    Self::TOOLS.delete.name,
+                    key.id.as_str(),
+                    format!("user `{}` would be deleted", current.username),
+                    vec![PlannedChange::new(
+                        format!("users/{}", key.id.as_str()),
+                        "delete",
+                    )],
+                ));
+            }
+            let id = key.id.as_str();
+            db::pool::Db::process().tx(|tx| {
+                if current.state == UserState::Invited {
+                    return crate::invites::revoke(tx, id, utils::time::now_millis_since_epoch())
+                        .map(|_| ());
+                }
+                let last_super_admin = current.role == RoleName::SuperAdmin
+                    && current.state == UserState::Active
+                    && identities::users::count_super_admins(tx)? <= 1;
+                if last_super_admin {
+                    return Err(OrcaError::conflict(
+                        "refusing to delete the last super-admin on this system",
+                    )
+                    .into());
+                }
+                identities::users::delete_by_id(tx, id).map(|_| ())
+            })?;
+            tracing::info!(target: "audit", caller = %caller.username, user_id = %id, "user delete");
+            Ok(Mutation::Applied { value: current })
+        })
+    }
+}
+
+impl SubResource for UserTokenSecret {
+    type Of = OrcaUser;
+    type Body = UserTokenBody;
+    type Output = Self;
+
+    fn post(
+        key: UserKey,
+        body: UserTokenBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            if !matches!(
+                body.role,
+                RoleName::SuperAdmin | RoleName::Admin | RoleName::Read
+            ) {
+                return Err(OrcaError::invalid_field(
+                    "role",
+                    "a token is `super-admin`, `admin` or `read`",
+                ));
+            }
+            let caller = token_minter(ctx)?;
+            let user = load(&key.id)?;
+            if user.state != UserState::Active {
+                return Err(OrcaError::invalid("only an active user gets a token").into());
+            }
+            if let Some(caller) = &caller {
+                within(Self::TOOL.name, body.role, &caller.role)?;
+            }
+            within(Self::TOOL.name, body.role, user.role.as_str())?;
+            if ctx.dry_run() {
+                return Ok(plan(
+                    Self::TOOL.name,
+                    key.id.as_str(),
+                    format!(
+                        "token `{}` would be minted for `{}`",
+                        body.name, user.username
+                    ),
+                    vec![PlannedChange::new(
+                        format!("users/{}/tokens", key.id.as_str()),
+                        "create",
+                    )],
+                ));
+            }
+            let (id, token) = crate::auth::mint(
+                &body.name,
+                body.role.as_str(),
+                body.expires_in_days,
+                body.can_mutate,
+                key.id.as_str(),
+            )?;
+            let minter = caller.map_or_else(|| "bootstrap".to_owned(), |c| c.username);
+            tracing::info!(target: "audit", caller = %minter, user_id = %key.id.as_str(), token_id = %id, "token minted");
+            Ok(Mutation::Applied {
+                value: Self {
+                    id: StoredId::stored(id),
+                    name: body.name,
+                    token,
+                },
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contract::resource::Query;
+
+    fn ctx_as(user_id: &str, role: &str) -> ToolCtx {
+        let mut ctx = ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+            std::path::Path::new("/tmp"),
+        )));
+        ctx.set_verified_caller(Some(CallerIdentity {
+            user_id: user_id.into(),
+            username: "root".into(),
+            role: role.into(),
+            can_mutate: false,
+        }));
+        ctx
+    }
+
+    fn applied<T>(mutation: anyhow::Result<Mutation<T>>) -> T {
+        let Mutation::Applied { value } = mutation.unwrap() else {
+            panic!("expected an applied write");
+        };
+        value
+    }
+
+    fn draft(role: RoleName, state: UserState, username: &str) -> UserDraft {
+        UserDraft {
+            role,
+            state: Some(state),
+            username: Some(username.into()),
+            password: Some("correct horse battery".into()),
+            email: None,
+            note: None,
+            expires_in: None,
+            max_uses: None,
+            device_access: None,
+        }
+    }
+
+    async fn with_db<F, Fut, T>(f: F) -> T
+    where
+        F: FnOnce() -> Fut,
+        Fut: Future<Output = T>,
+    {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let path = tmp.path().join("users.db");
+        db::with_db_path(path, async move { f().await }).await
+    }
+
+    async fn root() -> (OrcaUser, ToolCtx) {
+        let bootstrap = ctx_as("bootstrap", "super-admin");
+        let root = applied(
+            OrcaUser::create(
+                draft(RoleName::SuperAdmin, UserState::Active, "root"),
+                &bootstrap,
+            )
+            .await,
+        );
+        let ctx = ctx_as(root.id.as_str(), "super-admin");
+        (root, ctx)
+    }
+
+    async fn listed(ctx: &ToolCtx) -> Vec<OrcaUser> {
+        OrcaUser::list(
+            Query::<OrcaUser> {
+                cursor: None,
+                limit: None,
+                q: None,
+                filter: UserFilter::default(),
+                sort: None,
+            },
+            ctx,
+        )
+        .await
+        .unwrap()
+        .items
+    }
+
+    #[tokio::test]
+    async fn an_invite_is_listed_as_an_invited_user_with_its_link_returned_once() {
+        with_db(|| async {
+            let (_, ctx) = root().await;
+            let created = applied(
+                OrcaUser::create(
+                    UserDraft {
+                        state: None,
+                        ..draft(RoleName::User, UserState::Invited, "")
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            assert_eq!(created.state, UserState::Invited);
+            let link = created
+                .invite
+                .as_ref()
+                .and_then(|i| i.link.clone())
+                .unwrap();
+            assert!(link.contains("/signup#invite=orca_inv_"), "{link}");
+            let got = OrcaUser::get(UserKey { id: created.id }, &ctx)
+                .await
+                .unwrap();
+            assert!(got.invite.unwrap().link.is_none());
+            assert_eq!(listed(&ctx).await.len(), 2);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_role_above_the_callers_is_refused() {
+        with_db(|| async {
+            let ctx = ctx_as("u-1", "admin");
+            let err =
+                OrcaUser::create(draft(RoleName::SuperAdmin, UserState::Active, "boss"), &ctx)
+                    .await
+                    .unwrap_err()
+                    .to_string();
+            assert!(err.contains("permission denied"), "{err}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_minted_token_is_listed_without_its_secret_and_revoked_by_a_patch() {
+        with_db(|| async {
+            let (root, ctx) = root().await;
+            let minted = applied(
+                UserTokenSecret::post(
+                    UserKey {
+                        id: root.id.clone(),
+                    },
+                    UserTokenBody {
+                        name: "ci".into(),
+                        role: RoleName::Read,
+                        expires_in_days: Some(1),
+                        can_mutate: false,
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            assert!(minted.token.starts_with("orca_"));
+            let got = OrcaUser::get(
+                UserKey {
+                    id: root.id.clone(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.tokens.len(), 1);
+            assert_eq!(got.tokens[0].id, minted.id);
+            let patched = applied(
+                OrcaUser::patch(
+                    UserKey { id: root.id },
+                    UserChanges {
+                        tokens: Some(Vec::new()),
+                        ..UserChanges::default()
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            assert!(patched.tokens.is_empty());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_disabled_user_cannot_sign_in_and_the_last_super_admin_stays_enabled() {
+        with_db(|| async {
+            let (root, ctx) = root().await;
+            let err = OrcaUser::patch(
+                UserKey {
+                    id: root.id.clone(),
+                },
+                UserChanges {
+                    state: Some(UserState::Disabled),
+                    ..UserChanges::default()
+                },
+                &ctx,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+            assert!(err.contains("last super-admin"), "{err}");
+            let member = applied(
+                OrcaUser::create(draft(RoleName::User, UserState::Active, "amy"), &ctx).await,
+            );
+            let disabled = applied(
+                OrcaUser::patch(
+                    UserKey { id: member.id },
+                    UserChanges {
+                        state: Some(UserState::Disabled),
+                        ..UserChanges::default()
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            assert_eq!(disabled.state, UserState::Disabled);
+            let outcome = db::pool::Db::process()
+                .read(|conn| {
+                    crate::login::verify_credentials(
+                        conn,
+                        "10.0.0.9",
+                        "amy",
+                        "correct horse battery",
+                    )
+                })
+                .unwrap();
+            assert!(matches!(outcome, crate::login::VerifyOutcome::Invalid));
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_deleted_invite_is_no_longer_listed() {
+        with_db(|| async {
+            let (_, ctx) = root().await;
+            let created = applied(
+                OrcaUser::create(draft(RoleName::User, UserState::Invited, ""), &ctx).await,
+            );
+            applied(OrcaUser::delete(UserKey { id: created.id }, &ctx).await);
+            assert_eq!(listed(&ctx).await.len(), 1);
+        })
+        .await;
+    }
+}

@@ -183,115 +183,6 @@ async fn auth_session_create(
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct]
-pub struct ApiTokenSummary {
-    pub id: String,
-    pub name: String,
-    #[orca(description = "\"admin\" | \"read\"")]
-    pub role: String,
-    pub created_at: String,
-    #[orca(optional)]
-    pub last_used_at: Option<String>,
-    #[orca(optional)]
-    pub expires_at: Option<String>,
-    #[orca(
-        default,
-        description = "Data-mutation opt-in (see `TokenCreateArgs::can_mutate`)."
-    )]
-    pub can_mutate: bool,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct TokenCreateArgs {
-    #[orca(
-        description = "Human-readable label (e.g. \"ci-runner\", \"scott-laptop\"). Must be unique on this host."
-    )]
-    #[arg(
-        help = "Human-readable label (e.g. \"ci-runner\", \"scott-laptop\"). Must be unique on this host."
-    )]
-    pub name: String,
-    #[orca(description = "\"admin\" | \"read\"")]
-    #[arg(help = "\"admin\" | \"read\"")]
-    pub role: String,
-    #[orca(optional, description = "Days until expiry. `None` = never expires.")]
-    #[arg(help = "Days until expiry. `None` = never expires.")]
-    pub expires_in_days: Option<u32>,
-    #[orca(
-        default,
-        description = "Data-mutation opt-in. Grants a non-admin (`read`) token the ability to invoke `DATA_MUTATION` tools (writes against managed systems) that would otherwise require admin — without unlocking control-plane admin tools. Default false. Meaningless on an `admin` token (admin already passes)."
-    )]
-    #[arg(
-        help = "Data-mutation opt-in. Grants a non-admin (`read`) token the ability to invoke `DATA_MUTATION` tools (writes against managed systems) that would otherwise require admin — without unlocking control-plane admin tools. Default false. Meaningless on an `admin` token (admin already passes)."
-    )]
-    pub can_mutate: bool,
-}
-
-#[derive::orca_struct(verbatim, no_clone, no_debug)]
-pub struct TokenCreateOutput {
-    pub id: String,
-    pub name: String,
-    #[orca(
-        description = "Plaintext bearer token — returned exactly once. Store it now; it is unrecoverable from the DB."
-    )]
-    #[schemars(extend("x-orca-secret" = true))]
-    pub token: String,
-}
-
-impl std::fmt::Debug for TokenCreateOutput {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("TokenCreateOutput")
-            .field("id", &self.id)
-            .field("name", &self.name)
-            .field("token", &"<redacted>")
-            .finish()
-    }
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct TokenListArgs {
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct TokenListOutput {
-    pub tokens: Vec<ApiTokenSummary>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total rows across all pages.")]
-    pub total: Option<u64>,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct TokenRevokeArgs {
-    pub id: utils::id::Id,
-}
-
-#[derive::orca_struct(copy, verbatim)]
-pub struct TokenRevokeOutput {
-    pub revoked: bool,
-}
-
-fn validate_token_role(role: &str) -> anyhow::Result<()> {
-    if !matches!(role, "admin" | "read") {
-        bail!("role must be 'admin' or 'read', got '{role}'");
-    }
-    Ok(())
-}
-
 fn mint_token(raw: &[u8]) -> (String, String) {
     let plaintext = format!("orca_{}", hash::hex_encode(raw));
     let token_hash = hash::sha256_hex(plaintext.as_bytes());
@@ -306,113 +197,34 @@ fn compute_expires_at(base: utils::time::Timestamp, days: Option<u32>) -> Option
     )
 }
 
-fn check_role_within_caller(requested: &str, caller_role: &str) -> anyhow::Result<()> {
-    if contract::roles::role_rank(requested) > contract::roles::role_rank(caller_role) {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-            "auth.token.create",
-            &format!("a '{requested}' token outranks the caller's role '{caller_role}'"),
-        ))
-        .into());
-    }
-    Ok(())
-}
-
-#[orca_tool(
-    id = "53666bae-1a9e-704e-a400-7aed04cac3bb",
-    domain = "auth.token",
-    verb = "create",
-    data_mutation = false,
-    description = "Mint a new REST/MCP bearer token on THIS host. Plaintext is returned exactly once and cannot be recovered from the DB. Token only authenticates calls to this host's `:12000` — not to other peers."
-)]
-fn auth_token_create(
-    args: TokenCreateArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<TokenCreateOutput> {
-    validate_token_role(&args.role)?;
-    if let Some(caller) = ctx.relay_caller() {
-        check_role_within_caller(&args.role, &caller.role)?;
-    }
+pub(crate) fn mint(
+    name: &str,
+    role: &str,
+    expires_in_days: Option<u32>,
+    can_mutate: bool,
+    user_id: &str,
+) -> anyhow::Result<(String, String)> {
     let mut raw = [0u8; 16];
     rand::rng().fill_bytes(&mut raw);
     let (plaintext, token_hash) = mint_token(&raw);
-
     let id = utils::id::new();
     let now = utils::time::now_rfc3339();
-    let expires_at = compute_expires_at(utils::time::now(), args.expires_in_days);
-
-    let caller_user_id = ctx.relay_caller().map(|c| c.user_id);
+    let expires_at = compute_expires_at(utils::time::now(), expires_in_days);
     let conn = db::open_default()?;
     crate::api_tokens::insert(
         &conn,
         &crate::api_tokens::NewApiToken {
             id: &id,
-            name: &args.name,
+            name,
             token_hash: &token_hash,
-            role: &args.role,
+            role,
             created_at: &now,
             expires_at: expires_at.as_deref(),
-            user_id: caller_user_id.as_deref(),
-            can_mutate: args.can_mutate,
+            user_id: Some(user_id),
+            can_mutate,
         },
     )?;
-    Ok(TokenCreateOutput {
-        id,
-        name: args.name,
-        token: plaintext,
-    })
-}
-
-#[orca_tool(
-    id = "3e5811c2-3da5-7cf6-aad3-8de468b20ed3",
-    domain = "auth.token",
-    verb = "list",
-    description = "List all REST/MCP bearer tokens registered on this host. Token hashes are not returned."
-)]
-fn auth_token_list(
-    args: TokenListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<TokenListOutput> {
-    let conn = db::open_default()?;
-    let mut rows = crate::api_tokens::list(&conn)?;
-    rows.sort_by(|a, b| a.id.cmp(&b.id));
-    let tokens: Vec<ApiTokenSummary> = rows
-        .into_iter()
-        .map(|r| ApiTokenSummary {
-            id: r.id,
-            name: r.name,
-            role: r.role,
-            created_at: r.created_at,
-            last_used_at: r.last_used_at,
-            expires_at: r.expires_at,
-            can_mutate: r.can_mutate,
-        })
-        .collect();
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(tokens, &params);
-    Ok(TokenListOutput {
-        tokens: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
-}
-
-#[orca_tool(
-    id = "cb84f719-00ee-7f05-82ef-acbd3e76cf78",
-    domain = "auth.token",
-    verb = "delete",
-    data_mutation = false,
-    description = "Revoke a token by id. Returns `revoked=false` if the id wasn't found."
-)]
-fn auth_token_delete(
-    TokenRevokeArgs { id }: TokenRevokeArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<TokenRevokeOutput> {
-    let conn = db::open_default()?;
-    let revoked = crate::api_tokens::revoke(&conn, &id)?;
-    Ok(TokenRevokeOutput { revoked })
+    Ok((id, plaintext))
 }
 
 pub const CLI_SESSION_TTL_SECS: u64 = 24 * 60 * 60;
@@ -709,21 +521,6 @@ fn auth_logout(_args: LogoutArgs, ctx: &contract::ToolCtx) -> anyhow::Result<Log
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn user_caller_cannot_mint_admin_token() {
-        let err = check_role_within_caller("admin", "user")
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("permission denied (ref "), "{err}");
-        assert!(!err.contains("admin") && !err.contains("user"), "{err}");
-    }
-
-    #[test]
-    fn admin_caller_can_mint_admin_and_user_tokens() {
-        check_role_within_caller("admin", "admin").unwrap();
-        check_role_within_caller("user", "admin").unwrap();
-    }
-
     use super::*;
     use utils::time::Timestamp;
 
@@ -732,26 +529,8 @@ mod tests {
         use contract::OrcaToolDef;
         const { assert!(!<AuthSessionCreate as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<AuthSessionDelete as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<AuthTokenCreate as OrcaToolDef>::DATA_MUTATION) };
-        const { assert!(!<AuthTokenDelete as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<AuthLogout as OrcaToolDef>::DATA_MUTATION) };
         const { assert!(!<crate::pki::PkiCreate as OrcaToolDef>::DATA_MUTATION) };
-    }
-
-    #[test]
-    fn validate_token_role_accepts_admin_and_read() {
-        assert!(validate_token_role("admin").is_ok());
-        assert!(validate_token_role("read").is_ok());
-    }
-
-    #[test]
-    fn validate_token_role_rejects_other_and_reports_value() {
-        for bad in ["", "Admin", "write", "readonly", "root", " read"] {
-            let err = validate_token_role(bad).unwrap_err();
-            let msg = err.to_string();
-            assert!(msg.contains("role must be 'admin' or 'read'"), "{msg}");
-            assert!(msg.contains(bad), "error should echo the bad value: {msg}");
-        }
     }
 
     #[test]
@@ -818,40 +597,6 @@ mod tests {
         let got = compute_expires_at(base(), Some(7)).unwrap();
         let parsed = Timestamp::parse_rfc3339(&got).unwrap();
         assert_eq!(parsed.unix_seconds(), 1_609_459_200 + 7 * 86_400);
-    }
-
-    #[test]
-    fn api_token_summary_omits_none_options_and_defaults_can_mutate() {
-        let row = ApiTokenSummary {
-            id: "t1".into(),
-            name: "ci".into(),
-            role: "read".into(),
-            created_at: "2021-01-01T00:00:00Z".into(),
-            last_used_at: None,
-            expires_at: None,
-            can_mutate: false,
-        };
-        let v = serde_json::to_value(&row).unwrap();
-        assert!(v.get("last_used_at").is_none());
-        assert!(v.get("expires_at").is_none());
-        assert_eq!(v["canMutate"], serde_json::json!(false));
-        let back: ApiTokenSummary = serde_json::from_value(serde_json::json!({
-            "id": "t1", "name": "ci", "role": "read",
-            "createdAt": "2021-01-01T00:00:00Z"
-        }))
-        .unwrap();
-        assert!(!back.can_mutate);
-        assert!(back.last_used_at.is_none());
-    }
-
-    #[test]
-    fn token_create_args_defaults() {
-        let a: TokenCreateArgs = serde_json::from_value(serde_json::json!({
-            "name": "ci", "role": "admin"
-        }))
-        .unwrap();
-        assert_eq!(a.expires_in_days, None);
-        assert!(!a.can_mutate);
     }
 
     #[test]
@@ -991,86 +736,6 @@ mod tests {
     }
 
     #[test]
-    fn token_create_output_serializes_plaintext_once() {
-        let s = serde_json::to_string(&TokenCreateOutput {
-            id: "id1".into(),
-            name: "ci".into(),
-            token: "orca_deadbeef".into(),
-        })
-        .unwrap();
-        assert_eq!(
-            s,
-            "{\"id\":\"id1\",\"name\":\"ci\",\"token\":\"orca_deadbeef\"}"
-        );
-    }
-
-    #[test]
-    fn token_create_args_full_round_trip() {
-        let a: TokenCreateArgs = serde_json::from_str(
-            "{\"name\":\"ci\",\"role\":\"read\",\"expiresInDays\":30,\"canMutate\":true}",
-        )
-        .unwrap();
-        assert_eq!(a.name, "ci");
-        assert_eq!(a.role, "read");
-        assert_eq!(a.expires_in_days, Some(30));
-        assert!(a.can_mutate);
-    }
-
-    #[test]
-    fn token_list_args_camel_case_and_defaults() {
-        let empty: TokenListArgs = serde_json::from_str("{}").unwrap();
-        assert_eq!(empty.limit, None);
-        assert_eq!(empty.cursor, None);
-        let a: TokenListArgs = serde_json::from_str("{\"limit\":25,\"cursor\":\"abc\"}").unwrap();
-        assert_eq!(a.limit, Some(25));
-        assert_eq!(a.cursor.as_deref(), Some("abc"));
-    }
-
-    #[test]
-    fn token_list_output_omits_none_cursor_and_total() {
-        let s = serde_json::to_string(&TokenListOutput {
-            tokens: vec![],
-            next_cursor: None,
-            total: None,
-        })
-        .unwrap();
-        assert_eq!(s, "{\"tokens\":[]}");
-        let s2 = serde_json::to_string(&TokenListOutput {
-            tokens: vec![],
-            next_cursor: Some("nc".into()),
-            total: Some(3),
-        })
-        .unwrap();
-        assert!(s2.contains("\"nextCursor\":\"nc\""), "{s2}");
-        assert!(s2.contains("\"total\":3"), "{s2}");
-    }
-
-    #[test]
-    fn api_token_summary_full_round_trip() {
-        let src = "{\"id\":\"t1\",\"name\":\"ci\",\"role\":\"admin\",\
-             \"createdAt\":\"2021-01-01T00:00:00Z\",\
-             \"lastUsedAt\":\"2021-02-01T00:00:00Z\",\
-             \"expiresAt\":\"2022-01-01T00:00:00Z\",\"canMutate\":true}";
-        let row: ApiTokenSummary = serde_json::from_str(src).unwrap();
-        assert_eq!(row.last_used_at.as_deref(), Some("2021-02-01T00:00:00Z"));
-        assert_eq!(row.expires_at.as_deref(), Some("2022-01-01T00:00:00Z"));
-        assert!(row.can_mutate);
-        let s = serde_json::to_string(&row).unwrap();
-        assert!(s.contains("\"lastUsedAt\":\"2021-02-01T00:00:00Z\""), "{s}");
-        assert!(s.contains("\"expiresAt\":\"2022-01-01T00:00:00Z\""), "{s}");
-    }
-
-    #[test]
-    fn token_revoke_round_trips() {
-        let a: TokenRevokeArgs =
-            serde_json::from_str("{\"id\":\"01900000-0000-7000-8000-000000000009\"}").unwrap();
-        assert_eq!(a.id.as_str(), "01900000-0000-7000-8000-000000000009");
-        assert!(serde_json::from_str::<TokenRevokeArgs>("{\"id\":\"tok-9\"}").is_err());
-        let s = serde_json::to_string(&TokenRevokeOutput { revoked: false }).unwrap();
-        assert_eq!(s, "{\"revoked\":false}");
-    }
-
-    #[test]
     fn login_args_optional_fields_skipped_when_none() {
         let a: LoginArgs = serde_json::from_str("{}").unwrap();
         assert_eq!(a.username, None);
@@ -1193,187 +858,6 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
         (dir, path)
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn token_create_list_delete_full_roundtrip() {
-        use contract::OrcaTool;
-        let (_dir, path) = temp_db();
-        db::with_db_path(path, async {
-            let empty = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
-                .await
-                .unwrap();
-            assert!(empty.tokens.is_empty());
-            assert_eq!(empty.total, Some(0));
-
-            let created = AuthTokenCreate::run(
-                TokenCreateArgs {
-                    name: "ci-runner".into(),
-                    role: "read".into(),
-                    expires_in_days: None,
-                    can_mutate: true,
-                },
-                &test_ctx(),
-            )
-            .await
-            .unwrap();
-            assert!(created.token.starts_with("orca_"), "{}", created.token);
-            assert_eq!(created.name, "ci-runner");
-            assert_ne!(created.id, "");
-
-            let listed = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
-                .await
-                .unwrap();
-            assert_eq!(listed.tokens.len(), 1);
-            assert_eq!(listed.total, Some(1));
-            let row = &listed.tokens[0];
-            assert_eq!(row.id, created.id);
-            assert_eq!(row.name, "ci-runner");
-            assert_eq!(row.role, "read");
-            assert!(row.can_mutate);
-            assert!(row.last_used_at.is_none());
-            assert!(row.expires_at.is_none());
-
-            let revoked = AuthTokenDelete::run(
-                TokenRevokeArgs {
-                    id: created.id.parse().unwrap(),
-                },
-                &test_ctx(),
-            )
-            .await
-            .unwrap();
-            assert!(revoked.revoked);
-            let again = AuthTokenDelete::run(
-                TokenRevokeArgs {
-                    id: created.id.parse().unwrap(),
-                },
-                &test_ctx(),
-            )
-            .await
-            .unwrap();
-            assert!(!again.revoked);
-        })
-        .await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn token_create_rejects_invalid_role_before_db_write() {
-        use contract::OrcaTool;
-        let (_dir, path) = temp_db();
-        db::with_db_path(path, async {
-            let err = AuthTokenCreate::run(
-                TokenCreateArgs {
-                    name: "bad".into(),
-                    role: "superuser".into(),
-                    expires_in_days: None,
-                    can_mutate: false,
-                },
-                &test_ctx(),
-            )
-            .await
-            .err()
-            .unwrap()
-            .to_string();
-            assert!(err.contains("role must be 'admin' or 'read'"), "{err}");
-            assert!(err.contains("superuser"), "{err}");
-            let listed = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
-                .await
-                .unwrap();
-            assert!(listed.tokens.is_empty());
-        })
-        .await;
-    }
-
-    fn ctx_with_caller(role: &str) -> contract::ToolCtx {
-        let mut ctx = test_ctx();
-        ctx.set_verified_caller(Some(contract::CallerIdentity {
-            user_id: "u-1".into(),
-            username: "caller".into(),
-            role: role.into(),
-            can_mutate: false,
-        }));
-        ctx
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn token_create_refuses_role_above_verified_caller_before_db_write() {
-        use contract::OrcaTool;
-        let (_dir, path) = temp_db();
-        db::with_db_path(path, async {
-            let err = AuthTokenCreate::run(
-                TokenCreateArgs {
-                    name: "escalate".into(),
-                    role: "admin".into(),
-                    expires_in_days: None,
-                    can_mutate: false,
-                },
-                &ctx_with_caller("user"),
-            )
-            .await
-            .err()
-            .unwrap()
-            .to_string();
-            assert!(err.contains("permission denied (ref "), "{err}");
-            let listed = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
-                .await
-                .unwrap();
-            assert!(listed.tokens.is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn token_create_allows_admin_verified_caller_to_mint_admin() {
-        use contract::OrcaTool;
-        let (_dir, path) = temp_db();
-        db::with_db_path(path, async {
-            let created = AuthTokenCreate::run(
-                TokenCreateArgs {
-                    name: "admin-tok".into(),
-                    role: "admin".into(),
-                    expires_in_days: None,
-                    can_mutate: false,
-                },
-                &ctx_with_caller("admin"),
-            )
-            .await
-            .unwrap();
-            let listed = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
-                .await
-                .unwrap();
-            assert_eq!(listed.tokens.len(), 1);
-            assert_eq!(listed.tokens[0].id, created.id);
-            assert_eq!(listed.tokens[0].role, "admin");
-        })
-        .await;
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn token_create_expiry_is_persisted_and_future_dated() {
-        use contract::OrcaTool;
-        let (_dir, path) = temp_db();
-        db::with_db_path(path, async {
-            let created = AuthTokenCreate::run(
-                TokenCreateArgs {
-                    name: "expiring".into(),
-                    role: "admin".into(),
-                    expires_in_days: Some(7),
-                    can_mutate: false,
-                },
-                &test_ctx(),
-            )
-            .await
-            .unwrap();
-            let listed = AuthTokenList::run(TokenListArgs::default(), &test_ctx())
-                .await
-                .unwrap();
-            let row = listed.tokens.iter().find(|t| t.id == created.id).unwrap();
-            let exp = row.expires_at.as_deref().expect("expiry stored");
-            let exp_ts = Timestamp::parse_rfc3339(exp).unwrap();
-            let created_ts = Timestamp::parse_rfc3339(&row.created_at).unwrap();
-            assert!(exp_ts.unix_seconds() > created_ts.unix_seconds());
-        })
-        .await;
     }
 
     #[tokio::test(flavor = "current_thread")]

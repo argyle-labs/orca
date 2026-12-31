@@ -1,4 +1,4 @@
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[derive::orca_struct(args, copy, eq, ord, rename_all = "kebab-case")]
 pub enum RoleName {
     Any,
     Read,
@@ -21,6 +21,21 @@ impl RoleName {
             Self::Admin => "admin",
             Self::SuperAdmin => "super-admin",
         }
+    }
+
+    #[must_use]
+    pub fn of_stored(stored: &str) -> Option<Self> {
+        [
+            Self::Any,
+            Self::Read,
+            Self::ReadOnly,
+            Self::Member,
+            Self::User,
+            Self::Admin,
+            Self::SuperAdmin,
+        ]
+        .into_iter()
+        .find(|role| role.as_str() == stored)
     }
 }
 
