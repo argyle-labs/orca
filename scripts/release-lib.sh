@@ -5,7 +5,7 @@ ORCA_RELEASE_LIB_SOURCED=1
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 SERVER_TOML="${REPO_ROOT}/projects/server/Cargo.toml"
-WOL_TOML="${REPO_ROOT}/projects/wol/Cargo.toml"
+WOL_TOML="${REPO_ROOT}/projects/wol-helper/Cargo.toml"
 DIST_DIR="${REPO_ROOT}/dist-release"
 
 : "${RELEASE_FEATURES:=}"
