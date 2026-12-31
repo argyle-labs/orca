@@ -66,7 +66,6 @@ pub struct ScanRequest {
 
 #[derive::orca_seam(domain = "security", register = register_scanner, deregister = deregister_scanner, scope = Namespaced)]
 pub trait SecurityScanner: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn scan(&self, request: ScanRequest) -> BoxFuture<'_, Result<ScanReport>>;

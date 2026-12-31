@@ -443,7 +443,6 @@ pub struct VerifyOutcome {
     reply = scrub_reply
 )]
 pub trait AccountProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     #[orca_seam(map_err = decl_error, after = validated_decl)]

@@ -477,7 +477,7 @@ impl Plugin {
     #[must_use]
     pub fn route_realizer<R: contract::route::RouteRealizer + 'static>(self, realizer: R) -> Self {
         let mut def =
-            crate::backend_def::provider_backend_def(contract::route::DOMAIN, realizer.provider());
+            crate::backend_def::provider_backend_def(contract::route::DOMAIN, realizer.name());
         def.capabilities = realizer.kinds();
         self.facet(def, move |op, args| {
             crate::reactor::block_on(contract::route::dispatch_op(&realizer, op, args))
@@ -503,7 +503,7 @@ impl Plugin {
         domain: &str,
         seam: S,
     ) -> Self {
-        let def = crate::backend_def::provider_backend_def(domain, seam.provider());
+        let def = crate::backend_def::provider_backend_def(domain, seam.name());
         self.facet(def, move |op, args| {
             crate::reactor::block_on(contract::network::dispatch_op(&seam, op, args))
         })
@@ -1461,7 +1461,7 @@ mod tests {
 
     struct DemoRealizer;
     impl contract::route::RouteRealizer for DemoRealizer {
-        fn provider(&self) -> &'static str {
+        fn name(&self) -> &'static str {
             "edge"
         }
         fn kinds(&self) -> Vec<String> {
@@ -1493,7 +1493,7 @@ mod tests {
     impl contract::network::ProviderSeam for DemoRules {
         type Item = contract::network::TrafficRule;
         type Write = contract::network::ResolvedTrafficRule;
-        fn provider(&self) -> &'static str {
+        fn name(&self) -> &'static str {
             "edge"
         }
         fn list(

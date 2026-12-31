@@ -31,7 +31,6 @@ pub struct PermCandidate {
 
 #[derive::orca_seam(domain = "permissions", register = register_provider, deregister = deregister_provider)]
 pub trait PermissionsProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
     #[orca_seam(or_default)]
     fn read(&self, path: &str) -> BoxFuture<'_, Option<PermInfo>>;

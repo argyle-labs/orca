@@ -216,12 +216,12 @@ async fn observe<P: Provided>() -> ProviderSnapshot<P::Spec> {
     let (mut unlisted, mut invalid) = (0_usize, 0_usize);
     for seam in P::registry().providers() {
         match seam.list().await {
-            Ok(specs) => invalid += hold::<P>(&mut observed, seam.provider(), specs),
+            Ok(specs) => invalid += hold::<P>(&mut observed, seam.name(), specs),
             Err(error) => {
                 unlisted += 1;
                 tracing::warn!(
                     resource = P::NAME,
-                    provider = seam.provider(),
+                    provider = seam.name(),
                     %error,
                     "a provider could not list its items"
                 );
@@ -628,10 +628,10 @@ async fn applied_by<P: Provided>(
             None => seam.remove(name).await,
         };
         match result {
-            Ok(()) => accepted.push(seam.provider().to_owned()),
+            Ok(()) => accepted.push(seam.name().to_owned()),
             Err(error) => tracing::warn!(
                 resource = P::NAME,
-                provider = seam.provider(),
+                provider = seam.name(),
                 %error,
                 "a provider refused a change"
             ),
@@ -648,7 +648,7 @@ fn targets<P: Provided>(
     match current {
         Some(served) if method != Method::Create && !served.listed_by.is_empty() => seams
             .into_iter()
-            .filter(|seam| served.listed_by.iter().any(|p| p == seam.provider()))
+            .filter(|seam| served.listed_by.iter().any(|p| p == seam.name()))
             .collect(),
         Some(_) | None => seams,
     }

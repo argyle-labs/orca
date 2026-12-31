@@ -2293,7 +2293,7 @@ mod loader_tests {
         let realizer = contract::route::REALIZERS
             .providers()
             .into_iter()
-            .find(|r| r.provider() == name)
+            .find(|r| r.name() == name)
             .expect("realizer proxy registered");
         assert_eq!(realizer.kinds(), vec!["fqdn".to_owned()]);
         let held = || {
@@ -2301,11 +2301,11 @@ mod loader_tests {
                 contract::network::NETWORKS
                     .providers()
                     .iter()
-                    .any(|p| p.provider() == name),
+                    .any(|p| p.name() == name),
                 contract::network::RULES
                     .providers()
                     .iter()
-                    .any(|p| p.provider() == name),
+                    .any(|p| p.name() == name),
             )
         };
         assert_eq!(held(), (true, true));
@@ -2316,7 +2316,7 @@ mod loader_tests {
             !contract::route::REALIZERS
                 .providers()
                 .iter()
-                .any(|r| r.provider() == name)
+                .any(|r| r.name() == name)
         );
         assert_eq!(held(), (false, false));
     }

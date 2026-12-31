@@ -87,7 +87,6 @@ pub struct PortForwardArgs {
 
 #[derive::orca_seam(domain = "vpn", register = register_provider, deregister = deregister_provider)]
 pub trait VpnProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn session(&self, req: SessionReq) -> BoxFuture<'_, Result<Session>>;

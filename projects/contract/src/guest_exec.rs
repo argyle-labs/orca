@@ -184,7 +184,6 @@ impl std::fmt::Debug for WriteFileRequest {
 
 #[derive::orca_seam(domain = "guest_exec", register = register_provider, deregister = deregister_provider)]
 pub trait GuestExec: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn exec(&self, guest: GuestRef, request: ExecRequest) -> BoxFuture<'_, Result<ExecOutput>>;

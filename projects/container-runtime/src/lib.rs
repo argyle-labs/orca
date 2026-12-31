@@ -329,7 +329,6 @@ pub const DOMAIN: &str = "container_runtime";
 )]
 #[orca_async]
 pub trait RuntimeAdapter: Send + Sync {
-    #[orca_seam(field = kind)]
     fn kind(&self) -> RuntimeKind;
 
     async fn list(&self, filter: &ListFilter) -> Result<Vec<Container>, AdapterError>;

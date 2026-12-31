@@ -214,10 +214,8 @@ impl WebResponse {
     state(route: WebRoute = binding_route)
 )]
 pub trait WebProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
-    #[orca_seam(field = route)]
     fn route(&self) -> &WebRoute;
 
     fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>>;

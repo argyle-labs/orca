@@ -25,7 +25,6 @@ pub struct ClusterNode {
 #[derive::orca_seam(domain = "cluster_roster", register = register_backend, deregister = deregister_backend)]
 #[async_trait::async_trait]
 pub trait ClusterRoster: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     async fn list_clusters(&self) -> Result<Vec<ClusterEntry>>;

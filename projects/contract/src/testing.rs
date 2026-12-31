@@ -38,7 +38,7 @@ impl ProviderSeam for FakeNetworks {
     type Item = NetworkSegment;
     type Write = NetworkSegment;
 
-    fn provider(&self) -> &str {
+    fn name(&self) -> &str {
         self.name
     }
 

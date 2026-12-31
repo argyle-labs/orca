@@ -20,12 +20,10 @@ pub use contract::backup::TargetLocation;
     map_err = super::proxy::seam_error,
 )]
 pub trait BackupTargetProvider: Send + Sync {
-    #[orca_seam(name)]
-    fn kind(&self) -> &str;
+    fn name(&self) -> &str;
 
-    #[orca_seam(field = title)]
     fn title(&self) -> &str {
-        self.kind()
+        self.name()
     }
 
     #[orca_seam(named, after = super::proxy::open_store)]
@@ -82,7 +80,7 @@ pub trait BackupTargetProvider: Send + Sync {
         name: &'a str,
         #[orca_seam(skip)] _ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<String>> {
-        let key = format!("{}://{}", self.kind(), name);
+        let key = format!("{}://{}", self.name(), name);
         Box::pin(async move { Ok(key) })
     }
 }
@@ -121,8 +119,8 @@ static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn BackupTargetProvider>>>> =
 
 pub fn register_target(target: Arc<dyn BackupTargetProvider>) {
     let mut g = GLOBAL.write_now();
-    let kind = target.kind().to_owned();
-    if let Some(slot) = g.iter_mut().find(|t| t.kind() == kind) {
+    let kind = target.name().to_owned();
+    if let Some(slot) = g.iter_mut().find(|t| t.name() == kind) {
         *slot = target;
     } else {
         g.push(target);
@@ -134,13 +132,13 @@ pub fn targets() -> Vec<Arc<dyn BackupTargetProvider>> {
 }
 
 pub fn target(kind: &str) -> Option<Arc<dyn BackupTargetProvider>> {
-    GLOBAL.read_now().iter().find(|t| t.kind() == kind).cloned()
+    GLOBAL.read_now().iter().find(|t| t.name() == kind).cloned()
 }
 
 pub fn deregister_target(kind: &str) -> bool {
     let mut g = GLOBAL.write_now();
     let before = g.len();
-    g.retain(|t| t.kind() != kind);
+    g.retain(|t| t.name() != kind);
     before != g.len()
 }
 
@@ -154,7 +152,7 @@ mod tests {
     }
 
     impl BackupTargetProvider for FakeTarget {
-        fn kind(&self) -> &str {
+        fn name(&self) -> &str {
             &self.kind
         }
         fn open<'a>(
@@ -182,14 +180,14 @@ mod tests {
             required_label: None,
         }));
         let t = target(kind).expect("registered");
-        assert_eq!(t.kind(), kind);
+        assert_eq!(t.name(), kind);
         assert_eq!(t.title(), kind, "title defaults to kind");
 
         register_target(Arc::new(FakeTarget {
             kind: kind.into(),
             required_label: None,
         }));
-        assert_eq!(targets().iter().filter(|t| t.kind() == kind).count(), 1);
+        assert_eq!(targets().iter().filter(|t| t.name() == kind).count(), 1);
 
         assert!(deregister_target(kind));
         assert!(target(kind).is_none());

@@ -9,7 +9,6 @@ use anyhow::Result;
 #[derive::orca_seam(domain = "secrets_backend", register = register_provider, deregister = deregister_provider)]
 #[async_trait::async_trait]
 pub trait SecretsBackend: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     #[orca_seam(named)]

@@ -190,7 +190,6 @@ fn normalize_path_key(path: &str) -> String {
 #[derive::orca_seam(domain = "topology", register = register_collector, deregister = deregister_collector)]
 #[async_trait::async_trait]
 pub trait TopologyCollector: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     async fn collect_claims(&self) -> Result<Vec<TopologyClaim>>;

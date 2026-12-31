@@ -71,7 +71,6 @@ pub struct Ingested {
 
 #[derive::orca_seam(domain = "notification_source", register = register_source, deregister = deregister_source)]
 pub trait NotificationSource: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn poll(&self) -> BoxFuture<'_, Result<Vec<Ingested>>>;

@@ -636,10 +636,8 @@ pub struct UnitDescriptor {
     state(declarations: Vec<KindDeclaration> = binding_declarations)
 )]
 pub trait UnitProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
-    #[orca_seam(field = declarations)]
     fn declarations(&self) -> Vec<KindDeclaration>;
 
     #[orca_seam(map_err = units_failed)]

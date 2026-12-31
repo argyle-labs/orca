@@ -28,8 +28,8 @@ async fn layout_of(p: &Arc<dyn BackupProvider>, instance: &str) -> Vec<String> {
     utils::task::blocking(|| "backup layout".to_owned(), move || p2.layout(&i))
         .await
         .unwrap_or_else(|e| {
-            tracing::warn!("[backup] {}: layout: {e:#}; using flat layout", p.kind());
-            vec![p.kind().to_owned(), instance.to_owned()]
+            tracing::warn!("[backup] {}: layout: {e:#}; using flat layout", p.name());
+            vec![p.name().to_owned(), instance.to_owned()]
         })
 }
 
@@ -165,11 +165,11 @@ async fn backup_providers_live() -> ProvidersOutput {
     let mut providers = Vec::new();
     for p in provider::providers() {
         let instances = instances_of(&p).await.unwrap_or_else(|e| {
-            tracing::warn!("[backup] providers: enumerate {}: {e:#}", p.kind());
+            tracing::warn!("[backup] providers: enumerate {}: {e:#}", p.name());
             Vec::new()
         });
         providers.push(ProviderInfo {
-            kind: p.kind().to_owned(),
+            kind: p.name().to_owned(),
             title: p.title().to_owned(),
             instances,
             system: String::new(),
@@ -287,7 +287,7 @@ async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
     let mut registered = Vec::new();
     for t in target::targets() {
         let locations = t.available(ctx).await.unwrap_or_else(|e| {
-            tracing::warn!("[backup] target {} available() failed: {e:#}", t.kind());
+            tracing::warn!("[backup] target {} available() failed: {e:#}", t.name());
             Vec::new()
         });
         let fits_here = {
@@ -295,10 +295,10 @@ async fn backup_targets_live(ctx: &ToolCtx) -> anyhow::Result<TargetsOutput> {
             utils::task::blocking(|| "backup fit".to_owned(), move || t.fits(&placement)).await?
         };
         registered.push(TargetInfo {
-            kind: t.kind().to_owned(),
+            kind: t.name().to_owned(),
             title: t.title().to_owned(),
             fits_here,
-            builtin: t.kind() == "local",
+            builtin: t.name() == "local",
             locations,
             system: String::new(),
         });
@@ -661,13 +661,13 @@ async fn run_here(args: BackupRunArgs, ctx: &ToolCtx) -> anyhow::Result<BackupRu
         let label = format!("{}/{}", r.kind, r.name);
         let bound: Vec<Arc<dyn BackupProvider>> = providers
             .iter()
-            .filter(|p| r.accepts(p.kind(), &refs))
+            .filter(|p| r.accepts(p.name(), &refs))
             .cloned()
             .collect();
         if bound.is_empty() {
             continue;
         }
-        placed.extend(bound.iter().map(|p| p.kind().to_owned()));
+        placed.extend(bound.iter().map(|p| p.name().to_owned()));
         let retention = target_retention(&r).await;
         let mut sub = match store.lock_async().await {
             Ok(_lock) => run_bound(&store, &bound, &args, &retention, ctx).await,
@@ -751,14 +751,14 @@ fn report_unplaced(
     out: &mut BackupRunOutput,
 ) {
     for p in providers {
-        if placed.contains(p.kind()) {
+        if placed.contains(p.name()) {
             continue;
         }
-        tracing::warn!("[backup] no configured target receives kind `{}`", p.kind());
+        tracing::warn!("[backup] no configured target receives kind `{}`", p.name());
         if kind_requested {
             out.errors.push(BackupError {
                 system: String::new(),
-                kind: p.kind().to_owned(),
+                kind: p.name().to_owned(),
                 instance: String::new(),
                 target: None,
                 error: "no configured target receives this kind".to_owned(),
@@ -1052,7 +1052,7 @@ pub struct BackupSyncOutput {
 )]
 async fn backup_sync(args: BackupSyncArgs, ctx: &ToolCtx) -> anyhow::Result<BackupSyncOutput> {
     let p = sync_provider(&args.kind)?;
-    let kind = p.kind().to_owned();
+    let kind = p.name().to_owned();
     let refs = configured_target_refs();
     let bound: Vec<BackupTargetRef> = refs
         .iter()
@@ -1162,7 +1162,7 @@ async fn sync_instance(
         me,
         ctx,
     } = *scope;
-    let kind = p.kind();
+    let kind = p.name();
     let mut io = SyncInstanceOutcome {
         instance: instance.to_owned(),
         ..Default::default()
@@ -1267,7 +1267,7 @@ fn resolve_run_providers(
         (None, false) => {
             let kinds = provider::providers()
                 .iter()
-                .map(|p| p.kind().to_owned())
+                .map(|p| p.name().to_owned())
                 .collect::<Vec<_>>()
                 .join(", ");
             Err(anyhow::anyhow!(
@@ -1313,11 +1313,11 @@ async fn run_backups(
                 Err(e) => {
                     tracing::error!(
                         "[backup] {}: enumerate instances failed, skipping kind: {e:#}",
-                        p.kind()
+                        p.name()
                     );
                     out.errors.push(BackupError {
                         system: String::new(),
-                        kind: p.kind().to_owned(),
+                        kind: p.name().to_owned(),
                         instance: String::new(),
                         target: None,
                         error: format!("enumerate instances: {e:#}"),
@@ -1367,7 +1367,7 @@ async fn run_one(job: InstanceRun<'_>, ctx: &ToolCtx, out: &mut BackupRunOutput)
         instance,
         retention,
     } = job;
-    let kind = p.kind();
+    let kind = p.name();
     let collection = layout_of(p, instance).await;
     let slot = match store.new_slot(&collection, kind, instance) {
         Ok(s) => s,
@@ -1504,7 +1504,7 @@ async fn restore_from(
     id: &str,
     ctx: &ToolCtx,
 ) -> anyhow::Result<BackupRecord> {
-    let kind = p.kind();
+    let kind = p.name();
     let _lock = store.lock_async().await?;
     let record = store.resolve(kind, instance, &BackupSelector::Id(id.to_owned()))?;
     let payload = PathBuf::from(&record.path);
@@ -1626,7 +1626,7 @@ async fn resolve_local_destinations(ctx: &ToolCtx) -> Vec<Destination> {
         };
         let label = format!("{}/{}", r.kind, r.name);
         for p in provider::providers() {
-            if !r.accepts(p.kind(), &refs) {
+            if !r.accepts(p.name(), &refs) {
                 continue;
             }
             let instances = match instances_of(&p).await {
@@ -1634,14 +1634,14 @@ async fn resolve_local_destinations(ctx: &ToolCtx) -> Vec<Destination> {
                 Err(e) => {
                     tracing::warn!(
                         "[backup] destinations: enumerate {}: {e:#}; skipping",
-                        p.kind()
+                        p.name()
                     );
                     continue;
                 }
             };
             for instance in instances {
                 out.push(Destination {
-                    kind: p.kind().to_owned(),
+                    kind: p.name().to_owned(),
                     subpath: layout_of(&p, &instance).await.join("/"),
                     instance,
                     backing_key: backing_key.clone(),
@@ -1748,7 +1748,7 @@ mod tests {
         kind: String,
     }
     impl BackupProvider for StubProvider {
-        fn kind(&self) -> &str {
+        fn name(&self) -> &str {
             &self.kind
         }
         fn instances(&self) -> anyhow::Result<Vec<String>> {
@@ -1784,7 +1784,7 @@ mod tests {
 
     struct FailEnumProvider;
     impl BackupProvider for FailEnumProvider {
-        fn kind(&self) -> &'static str {
+        fn name(&self) -> &'static str {
             "failenum"
         }
         fn instances(&self) -> anyhow::Result<Vec<String>> {
@@ -1810,7 +1810,7 @@ mod tests {
 
     struct RetentionTarget;
     impl target::BackupTargetProvider for RetentionTarget {
-        fn kind(&self) -> &'static str {
+        fn name(&self) -> &'static str {
             "rtn-test"
         }
         fn open<'a>(
@@ -2262,7 +2262,7 @@ mod tests {
         provider::register_provider(Arc::new(StubProvider { kind: kind.into() }));
         let got = resolve_providers(Some(kind)).unwrap();
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].kind(), kind);
+        assert_eq!(got[0].name(), kind);
         provider::deregister_provider(kind);
     }
 
@@ -2272,7 +2272,7 @@ mod tests {
         provider::register_provider(Arc::new(StubProvider { kind: kind.into() }));
         let got = resolve_run_providers(Some(kind), false).unwrap();
         assert_eq!(got.len(), 1);
-        assert_eq!(got[0].kind(), kind);
+        assert_eq!(got[0].name(), kind);
         assert!(resolve_run_providers(Some("no-such-run-kind"), true).is_err());
         provider::deregister_provider(kind);
     }
@@ -2335,7 +2335,7 @@ mod tests {
         kind: String,
     }
     impl BackupProvider for FailBackupProvider {
-        fn kind(&self) -> &str {
+        fn name(&self) -> &str {
             &self.kind
         }
         fn instances(&self) -> anyhow::Result<Vec<String>> {
@@ -2435,7 +2435,7 @@ mod tests {
         let kind = "all-list-stub";
         provider::register_provider(Arc::new(StubProvider { kind: kind.into() }));
         let got = resolve_providers(None).unwrap();
-        assert!(got.iter().any(|p| p.kind() == kind));
+        assert!(got.iter().any(|p| p.name() == kind));
         provider::deregister_provider(kind);
     }
 
@@ -2444,7 +2444,7 @@ mod tests {
         let kind = "all-run-stub";
         provider::register_provider(Arc::new(StubProvider { kind: kind.into() }));
         let got = resolve_run_providers(None, true).unwrap();
-        assert!(got.iter().any(|p| p.kind() == kind));
+        assert!(got.iter().any(|p| p.name() == kind));
         provider::deregister_provider(kind);
     }
 
@@ -2734,7 +2734,7 @@ mod tests {
         fail_available: bool,
     }
     impl target::BackupTargetProvider for RootedTarget {
-        fn kind(&self) -> &str {
+        fn name(&self) -> &str {
             &self.kind
         }
         fn title(&self) -> &'static str {
@@ -3206,7 +3206,7 @@ mod tests {
         restored: Arc<Mutex<Vec<String>>>,
     }
     impl BackupProvider for SyncStub {
-        fn kind(&self) -> &str {
+        fn name(&self) -> &str {
             &self.kind
         }
         fn syncable(&self) -> bool {

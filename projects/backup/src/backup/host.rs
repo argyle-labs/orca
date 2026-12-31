@@ -58,7 +58,7 @@ impl HostBackupProvider {
 }
 
 impl BackupProvider for HostBackupProvider {
-    fn kind(&self) -> &'static str {
+    fn name(&self) -> &'static str {
         "host"
     }
 

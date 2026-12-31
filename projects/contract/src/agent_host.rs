@@ -254,7 +254,6 @@ pub struct AgentHostStatus {
 
 #[derive::orca_seam(domain = "agent_host", register = register_host, deregister = deregister_host)]
 pub trait AgentHost: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn detect(&self, scope: AgentHostScope) -> BoxFuture<'_, Result<AgentHostDetection>>;

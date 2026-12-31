@@ -37,7 +37,6 @@ pub struct ReleaseState {
 
 #[derive::orca_seam(domain = "release_host", register = register_host, deregister = deregister_host)]
 pub trait ReleaseHost: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn release(&self, release: ForgeRelease) -> BoxFuture<'_, Result<ReleaseState>>;

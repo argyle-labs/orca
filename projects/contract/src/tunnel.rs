@@ -139,7 +139,6 @@ pub struct TunnelList {
 
 #[derive::orca_seam(domain = "tunnel", register = register_provider, deregister = deregister_provider)]
 pub trait TunnelProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn list(&self, query: TunnelQuery) -> BoxFuture<'_, Result<Vec<TunnelState>>>;

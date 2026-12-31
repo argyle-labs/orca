@@ -118,7 +118,6 @@ pub struct DestroyRequest {
 
 #[derive::orca_seam(domain = "template_kind", register = register_provider, deregister = deregister_provider)]
 pub trait TemplateKindProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn decl(&self) -> BoxFuture<'_, Result<TemplateKindDecl>>;

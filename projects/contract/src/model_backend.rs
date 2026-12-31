@@ -83,7 +83,6 @@ pub struct ChatReply {
 
 #[derive::orca_seam(domain = "model_backend", register = register_backend, deregister = deregister_backend)]
 pub trait ModelBackendProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn catalog(&self, query: CatalogQuery) -> BoxFuture<'_, Result<Vec<ModelOffer>>>;
