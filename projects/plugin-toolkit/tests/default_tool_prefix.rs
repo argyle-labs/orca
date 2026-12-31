@@ -68,7 +68,9 @@ fn tool_names(hello: &Frame) -> Result<(Vec<String>, usize)> {
 
 #[test]
 fn plugin_without_tools_call_advertises_its_own_namespace() -> Result<()> {
-    let (names, count) = tool_names(&hello_from(|| Plugin::named("dflt"))?)?;
+    let (names, count) = tool_names(&hello_from(|| {
+        Plugin::named("dflt", plugin_toolkit::plugin_version!())
+    })?)?;
     assert_eq!(names, ["dflt.ping"]);
     assert_eq!(count, 1);
     Ok(())
@@ -76,7 +78,9 @@ fn plugin_without_tools_call_advertises_its_own_namespace() -> Result<()> {
 
 #[test]
 fn explicit_prefix_overrides_the_default() -> Result<()> {
-    let (names, _) = tool_names(&hello_from(|| Plugin::named("other").tools(["dflt."]))?)?;
+    let (names, _) = tool_names(&hello_from(|| {
+        Plugin::named("other", plugin_toolkit::plugin_version!()).tools(["dflt."])
+    })?)?;
     assert_eq!(names, ["dflt.ping"]);
     Ok(())
 }
@@ -86,7 +90,7 @@ fn uncovered_linked_tool_refuses_to_serve() {
     let (plugin_end, _orca_end) = UnixStream::pair().unwrap();
     let err = serve_on(
         plugin_end,
-        Plugin::named("other")
+        Plugin::named("other", plugin_toolkit::plugin_version!())
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap(),
     )

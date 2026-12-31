@@ -3,13 +3,44 @@ set -euo pipefail
 
 base="$1"
 sha="$2"
-changed="$(git diff --name-only "$base" "$sha")"
+actions_dir="${ORCA_ACTIONS_DIR:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")/../.github}"
+manifest_inputs="$actions_dir/.github/actions/crate-hashes/manifest-inputs.sh"
+[ -f "$manifest_inputs" ] || {
+  echo "prepush-scope: $manifest_inputs not found; check out argyle-labs/.github beside orca or set ORCA_ACTIONS_DIR" >&2
+  exit 1
+}
+
+strip_versions() {
+  bash "$manifest_inputs" strip_versions "$1"
+}
+
+manifest_at() {
+  git show "$1:$2" 2>/dev/null | strip_versions "$2" || true
+}
+
+beyond_versions() {
+  local path
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+      Cargo.toml | */Cargo.toml | Cargo.lock | */Cargo.lock)
+        if git cat-file -e "$base:$path" 2>/dev/null && git cat-file -e "$sha:$path" 2>/dev/null &&
+          [ "$(manifest_at "$base" "$path")" = "$(manifest_at "$sha" "$path")" ]; then
+          continue
+        fi
+        ;;
+    esac
+    printf '%s\n' "$path"
+  done
+}
+
+changed="$(git diff --name-only "$base" "$sha" | beyond_versions)"
 
 dependency_tables() {
-  git show "$1" 2>/dev/null | awk '
+  manifest_at "${1%%:*}" "${1#*:}" | awk '
     /^[[:space:]]*\[/ { keep = ($0 ~ /dependencies/ || $0 ~ /^[[:space:]]*\[(patch|replace)/) }
     keep && !/^[[:space:]]*(#|$)/
-  ' || true
+  '
 }
 
 lint_tables() {
