@@ -4628,6 +4628,7 @@ dependencies = [
  "futures",
  "inventory",
  "orca",
+ "orca-auth",
  "orca-config-source",
  "orca-contract",
  "orca-db",

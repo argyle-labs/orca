@@ -5,9 +5,11 @@ pub mod client_addr;
 pub mod credential_generation;
 pub mod invites;
 pub mod native_signin;
+pub mod profiles;
 pub mod secret_refs;
 pub mod secrets;
 pub mod sessions;
+pub mod signin;
 pub mod users;
 
 pub mod login;

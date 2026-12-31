@@ -1,0 +1,1096 @@
+use std::collections::HashMap;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
+
+use contract::api::{Mutation, NoFilter, NoSortKey};
+use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::resource::{
+    NoStore, Resource, ResourceDecl, StdinField, SubResource, SubResourceDecl,
+};
+use contract::roles::RoleName;
+use contract::transport::{CallerTransport, FreshFactors};
+use contract::{OrcaError, ToolCtx};
+use utils::BoxFuture;
+use utils::sync::LockExt;
+
+use crate::throttle::{CheckOutcome, InviteThrottle};
+
+pub const SESSION_COOKIE: &str = "orca_session";
+pub const SESSION_TTL: Duration = Duration::from_hours(720);
+pub const INSECURE_SESSION_TTL: Duration = Duration::from_hours(12);
+pub const INSECURE_LOGIN_SETTING: &str = "auth.insecure_login_enabled";
+pub const LOCAL_LOGIN_SETTING: &str = "auth.local_login_enabled";
+pub const CURRENT: &str = "current";
+const FRESH_FACTOR_TTL: Duration = Duration::from_mins(5);
+const MAX_FRESH_SESSIONS: usize = 4096;
+
+#[must_use]
+pub const fn session_ttl(insecure: bool) -> Duration {
+    if insecure {
+        INSECURE_SESSION_TTL
+    } else {
+        SESSION_TTL
+    }
+}
+
+pub static INVITE_FAILURES: LazyLock<InviteThrottle> = LazyLock::new(InviteThrottle::default);
+
+static CODE_FAILURES: LazyLock<InviteThrottle> = LazyLock::new(InviteThrottle::default);
+
+#[orca::object(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "How a session is signed in: `web` sets the browser cookie, `client` returns a Bearer token for a named client, `native` returns the one-time-code redirect of a native sign-in, `code` redeems that code with the PKCE verifier, and `host` writes this host's CLI session."
+)]
+pub enum SessionKind {
+    Web,
+    Client,
+    Native,
+    Code,
+    Host,
+}
+
+#[orca::object(
+    omit_empty,
+    description = "A signed-in session: who it is, how it was signed in and when it expires. It is addressed as `current`.",
+    resource = "sessions",
+    verbs(create, get, patch, delete),
+    sub(step_up = SessionStepUp, second_factor = SessionSecondFactor, password = SessionPassword)
+)]
+pub struct OrcaSession {
+    pub kind: SessionKind,
+    pub user_id: String,
+    pub username: String,
+    pub role: RoleName,
+    #[orca(optional)]
+    pub expires_at: Option<String>,
+    #[orca(
+        optional,
+        description = "The client a `client` or `code` session is bound to."
+    )]
+    pub client: Option<String>,
+    #[orca(
+        default,
+        description = "The client was named by a native sign-in, not by the caller."
+    )]
+    pub client_verified: bool,
+    #[orca(default, description = "Signed in over plain http: a short session.")]
+    pub insecure: bool,
+    #[orca(
+        optional,
+        description = "The Bearer token of a `client` or `code` session; returned only by the create that makes it."
+    )]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub token: Option<String>,
+    #[orca(
+        optional,
+        description = "A `native` sign-in: `redirect_uri` with the one-time `code` and the `state`."
+    )]
+    pub redirect: Option<String>,
+    #[orca(optional, description = "The active profile.")]
+    pub profile: Option<String>,
+}
+
+#[orca::object(args, no_default, description = "Address the caller's own session.")]
+pub struct SessionKey {
+    #[arg(long, default_value = CURRENT)]
+    #[orca(description = "Always `current`.")]
+    pub id: String,
+}
+
+#[orca::object(
+    args,
+    no_debug,
+    no_default,
+    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`."
+)]
+pub struct SessionDraft {
+    #[arg(long, value_enum)]
+    pub kind: SessionKind,
+    #[arg(long)]
+    #[orca(optional)]
+    pub username: Option<String>,
+    #[arg(long)]
+    #[orca(optional, description = "Write-only: it is never returned.")]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub password: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The client a `client` session or `native` sign-in is for."
+    )]
+    pub client: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "A native redirect on the allowlist (`auth.native_redirect_uris`)."
+    )]
+    pub redirect_uri: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "1-256 URL-unreserved characters, echoed on the redirect."
+    )]
+    pub state: Option<String>,
+    #[arg(long)]
+    #[orca(optional, description = "base64url SHA-256 of the PKCE verifier.")]
+    pub code_challenge: Option<String>,
+    #[arg(long)]
+    #[orca(optional, description = "`S256`, the only method.")]
+    pub code_challenge_method: Option<String>,
+    #[arg(long)]
+    #[orca(optional, description = "The one-time code of a native sign-in.")]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub code: Option<String>,
+    #[arg(long)]
+    #[orca(optional, description = "The PKCE verifier of that code.")]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub code_verifier: Option<String>,
+    #[arg(long)]
+    #[orca(
+        default,
+        description = "Sign in over plain http after the user accepts the warning."
+    )]
+    pub insecure_ok: bool,
+}
+
+impl std::fmt::Debug for SessionDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionDraft")
+            .field("kind", &self.kind)
+            .field("username", &self.username)
+            .field("password", &"<redacted>")
+            .field("client", &self.client)
+            .field("redirect_uri", &self.redirect_uri)
+            .field("code", &"<redacted>")
+            .field("code_verifier", &"<redacted>")
+            .field("insecure_ok", &self.insecure_ok)
+            .finish_non_exhaustive()
+    }
+}
+
+#[orca::object(args, default, description = "The session fields to set.")]
+pub struct SessionChanges {
+    #[arg(long)]
+    #[orca(optional, description = "The profile to make active, by id.")]
+    pub profile: Option<String>,
+}
+
+#[orca::object(
+    args,
+    no_debug,
+    no_default,
+    description = "The caller's password, proven again."
+)]
+pub struct SessionProof {
+    #[arg(long)]
+    #[orca(description = "Write-only: it is never returned.")]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub password: String,
+}
+
+impl std::fmt::Debug for SessionProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionProof")
+            .field("password", &"<redacted>")
+            .finish()
+    }
+}
+
+#[orca::object(
+    args,
+    no_debug,
+    no_default,
+    description = "A second-factor proof from an enrolled provider."
+)]
+pub struct SecondFactorProof {
+    #[arg(long)]
+    #[orca(description = "Write-only: it is never returned.")]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub proof: String,
+}
+
+impl std::fmt::Debug for SecondFactorProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecondFactorProof")
+            .field("proof", &"<redacted>")
+            .finish()
+    }
+}
+
+#[orca::object(
+    args,
+    no_debug,
+    no_default,
+    description = "The current password and the new one."
+)]
+pub struct PasswordChange {
+    #[arg(long)]
+    #[orca(description = "Write-only: it is never returned.")]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub current_password: String,
+    #[arg(long)]
+    #[orca(description = "At least 8 characters. Write-only: it is never returned.")]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub new_password: String,
+}
+
+impl std::fmt::Debug for PasswordChange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PasswordChange")
+            .field("current_password", &"<redacted>")
+            .field("new_password", &"<redacted>")
+            .finish()
+    }
+}
+
+#[orca::object(description = "A fresh factor on the session and when it lapses.")]
+pub struct SessionStepUp {
+    pub fresh_until: String,
+}
+
+#[orca::object(description = "A fresh second factor on the session and when it lapses.")]
+pub struct SessionSecondFactor {
+    pub fresh_until: String,
+}
+
+#[orca::object(copy, description = "The password was changed.")]
+pub struct SessionPassword {
+    pub changed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LoginTransport {
+    Loopback,
+    Tls,
+    PlainHttp,
+}
+
+impl LoginTransport {
+    fn of(transport: Option<&CallerTransport>) -> Self {
+        match transport {
+            None => Self::Loopback,
+            Some(t) if t.peer.ip().is_loopback() => Self::Loopback,
+            Some(t) if t.tls => Self::Tls,
+            Some(_) => Self::PlainHttp,
+        }
+    }
+
+    const fn insecure(self) -> bool {
+        matches!(self, Self::PlainHttp)
+    }
+}
+
+#[must_use]
+pub fn insecure_transport(peer: std::net::SocketAddr, tls: bool) -> bool {
+    !peer.ip().is_loopback() && !tls
+}
+
+fn insecure_logins_enabled(conn: &db::Conn) -> bool {
+    db::settings::get(conn, INSECURE_LOGIN_SETTING)
+        .ok()
+        .flatten()
+        .is_some_and(|v| v == "true")
+}
+
+fn login_transport(
+    conn: &db::Conn,
+    ctx: &ToolCtx,
+    insecure_ok: bool,
+) -> anyhow::Result<LoginTransport> {
+    let transport = LoginTransport::of(ctx.transport().as_ref());
+    if transport.insecure() && !insecure_ok && !insecure_logins_enabled(conn) {
+        return Err(OrcaError::forbidden(
+            "sign-in over plain http needs `insecure_ok: true` after the user accepts the warning",
+        )
+        .into());
+    }
+    Ok(transport)
+}
+
+#[must_use]
+pub fn session_cookie_value(session_id: &str, ttl: Duration) -> String {
+    format!(
+        "{SESSION_COOKIE}={session_id}; Path=/; Max-Age={}; HttpOnly; SameSite=Lax",
+        ttl.as_secs(),
+    )
+}
+
+#[must_use]
+pub fn clear_cookie_value() -> String {
+    format!("{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
+}
+
+pub(crate) fn client_key(conn: &db::Conn, ctx: &ToolCtx) -> String {
+    let transport = ctx.transport();
+    let peer = transport
+        .as_ref()
+        .map_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), |t| {
+            t.peer.ip()
+        });
+    crate::client_addr::client_key(
+        peer,
+        transport
+            .iter()
+            .flat_map(|t| t.forwarded_for.iter().map(String::as_str)),
+        &crate::client_addr::TrustedProxies::load(conn),
+    )
+}
+
+pub(crate) fn throttled(ctx: &ToolCtx, msg: &str, retry_after_secs: u64) -> anyhow::Error {
+    ctx.reply_header("retry-after", retry_after_secs.to_string());
+    OrcaError::rate_limited(msg).into()
+}
+
+pub(crate) fn failure_counted(
+    throttle: &InviteThrottle,
+    key: &str,
+    ctx: &ToolCtx,
+) -> anyhow::Result<()> {
+    match throttle.failure(key) {
+        CheckOutcome::Throttled { retry_after_secs } => {
+            Err(throttled(ctx, "too many signin attempts", retry_after_secs))
+        }
+        CheckOutcome::Allowed => Ok(()),
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SessionUser<'a> {
+    pub user_id: &'a str,
+    pub username: &'a str,
+    pub role: &'a str,
+}
+
+fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Result<OrcaSession> {
+    Ok(OrcaSession {
+        kind,
+        user_id: user.user_id.to_owned(),
+        username: user.username.to_owned(),
+        role: RoleName::parse(user.role)?,
+        expires_at: None,
+        client: None,
+        client_verified: false,
+        insecure: false,
+        token: None,
+        redirect: None,
+        profile: None,
+    })
+}
+
+fn credentials(draft: &SessionDraft) -> anyhow::Result<(&str, &str)> {
+    match (draft.username.as_deref(), draft.password.as_deref()) {
+        (Some(username), Some(password)) if !username.trim().is_empty() && !password.is_empty() => {
+            Ok((username, password))
+        }
+        _ => Err(OrcaError::invalid("give a username and a password").into()),
+    }
+}
+
+fn verified_user(
+    conn: &db::Conn,
+    ctx: &ToolCtx,
+    draft: &SessionDraft,
+) -> anyhow::Result<identities::users::UserAuth> {
+    let (username, password) = credentials(draft)?;
+    let ip = client_key(conn, ctx);
+    match crate::login::verify_credentials(conn, &ip, username, password)? {
+        crate::login::VerifyOutcome::Verified(row) => {
+            tracing::info!(ip = %ip, username = %row.username, user_id = %row.id, "signin ok");
+            Ok(row)
+        }
+        crate::login::VerifyOutcome::Throttled { retry_after_secs } => {
+            tracing::warn!(ip = %ip, username = %username, retry_after_secs, "signin throttled");
+            Err(throttled(ctx, "too many signin attempts", retry_after_secs))
+        }
+        crate::login::VerifyOutcome::Invalid => {
+            tracing::warn!(ip = %ip, username = %username, "signin failed: invalid credentials");
+            Err(OrcaError::unauthorized("invalid credentials").into())
+        }
+    }
+}
+
+fn new_session_id() -> String {
+    utils::id::new()
+}
+
+pub(crate) fn start_web_session(
+    conn: &db::Conn,
+    ctx: &ToolCtx,
+    user: SessionUser<'_>,
+    insecure: bool,
+) -> anyhow::Result<OrcaSession> {
+    let sid = new_session_id();
+    let now = utils::time::now();
+    let ttl = session_ttl(insecure);
+    let expires_at = now.plus(ttl).to_rfc3339();
+    crate::sessions::insert_for_client(
+        conn,
+        &crate::sessions::NewSession {
+            id: &sid,
+            user_id: user.user_id,
+            client: None,
+            client_verified: false,
+            insecure,
+            now: &now.to_rfc3339(),
+            expires_at: &expires_at,
+        },
+    )?;
+    if LoginTransport::of(ctx.transport().as_ref()) == LoginTransport::Loopback {
+        match write_host_session(conn, ctx, &sid) {
+            Ok(()) => tracing::info!("mirrored session to $ORCA_HOME/session (loopback signin)"),
+            Err(e) => tracing::warn!(error = %e, "cli session mirror failed (continuing)"),
+        }
+    }
+    let cookie = session_cookie_value(&sid, ttl);
+    tracing::info!(set_cookie = %cookie.replacen(&sid, "<sid>", 1), "issuing session cookie");
+    ctx.reply_header("set-cookie", cookie);
+    ctx.reply_header("cache-control", "no-store".to_owned());
+    let mut session = signed_in(SessionKind::Web, user)?;
+    session.expires_at = Some(expires_at);
+    session.insecure = insecure;
+    Ok(session)
+}
+
+#[derive(Debug, Clone, Copy)]
+struct ClientSession<'a> {
+    kind: SessionKind,
+    client: &'a str,
+    verified: bool,
+    insecure: bool,
+}
+
+fn client_label(client: &str, verified: bool) -> String {
+    if verified {
+        client.to_owned()
+    } else {
+        format!("{client} (unverified)")
+    }
+}
+
+fn start_client_session(
+    conn: &db::Conn,
+    ctx: &ToolCtx,
+    user: SessionUser<'_>,
+    cs: ClientSession<'_>,
+) -> anyhow::Result<OrcaSession> {
+    let sid = new_session_id();
+    let now = utils::time::now();
+    let expires_at = now.plus(session_ttl(cs.insecure)).to_rfc3339();
+    crate::sessions::insert_for_client(
+        conn,
+        &crate::sessions::NewSession {
+            id: &sid,
+            user_id: user.user_id,
+            client: Some(cs.client),
+            client_verified: cs.verified,
+            insecure: cs.insecure,
+            now: &now.to_rfc3339(),
+            expires_at: &expires_at,
+        },
+    )?;
+    tracing::info!(user_id = %user.user_id, client = %client_label(cs.client, cs.verified), "client session issued");
+    ctx.reply_header("cache-control", "no-store".to_owned());
+    let mut session = signed_in(cs.kind, user)?;
+    session.expires_at = Some(expires_at);
+    session.client = Some(cs.client.to_owned());
+    session.client_verified = cs.verified;
+    session.insecure = cs.insecure;
+    session.token = Some(sid);
+    Ok(session)
+}
+
+fn session_path(ctx: &ToolCtx) -> std::path::PathBuf {
+    ctx.config.app_dir.join("session")
+}
+
+fn stored_session(ctx: &ToolCtx) -> Option<String> {
+    std::fs::read_to_string(session_path(ctx))
+        .ok()
+        .map(|sid| sid.trim().to_owned())
+        .filter(|sid| !sid.is_empty())
+}
+
+fn write_host_session(conn: &db::Conn, ctx: &ToolCtx, sid: &str) -> anyhow::Result<()> {
+    if let Some(prev) = stored_session(ctx).filter(|prev| prev != sid) {
+        crate::sessions::revoke(conn, &prev, &utils::time::now_rfc3339()).ok();
+    }
+    let path = session_path(ctx);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+        utils::path::chmod_dir_owner_only(parent).ok();
+    }
+    std::fs::write(&path, sid)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut perms = std::fs::metadata(&path)?.permissions();
+        perms.set_mode(0o600);
+        std::fs::set_permissions(&path, perms)?;
+    }
+    Ok(())
+}
+
+fn start_host_session(
+    conn: &db::Conn,
+    ctx: &ToolCtx,
+    user: SessionUser<'_>,
+) -> anyhow::Result<OrcaSession> {
+    if LoginTransport::of(ctx.transport().as_ref()) != LoginTransport::Loopback {
+        return Err(OrcaError::forbidden("a `host` session is signed in on this host only").into());
+    }
+    if db::settings::get(conn, LOCAL_LOGIN_SETTING)?.is_some_and(|v| v == "false") {
+        return Err(OrcaError::forbidden("local sign-in is turned off on this host").into());
+    }
+    let sid = new_session_id();
+    let now = utils::time::now();
+    let expires_at = now
+        .plus(Duration::from_secs(crate::auth::CLI_SESSION_TTL_SECS))
+        .to_rfc3339();
+    crate::sessions::insert(conn, &sid, user.user_id, &now.to_rfc3339(), &expires_at)?;
+    write_host_session(conn, ctx, &sid)?;
+    let mut session = signed_in(SessionKind::Host, user)?;
+    session.expires_at = Some(expires_at);
+    Ok(session)
+}
+
+fn native_authorize(
+    conn: &db::Conn,
+    draft: &SessionDraft,
+) -> anyhow::Result<crate::native_signin::NativeAuthorize> {
+    let (Some(redirect_uri), Some(state), Some(code_challenge)) = (
+        draft.redirect_uri.as_deref(),
+        draft.state.as_deref(),
+        draft.code_challenge.as_deref(),
+    ) else {
+        return Err(OrcaError::invalid(
+            "a `native` sign-in needs `redirectUri`, `state` and `codeChallenge`",
+        )
+        .into());
+    };
+    crate::native_signin::NativeAuthorize::validate(
+        &crate::native_signin::allowed_redirect_uris(conn),
+        crate::native_signin::AuthorizeParams {
+            redirect_uri,
+            state,
+            code_challenge,
+            code_challenge_method: draft.code_challenge_method.as_deref(),
+            client: draft.client.as_deref(),
+        },
+    )
+    .map_err(|e| OrcaError::invalid(e.to_string()).into())
+}
+
+fn redeem_code(
+    conn: &db::Conn,
+    ctx: &ToolCtx,
+    draft: &SessionDraft,
+    transport: LoginTransport,
+) -> anyhow::Result<OrcaSession> {
+    let (Some(code), Some(verifier), Some(redirect_uri)) = (
+        draft.code.as_deref(),
+        draft.code_verifier.as_deref(),
+        draft.redirect_uri.as_deref(),
+    ) else {
+        return Err(OrcaError::invalid(
+            "a `code` session needs `code`, `codeVerifier` and `redirectUri`",
+        )
+        .into());
+    };
+    let grant = match crate::native_signin::redeem(code, verifier, redirect_uri) {
+        Ok(grant) => grant,
+        Err(e) => {
+            failure_counted(&CODE_FAILURES, &client_key(conn, ctx), ctx)?;
+            return Err(OrcaError::invalid(e.to_string()).into());
+        }
+    };
+    let user = identities::users::find_by_id(conn, &grant.user_id)?
+        .ok_or_else(|| OrcaError::invalid("user no longer exists"))?;
+    start_client_session(
+        conn,
+        ctx,
+        SessionUser {
+            user_id: &user.id,
+            username: &user.username,
+            role: &user.role,
+        },
+        ClientSession {
+            kind: SessionKind::Code,
+            client: &grant.client,
+            verified: true,
+            insecure: grant.insecure || transport.insecure(),
+        },
+    )
+}
+
+fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
+    let conn = db::open_default()?;
+    let transport = login_transport(&conn, ctx, draft.insecure_ok)?;
+    if draft.kind == SessionKind::Code {
+        return redeem_code(&conn, ctx, draft, transport);
+    }
+    if draft
+        .client
+        .as_deref()
+        .is_some_and(|c| !crate::native_signin::valid_client(c))
+    {
+        return Err(OrcaError::invalid(
+            crate::native_signin::NativeSigninError::InvalidClient.to_string(),
+        )
+        .into());
+    }
+    let native = (draft.kind == SessionKind::Native)
+        .then(|| native_authorize(&conn, draft))
+        .transpose()?;
+    let row = verified_user(&conn, ctx, draft)?;
+    let user = SessionUser {
+        user_id: &row.id,
+        username: &row.username,
+        role: &row.role,
+    };
+    match draft.kind {
+        SessionKind::Web => start_web_session(&conn, ctx, user, transport.insecure()),
+        SessionKind::Host => start_host_session(&conn, ctx, user),
+        SessionKind::Client => {
+            let client = draft.client.as_deref().ok_or_else(|| {
+                OrcaError::invalid_field("client", "a `client` session names its client")
+            })?;
+            start_client_session(
+                &conn,
+                ctx,
+                user,
+                ClientSession {
+                    kind: SessionKind::Client,
+                    client,
+                    verified: false,
+                    insecure: transport.insecure(),
+                },
+            )
+        }
+        SessionKind::Native => {
+            let native =
+                native.ok_or_else(|| OrcaError::internal("native sign-in lost its request"))?;
+            let location = native
+                .issue_code(user.user_id, transport.insecure())
+                .map_err(|e| throttled(ctx, &e.to_string(), 60))?;
+            ctx.reply_header("cache-control", "no-store".to_owned());
+            let mut session = signed_in(SessionKind::Native, user)?;
+            session.redirect = Some(location);
+            Ok(session)
+        }
+        SessionKind::Code => Err(OrcaError::internal("a code exchange is redeemed above").into()),
+    }
+}
+
+fn current_only(key: &SessionKey) -> anyhow::Result<()> {
+    if key.id == CURRENT {
+        return Ok(());
+    }
+    Err(OrcaError::invalid_field(
+        "id",
+        "a session is addressed as `current`",
+    ))
+}
+
+fn caller_session_id(ctx: &ToolCtx) -> Option<String> {
+    ctx.transport().and_then(|t| t.session_id)
+}
+
+fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
+    let caller = ctx
+        .verified_caller()
+        .cloned()
+        .ok_or_else(|| OrcaError::unauthorized("not signed in"))?;
+    let conn = db::open_default()?;
+    let row = caller_session_id(ctx)
+        .map(|sid| crate::sessions::find_active(&conn, &sid))
+        .transpose()?
+        .flatten();
+    let mut session = signed_in(
+        if row.as_ref().is_some_and(|r| r.client.is_some()) {
+            SessionKind::Client
+        } else {
+            SessionKind::Web
+        },
+        SessionUser {
+            user_id: &caller.user_id,
+            username: &caller.username,
+            role: &caller.role,
+        },
+    )?;
+    if let Some(row) = row {
+        session.expires_at = Some(row.expires_at);
+        session.client = row.client;
+        session.client_verified = row.flags.client_verified;
+        session.insecure = row.flags.insecure;
+    }
+    session.profile = namespace::profiles::get_active(&conn, &caller.user_id)?;
+    Ok(session)
+}
+
+fn host_sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
+    let sid = stored_session(ctx);
+    let path = session_path(ctx);
+    if path.exists() {
+        std::fs::remove_file(path)?;
+    }
+    let sid = sid.ok_or_else(|| OrcaError::not_found("this host has no CLI session"))?;
+    let conn = db::open_default()?;
+    let active = crate::sessions::find_active(&conn, &sid)?;
+    crate::sessions::revoke(&conn, &sid, &utils::time::now_rfc3339())?;
+    let active = active.ok_or_else(|| OrcaError::not_found("the CLI session had already ended"))?;
+    let mut session = signed_in(
+        SessionKind::Host,
+        SessionUser {
+            user_id: &active.user_id,
+            username: &active.username,
+            role: &active.role,
+        },
+    )?;
+    session.expires_at = Some(active.expires_at);
+    Ok(session)
+}
+
+fn sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
+    let signed_out = current(ctx).ok();
+    if let Some(sid) = caller_session_id(ctx)
+        && let Ok(conn) = db::open_default()
+    {
+        drop(crate::sessions::revoke(
+            &conn,
+            &sid,
+            &utils::time::now_rfc3339(),
+        ));
+    }
+    ctx.reply_header("set-cookie", clear_cookie_value());
+    signed_out.ok_or_else(|| OrcaError::not_found("not signed in").into())
+}
+
+fn planned(tool: &str, summary: &str, action: &str) -> Mutation<OrcaSession> {
+    let plan = ExecutionPlan::generic(tool, serde_json::json!({}).into())
+        .detailed(summary, vec![PlannedChange::new("sessions", action)]);
+    Mutation::Plan {
+        plan: Box::new(plan),
+    }
+}
+
+impl Resource for OrcaSession {
+    type Item = Self;
+    type Filter = NoFilter;
+    type SortKey = NoSortKey;
+    type Store = NoStore;
+    type Key = SessionKey;
+    type Draft = SessionDraft;
+    type Changes = SessionChanges;
+    const WRITE_ROLE: &'static str = "any";
+    const STDIN_FIELDS: &'static [StdinField] = &[StdinField {
+        field: "password",
+        flag: "password-stdin",
+    }];
+
+    fn get(key: SessionKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
+        Box::pin(async move {
+            current_only(&key)?;
+            current(ctx)
+        })
+    }
+
+    fn create(draft: SessionDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            if ctx.dry_run() {
+                return Ok(planned(
+                    Self::TOOLS.create.name,
+                    "a session would be signed in",
+                    "create",
+                ));
+            }
+            Ok(Mutation::Applied {
+                value: sign_in(&draft, ctx)?,
+            })
+        })
+    }
+
+    fn patch(
+        key: SessionKey,
+        changes: SessionChanges,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            current_only(&key)?;
+            let session = current(ctx)?;
+            if ctx.dry_run() {
+                return Ok(planned(
+                    Self::TOOLS.patch.name,
+                    "the active profile would change",
+                    "patch",
+                ));
+            }
+            if let Some(profile) = &changes.profile {
+                db::pool::Db::process().write(|conn| {
+                    namespace::profiles::role_for_user(conn, profile, &session.user_id)?
+                        .ok_or_else(|| {
+                            OrcaError::invalid_field("profile", "no profile of yours has this id")
+                        })?;
+                    namespace::profiles::set_active(conn, &session.user_id, profile)
+                })?;
+                tracing::info!(target: "audit", user_id = %session.user_id, profile = %profile, "active profile set");
+            }
+            Ok(Mutation::Applied {
+                value: current(ctx)?,
+            })
+        })
+    }
+
+    fn delete(key: SessionKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            current_only(&key)?;
+            if ctx.dry_run() {
+                return Ok(planned(
+                    Self::TOOLS.delete.name,
+                    "the session would be signed out",
+                    "delete",
+                ));
+            }
+            let value = if ctx.transport().is_none() {
+                host_sign_out(ctx)?
+            } else {
+                sign_out(ctx)?
+            };
+            Ok(Mutation::Applied { value })
+        })
+    }
+}
+
+static FRESH: LazyLock<Mutex<HashMap<String, (Option<Instant>, Option<Instant>)>>> =
+    LazyLock::new(Mutex::default);
+
+fn mark_fresh(session_id: &str, second_factor: bool) -> String {
+    let now = Instant::now();
+    let until = now + FRESH_FACTOR_TTL;
+    let mut fresh = FRESH.locked();
+    fresh.retain(|_, (step_up, second)| {
+        step_up.is_some_and(|t| t > now) || second.is_some_and(|t| t > now)
+    });
+    if fresh.len() >= MAX_FRESH_SESSIONS && !fresh.contains_key(session_id) {
+        fresh.clear();
+    }
+    let entry = fresh.entry(session_id.to_owned()).or_default();
+    if second_factor {
+        entry.1 = Some(until);
+    } else {
+        entry.0 = Some(until);
+    }
+    utils::time::now().plus(FRESH_FACTOR_TTL).to_rfc3339()
+}
+
+fn fresh_factors(session_id: &str) -> FreshFactors {
+    let now = Instant::now();
+    FRESH
+        .locked()
+        .get(session_id)
+        .map_or_else(FreshFactors::default, |(step_up, second)| FreshFactors {
+            step_up: step_up.is_some_and(|t| t > now),
+            second_factor: second.is_some_and(|t| t > now),
+        })
+}
+
+inventory::submit! {
+    contract::transport::FreshFactorSource { of: fresh_factors }
+}
+
+fn session_for_action(
+    ctx: &ToolCtx,
+    key: &SessionKey,
+) -> anyhow::Result<(String, contract::CallerIdentity)> {
+    current_only(key)?;
+    let caller = ctx
+        .verified_caller()
+        .cloned()
+        .ok_or_else(|| OrcaError::unauthorized("not signed in"))?;
+    let sid = caller_session_id(ctx)
+        .ok_or_else(|| OrcaError::unauthorized("a step-up needs a signed-in session"))?;
+    Ok((sid, caller))
+}
+
+fn password_matches(
+    conn: &db::Conn,
+    ctx: &ToolCtx,
+    username: &str,
+    password: &str,
+) -> anyhow::Result<()> {
+    let ip = client_key(conn, ctx);
+    match crate::login::verify_credentials(conn, &ip, username, password)? {
+        crate::login::VerifyOutcome::Verified(_) => Ok(()),
+        crate::login::VerifyOutcome::Throttled { retry_after_secs } => {
+            Err(throttled(ctx, "too many signin attempts", retry_after_secs))
+        }
+        crate::login::VerifyOutcome::Invalid => {
+            tracing::warn!(ip = %ip, username = %username, "step-up failed: invalid credentials");
+            Err(OrcaError::unauthorized("current password incorrect").into())
+        }
+    }
+}
+
+impl SubResource for SessionStepUp {
+    type Of = OrcaSession;
+    type Body = SessionProof;
+    type Output = Self;
+    const REQUIRED_ROLE: &'static str = "any";
+
+    fn post(
+        key: SessionKey,
+        body: SessionProof,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let (sid, caller) = session_for_action(ctx, &key)?;
+            let conn = db::open_default()?;
+            password_matches(&conn, ctx, &caller.username, &body.password)?;
+            let fresh_until = mark_fresh(&sid, false);
+            tracing::info!(target: "audit", user_id = %caller.user_id, "session stepped up");
+            Ok(Mutation::Applied {
+                value: Self { fresh_until },
+            })
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct SecondFactorProvider(pub &'static dyn contract::step_up::StepUp);
+
+impl std::fmt::Debug for SecondFactorProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SecondFactorProvider")
+            .field(&self.0.factor())
+            .finish()
+    }
+}
+
+inventory::collect!(SecondFactorProvider);
+
+impl SubResource for SessionSecondFactor {
+    type Of = OrcaSession;
+    type Body = SecondFactorProof;
+    type Output = Self;
+    const REQUIRED_ROLE: &'static str = "any";
+
+    fn post(
+        key: SessionKey,
+        body: SecondFactorProof,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let (sid, caller) = session_for_action(ctx, &key)?;
+            let provider = inventory::iter::<SecondFactorProvider>
+                .into_iter()
+                .next()
+                .map_or(
+                    &contract::step_up::NoneProvider as &dyn contract::step_up::StepUp,
+                    |p| p.0,
+                );
+            contract::step_up::verify(
+                provider,
+                &contract::step_up::ApprovalCaller::User {
+                    user_id: caller.user_id.clone(),
+                },
+                contract::step_up::StepUpRequirement::StepUp,
+                Some(&body.proof),
+            )
+            .map_err(|refused| OrcaError::forbidden(refused.to_string()))?;
+            let fresh_until = mark_fresh(&sid, true);
+            tracing::info!(target: "audit", user_id = %caller.user_id, "session second factor verified");
+            Ok(Mutation::Applied {
+                value: Self { fresh_until },
+            })
+        })
+    }
+}
+
+impl SubResource for SessionPassword {
+    type Of = OrcaSession;
+    type Body = PasswordChange;
+    type Output = Self;
+    const REQUIRED_ROLE: &'static str = "any";
+
+    fn post(
+        key: SessionKey,
+        body: PasswordChange,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let (_, caller) = session_for_action(ctx, &key)?;
+            if body.new_password.len() < 8 {
+                return Err(OrcaError::invalid_field(
+                    "newPassword",
+                    "new password must be at least 8 characters",
+                ));
+            }
+            let conn = db::open_default()?;
+            let user = identities::users::find_by_id(&conn, &caller.user_id)?
+                .ok_or_else(|| OrcaError::unauthorized("user no longer exists"))?;
+            let auth = identities::users::find_auth_by_username(&conn, &user.username)?
+                .ok_or_else(|| OrcaError::unauthorized("user no longer exists"))?;
+            if !crate::password::verify_password(&body.current_password, &auth.password_hash)
+                .unwrap_or(false)
+            {
+                return Err(OrcaError::unauthorized("current password incorrect").into());
+            }
+            if ctx.dry_run() {
+                return Ok(Mutation::Applied {
+                    value: Self { changed: false },
+                });
+            }
+            let hash = crate::password::hash_password(&body.new_password)?;
+            identities::users::set_password_hash(
+                &conn,
+                &caller.user_id,
+                &hash,
+                &utils::time::now_rfc3339(),
+            )?;
+            tracing::info!(target: "audit", user_id = %caller.user_id, "password changed");
+            Ok(Mutation::Applied {
+                value: Self { changed: true },
+            })
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn session_cookie_carries_the_fixed_flags() {
+        let cookie = session_cookie_value("sid", SESSION_TTL);
+        assert_eq!(
+            cookie,
+            format!(
+                "{SESSION_COOKIE}=sid; Path=/; Max-Age={}; HttpOnly; SameSite=Lax",
+                SESSION_TTL.as_secs()
+            )
+        );
+        assert!(clear_cookie_value().contains("Max-Age=0"));
+    }
+
+    #[test]
+    fn a_plain_http_session_is_short() {
+        assert_eq!(session_ttl(true), INSECURE_SESSION_TTL);
+        assert_eq!(session_ttl(false), SESSION_TTL);
+    }
+
+    #[test]
+    fn a_fresh_step_up_does_not_satisfy_a_second_factor() {
+        mark_fresh("s-step", false);
+        let fresh = fresh_factors("s-step");
+        assert!(fresh.step_up);
+        assert!(!fresh.second_factor);
+    }
+
+    #[test]
+    fn a_session_is_addressed_as_current() {
+        assert!(current_only(&SessionKey { id: CURRENT.into() }).is_ok());
+        assert!(current_only(&SessionKey { id: "abc".into() }).is_err());
+    }
+}

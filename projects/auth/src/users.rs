@@ -120,7 +120,9 @@ impl std::fmt::Debug for UserInvite {
     sort(name = UserSortKey, description = "What a user list is ordered by."),
     resource = "users",
     verbs(list, get, create, patch, delete),
-    sub(tokens = UserTokenSecret),
+    sub(tokens = UserTokenSecret, credentials = crate::accounts::credential::UserCredential),
+    step_up(credentials),
+    second_factor(credentials),
 )]
 pub struct OrcaUser {
     pub id: Id,
@@ -145,7 +147,51 @@ pub struct OrcaUser {
     pub profiles: Vec<UserProfile>,
     #[orca(optional, description = "Present while `state` is `invited`.")]
     pub invite: Option<UserInvite>,
+    #[orca(
+        optional,
+        description = "What an invite sign-up set up: the identity and the passkey setup link. Returned only by that create."
+    )]
+    pub provisioning: Option<UserProvisioning>,
 }
+
+#[orca::object(eq, description = "What an invite sign-up set up for the new user.")]
+pub struct UserProvisioning {
+    #[orca(description = "`provisioned`, `failed` or `not_available`.")]
+    pub identity: String,
+    #[orca(optional)]
+    pub passkey_setup_url: Option<String>,
+    #[orca(
+        optional,
+        description = "`not_available` when the invite carried device access."
+    )]
+    pub device_access: Option<String>,
+}
+
+#[orca::object(
+    description = "Whether a sign-up is open to this caller, and why.",
+    resource = "signup",
+    singleton,
+    verbs(get)
+)]
+pub struct SignupStatus {
+    pub allowed: bool,
+    #[orca(
+        description = "`first_user`, `public_signup_enabled`, `closed`, `invite` or `invite_invalid`."
+    )]
+    pub reason: String,
+    #[orca(optional)]
+    pub inviter: Option<String>,
+}
+
+#[orca::object(args, default, description = "The invite to check, if any.")]
+pub struct SignupKey {
+    #[arg(long)]
+    #[orca(optional)]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub invite: Option<String>,
+}
+
+const INVITE_REFUSED: &str = "this invite cannot be used; ask the person who sent it for a new one";
 
 #[orca::object(args, no_default, description = "Address a user by id.")]
 pub struct UserKey {
@@ -199,6 +245,13 @@ pub struct UserDraft {
     #[arg(long, value_parser = parse_json::<DeviceAccess>)]
     #[orca(optional, description = "Device access an invitee is meant to get.")]
     pub device_access: Option<DeviceAccess>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Sign up with this invite token instead of a password; needs no caller."
+    )]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub invite: Option<String>,
 }
 
 impl std::fmt::Debug for UserDraft {
@@ -213,6 +266,7 @@ impl std::fmt::Debug for UserDraft {
             .field("expires_in", &self.expires_in)
             .field("max_uses", &self.max_uses)
             .field("device_access", &self.device_access)
+            .field("invite", &self.invite.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -345,6 +399,7 @@ fn invited(row: crate::invites::InviteRow) -> anyhow::Result<OrcaUser> {
         created_at: crate::invites::rfc3339_from_millis(row.created_at_ms),
         tokens: Vec::new(),
         profiles: Vec::new(),
+        provisioning: None,
         invite: Some(UserInvite {
             invited_by: row.created_by_name,
             note: row.note,
@@ -397,6 +452,7 @@ fn all_in(conn: &Connection) -> anyhow::Result<Listed<OrcaUser>> {
             email: user.email,
             created_at: user.created_at,
             invite: None,
+            provisioning: None,
         });
     }
     let now_ms = utils::time::now_millis_since_epoch();
@@ -627,6 +683,204 @@ fn apply(conn: &Connection, user: &OrcaUser, changes: &UserChanges) -> anyhow::R
     Ok(())
 }
 
+fn public_signup_enabled(conn: &Connection) -> bool {
+    db::feature_flags::get(conn, "auth.public_signup_enabled")
+        .ok()
+        .flatten()
+        .unwrap_or(false)
+}
+
+fn signup_username(draft: &UserDraft) -> anyhow::Result<String> {
+    let username = draft.username.as_deref().map(str::trim).unwrap_or_default();
+    if username.is_empty() {
+        return Err(OrcaError::invalid_field("username", "username required"));
+    }
+    if username.len() > 64 {
+        return Err(OrcaError::invalid_field(
+            "username",
+            "username too long (max 64)",
+        ));
+    }
+    if !identities::users::is_valid_username(username) {
+        return Err(OrcaError::invalid_field(
+            "username",
+            "username may use only letters, digits, '.', '_' and '-'",
+        ));
+    }
+    Ok(username.to_owned())
+}
+
+fn session_user(user: &OrcaUser) -> crate::signin::SessionUser<'_> {
+    crate::signin::SessionUser {
+        user_id: user.id.as_str(),
+        username: &user.username,
+        role: user.role.as_str(),
+    }
+}
+
+fn insecure_signup(ctx: &ToolCtx) -> bool {
+    ctx.transport()
+        .is_some_and(|t| crate::signin::insecure_transport(t.peer, t.tls))
+}
+
+async fn signup(draft: UserDraft, ctx: &ToolCtx) -> anyhow::Result<Mutation<OrcaUser>> {
+    let username = signup_username(&draft)?;
+    if let Some(invite) = draft.invite.as_deref() {
+        if draft.password.is_some() {
+            return Err(OrcaError::invalid_field(
+                "password",
+                "invite sign-up takes no password",
+            ));
+        }
+        return redeem_invite(&username, invite, ctx).await;
+    }
+    let password = draft.password.as_deref().unwrap_or_default();
+    if password.len() < 8 {
+        return Err(OrcaError::invalid_field(
+            "password",
+            "password must be at least 8 characters",
+        ));
+    }
+    let conn = db::open_default()?;
+    let first_user = identities::users::count(&conn)? == 0;
+    if !first_user && !public_signup_enabled(&conn) {
+        return Err(OrcaError::forbidden(
+            "public sign-up is closed; ask an admin to create your account",
+        )
+        .into());
+    }
+    if identities::users::find_auth_by_username(&conn, &username)?.is_some() {
+        return Err(OrcaError::conflict("username already taken").into());
+    }
+    let role = if first_user {
+        RoleName::SuperAdmin
+    } else {
+        RoleName::Member
+    };
+    if ctx.dry_run() {
+        return Ok(plan(
+            OrcaUser::TOOLS.create.name,
+            &username,
+            format!("`{username}` would sign up as `{}`", role.as_str()),
+            vec![PlannedChange::new("users", "create")],
+        ));
+    }
+    let value = sign_up(&UserDraft {
+        role,
+        state: Some(UserState::Active),
+        username: Some(username),
+        ..draft
+    })?;
+    crate::signin::start_web_session(&conn, ctx, session_user(&value), insecure_signup(ctx))?;
+    tracing::info!(target: "audit", user_id = %value.id.as_str(), role = %value.role.as_str(), first_user, "user signed up");
+    Ok(Mutation::Applied { value })
+}
+
+async fn redeem_invite(
+    username: &str,
+    invite: &str,
+    ctx: &ToolCtx,
+) -> anyhow::Result<Mutation<OrcaUser>> {
+    let mut conn = db::open_default()?;
+    let key = crate::signin::client_key(&conn, ctx);
+    let now_ms = utils::time::now_millis_since_epoch();
+    let redeemed = match crate::invites::redeem(&mut conn, invite, username, now_ms) {
+        Ok(r) => r,
+        Err(crate::invites::RedeemError::Invalid) => {
+            tracing::warn!(target: "audit", client = %key, "invite sign-up refused");
+            crate::signin::failure_counted(&crate::signin::INVITE_FAILURES, &key, ctx)?;
+            return Err(OrcaError::forbidden(INVITE_REFUSED).into());
+        }
+        Err(crate::invites::RedeemError::UsernameTaken) => {
+            return Err(OrcaError::conflict("username already taken").into());
+        }
+        Err(crate::invites::RedeemError::InvalidUsername) => {
+            return Err(OrcaError::invalid_field(
+                "username",
+                "username may use only letters, digits, '.', '_' and '-'",
+            ));
+        }
+        Err(crate::invites::RedeemError::Db(e)) => return Err(e),
+    };
+    let identity =
+        contract::identity_provision::provision(&contract::identity_provision::ProvisionRequest {
+            user_id: redeemed.user.id.clone(),
+            username: redeemed.user.username.clone(),
+            email: redeemed.email.clone(),
+        })
+        .await;
+    let mut value = load(&redeemed.user.id.parse()?)?;
+    crate::signin::start_web_session(&conn, ctx, session_user(&value), insecure_signup(ctx))?;
+    let (identity, passkey_setup_url) = match identity {
+        contract::identity_provision::ProvisionOutcome::NotAvailable => ("not_available", None),
+        contract::identity_provision::ProvisionOutcome::Provisioned { setup_url } => {
+            ("provisioned", Some(setup_url))
+        }
+        contract::identity_provision::ProvisionOutcome::Failed => ("failed", None),
+    };
+    value.provisioning = Some(UserProvisioning {
+        identity: identity.to_owned(),
+        passkey_setup_url,
+        device_access: redeemed
+            .device_access
+            .is_some()
+            .then(|| "not_available".to_owned()),
+    });
+    tracing::info!(target: "audit", user_id = %value.id.as_str(), "invite redeemed");
+    Ok(Mutation::Applied { value })
+}
+
+fn signup_status(key: &SignupKey, ctx: &ToolCtx) -> anyhow::Result<SignupStatus> {
+    let conn = db::open_default()?;
+    if let Some(invite) = key.invite.as_deref() {
+        let inviter = crate::invites::redeemable_inviter(
+            &conn,
+            invite,
+            utils::time::now_millis_since_epoch(),
+        )?;
+        if inviter.is_none() {
+            let client = crate::signin::client_key(&conn, ctx);
+            crate::signin::failure_counted(&crate::signin::INVITE_FAILURES, &client, ctx)?;
+        }
+        return Ok(SignupStatus {
+            allowed: inviter.is_some(),
+            reason: if inviter.is_some() {
+                "invite"
+            } else {
+                "invite_invalid"
+            }
+            .to_owned(),
+            inviter,
+        });
+    }
+    let (allowed, reason) = if identities::users::count(&conn)? == 0 {
+        (true, "first_user")
+    } else if public_signup_enabled(&conn) {
+        (true, "public_signup_enabled")
+    } else {
+        (false, "closed")
+    };
+    Ok(SignupStatus {
+        allowed,
+        reason: reason.to_owned(),
+        inviter: None,
+    })
+}
+
+impl Resource for SignupStatus {
+    type Item = Self;
+    type Filter = contract::api::NoFilter;
+    type SortKey = contract::api::NoSortKey;
+    type Store = contract::resource::NoStore;
+    type Key = SignupKey;
+    type Draft = contract::api::Singleton;
+    type Changes = contract::api::Singleton;
+
+    fn get(key: SignupKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
+        Box::pin(async move { signup_status(&key, ctx) })
+    }
+}
+
 impl ResourceStore<Self> for OrcaUser {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Listed<Self>>> {
         Box::pin(async { db::pool::Db::process().read_async(all_in).await })
@@ -663,6 +917,9 @@ impl Resource for OrcaUser {
 
     fn create(draft: UserDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
+            if ctx.relay_caller().is_none() && ctx.transport().is_some() {
+                return signup(draft, ctx).await;
+            }
             let caller = caller_of(ctx)?;
             within(Self::TOOLS.create.name, draft.role, &caller.role)?;
             let state = draft.state.unwrap_or(UserState::Invited);
@@ -873,6 +1130,7 @@ mod tests {
             expires_in: None,
             max_uses: None,
             device_access: None,
+            invite: None,
         }
     }
 

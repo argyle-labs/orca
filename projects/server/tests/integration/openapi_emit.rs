@@ -7,7 +7,6 @@ mod openapi_emit_tests {
     const COMMITTED: &str = include_str!("../../../../openapi.json");
     const REGENERATE: &str = "orca openapi emit > openapi.json";
     const NON_RESOURCE_ROUTES: &[&str] = &[
-        "/api/auth/bootstrap",
         "/api/health",
         "/api/hooks/config-source",
         "/api/mcp",

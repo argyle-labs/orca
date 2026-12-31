@@ -1,6 +1,6 @@
-use auth::auth::{OrcaSession, SessionDraft};
+use auth::signin::{CURRENT, OrcaSession, SessionDraft, SessionKey, SessionKind};
 use contract::ToolCtx;
-use contract::api::{Mutation, Singleton};
+use contract::api::Mutation;
 use contract::config::Config;
 use contract::resource::Resource;
 use std::sync::Arc;
@@ -55,8 +55,17 @@ fn applied(mutation: Mutation<OrcaSession>) -> anyhow::Result<OrcaSession> {
 async fn login(h: &Fixture, username: &str, password: &str) -> anyhow::Result<OrcaSession> {
     OrcaSession::create(
         SessionDraft {
-            username: username.into(),
-            password: password.into(),
+            kind: SessionKind::Host,
+            username: Some(username.into()),
+            password: Some(password.into()),
+            client: None,
+            redirect_uri: None,
+            state: None,
+            code_challenge: None,
+            code_challenge_method: None,
+            code: None,
+            code_verifier: None,
+            insecure_ok: false,
         },
         &make_ctx(h),
     )
@@ -65,7 +74,7 @@ async fn login(h: &Fixture, username: &str, password: &str) -> anyhow::Result<Or
 }
 
 async fn logout(h: &Fixture) -> anyhow::Result<OrcaSession> {
-    OrcaSession::delete(Singleton {}, &make_ctx(h))
+    OrcaSession::delete(SessionKey { id: CURRENT.into() }, &make_ctx(h))
         .await
         .and_then(applied)
 }

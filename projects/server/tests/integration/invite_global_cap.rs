@@ -1,13 +1,21 @@
 use std::net::SocketAddr;
 
-use axum::extract::ConnectInfo;
-use axum::http::{HeaderMap, StatusCode};
-use axum::{Extension, Json};
-use orca_server::serve::auth_routes::{InviteStatusRequest, SignupRequest, invite_status, signup};
-use std::sync::Arc;
+use auth::users::{OrcaUser, SignupKey, SignupStatus, UserDraft};
+use contract::ToolCtx;
+use contract::resource::Resource;
+use contract::roles::RoleName;
+use contract::transport::{CallerTransport, ReplyHeaders};
 
-fn peer(last: u8) -> ConnectInfo<SocketAddr> {
-    ConnectInfo(SocketAddr::from(([198, 51, 100, last], 40000)))
+fn ctx_from(last: u8, home: &std::path::Path) -> ToolCtx {
+    let mut ctx = ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(home)));
+    ctx.register_service(CallerTransport {
+        peer: SocketAddr::from(([198, 51, 100, last], 40000)),
+        tls: true,
+        forwarded_for: Vec::new(),
+        session_id: None,
+    });
+    ctx.register_service(ReplyHeaders::default());
+    ctx
 }
 
 fn seed_admin_and_invite(conn: &db::Conn) -> anyhow::Result<()> {
@@ -48,54 +56,55 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
     seed_admin_and_invite(&conn).unwrap();
     drop(conn);
 
-    let invites = Extension(Arc::new(auth::throttle::InviteThrottle::default()));
     let mut last = auth::throttle::CheckOutcome::Allowed;
     for i in 0..300 {
-        last = invites.failure(&format!("filler-{i}"));
+        last = auth::signin::INVITE_FAILURES.failure(&format!("filler-{i}"));
     }
     assert!(matches!(
         last,
         auth::throttle::CheckOutcome::Throttled { .. }
     ));
 
-    let (bad, ok_status, ok) = db::with_db_path(path, async {
-        let bad = invite_status(
-            peer(10),
-            HeaderMap::new(),
-            invites.clone(),
-            Json(InviteStatusRequest {
-                invite: "tok-wrong".into(),
-            }),
+    let home = dir.path().to_path_buf();
+    let (bad, ok_status, ok) = db::with_db_path(path, async move {
+        let bad = SignupStatus::get(
+            SignupKey {
+                invite: Some("tok-wrong".into()),
+            },
+            &ctx_from(10, &home),
         )
         .await
-        .status();
-        let ok_status = invite_status(
-            peer(11),
-            HeaderMap::new(),
-            invites.clone(),
-            Json(InviteStatusRequest {
-                invite: "tok-valid".into(),
-            }),
-        )
-        .await
-        .status();
-        let ok = signup(
-            peer(12),
-            None,
-            HeaderMap::new(),
-            invites.clone(),
-            Json(SignupRequest {
-                username: "pat".into(),
-                password: None,
+        .err()
+        .and_then(|e| e.downcast_ref::<contract::OrcaError>().map(|e| e.kind));
+        let ok_status = SignupStatus::get(
+            SignupKey {
                 invite: Some("tok-valid".into()),
-            }),
+            },
+            &ctx_from(11, &home),
         )
         .await
-        .status();
-        (bad, ok_status, ok)
+        .map(|s| s.allowed);
+        let ok = OrcaUser::create(
+            UserDraft {
+                role: RoleName::User,
+                state: None,
+                username: Some("pat".into()),
+                password: None,
+                email: None,
+                note: None,
+                expires_in: None,
+                max_uses: None,
+                device_access: None,
+                invite: Some("tok-valid".into()),
+            },
+            &ctx_from(12, &home),
+        )
+        .await
+        .is_ok();
+        (bad, ok_status.ok(), ok)
     })
     .await;
-    assert_eq!(bad, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(ok_status, StatusCode::OK);
-    assert_eq!(ok, StatusCode::OK);
+    assert_eq!(bad, Some(contract::ErrorKind::RateLimited));
+    assert_eq!(ok_status, Some(true));
+    assert!(ok);
 }

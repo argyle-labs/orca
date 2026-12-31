@@ -10,12 +10,34 @@ pub enum AccountState {
     Active,
 }
 
-#[orca::object(aliases = snake, eq)]
+#[orca::object(
+    aliases = snake,
+    eq,
+    description = "A login on a unit, backed by an orca secret no other account uses. A credential value is never returned.",
+    filter(name = AccountListFilter, description = "Which accounts a list returns."),
+    sort(name = AccountSortKey, description = "What an account list is ordered by."),
+    resource = "accounts",
+    verbs(list, get, create, patch, delete),
+    sub(
+        rotate = super::resource::AccountRotate,
+        recover = super::resource::AccountRecover,
+        verify = super::resource::AccountVerify,
+        holders = super::resource::AccountBind,
+        unbind = super::resource::AccountUnbind,
+    ),
+    sublist(
+        holders = super::resource::AccountHolders,
+        rotations = super::resource::AccountRotations,
+    ),
+)]
 pub struct Account {
     pub id: Id,
+    #[orca(filter)]
     pub unit_id: Id,
+    #[orca(sort(default), search)]
     pub name: String,
     pub kind: AccountKind,
+    #[orca(filter, sort)]
     pub provider: String,
     pub roles: Vec<String>,
     pub secret_ref: String,

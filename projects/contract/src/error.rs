@@ -17,6 +17,7 @@ pub enum ErrorKind {
     Conflict,
     Unprocessable,
     Timeout,
+    RateLimited,
     Unavailable,
     Internal,
 }
@@ -32,6 +33,7 @@ impl ErrorKind {
             Self::Conflict => 409,
             Self::Unprocessable => 422,
             Self::Timeout => 504,
+            Self::RateLimited => 429,
             Self::Unavailable => 503,
             Self::Internal => 500,
         }
@@ -45,7 +47,7 @@ impl ErrorKind {
             Self::Unauthorized | Self::Forbidden => 77,
             Self::Conflict => 73,
             Self::Unprocessable => 65,
-            Self::Timeout => 75,
+            Self::Timeout | Self::RateLimited => 75,
             Self::Unavailable => 69,
             Self::Internal => 70,
         }
@@ -165,6 +167,9 @@ impl OrcaError {
     }
     pub fn timeout(msg: impl Into<String>) -> Self {
         Self::new(ErrorKind::Timeout, msg)
+    }
+    pub fn rate_limited(msg: impl Into<String>) -> Self {
+        Self::new(ErrorKind::RateLimited, msg)
     }
     pub fn unavailable(msg: impl Into<String>) -> Self {
         Self::new(ErrorKind::Unavailable, msg)
@@ -295,6 +300,7 @@ mod tests {
             ErrorKind::Conflict,
             ErrorKind::Unprocessable,
             ErrorKind::Timeout,
+            ErrorKind::RateLimited,
             ErrorKind::Unavailable,
             ErrorKind::Internal,
         ] {

@@ -503,6 +503,8 @@ pub trait Resource: ResourceDecl {
 pub trait SubResourceDecl: Sized + Send + Sync + 'static {
     const DOMAIN: &'static str;
     const TOOL: ResourceToolName;
+    const STEP_UP: bool = false;
+    const SECOND_FACTOR: bool = false;
 }
 
 pub trait SubResource: SubResourceDecl {

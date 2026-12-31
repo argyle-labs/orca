@@ -422,6 +422,7 @@ impl<S: SubResource> OrcaToolDef for SubPostTool<S> {
 #[async_trait]
 impl<S: SubResource> OrcaTool for SubPostTool<S> {
     async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
+        authorize_factors::<S>(ctx)?;
         if !S::SENSITIVE {
             return S::post(args.key, args.body, ctx).await;
         }
@@ -467,6 +468,24 @@ fn reveal_outcome(error: Option<&anyhow::Error>) -> RevealOutcome {
         }
         Some(_) => RevealOutcome::Error,
     }
+}
+
+fn authorize_factors<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
+    let missing = if S::STEP_UP && !ctx.step_up() {
+        Some("a fresh step-up: `POST /v1/sessions/current/step_up`")
+    } else if S::SECOND_FACTOR && !ctx.second_factor() {
+        Some("a fresh second factor: `POST /v1/sessions/current/second_factor`")
+    } else {
+        None
+    };
+    missing.map_or(Ok(()), |needed| {
+        Err(OrcaError::forbidden(contract::refusal::deny(
+            S::TOOL.name,
+            &format!("this needs {needed}"),
+        ))
+        .with_code(contract::ErrorCode::AuthForbidden)
+        .into())
+    })
 }
 
 fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
@@ -1478,6 +1497,9 @@ macro_rules! __orca_watch {
 #[macro_export]
 macro_rules! __orca_subresource {
     ($ty:ty = $parent:literal / $sub:literal) => {
+        $crate::__orca_subresource!($ty = $parent / $sub, step_up = false, second_factor = false);
+    };
+    ($ty:ty = $parent:literal / $sub:literal, step_up = $step_up:literal, second_factor = $second_factor:literal) => {
         impl $crate::contract::resource::SubResourceDecl for $ty {
             const DOMAIN: &'static str = concat!($parent, ".", $sub);
             const TOOL: $crate::contract::resource::ResourceToolName =
@@ -1485,6 +1507,8 @@ macro_rules! __orca_subresource {
                     name: concat!($parent, ".", $sub, ".create"),
                     summary: concat!("Record one of the ", $sub, " of ", $parent, " by `id`."),
                 };
+            const STEP_UP: bool = $step_up;
+            const SECOND_FACTOR: bool = $second_factor;
         }
         $crate::__orca_resource!(@submit $ty, SubPostTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
     };

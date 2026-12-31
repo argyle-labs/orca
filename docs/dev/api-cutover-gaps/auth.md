@@ -17,7 +17,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role admin. Not risky, not sensitive, no dry run, not local-only.
 - **What it does:** Lists the account records in the local DB that match the filter, paged. Never returns a credential value.
 - **Callers:** `views/src/overviews.rs:802,807` (the account overview, through `fetch_all("account.list")`) and `inventory-tests/tests/integration/account_gate.rs`.
-- **Status:** gap -> `accounts.list` (a new core resource)
+- **Status:** replaced-by `accounts.list` (`GET /v1/accounts`)
 
 ## account.detail
 - **Tool id:** `account.detail`, `/api/v1/account.detail`
@@ -27,7 +27,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role admin, read-only
 - **What it does:** Loads one account record from the local DB.
 - **Callers:** `inventory-tests/.../account_gate.rs`
-- **Status:** gap -> `accounts.get`
+- **Status:** replaced-by `accounts.get` (`GET /v1/accounts/{id}`)
 
 ## account.create
 - **Tool id:** `account.create`, `/api/v1/account.create`
@@ -46,7 +46,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role super-admin, sensitive, local-only, core-planned, no data mutation
 - **What it does:** Checks that the account provider plugin (`AccountProvider` seam) serves the kind, that the secret exists and that no other account uses it. It then inserts the record. When `managed` is set, it reads the secret value and calls the provider's `create` on the unit, which is external I/O. If that call fails, it removes the pending record.
 - **Callers:** `inventory-tests/.../account_gate.rs`
-- **Status:** gap -> `accounts.create`
+- **Status:** replaced-by `accounts.create` (`POST /v1/accounts`)
 
 ## account.update
 - **Tool id:** `account.update`, `/api/v1/account.update`
@@ -62,7 +62,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role super-admin, local-only, core-planned
 - **What it does:** Updates the record. For a managed account, a change to `roles` or `enabled` is first applied on the unit through the provider's `update`. A change of owner is audited.
 - **Callers:** `inventory-tests/.../account_gate.rs`
-- **Status:** gap -> `accounts.patch`
+- **Status:** replaced-by `accounts.patch` (`PATCH /v1/accounts/{id}`)
 
 ## account.delete
 - **Tool id:** `account.delete`, `/api/v1/account.delete`
@@ -72,7 +72,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role super-admin, local-only, core-planned
 - **What it does:** Refuses while any holder bindings remain or a rotation is still running. For a managed account it first calls the provider's `delete` on the unit, then deletes the record. The secret is left in place.
 - **Callers:** `inventory-tests/.../account_gate.rs`
-- **Status:** gap -> `accounts.delete`
+- **Status:** replaced-by `accounts.delete` (`DELETE /v1/accounts/{id}`)
 
 ## account.rotate
 - **Tool id:** `account.rotate`, `/api/v1/account.rotate`
@@ -82,7 +82,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role super-admin, sensitive, local-only, risk high, dry-run aware (`neutralize_rotate`), not core-planned
 - **What it does:** Runs `rotate::rotate` (the code is kept). It stores a new value and keeps the previous one restorable. It then applies the value through the provider on the owning unit and on every holder, and verifies each one. Any failure rolls all of them back.
 - **Callers:** `inventory-tests/.../account_gate.rs` (which also asserts dry-run neutralization)
-- **Status:** gap -> `accounts` action `rotate`
+- **Status:** replaced-by `POST /v1/accounts/{id}/rotate`
 
 ## account.recover
 - **Tool id:** `account.recover`, `/api/v1/account.recover`
@@ -92,7 +92,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role super-admin, sensitive, local-only, risk high, core-planned
 - **What it does:** Runs `rotate::recover`. It restores the value held before an interrupted rotation and pushes it to the owner and every holder.
 - **Callers:** `inventory-tests/.../account_gate.rs`
-- **Status:** gap -> `accounts` action `recover`
+- **Status:** replaced-by `POST /v1/accounts/{id}/recover`
 
 ## account.verify
 - **Tool id:** `account.verify`, `/api/v1/account.verify`
@@ -102,7 +102,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role admin
 - **What it does:** Runs `rotate::verify`. It checks the live credential on the owner and on every holder against the stored value, through the provider.
 - **Callers:** `inventory-tests/.../account_gate.rs`
-- **Status:** gap -> `accounts` action `verify`
+- **Status:** replaced-by `POST /v1/accounts/{id}/verify`
 
 ## account.rotation.list
 - **Tool id:** `account.rotation.list`, `/api/v1/account.rotation.list`
@@ -112,7 +112,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role admin
 - **What it does:** Reads the account's rotation journal from the local DB.
 - **Callers:** `inventory-tests/.../account_gate.rs`
-- **Status:** gap -> `accounts` sub-resource `rotations`
+- **Status:** replaced-by `GET /v1/accounts/{id}/rotations`
 
 ## account.holder.list
 - **Tool id:** `account.holder.list`, `/api/v1/account.holder.list`
@@ -122,7 +122,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role admin
 - **What it does:** Lists the holder bindings recorded for the account.
 - **Callers:** `inventory-tests/.../account_gate.rs`
-- **Status:** gap -> `accounts` sub-resource `holders`
+- **Status:** replaced-by `GET /v1/accounts/{id}/holders`
 
 ## account.holder.create
 - **Tool id:** `account.holder.create`, `/api/v1/account.holder.create`
@@ -132,7 +132,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role super-admin, local-only, core-planned
 - **What it does:** Checks that the provider exists and that the holder is not the owning unit, then records the binding.
 - **Callers:** `inventory-tests/.../account_gate.rs`. The error text in `rotate.rs` named it, and that mention has been removed.
-- **Status:** gap -> `accounts` sub-resource `holders` create
+- **Status:** replaced-by `POST /v1/accounts/{id}/holders`
 
 ## account.holder.delete
 - **Tool id:** `account.holder.delete`, `/api/v1/account.holder.delete`
@@ -142,7 +142,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role super-admin, local-only, core-planned
 - **What it does:** Deletes the binding record. The unit is not touched.
 - **Callers:** `inventory-tests/.../account_gate.rs`
-- **Status:** gap -> `accounts` sub-resource `holders` delete
+- **Status:** replaced-by `POST /v1/accounts/{id}/unbind`
 
 ## account.credential.reveal
 - **Tool id:** `account.credential.reveal`, `/api/v1/account.credential.reveal`
@@ -152,7 +152,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role super-admin, owner scope `credential` (the owner must be signed in in person), sensitive, local-only, not core-planned
 - **What it does:** Returns the secret value of an app account to the user who owns it, and audits the reveal.
 - **Callers:** the ownership test in `auth/src/accounts/tests.rs`, which has been removed
-- **Status:** gap -> `users` sub-resource `credentials` (reveal)
+- **Status:** replaced-by `POST /v1/users/{id}/credentials` with `action: reveal`; it needs a fresh step-up and second factor
 
 ## account.credential.rotate
 - **Tool id:** `account.credential.rotate`, `/api/v1/account.credential.rotate`
@@ -162,7 +162,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role admin, owner scope `credential`, sensitive, local-only, risk medium, core-planned
 - **What it does:** Rotates the account the caller owns and returns the new value once.
 - **Callers:** `views/src/home.rs:168` (the verb link) and the removed ownership test
-- **Status:** gap -> `users` sub-resource `credentials` (rotate)
+- **Status:** replaced-by `POST /v1/users/{id}/credentials` with `action: rotate`
 
 ## pki.create
 - **Tool id:** `pki.create`, `/api/v1/pki.create`
@@ -195,7 +195,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role admin
 - **What it does:** Reads the `web.trusted_proxies` setting from the DB.
 - **Callers:** none in code. It was documented in `docs/cli-reference.md`, and that row has been removed.
-- **Status:** gap -> a `settings` resource, or a `sessions` config field
+- **Status:** replaced-by `settings.trustedProxies` (`GET`/`PATCH /v1/settings`, with `allowPublicProxies`)
 
 ## auth.trusted_proxies.update
 - **Tool id:** `auth.trusted_proxies.update`, `/api/v1/auth.trusted_proxies.update`
@@ -207,7 +207,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** role admin, risk high, core-planned
 - **What it does:** Validates the list with `TrustedProxies::parse` (which is kept), allowing no range wider than /8 for IPv4 or /32 for IPv6. It then writes the setting and audits the old and new values.
 - **Callers:** none
-- **Status:** gap -> a `settings` resource, or a `sessions` config field
+- **Status:** replaced-by `settings.trustedProxies` (`GET`/`PATCH /v1/settings`, with `allowPublicProxies`)
 
 ## namespace.list
 - **Tool id:** `namespace.list`, `/api/v1/namespace.list`
@@ -217,7 +217,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** no role (default)
 - **What it does:** Lists the namespaces the local user owns or that are shared with them, and marks the active one.
 - **Callers:** `docs/planned/plugin-seams.md:1069`, which is a plan row only
-- **Status:** replaced-by `users.get` (`profiles`)
+- **Status:** replaced-by `profiles.list` (`GET /v1/profiles`)
 
 ## namespace.detail
 - **Tool id:** `namespace.detail`, `/api/v1/namespace.detail`
@@ -227,7 +227,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** no role (default)
 - **What it does:** Resolves the namespace through `NamespaceManager` and reports the caller's access to it.
 - **Callers:** none
-- **Status:** gap -> a `profiles` resource get
+- **Status:** replaced-by `profiles.get`
 
 ## namespace.create
 - **Tool id:** `namespace.create`, `/api/v1/namespace.create`
@@ -237,7 +237,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** no role (default)
 - **What it does:** Creates a namespace owned by the local user, which makes its root directory.
 - **Callers:** `docs/planned/plugin-seams.md:1070`, which is a plan row only
-- **Status:** gap -> a `profiles` resource create
+- **Status:** replaced-by `profiles.create`
 
 ## namespace.delete
 - **Tool id:** `namespace.delete`, `/api/v1/namespace.delete`
@@ -247,7 +247,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** no role (default). Only the owner may delete.
 - **What it does:** Deletes a namespace the caller owns.
 - **Callers:** none
-- **Status:** gap -> a `profiles` resource delete
+- **Status:** replaced-by `profiles.delete`
 
 ## namespace.use
 - **Tool id:** `namespace.use`, `/api/v1/namespace.use`
@@ -257,14 +257,14 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** no role (default)
 - **What it does:** Sets the local user's active namespace with `profiles::set_active`.
 - **Callers:** none
-- **Status:** gap -> `sessions.patch` (an active profile field)
+- **Status:** replaced-by `PATCH /v1/sessions/current` (`profile`)
 
 ## Out of this slice's crates
 These are kept for the owner of the named crate.
 
 - **`account.credential.overview`:** `views/src/home.rs:376`. Status: gap -> `users` sub-resource `credentials` list. It needs `auth::accounts::credential::owned_for`, which is kept.
-- **`account` overview view:** `views/src/overviews.rs:797`. It calls the deleted `account.list` tool. Status: gap -> `accounts.list`.
+- **`account` overview view:** `views/src/overviews.rs:797`. It calls the deleted `account.list` tool. Status: replaced-by `accounts.list` (`GET /v1/accounts`); the view still has to move onto it.
 - **`secret` overview view:** `views/src/overviews.rs:849`. Status: gap -> `secrets.list`.
 - **`identity.privilege.*`:** `system-lifecycle/src/privilege_tools.rs:426`. Status: gap -> `users` (privilege grants).
-- **`/api/auth/web/*` and `/api/auth/native/token`:** `server/src/serve/auth_routes.rs`. Status: BLOCKER. Web and native sign-in depend on them, and moving them to `sessions.create`/`users` means editing the server crate.
-- **`AuthErrorResponse`:** `server/src/serve/{auth_routes,discovery_routes,openapi}.rs`. Status: replaced-by the `Error` component (`contract::api::ApiError`). Every auth and discovery failure answers `{code, message, remediation}`; a 429 keeps its `Retry-After` header and answers `code: unavailable`.
+- **`/api/auth/web/*`, `/api/auth/native/token` and `/api/auth/bootstrap`:** `server/src/serve/auth_routes.rs`. Status: replaced-by `POST /v1/sessions` (`kind` web, client, native, code or host), `GET`/`PATCH`/`DELETE /v1/sessions/current`, the `step_up`, `second_factor` and `password` actions, `POST /v1/users` with no caller (first user, public sign-up or invite) and `GET /v1/signup`. See [`../../auth.md`](../../auth.md).
+- **`AuthErrorResponse`:** `server/src/serve/{auth_routes,discovery_routes,openapi}.rs`. Status: replaced-by the `Error` component (`contract::api::ApiError`). Every auth and discovery failure answers `{code, message, remediation}`; a 429 keeps its `Retry-After` header and answers `code: rate_limited`.
