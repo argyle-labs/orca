@@ -4,23 +4,26 @@ use syn::parse::{Parse, ParseStream};
 use syn::{Expr, Ident, ItemFn, LitStr, Token, Type, parse2};
 
 struct RouteAttr {
-    method: Ident,
+    method: Option<Ident>,
     path: LitStr,
     auth: Expr,
     mount: Ident,
-    state: Option<Type>,
     layer: Option<Expr>,
     krate: syn::Path,
 }
 
 impl Parse for RouteAttr {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
-        let method: Ident = input.parse()?;
-        input.parse::<Token![,]>()?;
+        let method = if input.peek(LitStr) {
+            None
+        } else {
+            let method: Ident = input.parse()?;
+            input.parse::<Token![,]>()?;
+            Some(method)
+        };
         let path: LitStr = input.parse()?;
         let mut auth = None;
         let mut mount = format_ident!("Api");
-        let mut state = None;
         let mut layer = None;
         let mut krate: syn::Path = syn::parse_quote!(::dispatch);
         while !input.is_empty() {
@@ -36,7 +39,6 @@ impl Parse for RouteAttr {
             match key.to_string().as_str() {
                 "auth" => auth = Some(input.parse()?),
                 "mount" => mount = input.parse()?,
-                "state" => state = Some(input.parse()?),
                 "layer" => layer = Some(input.parse()?),
                 other => {
                     return Err(syn::Error::new_spanned(
@@ -57,7 +59,6 @@ impl Parse for RouteAttr {
             path,
             auth,
             mount,
-            state,
             layer,
             krate,
         })
@@ -79,6 +80,38 @@ fn method_of(method: &Ident) -> syn::Result<(Ident, Ident)> {
         }
     };
     Ok((format_ident!("{variant}"), format_ident!("{routing}")))
+}
+
+fn extractor(handler: &ItemFn, name: &str) -> Option<Type> {
+    handler.sig.inputs.iter().find_map(|input| {
+        let syn::FnArg::Typed(arg) = input else {
+            return None;
+        };
+        let Type::Path(ty) = &*arg.ty else {
+            return None;
+        };
+        let last = ty.path.segments.last()?;
+        if last.ident != name {
+            return None;
+        }
+        let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+            return Some(Type::Path(ty.clone()));
+        };
+        args.args.iter().find_map(|a| {
+            if let syn::GenericArgument::Type(inner) = a {
+                Some(inner.clone())
+            } else {
+                None
+            }
+        })
+    })
+}
+
+fn inferred_method(handler: &ItemFn) -> Ident {
+    let reads_body = ["Json", "Form", "Bytes", "Multipart"]
+        .iter()
+        .any(|body| extractor(handler, body).is_some());
+    format_ident!("{}", if reads_body { "POST" } else { "GET" })
 }
 
 fn auth_of(auth: &Expr, krate: &syn::Path) -> syn::Result<TokenStream2> {
@@ -112,11 +145,12 @@ fn expand_route(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
         path,
         auth,
         mount,
-        state,
         layer,
         krate,
     } = &attr;
-    let (variant, routing) = method_of(method)?;
+    let method = method.clone().unwrap_or_else(|| inferred_method(&handler));
+    let (variant, routing) = method_of(&method)?;
+    let state = extractor(&handler, "State");
     let auth = auth_of(auth, krate)?;
     let name = &handler.sig.ident;
     let route_key: String = path

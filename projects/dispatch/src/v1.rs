@@ -273,7 +273,7 @@ fn declared_operation(entry: &crate::routes::RouteEntry) -> OpenApiOperation {
 
 const DECLARED_TAG: &str = "routes";
 
-#[derive::orca_route(GET, "/v1/openapi.json", auth = Session, mount = Rest, crate = crate)]
+#[derive::orca_route("/v1/openapi.json", auth = Session, mount = Rest, crate = crate)]
 async fn spec() -> Response {
     json_reply(
         StatusCode::OK,

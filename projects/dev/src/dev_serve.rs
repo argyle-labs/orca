@@ -88,7 +88,7 @@ impl Srv {
     }
 }
 
-#[derive::orca_route(GET, "/version.json", auth = Public, mount = DevServe, state = Srv)]
+#[derive::orca_route("/version.json", auth = Public, mount = DevServe)]
 async fn version_handler(State(srv): State<Srv>) -> impl IntoResponse {
     if let Err(e) = srv.ensure_fresh().await {
         (
@@ -102,7 +102,7 @@ async fn version_handler(State(srv): State<Srv>) -> impl IntoResponse {
     }
 }
 
-#[derive::orca_route(GET, "/binary", auth = Public, mount = DevServe, state = Srv)]
+#[derive::orca_route("/binary", auth = Public, mount = DevServe)]
 async fn binary_handler(State(srv): State<Srv>) -> impl IntoResponse {
     if let Err(e) = srv.ensure_fresh().await {
         (

@@ -787,7 +787,7 @@ struct DispatchRequest {
 }
 
 #[cfg(feature = "server")]
-#[derive::orca_route(POST, "/{name}", auth = Session, mount = Tools, state = ToolHttpState, crate = crate)]
+#[derive::orca_route("/{name}", auth = Session, mount = Tools, crate = crate)]
 async fn http_dispatch(
     State(state): State<ToolHttpState>,
     request: DispatchRequest,

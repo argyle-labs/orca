@@ -609,7 +609,7 @@ struct Health {
     ok: bool,
 }
 
-#[derive::orca_route(GET, "/api/health", auth = Public)]
+#[derive::orca_route("/api/health", auth = Public)]
 async fn ping_handler() -> axum::Json<Health> {
     axum::Json(Health { ok: true })
 }
@@ -618,7 +618,7 @@ static RENDERED_MCP_CATALOG: contract::catalog_generation::GenerationCache<
     openapi::RenderedCatalog,
 > = contract::catalog_generation::GenerationCache::new();
 
-#[derive::orca_route(GET, "/api/mcp/catalog", auth = Session)]
+#[derive::orca_route("/api/mcp/catalog", auth = Session)]
 async fn mcp_catalog_handler(
     auth: Option<axum::Extension<middleware::AuthIdentity>>,
 ) -> axum::response::Response {
@@ -649,7 +649,7 @@ fn progress_token_probe(req: &JsonRpcValue) -> Option<&'static str> {
     Some(kind)
 }
 
-#[derive::orca_route(POST, "/api/mcp", auth = Session, state = Arc<::mcp::client::McpPool>)]
+#[derive::orca_route("/api/mcp", auth = Session)]
 async fn mcp_jsonrpc_handler(
     axum::extract::State(pool): axum::extract::State<Arc<::mcp::client::McpPool>>,
     extensions: axum::http::Extensions,
@@ -707,7 +707,7 @@ async fn mcp_jsonrpc_handler(
     )
 }
 
-#[derive::orca_route(GET, "/api/auth/bootstrap", auth = Public)]
+#[derive::orca_route("/api/auth/bootstrap", auth = Public)]
 async fn bootstrap_status_handler(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
 ) -> axum::Json<BootstrapStatus> {
@@ -719,7 +719,7 @@ async fn bootstrap_status_handler(
     })
 }
 
-#[derive::orca_route(GET, "/docs", auth = Public)]
+#[derive::orca_route("/docs", auth = Public)]
 async fn docs_handler() -> axum::response::Response {
     render_scalar("/docs.json", "API Reference")
 }
@@ -800,7 +800,7 @@ const DOCS_AUTH_JS: &str = r"    (function () {
     })();
 ";
 
-#[derive::orca_route(GET, "/docs/auth.js", auth = Public)]
+#[derive::orca_route("/docs/auth.js", auth = Public)]
 async fn docs_auth_js_handler() -> axum::response::Response {
     use axum::body::Body;
     use axum::http::header;
@@ -979,7 +979,7 @@ fn spawn_dev_source_poll() {
     }
 }
 
-#[derive::orca_route(POST, "/api/hooks/config-source", auth = Public)]
+#[derive::orca_route("/api/hooks/config-source", auth = Public)]
 async fn config_source_webhook_handler(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
@@ -1734,7 +1734,7 @@ async fn proxy_ws(mut browser: ws::WebSocket, path: String, ws_origin: String) {
     drop(browser.close(None).await);
 }
 
-#[derive::orca_route(GET, "/api/subscribe/fleet-update", auth = Role(Admin))]
+#[derive::orca_route("/api/subscribe/fleet-update", auth = Role(Admin))]
 async fn fleet_update_ws_handler(ws: ws::WebSocketUpgrade) -> axum::response::Response {
     ws.on_upgrade(fleet_update_ws)
 }
@@ -1779,7 +1779,7 @@ async fn fleet_update_ws(mut socket: ws::WebSocket) {
 
 const ROSTER_PUSH_TICK: Duration = Duration::from_secs(2);
 
-#[derive::orca_route(GET, "/api/subscribe/systems", auth = Session)]
+#[derive::orca_route("/api/subscribe/systems", auth = Session)]
 async fn systems_ws_handler(
     ws: ws::WebSocketUpgrade,
     caller: Option<axum::Extension<contract::CallerIdentity>>,

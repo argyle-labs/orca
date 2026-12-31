@@ -132,7 +132,7 @@ fn event_streams() -> Vec<dispatch::openapi::PushStream> {
     ]
 }
 
-#[derive::orca_route(GET, "/docs.json", auth = Session)]
+#[derive::orca_route("/docs.json", auth = Session)]
 pub async fn openapi_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> impl axum::response::IntoResponse {
@@ -308,7 +308,7 @@ pub(super) fn json_body(body: String) -> axum::response::Response {
 static UNIT_CATALOG: contract::catalog_generation::GenerationCache<RenderedCatalog> =
     contract::catalog_generation::GenerationCache::new();
 
-#[derive::orca_route(GET, "/api/catalog", auth = Session)]
+#[derive::orca_route("/api/catalog", auth = Session)]
 pub async fn unit_catalog_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> axum::response::Response {
@@ -319,7 +319,7 @@ pub async fn unit_catalog_handler(
     json_body(catalog.allowed_json_array(auth.as_deref()))
 }
 
-#[derive::orca_route(GET, "/api/catalog/version", auth = Session)]
+#[derive::orca_route("/api/catalog/version", auth = Session)]
 pub async fn catalog_version_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> axum::Json<dispatch::catalog_cache::CatalogVersion> {
