@@ -235,16 +235,16 @@ fn nonblank_key(api_key: &str) -> anyhow::Result<&str> {
     Ok(trimmed)
 }
 
-type Served = Result<Vec<String>, String>;
+type BackendModels = Result<Vec<String>, String>;
 
-static PROBED: RwLock<Vec<(String, Served)>> = RwLock::new(Vec::new());
+static PROBED: RwLock<Vec<(String, BackendModels)>> = RwLock::new(Vec::new());
 
 pub async fn probe_backends(config: &contract::config::Config) {
     let probed = probe_endpoints(config).await;
     *PROBED.write_now() = probed.into_iter().map(served).collect();
 }
 
-fn served(probe: EndpointProbe) -> (String, Served) {
+fn served(probe: EndpointProbe) -> (String, BackendModels) {
     let models = probe
         .models
         .map(|models| models.into_iter().map(|m| m.id).collect())
@@ -252,7 +252,7 @@ fn served(probe: EndpointProbe) -> (String, Served) {
     (probe.url, models)
 }
 
-fn probed(endpoint: &str) -> Option<Served> {
+fn probed(endpoint: &str) -> Option<BackendModels> {
     PROBED
         .read_now()
         .iter()
