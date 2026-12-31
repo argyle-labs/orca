@@ -412,6 +412,95 @@ pub fn register_audit() {
     contract::diagnostics::register_audit(AUDIT, audit_findings);
 }
 
+#[orca::object(
+    args,
+    no_default,
+    description = "Repair this system's privilege grants."
+)]
+pub struct RepairBody {
+    #[arg(long)]
+    #[orca(description = "Why the grants are being rewritten; kept in the audit log.")]
+    pub reason: String,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The service user; defaults to the one the sudoers drop-in names."
+    )]
+    pub service_user: Option<String>,
+}
+
+#[orca::object(
+    default,
+    description = "What a privilege repair found and changed: the sudoers drop-in and, on a workstation, the power grants."
+)]
+pub struct PrivilegeRepair {
+    pub sudoers: crate::sysadmin::SudoersRepairPlan,
+    #[orca(default)]
+    pub granted: Vec<String>,
+    #[orca(default)]
+    pub not_granted: Vec<String>,
+}
+
+#[orca::object(plain, sub_of = "systems/repair")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemsRepair;
+
+#[cfg(target_os = "linux")]
+fn power_grants(user: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    let grants = mesh::power::grants::install(user)?;
+    Ok((grants.granted, grants.not_granted))
+}
+
+#[cfg(not(target_os = "linux"))]
+fn power_grants(_user: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
+    Ok((Vec::new(), Vec::new()))
+}
+
+fn repair_here(body: RepairBody, execute: bool) -> anyhow::Result<PrivilegeRepair> {
+    let sudoers = crate::sysadmin::sudoers_repair(body.service_user, execute)?;
+    let (granted, not_granted) = if execute {
+        power_grants(&sudoers.user)?
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    Ok(PrivilegeRepair {
+        sudoers,
+        granted,
+        not_granted,
+    })
+}
+
+impl contract::resource::SubResource for SystemsRepair {
+    type Of = mesh::MeshInstance;
+    type Body = RepairBody;
+    type Output = PrivilegeRepair;
+    const SENSITIVE: bool = true;
+
+    fn reason(body: &RepairBody) -> Option<&str> {
+        Some(&body.reason)
+    }
+
+    fn post(
+        key: mesh::systems::SystemKey,
+        body: RepairBody,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, anyhow::Result<contract::api::Mutation<PrivilegeRepair>>> {
+        Box::pin(async move {
+            if key.id.as_str() != system::host_identity::machine_id() {
+                let id = key.id.to_string();
+                let args = orca::tool_registry::resource::PostArgs { key, body };
+                return dispatch::cli::exec_remote::<
+                    orca::tool_registry::resource::SubPostTool<Self>,
+                >(&id, args, ctx)
+                .await;
+            }
+            Ok(contract::api::Mutation::Applied {
+                value: repair_here(body, !ctx.dry_run())?,
+            })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

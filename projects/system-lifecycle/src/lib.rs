@@ -9,6 +9,7 @@ pub mod daemon_latency;
 pub mod dev;
 pub mod diagnostic;
 pub mod fleet_update;
+pub mod guest_actions;
 pub mod guest_exec_provider;
 pub mod hook;
 pub mod install;

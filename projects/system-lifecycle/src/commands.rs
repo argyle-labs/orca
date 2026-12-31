@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use std::io::Write as _;
 
 use crate::dev::{
     apply_update_dev, check_for_update_dev, clear_dev_source_in, read_dev_source_in,
@@ -11,6 +12,7 @@ use contract::RemoteExec;
 use contract::api::Mutation;
 use contract::resource::SubResource;
 use mesh::systems::SystemKey;
+use orca::tool_registry::cli::{CliOp, CliRunFuture};
 use orca::tool_registry::resource::SubPostTool;
 use std::sync::Arc;
 use system::capability_tools::CapabilityRow;
@@ -73,13 +75,6 @@ pub struct SystemInstallArgs {
     pub port: Option<u16>,
 }
 
-#[orca::tool(
-    id = "24e64726-4e2b-796d-aea5-d1ff5b3e6ba6",
-    domain = "system",
-    verb = "install",
-    local_only = true,
-    description = "Create/install orca on this host (`action=install`). Always wires the user-level install (binary, PKI, and every registered agent host). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool. `local_only`: an install is a host-local action, never peer-dispatchable."
-)]
 fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallReport {
     let SystemCreateAction::Install = args.action;
     let mut report = cmd_install_report(&ctx.config.env);
@@ -144,13 +139,6 @@ pub enum SystemDeleteOutput {
     Kill(SystemKillOutput),
 }
 
-#[orca::tool(
-    id = "e17ce6a4-395d-7590-8796-030a670dec73",
-    domain = "system",
-    verb = "uninstall",
-    local_only = true,
-    description = "Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, what each agent host set up, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`). `local_only`: both act on host-local processes/state and are never peer-dispatchable."
-)]
 fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDeleteOutput {
     match args.action {
         SystemDeleteAction::Remove => {
@@ -164,6 +152,47 @@ fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDelet
             SystemDeleteOutput::Remove(report)
         }
         SystemDeleteAction::Kill => SystemDeleteOutput::Kill(kill_stale()),
+    }
+}
+
+fn bootstrap_command<A: clap::Args>(verb: &'static str, about: &'static str) -> clap::Command {
+    A::augment_args(clap::Command::new(verb).about(about))
+}
+
+fn bootstrap_run<A: clap::FromArgMatches, O: serde::Serialize>(
+    m: &clap::ArgMatches,
+    ctx: Arc<contract::ToolCtx>,
+    run: fn(A, &contract::ToolCtx) -> O,
+) -> CliRunFuture {
+    let args = A::from_arg_matches(m);
+    Box::pin(async move {
+        let text = serde_json::to_string_pretty(&run(args?, &ctx))?;
+        writeln!(std::io::stdout().lock(), "{text}")?;
+        Ok(())
+    })
+}
+
+const INSTALL_ABOUT: &str = "Install orca on this host before a daemon exists: the binary, PKI, every agent host, the daemon supervisor and, with `--service-user`, the service user.";
+
+const UNINSTALL_ABOUT: &str = "Remove orca from this host (`--action remove`), or reap stale orca processes for a binary swap (`--action kill`).";
+
+inventory::submit! {
+    CliOp {
+        domain: "system",
+        verb: "install",
+        summary: INSTALL_ABOUT,
+        build: || bootstrap_command::<SystemInstallArgs>("install", INSTALL_ABOUT),
+        run: |m, ctx, _| bootstrap_run(m, ctx, system_create),
+    }
+}
+
+inventory::submit! {
+    CliOp {
+        domain: "system",
+        verb: "uninstall",
+        summary: UNINSTALL_ABOUT,
+        build: || bootstrap_command::<SystemDeleteArgs>("uninstall", UNINSTALL_ABOUT),
+        run: |m, ctx, _| bootstrap_run(m, ctx, system_delete),
     }
 }
 
@@ -206,13 +235,45 @@ pub struct FetchReleaseAssetOutput {
     pub version: String,
 }
 
-#[orca::tool(
-    id = "ce50cc3a-8b02-7573-9fc4-3ce4728cba70",
-    domain = "system",
-    verb = "serve_release",
-    remote_admin = true,
-    description = "Serve a release asset from GitHub on behalf of a peer that lacks the `github_token` secret. Resolves the token locally, downloads the asset for the requested `target`, verifies sha256 against the release checksum blob, and returns the bytes base64-encoded."
-)]
+#[orca::object(plain, sub_of = "systems/release")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemsRelease;
+
+impl SubResource for SystemsRelease {
+    type Of = mesh::MeshInstance;
+    type Body = FetchReleaseAssetArgs;
+    type Output = FetchReleaseAssetOutput;
+
+    fn post(
+        _key: SystemKey,
+        body: FetchReleaseAssetArgs,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, Result<Mutation<FetchReleaseAssetOutput>>> {
+        Box::pin(async move {
+            Ok(Mutation::Applied {
+                value: system_serve_release(body, ctx).await?,
+            })
+        })
+    }
+}
+
+async fn release_from(
+    peer_id: &str,
+    body: FetchReleaseAssetArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<FetchReleaseAssetOutput> {
+    let key = SystemKey {
+        id: peer_id.parse()?,
+    };
+    let args = orca::tool_registry::resource::PostArgs { key, body };
+    match dispatch::cli::exec_remote::<SubPostTool<SystemsRelease>>(peer_id, args, ctx).await? {
+        Mutation::Applied { value } => Ok(value),
+        Mutation::Plan { .. } | Mutation::Unknown => {
+            anyhow::bail!("{peer_id} answered the release with another shape")
+        }
+    }
+}
+
 async fn system_serve_release(
     args: FetchReleaseAssetArgs,
     ctx: &contract::ToolCtx,
@@ -1455,8 +1516,7 @@ async fn delegate_fetch_and_apply(
             target: target.clone(),
             channel: Some(channel.as_str().to_owned()),
         };
-        let peered = ctx.clone().with_peer(peer.peer_id.clone());
-        let out = match system_serve_release(args, &peered).await {
+        let out = match release_from(&peer.peer_id, args, ctx).await {
             Ok(o) => o,
             Err(e) => {
                 errs.push(format!("{}: {e}", peer.peer_hostname));

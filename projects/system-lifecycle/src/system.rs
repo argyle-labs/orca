@@ -6,6 +6,10 @@ use crate::install_status::{BinaryStatus, PkiStatus, VaultStatus, install_status
 use backup::retention_tools::{RetentionListOutput, retention_list_view};
 use contract::agent_host::AgentHostStatus;
 use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
+use contract::paging::{Page, PageParams};
+use contract::resource::SubList;
+use mesh::systems::SystemKey;
+use orca::tool_registry::resource::{SubListArgs, SubListTool};
 use system::capability_tools::CapabilityListOutput;
 use system::host::{HostChannel, os_hostname};
 use system::system_id::SystemId;
@@ -223,13 +227,59 @@ static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>
         contract::swr::Swr::new(mesh::peer_info::HOST_STATUS_TTL).kept_while_idle()
     });
 
-#[orca::tool(
-    id = "d695327a-7a78-7d97-94de-4877b011441e",
-    domain = "system",
-    verb = "detail",
-    description = "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, vault dir, PKI init, each agent host's setup, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy."
-)]
-async fn system_detail(
+#[orca::object(plain, sublist_of = "systems/status")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemStatus;
+
+const FACETS: [SystemDetailView; 3] = [
+    SystemDetailView::Summary,
+    SystemDetailView::Capabilities,
+    SystemDetailView::Retention,
+];
+
+impl SubList for SystemStatus {
+    type Of = mesh::MeshInstance;
+    type Item = SystemDetailOutput;
+    const READ_ROLE: &'static str = "any";
+
+    fn list(
+        key: SystemKey,
+        page: PageParams,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, anyhow::Result<Page<SystemDetailOutput>>> {
+        Box::pin(async move {
+            let mut facets = Vec::with_capacity(FACETS.len());
+            for view in FACETS {
+                let args = SystemDetailArgs {
+                    view,
+                    id: Some(key.id.clone()),
+                };
+                facets.push(system_detail(args, ctx).await?);
+            }
+            Ok(Page::from_slice(facets, &page))
+        })
+    }
+}
+
+async fn remote_facet(
+    id: &str,
+    view: SystemDetailView,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<SystemDetailOutput> {
+    let args = SubListArgs {
+        key: SystemKey { id: id.parse()? },
+        cursor: None,
+        limit: None,
+    };
+    let page = dispatch::cli::exec_remote::<SubListTool<SystemStatus>>(id, args, ctx).await?;
+    let at = FACETS.iter().position(|f| *f == view).unwrap_or_default();
+    page.items
+        .into_iter()
+        .nth(at)
+        .ok_or_else(|| anyhow::anyhow!("{id} reported no {view:?} facet"))
+}
+
+pub(crate) async fn system_detail(
     args: SystemDetailArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SystemDetailOutput> {
@@ -241,14 +291,13 @@ async fn system_detail(
         let cached = REMOTE_DETAIL
             .read(&key, move || {
                 let (id, ctx) = (id.clone(), ctx.clone());
-                let remote = SystemDetailArgs { view, id: None };
-                async move { dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await }
+                async move { remote_facet(&id, view, &ctx).await }
             })
             .await;
         let mut out = cached
             .value
             .as_deref()
-            .ok_or_else(|| cached.missing("system.detail"))?
+            .ok_or_else(|| cached.missing("systems.status.list"))?
             .clone();
         if let SystemDetailOutput::Summary(report) = &mut out {
             report.is_local = false;
