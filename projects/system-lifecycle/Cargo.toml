@@ -28,7 +28,6 @@ semver = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
 pki = { workspace = true }
-scrub = { workspace = true }
 files = { workspace = true }
 agents = { workspace = true }
 db = { workspace = true, default-features = true }

@@ -129,11 +129,7 @@ pub struct PeerAsleep {
 
 impl std::fmt::Display for PeerAsleep {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "system {} is asleep; wake it with system.power.wake",
-            self.peer_id
-        )
+        write!(f, "system {} is asleep", self.peer_id)
     }
 }
 
@@ -466,7 +462,6 @@ mod tests {
             record_asleep(&peer, &WakeTarget::default()).unwrap();
             let err = refuse_if_asleep(&peer).unwrap_err();
             assert!(is_asleep_error(&err));
-            assert!(err.to_string().contains("system.power.wake"));
             record_awake(&peer).unwrap();
             refuse_if_asleep(&peer).unwrap();
         });

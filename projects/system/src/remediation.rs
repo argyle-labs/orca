@@ -46,62 +46,6 @@ pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
         .unwrap_or_default())
 }
 
-#[orca::object(args, copy, verbatim)]
-pub struct RemediationGetArgs {}
-
-#[orca::object(copy, verbatim)]
-pub struct RemediationGetOutput {
-    pub policy: RemediationPolicy,
-}
-
-#[orca::tool(
-    id = "b7e71eb6-6728-7e9d-9709-e37a45822dee",
-    domain = "system",
-    verb = "remediation.get",
-    remote_admin = true,
-    tool_callable = true,
-    description = "Report this host's self-heal remediation policy. Defaults to `notify` when the operator has not set one."
-)]
-fn remediation_get(
-    _args: RemediationGetArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<RemediationGetOutput> {
-    let conn = db::open_default()?;
-    Ok(RemediationGetOutput {
-        policy: policy(&conn)?,
-    })
-}
-
-#[orca::object(args, copy, verbatim, no_default)]
-pub struct RemediationSetArgs {
-    #[arg(long, value_enum)]
-    #[orca(description = "New remediation policy for this host.")]
-    #[arg(help = "New remediation policy for this host")]
-    pub policy: RemediationPolicy,
-}
-
-#[orca::object(copy, verbatim)]
-pub struct RemediationSetOutput {
-    pub policy: RemediationPolicy,
-}
-
-#[orca::tool(
-    id = "09eaeab6-0466-7df1-bf16-bf7a80790e72",
-    domain = "system",
-    verb = "remediation.set",
-    description = "Set this host's self-heal remediation policy. Governs whether orca's self-healing controllers act automatically, propose the action for approval, or stay silent."
-)]
-fn remediation_set(
-    args: RemediationSetArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<RemediationSetOutput> {
-    let conn = db::open_default()?;
-    db::settings::set(&conn, POLICY_KEY, args.policy.as_str())?;
-    Ok(RemediationSetOutput {
-        policy: args.policy,
-    })
-}
-
 #[must_use]
 pub fn database_check(reason: &str, verify: &str) -> contract::Remediation {
     contract::ManualSteps::new(reason)

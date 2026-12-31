@@ -2840,14 +2840,7 @@ mod tests {
             "019f0000-0000-7000-8000-0000000000ad".parse().unwrap();
         let err = db::with_db_path(tmp.path().join("orca.db"), async {
             seed_local_id(&id.to_string());
-            crate::update_pin::update_pin_set(
-                crate::update_pin::UpdatePinSetArgs {
-                    version: "v1.0.0".into(),
-                    id: Some(id.clone()),
-                },
-                &ctx,
-            )
-            .expect("pin set");
+            crate::update_pin::set_pin("v1.0.0", Some(&id)).expect("pin set");
             let args = SystemUpdateArgs {
                 id: Some(id.clone()),
                 ..Default::default()
@@ -2878,15 +2871,10 @@ mod tests {
                 panic!("a version leg returns the update shape");
             };
             assert!(out.pinned_to.is_none(), "{out:?}");
-            crate::update_pin::update_pin_list(
-                crate::update_pin::UpdatePinListArgs::default(),
-                &ctx,
-            )
-            .expect("pin list")
-            .pins
+            crate::update_pin::pin_for(system::host_identity::machine_id()).expect("pin lookup")
         })
         .await;
-        assert!(pins.is_empty());
+        assert!(pins.is_none());
         assert!(!system::update_state::pin_path_in(tmp.path()).exists());
     }
 
@@ -2902,14 +2890,7 @@ mod tests {
         let id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id")).unwrap();
         let err = in_scratch_db(async {
             seed_local_id(&id);
-            crate::update_pin::update_pin_set(
-                crate::update_pin::UpdatePinSetArgs {
-                    version: "1.0.0".into(),
-                    id: None,
-                },
-                &ctx,
-            )
-            .expect("pin set");
+            crate::update_pin::set_pin("1.0.0", None).expect("pin set");
             let leg = forwarded_leg(SystemUpdateArgs::default());
             system_update(leg, &ctx).await.expect_err("refused")
         })

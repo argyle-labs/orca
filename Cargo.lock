@@ -3783,7 +3783,6 @@ name = "orca-containers"
 version = "0.2.27"
 dependencies = [
  "anyhow",
- "async-trait",
  "clap",
  "orca",
  "orca-container-runtime",
@@ -3792,7 +3791,6 @@ dependencies = [
  "orca-notifications",
  "orca-plugin-abi",
  "orca-utils",
- "serde",
  "serde_json",
  "serial_test",
  "tempfile",
@@ -4905,7 +4903,6 @@ dependencies = [
  "orca-pki",
  "orca-plugin-loader",
  "orca-plugin-toolkit",
- "orca-scrub",
  "orca-spec",
  "orca-system",
  "orca-system-plugins",

@@ -172,7 +172,7 @@ impl NodeIdentity {
 
     fn waiting_on(cause: IdPendingCause) -> Self {
         let reminted = || contract::Remediation::Automatic {
-            tool: "system.topology".to_owned(),
+            tool: "workloads.list".to_owned(),
             args: contract::JsonAny::default(),
         };
         let (title, why, action) = match cause {
@@ -191,7 +191,7 @@ impl NodeIdentity {
                 "this hub could not read its stored stack ids; its log names the error",
                 system::remediation::database_check(
                     "the stored stack ids could not be read",
-                    "`orca system topology` shows the stack with an id",
+                    "`orca workloads list` shows the stack with an id",
                 ),
             ),
             IdPendingCause::StackIdMalformed => (
@@ -199,7 +199,7 @@ impl NodeIdentity {
                 "this hub holds an id for the stack that is not a UUIDv7, so it is neither used nor replaced",
                 system::remediation::database_check(
                     "a stored stack id is not a UUIDv7",
-                    "`orca system topology` shows the stack with an id",
+                    "`orca workloads list` shows the stack with an id",
                 ),
             ),
         };
@@ -315,15 +315,7 @@ pub struct ClusterSummary {
     pub total: u32,
 }
 
-#[orca::object(
-    args,
-    copy,
-    description = "`system.topology` takes no args — it aggregates the whole fleet."
-)]
-#[orca(default)]
-pub struct SystemTopologyArgs {}
-
-async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutput> {
+pub async fn mesh_topology_view(ctx: &contract::ToolCtx) -> Result<MeshTopologyOutput> {
     let instances_out = collect_mesh_instances().await?;
     let instances = instances_out.members;
 
@@ -402,20 +394,6 @@ fn lagging_remedy(lagging: &contract::service_identity::LaggingProvider) -> cont
                 )
                 .command(format!("orca plugin detail {provider}")),
         )
-}
-
-#[orca::tool(
-    id = "e18d8c80-55c6-775b-a6c3-41db1440720e",
-    domain = "system",
-    verb = "topology",
-    tool_callable = true,
-    description = "READ-ONLY. The canonical fleet topology: the deduped cluster → systems → guests tree. Every system (orca peer) is a node; each non-peer entity it runs (VM/LXC/container/stack) is attributed ONCE to the system it runs on (`runs_on`), deduped across every system that reported it — so a Proxmox cluster's guests, which every cluster member reports, appear once under their owning node instead of duplicated under each reporter. This replaces the retired naive `mesh.topology`, which projected each reporter's claims verbatim (double-counting cluster guests). A system is reached locally or over its route; \"where\" is resolved internally, never selected by the caller. The tree includes every node's routes and endpoint host IPs; provider labels whose name or value looks secret are returned as `<redacted>`. Plugins may call it through `tool.call` on behalf of the invoking user."
-)]
-async fn system_topology(
-    _args: SystemTopologyArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<MeshTopologyOutput> {
-    mesh_topology_view(ctx).await
 }
 
 fn augment_clusters_from_system(
@@ -1339,11 +1317,6 @@ mod tests {
             ..Default::default()
         });
         i
-    }
-
-    #[test]
-    fn topology_is_tool_callable() {
-        assert!(dispatch::tool_roles::is_tool_callable("system.topology"));
     }
 
     #[test]

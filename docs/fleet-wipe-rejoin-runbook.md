@@ -84,7 +84,7 @@ on Linux service installs; `system.certs.list` / logs show the resolved path).
 
 - `system.list` on any host: every `id` is a
   bare dashed UUIDv7 — no `system:` / `local:` / `peer.` prefixes, no bare-hex.
-- `system.topology` / `network_topology_view`: every node id (peers **and** claim
+- `workloads.list` / `network_topology_view`: every node id (peers **and** claim
   children) is a bare UUIDv7; parent↔child is walkable purely by id.
 - Pick a claim node id from the tree and resolve it via the level-specific
   detail verb (`system.detail` / `service.status`) — round-trippable selector.

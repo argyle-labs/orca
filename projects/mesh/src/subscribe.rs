@@ -56,7 +56,7 @@ pub enum FleetUpdateFrame {
         text: String,
     },
     #[orca(
-        description = "This subscriber fell behind and missed `dropped` frames; read `system.update.status` to catch up."
+        description = "This subscriber fell behind and missed `dropped` frames; re-read to catch up."
     )]
     Gap {
         dropped: u64,

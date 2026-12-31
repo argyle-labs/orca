@@ -1,5 +1,3 @@
-use anyhow::{Result, bail};
-use contract::ToolCtx;
 use std::time::Duration;
 
 const DEV_PASSTHROUGH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -33,7 +31,7 @@ impl LxcDevPassthroughResult {
     }
 }
 
-pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), String> {
+pub fn validate(op: &LxcDevPassthroughOp) -> std::result::Result<(), String> {
     if op.dev_path.is_empty() {
         return Err("dev_path is empty".to_owned());
     }
@@ -125,38 +123,6 @@ pub async fn execute_privileged_dev_passthrough(
             DEV_PASSTHROUGH_TIMEOUT.as_secs()
         )),
     }
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct LxcDevPassthroughArgs {
-    #[arg(long)]
-    #[orca(description = "Target Proxmox LXC vmid.")]
-    pub vmid: u32,
-    #[arg(long)]
-    #[orca(
-        description = "Host device path to bind. Must be on [`DEV_PASSTHROUGH_ALLOWLIST`] exactly."
-    )]
-    pub dev_path: String,
-}
-
-#[orca::tool(
-    id = "73d1c69f-b638-7cbe-a1f9-661ecf4f78d3",
-    domain = "lxc",
-    verb = "dev_passthrough",
-    role = "admin",
-    description = "Bind a host device node into an LXC guest's `dev0` slot — mirrors the `orca admin lxc-dev-passthrough` privilege boundary. Admin-only and side-effecting; the device path is checked against a fixed allowlist root-side."
-)]
-async fn lxc_dev_passthrough(args: LxcDevPassthroughArgs, _ctx: &ToolCtx) -> Result<()> {
-    let op = LxcDevPassthroughOp {
-        vmid: args.vmid,
-        dev_path: args.dev_path,
-    };
-    let res = run_privileged_dev_passthrough(&op).await;
-    if !res.ok {
-        bail!("{}", res.error);
-    }
-    Ok(())
 }
 
 #[cfg(test)]

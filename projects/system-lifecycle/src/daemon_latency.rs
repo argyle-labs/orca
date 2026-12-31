@@ -101,7 +101,7 @@ pub fn remedies(s: &LatencySnapshot, budget: &LatencyBudget) -> Vec<contract::Re
                         "A plugin that keeps restarting shows its load error here; update or remove it.",
                     )
                     .command("orca plugin list")
-                    .verify("`orca system health` stops reporting `daemon.slow`"),
+                    .verify("`orca system detail` stops reporting `daemon.slow`"),
             ),
     ]
 }

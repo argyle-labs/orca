@@ -17,55 +17,6 @@ pub struct UpdatePin {
     pub version: String,
 }
 
-#[orca::object(no_clone)]
-pub struct UpdatePins {
-    pub pins: Vec<UpdatePin>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total rows across all pages.")]
-    pub total: Option<u64>,
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct UpdatePinSetArgs {
-    #[arg(value_name = "VERSION")]
-    #[orca(description = "Version to hold at (semver, leading `v` optional).")]
-    pub version: String,
-    #[orca(optional)]
-    #[arg(long)]
-    #[orca(description = "System to pin. Omit to pin every system, replicated fleet-wide.")]
-    pub id: Option<SystemId>,
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct UpdatePinClearArgs {
-    #[orca(optional)]
-    #[arg(long)]
-    #[orca(description = "System whose pin to clear. Omit to clear the fleet-wide pin.")]
-    pub id: Option<SystemId>,
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct UpdatePinListArgs {
-    #[arg(long)]
-    #[orca(description = "Only pins whose scope or version contains this text.")]
-    pub search: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
 pub(crate) fn scope_of(id: Option<&SystemId>) -> String {
     id.map_or_else(|| FLEET_SCOPE.to_owned(), ToString::to_string)
 }
@@ -157,68 +108,12 @@ fn parse_version(raw: &str) -> Result<String> {
         })
 }
 
-pub(crate) const fn list_query(
-    search: Option<String>,
-    limit: Option<u32>,
-    cursor: Option<String>,
-) -> contract::paging::ListQuery {
-    contract::paging::ListQuery {
-        search,
-        page: contract::paging::PageParams { limit, cursor },
-    }
+pub fn set_pin(version: &str, id: Option<&SystemId>) -> Result<()> {
+    SYSTEM_PINS.set(&scope_of(id), version, id)
 }
 
-fn listed(pins: PinTable, args: UpdatePinListArgs) -> UpdatePins {
-    let query = list_query(args.search, args.limit, args.cursor);
-    let page = query.apply(pins.0, |p| [p.scope.as_str(), p.version.as_str()]);
-    UpdatePins {
-        pins: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    }
-}
-
-#[orca::tool(
-    id = "019f6a52-3c1e-7b4d-9a2f-5e8c0d1b7a31",
-    domain = "system",
-    verb = "update.pin.set",
-    description = "Hold a system, or the whole fleet, at one version. A pinned system is skipped by auto-update and by unpinned rolls, and `system.update --id` refuses it until the pin is cleared or `--version` is passed. The pin is replicated to every system."
-)]
-pub(crate) fn update_pin_set(
-    args: UpdatePinSetArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<UpdatePins> {
-    let UpdatePinSetArgs { version, id } = args;
-    SYSTEM_PINS.set(&scope_of(id.as_ref()), &version, id.as_ref())?;
-    Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
-}
-
-#[orca::tool(
-    id = "019f6a52-3c1e-7b4d-9a2f-5e8c0d1b7a32",
-    domain = "system",
-    verb = "update.pin.clear",
-    description = "Release a pin set by `system.update.pin.set`, fleet-wide or for one system, so unpinned rolls and auto-update reach it again."
-)]
-pub(crate) fn update_pin_clear(
-    args: UpdatePinClearArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<UpdatePins> {
-    let UpdatePinClearArgs { id } = args;
-    SYSTEM_PINS.clear(&scope_of(id.as_ref()), id.as_ref())?;
-    Ok(listed(PinTable::load()?, UpdatePinListArgs::default()))
-}
-
-#[orca::tool(
-    id = "019f6a52-3c1e-7b4d-9a2f-5e8c0d1b7a33",
-    domain = "system",
-    verb = "update.pin.list",
-    description = "List the active version pins: the fleet-wide pin, if any, and every per-system pin."
-)]
-pub(crate) fn update_pin_list(
-    args: UpdatePinListArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<UpdatePins> {
-    Ok(listed(PinTable::load()?, args))
+pub fn clear_pin(id: Option<&SystemId>) -> Result<()> {
+    SYSTEM_PINS.clear(&scope_of(id), id)
 }
 
 #[cfg(test)]
@@ -227,26 +122,31 @@ mod tests {
 
     const SYSTEM: &str = "019f0000-0000-7000-8000-0000000000d1";
 
-    fn set(version: &str, id: Option<&str>, ctx: &contract::ToolCtx) -> Result<UpdatePins> {
-        update_pin_set(
-            UpdatePinSetArgs {
-                version: version.into(),
-                id: id.map(|i| i.parse().expect("system id")),
-            },
-            ctx,
-        )
+    struct Listed {
+        pins: Vec<UpdatePin>,
     }
 
-    fn clear(id: Option<&str>, ctx: &contract::ToolCtx) -> Result<UpdatePins> {
-        update_pin_clear(
-            UpdatePinClearArgs {
-                id: id.map(|i| i.parse().expect("system id")),
-            },
-            ctx,
-        )
+    fn listed() -> Result<Listed> {
+        Ok(Listed {
+            pins: SYSTEM_PINS.held()?,
+        })
     }
 
-    fn scopes(list: &UpdatePins) -> Vec<(&str, &str)> {
+    fn system(id: Option<&str>) -> Option<SystemId> {
+        id.map(|i| i.parse().expect("system id"))
+    }
+
+    fn set(version: &str, id: Option<&str>, _ctx: &contract::ToolCtx) -> Result<Listed> {
+        set_pin(version, system(id).as_ref())?;
+        listed()
+    }
+
+    fn clear(id: Option<&str>, _ctx: &contract::ToolCtx) -> Result<Listed> {
+        clear_pin(system(id).as_ref())?;
+        listed()
+    }
+
+    fn scopes(list: &Listed) -> Vec<(&str, &str)> {
         list.pins
             .iter()
             .map(|p| (p.scope.as_str(), p.version.as_str()))
@@ -309,16 +209,6 @@ mod tests {
             let both = set("v2.0.0", Some(SYSTEM), ctx).unwrap();
             assert_eq!(scopes(&both), [(SYSTEM, "v2.0.0"), ("fleet", "v1.0.0")]);
             assert_eq!(pin_for(SYSTEM).unwrap().as_deref(), Some("v2.0.0"));
-
-            let listed = update_pin_list(
-                UpdatePinListArgs {
-                    search: Some("FLEET".into()),
-                    ..Default::default()
-                },
-                ctx,
-            )
-            .unwrap();
-            assert_eq!(scopes(&listed), [("fleet", "v1.0.0")]);
 
             assert_eq!(
                 scopes(&clear(Some(SYSTEM), ctx).unwrap()),

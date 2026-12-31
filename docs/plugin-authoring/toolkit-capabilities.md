@@ -70,21 +70,14 @@ Plugins reuse the same rules through `plugin_toolkit::scrub` (`is_sensitive_key`
 `is_secret_value`, `is_secret`, `redact_text`, `scrub_line`).
 
 A plugin that serves only domain backends (for example a security scanner) declares
-its set with `Plugin::tool_calls(&["system.topology", ...])`; it applies to every
+its set with `Plugin::tool_calls(&["workloads.list", ...])`; it applies to every
 backend the plugin registers and is pinned at install like a tool's `tool_calls`.
 
 The called tool sees the chain of plugins that led to it in `ctx.call_chain()`
 (empty for a direct call), so it can return less to a plugin than to a direct
 admin caller.
 
-Tools a security scanner reaches this way:
-
-| Tool | Role | Returns |
-|---|---|---|
-| `system.topology` | any | the fleet tree, including routes and host IPs; provider labels with secret names or values are redacted |
-| `guest.read_packages` | admin | `/etc/os-release`, `/var/lib/dpkg/status`, `/lib/apk/db/installed` and `rpm -qa` (name and epoch:version-release) from one guest; a missing source is `null`, and `truncated` flags a source cut at the output cap |
-
-`guest.exec` is not reachable through `tool.call`.
+A security scanner reads the fleet tree through `workloads.list`. Guest package reads have no resource yet (see `docs/dev/api-cutover-gaps/system.md`).
 
 ## Exposed toolkit tools & macros
 
