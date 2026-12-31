@@ -1,83 +1,10 @@
-use crate::mcp_client_config;
 use anyhow::{Context, Result};
-use contract::config::{
-    APP_MCP_SERVER, APP_MCP_SERVER_LEGACY, APP_NAME, APP_PKI_DIR, APP_STATE_DIR,
-};
-use std::fmt::Write;
+use contract::config::{APP_NAME, APP_PKI_DIR, APP_STATE_DIR};
 use std::path::{Path, PathBuf};
-
-const GLOBAL_CLAUDE_MD: &str = include_str!("templates/global_claude_md.md");
 
 const COMMIT_MSG_GUARD: &str = include_str!("templates/commit_msg_block_coauthor.sh");
 
 const PRE_PUSH_GATE: &str = include_str!("templates/pre_push_ci_gate.sh");
-
-const CLAUDE_ATTRIBUTION_GUARD: &str = include_str!("templates/claude_attribution_guard.sh");
-
-struct DiscoveredProject {
-    vault_name: String,
-    slug: String,
-}
-
-fn discover_projects(home: &Path) -> Vec<DiscoveredProject> {
-    let mut out = vec![DiscoveredProject {
-        vault_name: "global".to_owned(),
-        slug: path_to_slug(home),
-    }];
-
-    let code = home.join("code");
-    let Ok(level1) = std::fs::read_dir(&code) else {
-        return out;
-    };
-
-    for e1 in level1.flatten() {
-        let p1 = e1.path();
-        if !p1.is_dir() {
-            continue;
-        }
-        let name1 = p1
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default()
-            .to_owned();
-        if name1.is_empty() || name1.starts_with('.') {
-            continue;
-        }
-        if p1.join(".git").exists() {
-            out.push(DiscoveredProject {
-                vault_name: name1.clone(),
-                slug: path_to_slug(&p1),
-            });
-        }
-        if let Ok(level2) = std::fs::read_dir(&p1) {
-            for e2 in level2.flatten() {
-                let p2 = e2.path();
-                if !p2.is_dir() {
-                    continue;
-                }
-                let name2 = p2
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or_default()
-                    .to_owned();
-                if name2.is_empty() || name2.starts_with('.') {
-                    continue;
-                }
-                if p2.join(".git").exists() {
-                    out.push(DiscoveredProject {
-                        vault_name: format!("{name1}-{name2}"),
-                        slug: path_to_slug(&p2),
-                    });
-                }
-            }
-        }
-    }
-    out
-}
-
-fn path_to_slug(p: &Path) -> String {
-    p.to_string_lossy().replace('/', "-")
-}
 
 #[derive::orca_struct(verbatim, no_clone)]
 pub struct InstallReport {
@@ -87,7 +14,7 @@ pub struct InstallReport {
 }
 
 impl InstallReport {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             done: vec![],
             skipped: vec![],
@@ -95,15 +22,15 @@ impl InstallReport {
         }
     }
 
-    fn ok(&mut self, msg: impl Into<String>) {
+    pub(crate) fn ok(&mut self, msg: impl Into<String>) {
         self.done.push(msg.into());
     }
 
-    fn skip(&mut self, msg: impl Into<String>) {
+    pub(crate) fn skip(&mut self, msg: impl Into<String>) {
         self.skipped.push(msg.into());
     }
 
-    fn err(&mut self, msg: impl Into<String>) {
+    pub(crate) fn err(&mut self, msg: impl Into<String>) {
         self.errors.push(msg.into());
     }
 
@@ -178,12 +105,9 @@ fn install_report(env: &InstallEnv) -> InstallReport {
     step_config_docs(&home, &mut report);
     step_pki_init(&home, &mut report);
     step_cli_client_cert(env, &home, &mut report);
-    step_claude_md(&home, &mut report);
-    step_claude_attribution_guard(&home, &mut report);
-    step_memory_symlinks(&home, &mut report);
     step_git_hooks(env, &mut report);
     step_global_commit_guard(env, &home, &mut report);
-    step_mcp_registration(env, &home, &mut report);
+    crate::agent_hosts::materialize_all(env, &home, &mut report);
     report
 }
 
@@ -202,8 +126,7 @@ fn uninstall_report(env: &InstallEnv) -> InstallReport {
         }
     };
     let mut report = InstallReport::new();
-    step_remove_mcp(&home, &mut report);
-    step_remove_claude_md(&home, &mut report);
+    crate::agent_hosts::remove_all(env, &home, &mut report);
     step_remove_binary(&home, &mut report);
     report
 }
@@ -357,86 +280,6 @@ fn step_cli_client_cert(env: &InstallEnv, home: &Path, report: &mut InstallRepor
     }
 }
 
-fn step_claude_md(home: &Path, report: &mut InstallReport) {
-    let claude_dir = home.join(".claude");
-    if let Err(e) = std::fs::create_dir_all(&claude_dir) {
-        report.err(format!("~/.claude: mkdir failed: {e}"));
-        return;
-    }
-
-    let legacy_vault_md = home.join(APP_STATE_DIR).join("CLAUDE.md");
-    if let Ok(meta) = std::fs::symlink_metadata(&legacy_vault_md)
-        && meta.file_type().is_symlink()
-    {
-        drop(std::fs::remove_file(&legacy_vault_md));
-    }
-
-    let dot_claude_md = claude_dir.join("CLAUDE.md");
-    if let Ok(meta) = std::fs::symlink_metadata(&dot_claude_md)
-        && meta.file_type().is_symlink()
-    {
-        drop(std::fs::remove_file(&dot_claude_md));
-    }
-
-    let mut contents = GLOBAL_CLAUDE_MD.to_owned();
-    let fragments = agents::compose_prompt_fragments();
-    for fragment in &fragments {
-        _ = write!(
-            contents,
-            "\n\n## {}\n\n{}\n",
-            fragment.heading.trim(),
-            fragment.body.trim()
-        );
-    }
-
-    let fragment_note = if fragments.is_empty() {
-        String::new()
-    } else {
-        format!(" + {} composed fragment(s)", fragments.len())
-    };
-    match std::fs::write(&dot_claude_md, &contents) {
-        Ok(()) => report.ok(format!(
-            "~/.claude/CLAUDE.md written (orca-first directive{fragment_note})"
-        )),
-        Err(e) => report.err(format!("~/.claude/CLAUDE.md write failed: {e}")),
-    }
-}
-
-fn step_memory_symlinks(home: &Path, report: &mut InstallReport) {
-    let claude_projects = home.join(".claude/projects");
-    let orca_memory = home.join(APP_STATE_DIR).join("memory");
-
-    for project in discover_projects(home) {
-        let DiscoveredProject { slug, vault_name } = &project;
-        let project_dir = claude_projects.join(slug);
-        let memory_link = project_dir.join("memory");
-        let vault_dir = orca_memory.join(vault_name);
-
-        drop(std::fs::create_dir_all(&project_dir));
-        drop(std::fs::create_dir_all(&vault_dir));
-
-        if memory_link.exists() && !is_symlink(&memory_link) {
-            let backup = project_dir.join("memory.bak");
-            if let Err(e) = std::fs::rename(&memory_link, &backup) {
-                report.err(format!(
-                    "memory {vault_name}: cannot back up existing dir: {e}"
-                ));
-                continue;
-            }
-            report.ok(format!(
-                "memory {vault_name}: backed up existing dir to memory.bak"
-            ));
-        }
-
-        force_symlink(
-            &vault_dir,
-            &memory_link,
-            report,
-            &format!("memory/{vault_name}"),
-        );
-    }
-}
-
 fn step_git_hooks(env: &InstallEnv, report: &mut InstallReport) {
     let repo_root = std::env::current_exe()
         .ok()
@@ -472,40 +315,6 @@ fn step_git_hooks(env: &InstallEnv, report: &mut InstallReport) {
             report.err(format!("git hooks: {e}"));
         }
     }
-}
-
-fn step_claude_attribution_guard(home: &Path, report: &mut InstallReport) {
-    let hooks_dir = home.join(".claude/hooks");
-    if let Err(e) = std::fs::create_dir_all(&hooks_dir) {
-        report.err(format!(
-            "attribution guard: mkdir {} failed: {e}",
-            hooks_dir.display()
-        ));
-        return;
-    }
-    let hook_path = hooks_dir.join("block-coauthor.sh");
-    if hook_path.exists()
-        && let Ok(current) = std::fs::read_to_string(&hook_path)
-        && !current.contains("orca-managed: Claude attribution guard")
-    {
-        report.skip(format!(
-            "attribution guard: {} already exists (not orca's) — left untouched",
-            hook_path.display()
-        ));
-        return;
-    }
-    if let Err(e) = std::fs::write(&hook_path, CLAUDE_ATTRIBUTION_GUARD) {
-        report.err(format!(
-            "attribution guard: write {} failed: {e}",
-            hook_path.display()
-        ));
-        return;
-    }
-    set_executable(&hook_path);
-    report.ok(format!(
-        "attribution guard: installed at {}",
-        hook_path.display()
-    ));
 }
 
 fn step_global_commit_guard(env: &InstallEnv, home: &Path, report: &mut InstallReport) {
@@ -628,127 +437,6 @@ fn find_git_root(start: &Path) -> Option<PathBuf> {
     }
 }
 
-fn step_mcp_registration(env: &InstallEnv, home: &Path, report: &mut InstallReport) {
-    let path = home.join(".claude.json");
-
-    let raw = std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_owned());
-    let mut root: contract::JsonAny = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(e) => {
-            report.err(format!(
-                "MCP: {} is not valid JSON ({e}) — leaving it untouched",
-                path.display()
-            ));
-            return;
-        }
-    };
-
-    let token = mcp_client_config::existing_token(&root, APP_MCP_SERVER)
-        .or_else(|| mcp_client_config::existing_token(&root, APP_MCP_SERVER_LEGACY))
-        .or_else(|| env.token.as_ref().map(|t| t.expose_secret().clone()));
-
-    let desired = mcp_client_config::desired_entry(&env.daemon_url, token.as_deref());
-    let outcome =
-        mcp_client_config::reconcile(&mut root, APP_MCP_SERVER, APP_MCP_SERVER_LEGACY, &desired);
-
-    if !outcome.changed() {
-        report.skip(format!("MCP: {APP_MCP_SERVER} already correct"));
-        return;
-    }
-
-    match write_json_atomic(&path, &root) {
-        Ok(()) => {
-            let mut note = format!("MCP: {APP_MCP_SERVER} -> {}", env.daemon_url);
-            if outcome.pruned_global > 0 || outcome.pruned_project > 0 {
-                _ = write!(
-                    note,
-                    " (pruned {} global, {} project-scoped duplicate(s))",
-                    outcome.pruned_global, outcome.pruned_project
-                );
-            }
-            if token.is_none() {
-                note.push_str(
-                    " — NO bearer token: run `orca auth token create`, then `orca update`, \
-                     or every tool call 401s",
-                );
-            }
-            report.ok(note);
-        }
-        Err(e) => report.err(format!("MCP: cannot write {}: {e}", path.display())),
-    }
-}
-
-fn write_json_atomic(path: &Path, value: &contract::JsonAny) -> Result<()> {
-    if path.exists() {
-        drop(std::fs::copy(path, path.with_extension("json.orca-bak")));
-    }
-    utils::atomic::write_json(path, value, 0o600)
-}
-
-fn step_remove_mcp(home: &Path, report: &mut InstallReport) {
-    let path = home.join(".claude.json");
-
-    let Ok(raw) = std::fs::read_to_string(&path) else {
-        report.skip("MCP: no Claude client config to clean".to_owned());
-        return;
-    };
-    let mut root: contract::JsonAny = match serde_json::from_str(&raw) {
-        Ok(v) => v,
-        Err(e) => {
-            report.err(format!(
-                "MCP: {} is not valid JSON ({e}) — leaving it untouched",
-                path.display()
-            ));
-            return;
-        }
-    };
-
-    let outcome = mcp_client_config::purge(&mut root, &[APP_MCP_SERVER, APP_MCP_SERVER_LEGACY]);
-    if !outcome.changed() {
-        report.skip(format!("MCP: {APP_MCP_SERVER} not registered"));
-        return;
-    }
-
-    match write_json_atomic(&path, &root) {
-        Ok(()) => report.ok(format!(
-            "MCP: removed {} global, {} project-scoped definition(s)",
-            outcome.pruned_global, outcome.pruned_project
-        )),
-        Err(e) => report.err(format!("MCP: cannot write {}: {e}", path.display())),
-    }
-}
-
-fn step_remove_claude_md(home: &Path, report: &mut InstallReport) {
-    let vault_link = home.join(APP_STATE_DIR).join("CLAUDE.md");
-    let dot_path = home.join(".claude/CLAUDE.md");
-
-    if is_symlink(&vault_link) {
-        match std::fs::remove_file(&vault_link) {
-            Ok(()) => report.ok("vault CLAUDE.md: removed legacy symlink".to_owned()),
-            Err(e) => report.err(format!("vault CLAUDE.md: remove failed: {e}")),
-        }
-    } else if vault_link.exists() {
-        report.skip("vault CLAUDE.md: not a symlink — leaving in place".to_owned());
-    } else {
-        report.skip("vault CLAUDE.md: not present".to_owned());
-    }
-
-    match std::fs::symlink_metadata(&dot_path) {
-        Ok(meta) if meta.file_type().is_symlink() => match std::fs::remove_file(&dot_path) {
-            Ok(()) => report.ok("~/.claude/CLAUDE.md: removed legacy symlink".to_owned()),
-            Err(e) => report.err(format!("~/.claude/CLAUDE.md: remove failed: {e}")),
-        },
-        Ok(_) => match std::fs::read_to_string(&dot_path) {
-            Ok(s) if s == GLOBAL_CLAUDE_MD => match std::fs::remove_file(&dot_path) {
-                Ok(()) => report.ok("~/.claude/CLAUDE.md: removed".to_owned()),
-                Err(e) => report.err(format!("~/.claude/CLAUDE.md: remove failed: {e}")),
-            },
-            _ => report.skip("~/.claude/CLAUDE.md: user-modified — leaving in place".to_owned()),
-        },
-        Err(_) => report.skip("~/.claude/CLAUDE.md: not present".to_owned()),
-    }
-}
-
 fn step_remove_binary(home: &Path, report: &mut InstallReport) {
     let bin = install_bin_path(home);
     if !bin.exists() {
@@ -780,7 +468,7 @@ fn local_hostname(env: &InstallEnv) -> String {
         .unwrap_or_else(|| "unknown".to_owned())
 }
 
-fn force_symlink(src: &Path, dest: &Path, report: &mut InstallReport, label: &str) {
+pub(crate) fn force_symlink(src: &Path, dest: &Path, report: &mut InstallReport, label: &str) {
     if is_symlink(dest) {
         drop(std::fs::remove_file(dest));
     }
@@ -825,27 +513,6 @@ mod tests {
         "GIT_ALTERNATE_OBJECT_DIRECTORIES",
         "GIT_PREFIX",
     ];
-    use std::collections::BTreeSet;
-
-    #[test]
-    fn slug_replaces_all_slashes_with_dashes() {
-        assert_eq!(path_to_slug(Path::new("/a/b/c")), "-a-b-c");
-    }
-
-    #[test]
-    fn slug_of_root_is_single_dash() {
-        assert_eq!(path_to_slug(Path::new("/")), "-");
-    }
-
-    #[test]
-    fn slug_relative_path_has_no_leading_dash() {
-        assert_eq!(path_to_slug(Path::new("a/b")), "a-b");
-    }
-
-    #[test]
-    fn slug_single_segment_unchanged() {
-        assert_eq!(path_to_slug(Path::new("home")), "home");
-    }
 
     #[test]
     fn install_bin_path_is_local_bin_appname() {
@@ -1019,96 +686,6 @@ mod tests {
         assert!(report.errors.is_empty());
     }
 
-    fn mkrepo(base: &Path, rel: &str) {
-        let p = base.join(rel);
-        std::fs::create_dir_all(p.join(".git")).unwrap();
-    }
-
-    #[test]
-    fn discover_always_includes_global() {
-        let tmp = tempfile::tempdir().unwrap();
-        let projects = discover_projects(tmp.path());
-        assert_eq!(projects.len(), 1);
-        assert_eq!(projects[0].vault_name, "global");
-        assert_eq!(projects[0].slug, path_to_slug(tmp.path()));
-    }
-
-    #[test]
-    fn discover_finds_level1_repo() {
-        let tmp = tempfile::tempdir().unwrap();
-        mkrepo(tmp.path(), "code/proj");
-        let names: BTreeSet<_> = discover_projects(tmp.path())
-            .into_iter()
-            .map(|p| p.vault_name)
-            .collect();
-        assert!(names.contains("global"));
-        assert!(names.contains("proj"));
-    }
-
-    #[test]
-    fn discover_finds_level2_repo_with_hyphenated_name() {
-        let tmp = tempfile::tempdir().unwrap();
-        mkrepo(tmp.path(), "code/org/repo");
-        let names: BTreeSet<_> = discover_projects(tmp.path())
-            .into_iter()
-            .map(|p| p.vault_name)
-            .collect();
-        assert!(names.contains("org-repo"));
-    }
-
-    #[test]
-    fn discover_org_and_nested_repo_both_when_both_git() {
-        let tmp = tempfile::tempdir().unwrap();
-        mkrepo(tmp.path(), "code/org");
-        mkrepo(tmp.path(), "code/org/repo");
-        let names: BTreeSet<_> = discover_projects(tmp.path())
-            .into_iter()
-            .map(|p| p.vault_name)
-            .collect();
-        assert!(names.contains("org"));
-        assert!(names.contains("org-repo"));
-    }
-
-    #[test]
-    fn discover_skips_non_git_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        std::fs::create_dir_all(tmp.path().join("code/plain")).unwrap();
-        let names: BTreeSet<_> = discover_projects(tmp.path())
-            .into_iter()
-            .map(|p| p.vault_name)
-            .collect();
-        assert!(!names.contains("plain"));
-    }
-
-    #[test]
-    fn discover_skips_hidden_dirs() {
-        let tmp = tempfile::tempdir().unwrap();
-        mkrepo(tmp.path(), "code/.hidden");
-        let names: BTreeSet<_> = discover_projects(tmp.path())
-            .into_iter()
-            .map(|p| p.vault_name)
-            .collect();
-        assert!(!names.contains(".hidden"));
-    }
-
-    #[test]
-    fn discover_no_code_dir_returns_only_global() {
-        let tmp = tempfile::tempdir().unwrap();
-        let projects = discover_projects(tmp.path());
-        assert_eq!(projects.len(), 1);
-    }
-
-    #[test]
-    fn discover_sets_slug_from_path() {
-        let tmp = tempfile::tempdir().unwrap();
-        mkrepo(tmp.path(), "code/proj");
-        let proj = discover_projects(tmp.path())
-            .into_iter()
-            .find(|p| p.vault_name == "proj")
-            .unwrap();
-        assert_eq!(proj.slug, path_to_slug(&tmp.path().join("code/proj")));
-    }
-
     #[test]
     fn local_hostname_nonempty() {
         assert!(
@@ -1120,19 +697,6 @@ mod tests {
     }
 
     #[test]
-    fn slug_preserves_dashes_already_in_path() {
-        assert_eq!(
-            path_to_slug(Path::new("/home/u/code/argyle-labs/orca")),
-            "-home-u-code-argyle-labs-orca"
-        );
-    }
-
-    #[test]
-    fn slug_trailing_slash_yields_trailing_dash() {
-        assert_eq!(path_to_slug(Path::new("/a/b/")), "-a-b-");
-    }
-
-    #[test]
     fn resolve_hooks_dir_bare_tilde_not_expanded() {
         let (dir, set) = resolve_hooks_dir(
             Path::new("/home/u"),
@@ -1141,43 +705,6 @@ mod tests {
         );
         assert_eq!(dir, PathBuf::from("~"));
         assert!(!set);
-    }
-
-    #[test]
-    fn discover_does_not_recurse_below_level_two() {
-        let tmp = tempfile::tempdir().unwrap();
-        mkrepo(tmp.path(), "code/org/repo/deep");
-        let names: BTreeSet<_> = discover_projects(tmp.path())
-            .into_iter()
-            .map(|p| p.vault_name)
-            .collect();
-        assert!(!names.contains("deep"));
-        assert!(!names.contains("repo-deep"));
-    }
-
-    #[test]
-    fn discover_level2_skips_hidden_and_nongit() {
-        let tmp = tempfile::tempdir().unwrap();
-        mkrepo(tmp.path(), "code/org/.hidden");
-        std::fs::create_dir_all(tmp.path().join("code/org/plain")).unwrap();
-        let names: BTreeSet<_> = discover_projects(tmp.path())
-            .into_iter()
-            .map(|p| p.vault_name)
-            .collect();
-        assert!(!names.contains("org-.hidden"));
-        assert!(!names.contains("org-plain"));
-    }
-
-    #[test]
-    fn discover_root_paths_and_slugs_are_absolute() {
-        let tmp = tempfile::tempdir().unwrap();
-        mkrepo(tmp.path(), "code/org/repo");
-        let proj = discover_projects(tmp.path())
-            .into_iter()
-            .find(|p| p.vault_name == "org-repo")
-            .unwrap();
-        assert_eq!(proj.slug, path_to_slug(&tmp.path().join("code/org/repo")));
-        assert!(proj.slug.starts_with('-'));
     }
 
     #[cfg(unix)]
@@ -1196,68 +723,6 @@ mod tests {
     #[test]
     fn set_executable_missing_file_is_noop() {
         set_executable(Path::new("/nonexistent/orca/path/xyz"));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn attribution_guard_materializes_executable_with_marker() {
-        use std::os::unix::fs::PermissionsExt;
-        let home = tempfile::tempdir().unwrap();
-        let mut report = InstallReport::new();
-        step_claude_attribution_guard(home.path(), &mut report);
-
-        let hook = home.path().join(".claude/hooks/block-coauthor.sh");
-        assert!(hook.exists(), "guard script must be written");
-        let body = std::fs::read_to_string(&hook).unwrap();
-        assert!(
-            body.contains("orca-managed: Claude attribution guard"),
-            "must carry the orca ownership marker"
-        );
-        let mode = std::fs::metadata(&hook).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o755, "must be executable");
-        assert!(report.errors.is_empty());
-    }
-
-    #[test]
-    fn attribution_guard_leaves_foreign_script_untouched() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join(".claude/hooks");
-        std::fs::create_dir_all(&dir).unwrap();
-        let hook = dir.join("block-coauthor.sh");
-        std::fs::write(&hook, "#!/bin/sh\n# operator's own hook\n").unwrap();
-
-        let mut report = InstallReport::new();
-        step_claude_attribution_guard(home.path(), &mut report);
-
-        assert_eq!(
-            std::fs::read_to_string(&hook).unwrap(),
-            "#!/bin/sh\n# operator's own hook\n",
-            "a non-orca script must be left untouched"
-        );
-        assert!(report.skipped.iter().any(|m| m.contains("not orca's")));
-    }
-
-    #[test]
-    fn attribution_guard_overwrites_its_own_prior_version() {
-        let home = tempfile::tempdir().unwrap();
-        let dir = home.path().join(".claude/hooks");
-        std::fs::create_dir_all(&dir).unwrap();
-        let hook = dir.join("block-coauthor.sh");
-        std::fs::write(
-            &hook,
-            "#!/usr/bin/env bash\n# orca-managed: Claude attribution guard\n# old\n",
-        )
-        .unwrap();
-
-        let mut report = InstallReport::new();
-        step_claude_attribution_guard(home.path(), &mut report);
-
-        let body = std::fs::read_to_string(&hook).unwrap();
-        assert!(
-            body.contains("patterns=("),
-            "stale orca version must be refreshed"
-        );
-        assert!(report.errors.is_empty());
     }
 
     #[test]
@@ -1332,111 +797,6 @@ mod tests {
             contract::config::docs::get("DELEGATION.md").unwrap()
         );
         assert!(report.errors.is_empty());
-    }
-
-    #[test]
-    fn claude_md_writes_directive_file() {
-        let home = tempfile::tempdir().unwrap();
-        let mut report = InstallReport::new();
-        step_claude_md(home.path(), &mut report);
-
-        let md = home.path().join(".claude/CLAUDE.md");
-        assert!(md.is_file());
-        let body = std::fs::read_to_string(&md).unwrap();
-        assert!(body.starts_with(GLOBAL_CLAUDE_MD));
-        assert!(report.errors.is_empty());
-        assert!(
-            report
-                .done
-                .iter()
-                .any(|m| m.contains("orca-first directive"))
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn claude_md_replaces_prior_symlink_without_following_it() {
-        let home = tempfile::tempdir().unwrap();
-        let claude_dir = home.path().join(".claude");
-        std::fs::create_dir_all(&claude_dir).unwrap();
-        let repo_file = home.path().join("repo_claude.md");
-        std::fs::write(&repo_file, "ORIGINAL REPO CONTENT").unwrap();
-        let link = claude_dir.join("CLAUDE.md");
-        std::os::unix::fs::symlink(&repo_file, &link).unwrap();
-
-        let mut report = InstallReport::new();
-        step_claude_md(home.path(), &mut report);
-
-        assert!(!is_symlink(&link));
-        assert_eq!(
-            std::fs::read_to_string(&repo_file).unwrap(),
-            "ORIGINAL REPO CONTENT"
-        );
-        assert!(report.errors.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn claude_md_clears_legacy_vault_symlink() {
-        let home = tempfile::tempdir().unwrap();
-        let vault = home.path().join(APP_STATE_DIR);
-        std::fs::create_dir_all(&vault).unwrap();
-        let legacy_target = home.path().join("legacy_target.md");
-        std::fs::write(&legacy_target, "x").unwrap();
-        let legacy = vault.join("CLAUDE.md");
-        std::os::unix::fs::symlink(&legacy_target, &legacy).unwrap();
-
-        let mut report = InstallReport::new();
-        step_claude_md(home.path(), &mut report);
-
-        assert!(!legacy.exists(), "legacy vault symlink must be removed");
-        assert!(report.errors.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn memory_symlinks_creates_global_link() {
-        let home = tempfile::tempdir().unwrap();
-        let mut report = InstallReport::new();
-        step_memory_symlinks(home.path(), &mut report);
-
-        let global_slug = path_to_slug(home.path());
-        let link = home
-            .path()
-            .join(".claude/projects")
-            .join(global_slug)
-            .join("memory");
-        assert!(is_symlink(&link), "global memory link must exist");
-        let target = home.path().join(APP_STATE_DIR).join("memory/global");
-        assert_eq!(std::fs::read_link(&link).unwrap(), target);
-        assert!(report.errors.is_empty());
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn memory_symlinks_backs_up_existing_real_dir() {
-        let home = tempfile::tempdir().unwrap();
-        let global_slug = path_to_slug(home.path());
-        let project_dir = home.path().join(".claude/projects").join(&global_slug);
-        std::fs::create_dir_all(project_dir.join("memory")).unwrap();
-        std::fs::write(project_dir.join("memory/note.md"), "keep me").unwrap();
-
-        let mut report = InstallReport::new();
-        step_memory_symlinks(home.path(), &mut report);
-
-        let backup = project_dir.join("memory.bak");
-        assert!(backup.is_dir());
-        assert_eq!(
-            std::fs::read_to_string(backup.join("note.md")).unwrap(),
-            "keep me"
-        );
-        assert!(is_symlink(&project_dir.join("memory")));
-        assert!(
-            report
-                .done
-                .iter()
-                .any(|m| m.contains("backed up existing dir"))
-        );
     }
 
     #[test]
@@ -1572,105 +932,6 @@ mod tests {
         step_remove_binary(home.path(), &mut report);
         assert!(!bin.exists());
         assert!(report.done.iter().any(|m| m.contains("removed")));
-    }
-
-    #[test]
-    fn remove_claude_md_all_absent_skips() {
-        let home = tempfile::tempdir().unwrap();
-        let mut report = InstallReport::new();
-        step_remove_claude_md(home.path(), &mut report);
-        assert!(report.errors.is_empty());
-        assert!(
-            report
-                .skipped
-                .iter()
-                .any(|m| m.contains("vault CLAUDE.md: not present"))
-        );
-        assert!(
-            report
-                .skipped
-                .iter()
-                .any(|m| m.contains("~/.claude/CLAUDE.md: not present"))
-        );
-    }
-
-    #[test]
-    fn remove_claude_md_removes_orca_managed_file() {
-        let home = tempfile::tempdir().unwrap();
-        let claude_dir = home.path().join(".claude");
-        std::fs::create_dir_all(&claude_dir).unwrap();
-        std::fs::write(claude_dir.join("CLAUDE.md"), GLOBAL_CLAUDE_MD).unwrap();
-
-        let mut report = InstallReport::new();
-        step_remove_claude_md(home.path(), &mut report);
-        assert!(!claude_dir.join("CLAUDE.md").exists());
-        assert!(
-            report
-                .done
-                .iter()
-                .any(|m| m == "~/.claude/CLAUDE.md: removed")
-        );
-    }
-
-    #[test]
-    fn remove_claude_md_keeps_user_modified_file() {
-        let home = tempfile::tempdir().unwrap();
-        let claude_dir = home.path().join(".claude");
-        std::fs::create_dir_all(&claude_dir).unwrap();
-        let md = claude_dir.join("CLAUDE.md");
-        std::fs::write(&md, "user's own directives").unwrap();
-
-        let mut report = InstallReport::new();
-        step_remove_claude_md(home.path(), &mut report);
-        assert!(md.exists(), "user-modified file must be left in place");
-        assert!(report.skipped.iter().any(|m| m.contains("user-modified")));
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn remove_claude_md_removes_legacy_symlinks() {
-        let home = tempfile::tempdir().unwrap();
-        let vault = home.path().join(APP_STATE_DIR);
-        let claude_dir = home.path().join(".claude");
-        std::fs::create_dir_all(&vault).unwrap();
-        std::fs::create_dir_all(&claude_dir).unwrap();
-        let target = home.path().join("target.md");
-        std::fs::write(&target, "x").unwrap();
-        std::os::unix::fs::symlink(&target, vault.join("CLAUDE.md")).unwrap();
-        std::os::unix::fs::symlink(&target, claude_dir.join("CLAUDE.md")).unwrap();
-
-        let mut report = InstallReport::new();
-        step_remove_claude_md(home.path(), &mut report);
-
-        assert!(!vault.join("CLAUDE.md").exists());
-        assert!(!claude_dir.join("CLAUDE.md").exists());
-        assert!(
-            report
-                .done
-                .iter()
-                .any(|m| m.contains("vault CLAUDE.md: removed legacy symlink"))
-        );
-        assert!(
-            report
-                .done
-                .iter()
-                .any(|m| m.contains("~/.claude/CLAUDE.md: removed legacy symlink"))
-        );
-        assert!(target.exists());
-    }
-
-    #[test]
-    fn remove_claude_md_keeps_regular_vault_file() {
-        let home = tempfile::tempdir().unwrap();
-        let vault = home.path().join(APP_STATE_DIR);
-        std::fs::create_dir_all(&vault).unwrap();
-        let vault_md = vault.join("CLAUDE.md");
-        std::fs::write(&vault_md, "plain user file").unwrap();
-
-        let mut report = InstallReport::new();
-        step_remove_claude_md(home.path(), &mut report);
-        assert!(vault_md.exists(), "a plain vault file is user-owned");
-        assert!(report.skipped.iter().any(|m| m.contains("not a symlink")));
     }
 
     #[cfg(unix)]
@@ -1990,38 +1251,6 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn claude_md_errors_when_dot_claude_is_a_file() {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::write(home.path().join(".claude"), b"blocker").unwrap();
-        let mut report = InstallReport::new();
-        step_claude_md(home.path(), &mut report);
-        assert!(report.done.is_empty());
-        assert!(
-            report
-                .errors
-                .iter()
-                .any(|m| m.contains("~/.claude: mkdir failed"))
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn attribution_guard_errors_when_claude_dir_is_a_file() {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::write(home.path().join(".claude"), b"blocker").unwrap();
-        let mut report = InstallReport::new();
-        step_claude_attribution_guard(home.path(), &mut report);
-        assert!(report.done.is_empty());
-        assert!(
-            report
-                .errors
-                .iter()
-                .any(|m| m.contains("attribution guard: mkdir"))
-        );
-    }
-
-    #[cfg(unix)]
-    #[test]
     fn install_binary_errors_when_local_is_a_file() {
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join(".local"), b"blocker").unwrap();
@@ -2075,31 +1304,6 @@ mod tests {
                 .iter()
                 .any(|m| m.contains("lbl: symlink failed"))
         );
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn memory_symlinks_reports_error_when_backup_rename_fails() {
-        let home = tempfile::tempdir().unwrap();
-        let global_slug = path_to_slug(home.path());
-        let project_dir = home.path().join(".claude/projects").join(&global_slug);
-        std::fs::create_dir_all(project_dir.join("memory")).unwrap();
-        std::fs::create_dir_all(project_dir.join("memory.bak/occupied")).unwrap();
-        std::fs::write(project_dir.join("memory.bak/occupied/f"), b"x").unwrap();
-
-        let mut report = InstallReport::new();
-        step_memory_symlinks(home.path(), &mut report);
-
-        assert!(
-            report
-                .errors
-                .iter()
-                .any(|m| m.contains("cannot back up existing dir")),
-            "expected backup-rename error, got {:?}",
-            report.errors
-        );
-        assert!(!is_symlink(&project_dir.join("memory")));
-        assert!(project_dir.join("memory").is_dir());
     }
 
     #[test]
@@ -2171,103 +1375,6 @@ mod tests {
     }
 
     #[test]
-    fn mcp_registration_writes_entry_into_a_clean_home() {
-        let home = tempfile::tempdir().unwrap();
-        let mut report = InstallReport::new();
-        step_mcp_registration(&InstallEnv::default(), home.path(), &mut report);
-
-        let cfg: contract::JsonAny = serde_json::from_str(
-            &std::fs::read_to_string(home.path().join(".claude.json")).unwrap(),
-        )
-        .unwrap();
-        let entry = &cfg.0["mcpServers"][APP_MCP_SERVER];
-        assert_eq!(entry["type"], "http");
-        assert!(
-            entry["url"].as_str().unwrap().ends_with("/api/mcp"),
-            "expected the daemon MCP endpoint, got {:?}",
-            entry["url"]
-        );
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-    }
-
-    #[test]
-    fn mcp_registration_is_idempotent_and_refuses_to_touch_invalid_json() {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join(".claude.json");
-
-        let mut first = InstallReport::new();
-        step_mcp_registration(&InstallEnv::default(), home.path(), &mut first);
-        let mut second = InstallReport::new();
-        step_mcp_registration(&InstallEnv::default(), home.path(), &mut second);
-        assert!(
-            second.skipped.iter().any(|m| m.contains("already correct")),
-            "second pass should skip, got {:?}",
-            second.skipped
-        );
-
-        std::fs::write(&path, "not json at all").unwrap();
-        let mut third = InstallReport::new();
-        step_mcp_registration(&InstallEnv::default(), home.path(), &mut third);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "not json at all");
-        assert!(third.errors.iter().any(|m| m.contains("not valid JSON")));
-    }
-
-    #[test]
-    fn remove_mcp_purges_current_and_legacy_names_everywhere() {
-        let home = tempfile::tempdir().unwrap();
-        let path = home.path().join(".claude.json");
-        std::fs::write(
-            &path,
-            serde_json::to_string(&serde_json::json!({
-                "mcpServers": {
-                    APP_MCP_SERVER: { "type": "http" },
-                    APP_MCP_SERVER_LEGACY: { "type": "stdio" },
-                    "other": { "type": "stdio" }
-                },
-                "projects": {
-                    "/a": { "mcpServers": { APP_MCP_SERVER_LEGACY: {} } }
-                }
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-
-        let mut report = InstallReport::new();
-        step_remove_mcp(home.path(), &mut report);
-
-        let cfg: contract::JsonAny =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        let cfg = cfg.0;
-        assert!(cfg["mcpServers"].get(APP_MCP_SERVER).is_none());
-        assert!(cfg["mcpServers"].get(APP_MCP_SERVER_LEGACY).is_none());
-        assert!(
-            cfg["projects"]["/a"]["mcpServers"]
-                .get(APP_MCP_SERVER_LEGACY)
-                .is_none()
-        );
-        assert_eq!(cfg["mcpServers"]["other"]["type"], "stdio");
-        assert!(report.errors.is_empty(), "{:?}", report.errors);
-    }
-
-    #[test]
-    fn remove_mcp_skips_when_nothing_is_registered() {
-        let home = tempfile::tempdir().unwrap();
-        let mut report = InstallReport::new();
-        step_remove_mcp(home.path(), &mut report);
-
-        assert!(report.errors.is_empty());
-        assert!(report.done.is_empty());
-        assert!(
-            report
-                .skipped
-                .iter()
-                .any(|m| m.contains("no Claude client config") || m.contains("not registered")),
-            "expected a skip, got {:?}",
-            report.skipped
-        );
-    }
-
-    #[test]
     fn cmd_uninstall_report_happy_path_on_clean_home() {
         let home = tempfile::tempdir().unwrap();
         let report = uninstall_report(&InstallEnv {
@@ -2285,8 +1392,8 @@ mod tests {
             report
                 .skipped
                 .iter()
-                .any(|m| m.contains("no Claude client config to clean")),
-            "mcp remove should skip: {:?}",
+                .any(|m| m.contains("no agent host registered")),
+            "agent host removal should skip: {:?}",
             report.skipped
         );
         assert!(
@@ -2296,25 +1403,6 @@ mod tests {
                 .any(|m| m.contains("binary: not found")),
             "binary removal should skip on a clean home: {:?}",
             report.skipped
-        );
-    }
-
-    #[test]
-    fn remove_claude_md_keeps_regular_dot_claude_file_that_is_not_ours() {
-        let home = tempfile::tempdir().unwrap();
-        let claude_dir = home.path().join(".claude");
-        std::fs::create_dir_all(&claude_dir).unwrap();
-        let md = claude_dir.join("CLAUDE.md");
-        std::fs::write(&md, "hand-written directives, definitely not orca's").unwrap();
-        let mut report = InstallReport::new();
-        step_remove_claude_md(home.path(), &mut report);
-        assert!(md.exists(), "a user-modified regular file must survive");
-        assert!(report.errors.is_empty());
-        assert!(
-            report
-                .skipped
-                .iter()
-                .any(|m| m.contains("~/.claude/CLAUDE.md: user-modified"))
         );
     }
 

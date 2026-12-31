@@ -9,8 +9,8 @@ const KEY_AGENT_MODEL_SUFFIX: &str = ".model_id";
 #[derive(Debug, Clone)]
 pub enum Resolution {
     Local(Model),
-    ServerClaude(Model),
-    DelegateToClaudeCode,
+    Server(Model),
+    DelegateToAgentHost,
 }
 
 fn agent_pin_key(agent: &str) -> String {
@@ -75,27 +75,29 @@ pub fn decide(row: &db::models::Model) -> Result<Resolution> {
                 url,
             }))
         }
-        "anthropic" => {
-            let conn = db::open_default()?;
-            let key = db::settings::secret_get(&conn, &format!("model.{}.api_key", row.id))?;
-            if key.is_none() {
-                anyhow::bail!(
-                    "model '{}' (anthropic) has no API key — store one with `models patch --api-key …`",
-                    row.id
-                );
-            }
-            Ok(Resolution::ServerClaude(Model::Claude(
-                row.model_name.clone(),
-            )))
+        "backend" => {
+            let backend = row
+                .endpoint
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("model '{}' names no backend", row.id))?;
+            Ok(Resolution::Server(Model::Backend {
+                backend,
+                id: row.model_name.clone(),
+            }))
         }
-        "claude-code" => Ok(Resolution::DelegateToClaudeCode),
+        "agent-host" => Ok(Resolution::DelegateToAgentHost),
         other => anyhow::bail!("unknown provider '{other}' in model '{}'", row.id),
     }
 }
 
 pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Model> {
     match &config.default_model {
-        Model::Claude(id) if !id.is_empty() => return Ok(Model::Claude(id.clone())),
+        Model::Backend { backend, id } if !id.is_empty() => {
+            return Ok(Model::Backend {
+                backend: backend.clone(),
+                id: id.clone(),
+            });
+        }
         Model::LMStudio { id, url } if !id.is_empty() => {
             return Ok(Model::LMStudio {
                 id: id.clone(),
@@ -108,13 +110,13 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
                 url: url.clone(),
             });
         }
-        Model::Claude(_) | Model::LMStudio { .. } | Model::Ollama { .. } => {}
+        Model::Backend { .. } | Model::LMStudio { .. } | Model::Ollama { .. } => {}
     }
 
     if let Ok(conn) = db::open_default()
         && let Ok(Some(row)) = db::models::default(&conn)
         && let Ok(res) = decide(&row)
-        && let Resolution::Local(m) | Resolution::ServerClaude(m) = res
+        && let Resolution::Local(m) | Resolution::Server(m) = res
     {
         return Ok(m);
     }
@@ -134,9 +136,9 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
 pub fn estimate_context_window(model: &Model) -> usize {
     use crate::discovery::classify_model;
     match model {
-        Model::Claude(id) => classify_model(id, "claude").context_window,
-        Model::LMStudio { id, .. } => classify_model(id, "lmstudio").context_window,
-        Model::Ollama { id, .. } => classify_model(id, "ollama").context_window,
+        Model::Backend { id, .. } | Model::LMStudio { id, .. } | Model::Ollama { id, .. } => {
+            classify_model(id).context_window
+        }
     }
 }
 
@@ -170,9 +172,18 @@ mod tests {
     }
 
     #[test]
-    fn claude_code_routes_delegate() {
-        let r = decide(&row("claude-code", None, "")).unwrap();
-        assert!(matches!(r, Resolution::DelegateToClaudeCode));
+    fn agent_host_routes_delegate() {
+        let r = decide(&row("agent-host", None, "")).unwrap();
+        assert!(matches!(r, Resolution::DelegateToAgentHost));
+    }
+
+    #[test]
+    fn backend_row_routes_to_its_named_backend() {
+        let r = decide(&row("backend", Some("remote"), "big")).unwrap();
+        assert!(
+            matches!(r, Resolution::Server(Model::Backend { ref backend, ref id }) if backend == "remote" && id == "big")
+        );
+        assert!(decide(&row("backend", None, "big")).is_err());
     }
 
     #[test]

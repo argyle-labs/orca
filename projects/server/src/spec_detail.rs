@@ -87,7 +87,6 @@ mod tests {
 
     fn empty_ctx() -> ToolCtx {
         ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {

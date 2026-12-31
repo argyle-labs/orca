@@ -10,7 +10,6 @@ use crate::contract::config::{Config, DevMode, Model, OrcaEnv, Ports};
 #[must_use]
 pub fn minimal_ctx(env: OrcaEnv) -> ToolCtx {
     let config = Config {
-        anthropic_api_key: None,
         lmstudio_url: String::new(),
         ollama_url: String::new(),
         default_model: Model::LMStudio {

@@ -5,7 +5,7 @@ description: Memory system — types, when to save, how to save, file format
 
 # Memory System
 
-Memory files are written to `~/.claude/projects/*/memory/` which symlinks into `~/.orca/memory/<project>/` (git-tracked in dotfiles).
+Memory files are written to the agent host's per-project memory directory, which symlinks into `~/.orca/memory/<project>/` (git-tracked in dotfiles).
 
 Prefer `orca memory` CLI commands when available:
 ```sh
@@ -41,7 +41,7 @@ Save when: learning about external resources (Linear projects, Grafana boards, S
 - Code patterns, architecture, file paths — derivable from current code
 - Git history — `git log` is authoritative
 - Debugging recipes — the fix is in the code; context belongs in the commit message
-- Anything in CLAUDE.md or config files
+- Anything in the global instructions or config files
 - Ephemeral task details or current conversation state
 
 # File Format

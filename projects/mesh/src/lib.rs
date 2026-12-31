@@ -2233,7 +2233,6 @@ mod tests {
         assert_eq!(<MeshCreate as OrcaToolDef>::REQUIRED_ROLE, "admin");
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {
@@ -5284,7 +5283,6 @@ mod handler_dispatch_tests {
 
     fn empty_ctx() -> ToolCtx {
         ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {

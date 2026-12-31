@@ -104,7 +104,7 @@ The session holds a `Vec<Message>` of conversation history. The user's input is 
 
 ### Step 4: `ModelBackend::chat()` called
 
-`chat()` calls `self.backend.chat(...)`, passing the full history, the tool definitions, the system prompt, a `CancellationToken`, and the `OutputSink`. `self.backend` is a `Box<dyn ModelBackend>` whose concrete type (Claude / LM Studio / Ollama) was fixed at session creation. The backend serializes the messages to its provider's format and issues a streaming request — for `ClaudeBackend`, a streaming POST to the Anthropic Messages API (see [`projects/model/src/backend/claude.rs`](../../projects/model/src/backend/claude.rs)).
+`chat()` calls `self.backend.chat(...)`, passing the full history, the tool definitions, the system prompt, a `CancellationToken`, and the `OutputSink`. `self.backend` is a `Box<dyn ModelBackend>` whose concrete type (a plugin backend / LM Studio / Ollama) was fixed at session creation. The backend serializes the messages to its provider's format and issues the request — for `RemoteBackend`, a `chat` call on the plugin registered for the `model_backend` seam (see [`projects/model/src/backend/remote.rs`](../../projects/model/src/backend/remote.rs)).
 
 ### Step 5: Stream parsed, tokens written to output
 
@@ -124,7 +124,7 @@ server/src/main.rs                        ← entry point, ProjectContext + Sess
 conversation/src/sessions/session/mod.rs  ← Session, new(), run()
 conversation/src/sessions/session/chat.rs ← conversation loop, tool dispatch
 model/src/backend/mod.rs                  ← ModelBackend trait, OutputSink
-model/src/backend/claude.rs               ← HTTP call, stream parsing
+model/src/backend/remote.rs               ← hand-off to the model backend plugin
 ```
 
 ---

@@ -1,3 +1,4 @@
+pub mod agent_hosts;
 pub mod capability_index;
 pub mod commands;
 pub mod config_tools;
@@ -16,7 +17,6 @@ pub mod install_status;
 pub mod lxc_dev;
 pub mod lxc_exec;
 pub mod maintenance;
-pub mod mcp_client_config;
 pub mod package;
 pub mod plugin_pin;
 pub mod privilege_tools;

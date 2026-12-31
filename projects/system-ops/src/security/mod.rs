@@ -275,7 +275,6 @@ mod tests {
         const _: () = assert!(<SecurityScan as contract::OrcaToolDef>::CORE_PLANNED);
         let dir = tempfile::tempdir().unwrap();
         let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: contract::config::Model::LMStudio {

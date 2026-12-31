@@ -21,7 +21,6 @@ pub(crate) fn collect(cfg: &Config) -> Result<Vec<DoctorEntry>> {
     entries.extend(agent_entries(cfg));
     entries.push(logs_entry(cfg));
     entries.push(memory_entry(cfg)?);
-    entries.push(auth_entry(cfg));
     entries.extend(service_entries());
     entries.extend(ci_runner_entries());
     Ok(entries)
@@ -96,18 +95,6 @@ fn memory_entry(cfg: &Config) -> Result<DoctorEntry> {
         .filter(|e| e.path().is_dir())
         .count();
     Ok(entry("memory", "ok", format!("memory root: {n} projects")))
-}
-
-fn auth_entry(cfg: &Config) -> DoctorEntry {
-    if cfg.anthropic_api_key.is_some() {
-        entry("auth", "ok", "anthropic key configured".into())
-    } else {
-        entry(
-            "auth",
-            "warn",
-            "anthropic key not set (escalation unavailable)".into(),
-        )
-    }
 }
 
 fn service_entries() -> Vec<DoctorEntry> {
@@ -199,9 +186,8 @@ mod tests {
         entries.iter().filter(|e| e.category == category).collect()
     }
 
-    fn cfg(app_dir: PathBuf, memory_root: PathBuf, api_key: Option<String>) -> Config {
+    fn cfg(app_dir: PathBuf, memory_root: PathBuf) -> Config {
         Config {
-            anthropic_api_key: api_key,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {
@@ -236,7 +222,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let app = tmp.path().join("no-vault");
         let mem = tmp.path().join("no-memory");
-        let entries = collect(&cfg(app, mem, None)).unwrap();
+        let entries = collect(&cfg(app, mem)).unwrap();
 
         let vault = find(&entries, "vault");
         assert_eq!(vault.len(), 1);
@@ -263,7 +249,7 @@ mod tests {
         std::fs::create_dir_all(mem.join("proj-a")).unwrap();
         std::fs::create_dir_all(mem.join("proj-b")).unwrap();
 
-        let entries = collect(&cfg(app, mem, None)).unwrap();
+        let entries = collect(&cfg(app, mem)).unwrap();
 
         let vault = find(&entries, "vault");
         assert_eq!(vault[0].status, "ok");
@@ -283,7 +269,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let app = tmp.path().join("vault");
         std::fs::create_dir_all(&app).unwrap();
-        let entries = collect(&cfg(app, tmp.path().join("m"), None)).unwrap();
+        let entries = collect(&cfg(app, tmp.path().join("m"))).unwrap();
 
         let agents_entry = find(&entries, "agents")
             .into_iter()
@@ -293,34 +279,11 @@ mod tests {
     }
 
     #[test]
-    fn auth_warn_when_key_absent() {
-        let tmp = tempfile::tempdir().unwrap();
-        let app = tmp.path().join("vault");
-        std::fs::create_dir_all(&app).unwrap();
-        let entries = collect(&cfg(app, tmp.path().join("m"), None)).unwrap();
-        let auth = find(&entries, "auth");
-        assert_eq!(auth.len(), 1);
-        assert_eq!(auth[0].status, "warn");
-        assert!(auth[0].message.contains("not set"));
-    }
-
-    #[test]
-    fn auth_ok_when_key_present() {
-        let tmp = tempfile::tempdir().unwrap();
-        let app = tmp.path().join("vault");
-        std::fs::create_dir_all(&app).unwrap();
-        let entries = collect(&cfg(app, tmp.path().join("m"), Some("sk-x".into()))).unwrap();
-        let auth = find(&entries, "auth");
-        assert_eq!(auth[0].status, "ok");
-        assert_eq!(auth[0].message, "anthropic key configured");
-    }
-
-    #[test]
     fn the_service_check_always_reports_something() {
         let tmp = tempfile::tempdir().unwrap();
         let app = tmp.path().join("vault");
         std::fs::create_dir_all(&app).unwrap();
-        let entries = collect(&cfg(app, tmp.path().join("m"), None)).unwrap();
+        let entries = collect(&cfg(app, tmp.path().join("m"))).unwrap();
         let services = find(&entries, "services");
         assert!(!services.is_empty(), "no services entry emitted");
         for e in &services {
@@ -342,7 +305,7 @@ mod tests {
         std::fs::create_dir_all(mem.join("only-dir")).unwrap();
         std::fs::write(mem.join("loose-file.md"), "x").unwrap();
 
-        let entries = collect(&cfg(app, mem, None)).unwrap();
+        let entries = collect(&cfg(app, mem)).unwrap();
         let memory = find(&entries, "memory");
         assert!(memory[0].message.contains("1 projects"));
     }

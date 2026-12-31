@@ -75,7 +75,7 @@ pub struct SystemInstallArgs {
     domain = "system",
     verb = "install",
     local_only = true,
-    description = "Create/install orca on this host (`action=install`). Always wires the user-level install (binary, ~/.claude symlinks, MCP registration, PKI). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool. `local_only`: an install is a host-local action, never peer-dispatchable."
+    description = "Create/install orca on this host (`action=install`). Always wires the user-level install (binary, PKI, and every registered agent host). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool. `local_only`: an install is a host-local action, never peer-dispatchable."
 )]
 fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallReport {
     let SystemCreateAction::Install = args.action;
@@ -146,7 +146,7 @@ pub enum SystemDeleteOutput {
     domain = "system",
     verb = "uninstall",
     local_only = true,
-    description = "Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, MCP registration, CLAUDE.md symlinks, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`). `local_only`: both act on host-local processes/state and are never peer-dispatchable."
+    description = "Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, what each agent host set up, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`). `local_only`: both act on host-local processes/state and are never peer-dispatchable."
 )]
 fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDeleteOutput {
     match args.action {

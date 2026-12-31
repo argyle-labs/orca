@@ -1512,7 +1512,6 @@ pub(crate) mod tests {
         use contract::config::{Config, Model};
         contract::swr::set_first_fill_budget(std::time::Duration::from_mins(2));
         contract::ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {

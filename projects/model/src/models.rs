@@ -1,4 +1,4 @@
-use crate::discovery::{DiscoveredModel, EndpointProbe, claude_models, probe_endpoints};
+use crate::discovery::{DiscoveredModel, EndpointProbe, backend_models, probe_endpoints};
 use contract::api::{Finding, Health, HealthState, Mutation};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
@@ -18,10 +18,10 @@ use utils::id::Id;
     description = "Where a model runs."
 )]
 pub enum ModelProvider {
-    Anthropic,
+    Backend,
     Lmstudio,
     Ollama,
-    ClaudeCode,
+    AgentHost,
     #[default]
     #[orca(other)]
     Unknown,
@@ -30,28 +30,23 @@ pub enum ModelProvider {
 impl ModelProvider {
     const fn stored(self) -> &'static str {
         match self {
-            Self::Anthropic => "anthropic",
+            Self::Backend => "backend",
             Self::Lmstudio => "lmstudio",
             Self::Ollama => "ollama",
-            Self::ClaudeCode => "claude-code",
+            Self::AgentHost => "agent-host",
             Self::Unknown => "unknown",
         }
     }
 
     fn of_stored(stored: &str) -> Self {
-        [
-            Self::Anthropic,
-            Self::Lmstudio,
-            Self::Ollama,
-            Self::ClaudeCode,
-        ]
-        .into_iter()
-        .find(|provider| provider.stored() == stored)
-        .unwrap_or_default()
+        [Self::Backend, Self::Lmstudio, Self::Ollama, Self::AgentHost]
+            .into_iter()
+            .find(|provider| provider.stored() == stored)
+            .unwrap_or_default()
     }
 
     const fn takes_endpoint(self) -> bool {
-        matches!(self, Self::Lmstudio | Self::Ollama)
+        matches!(self, Self::Lmstudio | Self::Ollama | Self::Backend)
     }
 }
 
@@ -73,12 +68,12 @@ pub struct OrcaModel {
     pub provider: ModelProvider,
     #[orca(
         optional,
-        description = "The server a local provider is reached at: a URL, or `member://<system-id>:<port>[/<path>]` for a mesh member.",
+        description = "The server a local provider is reached at: a URL, or `member://<system-id>:<port>[/<path>]` for a mesh member. For `backend`, the name of the plugin backend that serves the model.",
         search
     )]
     pub endpoint: Option<String>,
     #[orca(
-        description = "The provider's name for the model, e.g. `llama3:70b`; empty for `claude-code`.",
+        description = "The provider's name for the model, e.g. `llama3:70b`; empty for `agent-host`.",
         search
     )]
     pub model_name: String,
@@ -112,7 +107,7 @@ pub struct ModelDraft {
     #[arg(long)]
     #[orca(
         optional,
-        description = "Required for `lmstudio` and `ollama`, refused for the others."
+        description = "Required for `lmstudio`, `ollama` and `backend`, refused for `agent-host`."
     )]
     pub endpoint: Option<String>,
     #[arg(long, default_value = "")]
@@ -203,7 +198,7 @@ fn validate(provider: ModelProvider, endpoint: Option<&str>) -> anyhow::Result<(
     if provider == ModelProvider::Unknown {
         return Err(OrcaError::invalid_field(
             "provider",
-            "give one of anthropic, lmstudio, ollama, claude-code",
+            "give one of backend, lmstudio, ollama, agent-host",
         ));
     }
     match (provider.takes_endpoint(), endpoint) {
@@ -215,6 +210,15 @@ fn validate(provider: ModelProvider, endpoint: Option<&str>) -> anyhow::Result<(
             "endpoint",
             format!("provider `{}` needs an endpoint URL", provider.stored()),
         )),
+        (true, Some(backend)) if provider == ModelProvider::Backend => {
+            if backend.trim().is_empty() {
+                return Err(OrcaError::invalid_field(
+                    "endpoint",
+                    "name the plugin backend that serves the model",
+                ));
+            }
+            Ok(())
+        }
         (true, Some(endpoint)) => crate::backend::member::MemberEndpoint::parse(endpoint)
             .transpose()
             .map(|_| ())
@@ -235,7 +239,7 @@ fn nonblank_key(api_key: &str) -> anyhow::Result<&str> {
 }
 
 fn health(provider: ModelProvider, api_key_masked: Option<&String>) -> Health {
-    if provider != ModelProvider::Anthropic || api_key_masked.is_some() {
+    if provider != ModelProvider::Backend || api_key_masked.is_some() {
         return Health {
             state: HealthState::Ok,
             findings: Vec::new(),
@@ -245,7 +249,7 @@ fn health(provider: ModelProvider, api_key_masked: Option<&String>) -> Health {
         state: HealthState::Degraded,
         findings: vec![Finding {
             id: "models.no_api_key".to_owned(),
-            cause: "An anthropic model has no API key, so agents using it cannot run.".to_owned(),
+            cause: "A backend model has no API key, so its backend may refuse it.".to_owned(),
             remediation: vec![
                 ManualSteps::new("Store an API key")
                     .step(
@@ -275,6 +279,23 @@ fn item(conn: &rusqlite::Connection, row: db::models::Model) -> anyhow::Result<O
         api_key_masked,
         created_at: row.created_at,
     })
+}
+
+#[must_use]
+pub fn backend_api_key(backend: &str, model: &str) -> Option<String> {
+    db::pool::Db::process()
+        .read(|conn| {
+            let Some(row) = db::models::list(conn)?.into_iter().find(|row| {
+                row.provider == ModelProvider::Backend.stored()
+                    && row.endpoint.as_deref() == Some(backend)
+                    && row.model_name == model
+            }) else {
+                return Ok(None);
+            };
+            db::settings::secret_get(conn, &key_name(&row.id))
+        })
+        .ok()
+        .flatten()
 }
 
 fn all_in(conn: &rusqlite::Connection) -> anyhow::Result<Vec<OrcaModel>> {
@@ -481,9 +502,11 @@ impl Resource for OrcaModel {
     description = "One probed backend and the models it currently serves."
 )]
 pub struct BackendStatus {
-    #[orca(description = "Backend kind: \"anthropic\" / \"lmstudio\" / \"ollama\".")]
+    #[orca(
+        description = "Backend kind: \"lmstudio\" / \"ollama\", or the name of a plugin backend."
+    )]
     pub backend: String,
-    #[orca(description = "Base URL probed (empty for the Anthropic API).")]
+    #[orca(description = "Base URL probed (empty for a plugin backend).")]
     pub url: String,
     #[orca(description = "Whether the backend answered its model listing.")]
     pub reachable: bool,
@@ -512,7 +535,7 @@ pub struct BackendsCheckArgs {}
     verb = "backends_check",
     role = "read",
     remote_admin = true,
-    description = "Probe every configured LLM backend (DB-registered providers + the `LMSTUDIO_URL` / `OLLAMA_URL` env defaults + the Anthropic API if a key is configured) and report which are reachable and what they serve right now. Availability is dynamic, so this reflects live state at call time, not stored configuration."
+    description = "Probe every configured LLM backend (DB-registered providers + the `LMSTUDIO_URL` / `OLLAMA_URL` env defaults + every plugin model backend) and report which are reachable and what they serve right now. Availability is dynamic, so this reflects live state at call time, not stored configuration."
 )]
 async fn model_backends_check(
     _args: BackendsCheckArgs,
@@ -520,13 +543,13 @@ async fn model_backends_check(
 ) -> anyhow::Result<BackendsCheckOutput> {
     Ok(backends_report(
         probe_endpoints(&ctx.config).await,
-        claude_models(&ctx.config),
+        backend_models().await,
     ))
 }
 
 fn backends_report(
     probes: Vec<EndpointProbe>,
-    claude: Vec<DiscoveredModel>,
+    offered: Vec<DiscoveredModel>,
 ) -> BackendsCheckOutput {
     let ids = |models: Vec<DiscoveredModel>| models.into_iter().map(|m| m.id).collect();
     let mut backends: Vec<BackendStatus> = probes
@@ -548,15 +571,25 @@ fn backends_report(
             },
         })
         .collect();
-    if !claude.is_empty() {
-        backends.push(BackendStatus {
-            backend: "claude".into(),
-            url: String::new(),
-            reachable: true,
-            models: ids(claude),
-            error: None,
-        });
+    let mut by_backend: std::collections::BTreeMap<String, Vec<DiscoveredModel>> =
+        std::collections::BTreeMap::new();
+    for model in offered {
+        by_backend
+            .entry(model.backend.clone())
+            .or_default()
+            .push(model);
     }
+    backends.extend(
+        by_backend
+            .into_iter()
+            .map(|(backend, models)| BackendStatus {
+                backend,
+                url: String::new(),
+                reachable: true,
+                models: ids(models),
+                error: None,
+            }),
+    );
     let total_models =
         u32::try_from(backends.iter().map(|b| b.models.len()).sum::<usize>()).unwrap_or(u32::MAX);
     BackendsCheckOutput {
@@ -575,7 +608,7 @@ mod tests {
             id: id.into(),
             backend: backend.into(),
             url: String::new(),
-            capabilities: crate::discovery::classify_model(id, backend),
+            capabilities: crate::discovery::classify_model(id),
         }
     }
 
@@ -596,7 +629,7 @@ mod tests {
                     )),
                 },
             ],
-            vec![discovered("claude-opus", "claude")],
+            vec![discovered("big", "remote")],
         );
         let summary: Vec<_> = report
             .backends
@@ -615,7 +648,7 @@ mod tests {
             vec![
                 ("lmstudio", true, 1, None),
                 ("ollama", false, 0, Some("connection refused")),
-                ("claude", true, 1, None),
+                ("remote", true, 1, None),
             ]
         );
         assert_eq!(report.total_models, 2);
@@ -668,7 +701,6 @@ mod tests {
         use contract::config::{Config, Model};
         use std::path::PathBuf;
         let cfg = Config {
-            anthropic_api_key: None,
             lmstudio_url: "http://localhost:1234".into(),
             ollama_url: "http://localhost:11434".into(),
             default_model: Model::LMStudio {
@@ -687,16 +719,16 @@ mod tests {
 
     #[test]
     fn key_name_wraps_the_name_in_a_secret_path() {
-        assert_eq!(key_name("claude-opus"), "model.claude-opus.api_key");
+        assert_eq!(key_name("big-model"), "model.big-model.api_key");
     }
 
     #[test]
     fn providers_round_trip_their_stored_names() {
         for provider in [
-            ModelProvider::Anthropic,
+            ModelProvider::Backend,
             ModelProvider::Lmstudio,
             ModelProvider::Ollama,
-            ModelProvider::ClaudeCode,
+            ModelProvider::AgentHost,
         ] {
             assert_eq!(ModelProvider::of_stored(provider.stored()), provider);
         }
@@ -705,9 +737,11 @@ mod tests {
 
     #[test]
     fn endpoints_are_required_only_by_local_providers() {
-        assert!(validate(ModelProvider::Anthropic, None).is_ok());
-        assert!(validate(ModelProvider::Anthropic, Some("http://x")).is_err());
-        assert!(validate(ModelProvider::ClaudeCode, Some("http://x")).is_err());
+        assert!(validate(ModelProvider::Backend, Some("remote")).is_ok());
+        assert!(validate(ModelProvider::Backend, Some(" ")).is_err());
+        assert!(validate(ModelProvider::Backend, None).is_err());
+        assert!(validate(ModelProvider::AgentHost, None).is_ok());
+        assert!(validate(ModelProvider::AgentHost, Some("http://x")).is_err());
         assert!(validate(ModelProvider::Ollama, Some("http://localhost:11434")).is_ok());
         assert!(validate(ModelProvider::Ollama, None).is_err());
         assert!(validate(ModelProvider::Lmstudio, None).is_err());
@@ -773,8 +807,8 @@ mod tests {
     async fn a_second_model_with_the_same_name_is_refused() {
         with_db(|| async {
             let ctx = test_ctx();
-            applied(OrcaModel::create(draft("dup", ModelProvider::ClaudeCode, None), &ctx).await);
-            let err = OrcaModel::create(draft("dup", ModelProvider::ClaudeCode, None), &ctx)
+            applied(OrcaModel::create(draft("dup", ModelProvider::AgentHost, None), &ctx).await);
+            let err = OrcaModel::create(draft("dup", ModelProvider::AgentHost, None), &ctx)
                 .await
                 .unwrap_err()
                 .to_string();
@@ -791,7 +825,7 @@ mod tests {
                 OrcaModel::create(
                     ModelDraft {
                         api_key: Some("sk-supersecretvalue".into()),
-                        ..draft("ak", ModelProvider::Anthropic, None)
+                        ..draft("ak", ModelProvider::Backend, Some("remote"))
                     },
                     &ctx,
                 )
@@ -829,9 +863,9 @@ mod tests {
                 OrcaModel::patch(
                     ModelKey { id: created.id },
                     ModelChanges {
-                        provider: Some(ModelProvider::Anthropic),
+                        provider: Some(ModelProvider::AgentHost),
                         endpoint: Some(String::new()),
-                        model_name: Some("claude".into()),
+                        model_name: Some("big".into()),
                         is_default: Some(true),
                         ..ModelChanges::default()
                     },
@@ -839,9 +873,9 @@ mod tests {
                 )
                 .await,
             );
-            assert_eq!(patched.provider, ModelProvider::Anthropic);
+            assert_eq!(patched.provider, ModelProvider::AgentHost);
             assert!(patched.endpoint.is_none());
-            assert_eq!(patched.model_name, "claude");
+            assert_eq!(patched.model_name, "big");
             assert!(patched.is_default);
         })
         .await;
@@ -852,7 +886,7 @@ mod tests {
         with_db(|| async {
             let mut ctx = test_ctx();
             ctx.set_dry_run(true);
-            let planned = OrcaModel::create(draft("dry", ModelProvider::ClaudeCode, None), &ctx)
+            let planned = OrcaModel::create(draft("dry", ModelProvider::AgentHost, None), &ctx)
                 .await
                 .unwrap();
             assert!(matches!(planned, Mutation::Plan { .. }));
@@ -869,7 +903,7 @@ mod tests {
         with_db(|| async {
             let ctx = test_ctx();
             let created =
-                applied(OrcaModel::create(draft("d", ModelProvider::ClaudeCode, None), &ctx).await);
+                applied(OrcaModel::create(draft("d", ModelProvider::AgentHost, None), &ctx).await);
             applied(
                 OrcaModel::delete(
                     ModelKey {

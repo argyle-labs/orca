@@ -680,7 +680,6 @@ mod tests {
 
     fn ctx_at(dir: &std::path::Path) -> contract::ToolCtx {
         contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: contract::config::Model::LMStudio {

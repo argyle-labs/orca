@@ -843,7 +843,6 @@ mod tests {
     fn ctx(caller: &CallerIdentity, gates: VerbGates) -> ToolCtx {
         use contract::config::{Config, Model};
         let mut ctx = ToolCtx::new(Arc::new(Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {

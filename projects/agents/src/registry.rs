@@ -5,7 +5,7 @@ use utils::sync::RwLockExt;
 
 #[derive::orca_struct(
     verbatim,
-    description = "A subagent contributed by a provider. `body` is the full markdown file (YAML frontmatter + prompt), written verbatim to `~/.claude/agents/<name>.md` and parsed for the internal-chat roster."
+    description = "A subagent contributed by a provider. `body` is the full markdown file (YAML frontmatter + prompt), parsed into the agent host roster and the internal-chat roster."
 )]
 pub struct AgentDef {
     #[orca(description = "kebab-case agent name — the file stem and picker id.")]
@@ -16,28 +16,11 @@ pub struct AgentDef {
     pub origin: String,
 }
 
-#[derive::orca_struct(
-    copy,
-    eq,
-    hash,
-    ord,
-    rename_all = "PascalCase",
-    description = "The Claude Code lifecycle events a hook can bind to. Typed — never a raw string — so composition can validate and group by event."
-)]
-pub enum HookEvent {
-    PreToolUse,
-    PostToolUse,
-    PreCompact,
-    PostCompact,
-    Stop,
-    Notification,
-    SessionStart,
-    UserPromptSubmit,
-}
+pub use contract::agent_host::HookEvent;
 
 #[derive::orca_struct(
     verbatim,
-    description = "A hook contributed by a provider, composed into `settings.json`."
+    description = "A hook contributed by a provider, handed to every agent host."
 )]
 pub struct HookDef {
     pub event: HookEvent,
@@ -53,7 +36,7 @@ pub struct HookDef {
 
 #[derive::orca_struct(
     verbatim,
-    description = "A CLAUDE.md fragment contributed by a provider, composed under its own heading into the global directive file."
+    description = "A global-instructions fragment contributed by a provider, composed under its own heading."
 )]
 pub struct PromptFragment {
     pub heading: String,
@@ -72,7 +55,7 @@ pub struct SkillFile {
 
 #[derive::orca_struct(
     verbatim,
-    description = "A Claude Code skill contributed by a provider, materialized to `~/.claude/skills/<name>/` (a directory with `SKILL.md` + supporting files)."
+    description = "A skill contributed by a provider: a directory bundle with `SKILL.md` + supporting files."
 )]
 pub struct SkillDef {
     #[orca(description = "kebab-case skill name — the directory name and invocation id.")]
@@ -82,10 +65,7 @@ pub struct SkillDef {
     pub origin: String,
 }
 
-#[derive::orca_struct(
-    verbatim,
-    description = "A Claude Code slash command contributed by a provider, materialized to `~/.claude/commands/<name>.md`."
-)]
+#[derive::orca_struct(verbatim, description = "A slash command contributed by a provider.")]
 pub struct CommandDef {
     #[orca(description = "Command name (invoked as `/<name>`).")]
     pub name: String,

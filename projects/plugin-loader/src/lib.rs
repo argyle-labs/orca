@@ -175,6 +175,8 @@ pub const SEAM_DOMAINS: &[&str] = &[
     "release_host",
     "runner_host",
     "change_host",
+    "agent_host",
+    "model_backend",
     "host_reclaim",
     "guest_exec",
     "agents",
