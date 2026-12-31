@@ -487,7 +487,7 @@ fn serves_dev(argv: &[String]) -> bool {
 #[tokio::main]
 async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
-    utils::build_info::set_kind(utils::build_info::BuildKind::parse(env!("ORCA_BUILD_KIND")));
+    utils::set_build_kind!();
     db::allow_live_db();
     let env = load_env()?;
     let argv: Vec<String> = std::env::args().collect();

@@ -162,11 +162,13 @@ release actions) reports the plain version. Any other build is a dev build and
 reports `<version>-dev+g<sha>`: CI pins `ORCA_BUILD_SHA=ci`, a local
 release-profile build reads the sha from git and rebuilds on HEAD/ref changes,
 and a non-release-profile build reports `<version>-dev+local` without watching
-git. A dev build is never treated as older than a release: self-update, fleet
-update and the "update available" views skip it by its build kind, and only an
-explicit `--version` replaces it. Plugins pass
-`plugin_toolkit::plugin_version!()` to `Plugin::version`; it expands to the
-plugin's own `CARGO_PKG_VERSION` with the same dev marker.
+git. Self-update compares a dev build by its base version, ignoring the `-dev`
+marker: it offers a release newer than that base and skips one at or below it.
+Every binary entry point sets its build kind (`utils::set_build_kind!()`, or
+`Plugin::serve` for plugins); a test enforces it. Plugins pass
+`plugin_toolkit::plugin_version!()` as the required second argument of
+`Plugin::named`; it expands to the plugin's own `CARGO_PKG_VERSION` with the
+same dev marker.
 `orca openapi emit` writes the API version (`1`) as `info.version`, so the
 committed spec does not change per commit or per release. It sorts every object key, so the output is byte-stable
 across builds. `orca openapi emit > openapi.json` writes it at the repo root, and

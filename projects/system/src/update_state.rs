@@ -156,6 +156,12 @@ pub fn is_dev_build(version: &str) -> bool {
 }
 
 #[must_use]
+pub fn base_version(version: &str) -> &str {
+    let version = version.trim().trim_start_matches('v');
+    version.split_once("-dev").map_or(version, |(base, _)| base)
+}
+
+#[must_use]
 pub fn is_update_available(current: &str, latest: &str) -> bool {
     if is_dev_build(current) {
         return false;
@@ -339,6 +345,19 @@ mod tests {
         assert!(!is_update_available("0.2.26-dev+local", "v0.2.27"));
         assert!(!is_update_available("0.2.25-dev+gabcdef1.dirty", "v0.3.0"));
         assert!(!is_update_available("0.2.26-dev+g9409864", "0.2.26"));
+    }
+
+    #[test]
+    fn a_dev_build_compares_by_its_base_version() {
+        assert_eq!(base_version("0.2.25-dev+gabcdef1.dirty"), "0.2.25");
+        assert_eq!(base_version("v0.2.26-dev+local"), "0.2.26");
+        assert_eq!(base_version("0.2.26-rc.1"), "0.2.26-rc.1");
+        assert!(is_newer_full("0.2.26", base_version("0.2.25-dev+gabcdef1")));
+        assert!(!is_newer_full(
+            "0.2.26",
+            base_version("0.2.26-dev+gabcdef1")
+        ));
+        assert!(!is_newer_full("0.2.26", base_version("0.2.27-dev+local")));
     }
 
     #[test]

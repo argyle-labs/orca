@@ -3,28 +3,15 @@ set -euo pipefail
 
 base="$1"
 sha="$2"
+actions_dir="${ORCA_ACTIONS_DIR:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")/../.github}"
+manifest_inputs="$actions_dir/.github/actions/crate-hashes/manifest-inputs.sh"
+[ -f "$manifest_inputs" ] || {
+  echo "prepush-scope: $manifest_inputs not found; check out argyle-labs/.github beside orca or set ORCA_ACTIONS_DIR" >&2
+  exit 1
+}
+
 strip_versions() {
-  case "$1" in
-    Cargo.lock | */Cargo.lock)
-      awk '
-        function flush() {
-          if (!src) gsub(/\nversion = "[^"]*"/, "", blk)
-          printf "%s", blk
-          blk = ""; src = 0
-        }
-        /^\[\[package\]\]/ { flush() }
-        { blk = blk $0 "\n" }
-        /^source = / { src = 1 }
-        END { flush() }'
-      ;;
-    *)
-      awk '
-        /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]|#.*/, "", sec) }
-        (sec == "[package]" || sec == "[workspace.package]") && /^[[:space:]]*version[[:space:]]*(\.[[:space:]]*workspace[[:space:]]*)?=/ { next }
-        /(^|[{,[:space:]])path[[:space:]]*=/ { gsub(/,?[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/, "") }
-        { print }'
-      ;;
-  esac
+  bash "$manifest_inputs" strip_versions "$1"
 }
 
 manifest_at() {

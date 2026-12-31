@@ -192,7 +192,7 @@ pub mod scaffold {
             openapi: "3.1.0",
             info: ScaffoldInfo {
                 title: format!("{}{}", entry.repo, title_suffix),
-                version: "0.0.0",
+                version: "1",
                 description: entry.description.clone().unwrap_or_default(),
             },
             x_orca: ScaffoldOrigin {
@@ -672,7 +672,7 @@ mod tests {
         let spec = serde_json::to_value(scaffold::full_spec(&sample_entry())).unwrap();
         assert_eq!(spec["openapi"], "3.1.0");
         assert_eq!(spec["info"]["title"], "myrepo");
-        assert_eq!(spec["info"]["version"], "0.0.0");
+        assert_eq!(spec["info"]["version"], "1");
         assert_eq!(spec["info"]["description"], "A test repo");
         assert_eq!(spec["x-orca"]["repo"], "myrepo");
         assert_eq!(spec["x-orca"]["project"], "myproject");

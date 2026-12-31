@@ -9,8 +9,7 @@ git init -q
 git config user.name t
 git config user.email t@t
 git config commit.gpgsign false
-mkdir -p scripts a/src b/src
-cp "$root/scripts/prepush-scope.sh" scripts/
+mkdir -p a/src b/src
 cat >Cargo.toml <<'T'
 [workspace]
 members = ["a", "b"]
@@ -37,7 +36,7 @@ expect() {
   local name=$1 expected=$2 actual
   git add -A
   git commit -qm "$name"
-  actual="$(./scripts/prepush-scope.sh "$base" HEAD)"
+  actual="$("$root/scripts/prepush-scope.sh" "$base" HEAD)"
   if [ "$actual" = "$expected" ]; then
     echo "ok $name"
   else

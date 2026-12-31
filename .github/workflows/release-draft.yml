@@ -15,16 +15,21 @@ jobs:
   draft:
     runs-on: ubuntu-latest
     steps:
-      - name: Draft prerelease
-        id: draft
-        uses: argyle-labs/.github/.github/actions/job-release-draft@main
+      - uses: actions/checkout@v4
         with:
-          release-token: ${{ secrets.ORCA_RELEASE_TOKEN }}
-      - name: Workspace version matches the draft
+          fetch-depth: 0
+      - name: Draft tag from the workspace version
+        id: version
         shell: bash
-        env:
-          TAG: ${{ steps.draft.outputs.tag }}
         run: |
           set -euo pipefail
           . scripts/release-lib.sh
-          require_release_version "$TAG"
+          echo "tag=$(release_draft_tag)" >> "$GITHUB_OUTPUT"
+      - name: Draft prerelease
+        if: ${{ steps.version.outputs.tag != '' }}
+        uses: argyle-labs/.github/.github/actions/release-draft@main
+        with:
+          release-token: ${{ secrets.ORCA_RELEASE_TOKEN }}
+          tag: ${{ steps.version.outputs.tag }}
+          target-commitish: ${{ github.sha }}
+          prerelease: "true"

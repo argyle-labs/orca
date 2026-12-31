@@ -252,6 +252,7 @@ const DEFAULT_TMP_DIR: &str = "/data/local/tmp";
 const DEFAULT_TMP_DIR: &str = "/tmp";
 
 pub const KNOWN: &[&str] = &[
+    "ORCA_ACTIONS_DIR",
     "ORCA_ADMIN_PUBKEY",
     "ORCA_API",
     "ORCA_API_URL",

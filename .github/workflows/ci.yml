@@ -33,6 +33,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     env:
       ORCA_FORBIDDEN_IP_PATTERNS: ${{ secrets.FORBIDDEN_IP_PATTERNS }}
+      ORCA_ACTIONS_DIR: ${{ github.workspace }}/.ci
     outputs:
       hit: ${{ steps.tree.outputs.hit }}
       hash: ${{ steps.tree-hash.outputs.hash }}
@@ -40,6 +41,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Shared actions checkout
+        uses: argyle-labs/.github/.github/actions/ci-actions-checkout@main
+        with:
+          ref: main
       - name: Force
         id: force
         shell: bash
@@ -493,7 +498,7 @@ jobs:
         with:
           image: "ci-rust:1.95.0 ip=${{ steps.ip.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
-          actions: cargo-fmt cargo-hakari-check cargo-lock-check
+          actions: cargo-fmt cargo-hakari-check cargo-lock-check crate-hashes
           paths: .
       - name: Pass cache (fmt)
         id: fmt-pass

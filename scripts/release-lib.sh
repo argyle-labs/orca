@@ -89,15 +89,45 @@ release_version() {
 }
 
 require_release_version() {
-  local want="${1#v}" have
+  local want="${1#v}" mode="${2:-}" have
   have="$(release_version)"
-  [ "$have" = "$want" ] || die "workspace version $have != release $want; merge the version bump PR first"
+  [ "$have" = "$want" ] && return 0
+  if [ "$have" = "0.0.0" ] && [ "$mode" = "rebuild" ]; then
+    git ls-remote --exit-code --tags origin "refs/tags/$1" >/dev/null || die "rebuild of $1: no such tag"
+    log "rebuilding $1, cut before workspace versions; the build writes $want"
+    return 0
+  fi
+  die "workspace version $have != release $want; merge the version bump PR first"
+}
+
+require_plain_tag() {
+  [[ "${1#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "release tag '$1' is not a plain X.Y.Z (release tags are plain vX.Y.Z)"
 }
 
 next_patch_version() {
-  local v="${1#v}"
-  [[ "$v" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "not a plain X.Y.Z version: $1"
-  echo "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+  require_plain_tag "$1"
+  local major minor patch
+  IFS=. read -r major minor patch <<< "${1#v}"
+  echo "${major}.${minor}.$((patch + 1))"
+}
+
+version_at_least() {
+  [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
+}
+
+release_draft_tag() {
+  local version latest
+  version="$(release_version)"
+  require_plain_tag "v$version"
+  git fetch --tags --quiet
+  if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+    log "v$version is already released; the version bump PR opens the next draft" >&2
+    return 0
+  fi
+  latest="$(git tag -l 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)"
+  [ -z "$latest" ] || version_at_least "$version" "${latest#v}" \
+    || die "workspace version $version is behind the latest release $latest"
+  echo "v$version"
 }
 
 cargo_build_target() {

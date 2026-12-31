@@ -104,11 +104,13 @@ Re-applying the policy restores the authority, and the roll carries on.
 
 ## Releases and channels
 
-Every release has a plain `vX.Y.Z` tag. The forge's prerelease flag is the
-channel:
+Release tags are plain `vX.Y.Z`; the release scripts refuse any other tag by
+name. The forge's prerelease flag is the channel:
 
 1. A merge to `main` replaces every unpublished draft with a draft prerelease
-   of the next version. Drafts have no assets and are never resolved.
+   tagged with the workspace version from `Cargo.toml`. If that version is
+   already released, the merge drafts nothing until the version bump PR lands.
+   Drafts have no assets and are never resolved.
 2. Publishing the draft builds it once and attaches the assets. It is now on
    `beta`.
 3. `orca release promote --version X.Y.Z [--plugins a,b]` clears the
