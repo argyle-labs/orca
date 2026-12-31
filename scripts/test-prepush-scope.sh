@@ -54,7 +54,8 @@ printf '[package]\nname = "a"\nversion.workspace = true\nedition.workspace = tru
 printf '[package]\nname = "b"\nversion = "0.2.26"\nedition = "2021"\n\n[dependencies]\na = { workspace = true }\n' >b/Cargo.toml
 printf '[package]\nname = "c"\nversion = "0.2.26"\nedition = "2021"\n\n[dependencies]\next = "1"\n' >c/Cargo.toml
 printf '[package]\nname = "d"\nversion = "0.2.26"\nedition = "2021"\n\n[dependencies]\ng = { git = "file://%s" }\n' "$gdep" >d/Cargo.toml
-echo 'pub fn a() {}' >a/src/lib.rs
+echo 'pub const R: &str = include_str!("../../root.txt");' >a/src/lib.rs
+echo r >root.txt
 echo 'pub fn b() {}' >b/src/lib.rs
 : >c/src/lib.rs
 : >d/src/lib.rs
@@ -130,9 +131,41 @@ sed -i.bak 's/"b", /"crates\/b", /' Cargo.toml
 rm -f Cargo.toml.bak
 expect "a moved crate selects only that crate" "$(crates clippy b; crates test b)"
 
+echo r2 >root.txt
+expect "a root file a crate includes selects that crate and its dependents" "$(crates clippy a b; crates test a b)"
+
+printf '\n[profile.dev]\nopt-level = 1\n' >>Cargo.toml
+expect "a whole-profile change selects every crate" "scope for=clippy,test profile settings apply to every crate
+$(crates clippy a b c d; crates test a b c d)"
+
+echo 'ext2 = "1"' >>c/Cargo.toml
+printf '\n[workspace.metadata]\nx = 1\n' >>Cargo.toml
+expect "an unresolvable graph falls back to every crate" "scope for=clippy,test the resolved dependency graph could not be compared
+$(crates clippy a b c d; crates test a b c d)" 2>/dev/null
+
 mkdir -p .github/workflows docs
 echo 'on: push' >.github/workflows/ci.yml
 echo '# notes' >docs/notes.md
 expect "a CI and docs change selects no crate" ""
+
+cd "$root"
+expect_in_repo() {
+  local name=$1 wanted=$2 file tree head index="$scratch/index"
+  shift 2
+  GIT_INDEX_FILE="$index" git read-tree HEAD
+  for file in "$@"; do
+    GIT_INDEX_FILE="$index" git update-index --cacheinfo "100644,$(printf 'changed\n' | git hash-object -w --stdin),$file"
+  done
+  tree="$(GIT_INDEX_FILE="$index" git write-tree)"
+  head="$(git commit-tree "$tree" -p HEAD -m "$name")"
+  if "$root/scripts/prepush-scope.sh" HEAD "$head" | grep -qx "crate $wanted for=test"; then
+    echo "ok $name"
+  else
+    echo "FAIL $name: $wanted not selected"
+    fail=1
+  fi
+}
+expect_in_repo "openapi.json selects the server" orca-server openapi.json
+expect_in_repo "plugin_sig fixtures select rollout" orca-rollout projects/system-plugins/tests/fixtures/plugin_sig/demo
 
 exit "$fail"

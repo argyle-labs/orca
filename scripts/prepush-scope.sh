@@ -5,10 +5,13 @@ base="$1"
 sha="$2"
 actions_dir="${ORCA_ACTIONS_DIR:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")/../.github}"
 manifest_inputs="$actions_dir/.github/actions/crate-hashes/manifest-inputs.sh"
-[ -f "$manifest_inputs" ] || {
-  echo "prepush-scope: $manifest_inputs not found; check out argyle-labs/.github beside orca or set ORCA_ACTIONS_DIR" >&2
-  exit 1
-}
+embeds_script="$actions_dir/.github/actions/crate-hashes/embeds.sh"
+for script in "$manifest_inputs" "$embeds_script"; do
+  [ -f "$script" ] || {
+    echo "prepush-scope: $script not found; check out a current argyle-labs/.github beside orca or set ORCA_ACTIONS_DIR" >&2
+    exit 1
+  }
+done
 
 strip_versions() {
   bash "$manifest_inputs" strip_versions "$1"
@@ -106,7 +109,8 @@ if grep -qE '^Cargo\.(toml|lock)$' <<<"$changed"; then
 fi
 
 meta="$(cargo metadata --no-deps --format-version 1 --locked)"
-selection="$(printf '%s\n' "$meta" | scope_jq -r --arg root "$PWD/" --arg files "$changed" --argjson graph "$graph_changed" \
+embeds="$(scope_jq -r --arg root "$PWD/" members_tsv <<<"$meta" | bash "$embeds_script")"
+selection="$(printf '%s\n' "$meta" | scope_jq -r --arg root "$PWD/" --arg files "$changed" --argjson graph "$graph_changed" --arg embeds "$embeds" \
   --arg every_clippy "$every_clippy" --arg every_crate "$every_crate" selection)"
 
 if [ -n "$every_crate" ]; then
