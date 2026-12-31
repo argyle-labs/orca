@@ -2,6 +2,8 @@
 
 Status: planned. Owner: orca core. Related: orca #1602 (service composition), #1578 (routes), #535 (unified capability seams), peacock #81 / #83.
 
+Seams that are built are documented in the generated [seam reference](../seams/index.md); this plan covers the rest.
+
 ## The rule
 
 A plugin is a translation layer. It implements typed seams that core owns and

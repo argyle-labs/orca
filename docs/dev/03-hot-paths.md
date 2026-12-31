@@ -50,13 +50,7 @@ Any HTTP client hits the server built by `build_router()` in [`projects/server/s
 
 ### Step 0: where the request comes from
 
-A `curl`, the Scalar API viewer, or another mesh peer can call `/api/v1/<name>`
-directly. The web dashboard reaches it the same way: the external
-[peacock](https://github.com/argyle-labs/peacock) plugin renders the UI, and its
-generated typed client turns a call like `systemUpdate` into a POST to
-`/api/v1/system.update` (adding `X-Orca-Peer` to target a remote mesh peer). One
-`#[orca::tool]` declaration serves that HTTP route, the MCP tool, and the CLI
-subcommand at once — so every one of these callers lands on the same dispatch.
+A `curl`, the Scalar API viewer, the web dashboard ([peacock](https://github.com/argyle-labs/peacock), through its generated client) or another mesh peer calls a `/v1` resource path; the [REST reference](../api/index.md) lists them. One declaration serves that path, the MCP tool and the CLI command, so every caller lands on the same dispatch.
 Peacock owns its own client and route files; this doc picks the request up at
 axum.
 
