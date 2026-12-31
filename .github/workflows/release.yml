@@ -69,11 +69,13 @@ jobs:
         with:
           name: argyle-labs/orca-ci-deps
           tag: ${{ steps.pick.outputs.tag }}
+          extra-tags: ${{ steps.pick.outputs.seed-tag }}
           file: .github/ci-deps/Dockerfile
           build-args: |
             BASE=${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
             COOK=release-cook
             TRIPLE=${{ matrix.triple }}
+            SEED=${{ steps.pick.outputs.seed }}
             DEPS_TAG=${{ steps.pick.outputs.tag }}
           registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
           registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}

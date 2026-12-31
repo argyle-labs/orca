@@ -1,9 +1,15 @@
-ARG BASE
+ARG BASE=gitea.scottkey.me/argyle-labs/ci-rust:1.95.0
 ARG COOK=cook
+ARG SEED
 FROM ${BASE} AS chef
 ARG CARGO_CHEF_VERSION=0.1.73
 RUN cargo install --locked "cargo-chef@${CARGO_CHEF_VERSION}"
 WORKDIR /src
+
+FROM chef AS unseeded
+RUN mkdir -p /opt/orca-deps-target
+
+FROM ${SEED:-unseeded} AS seed
 
 FROM chef AS planner
 COPY . .
@@ -13,6 +19,8 @@ FROM chef AS recipe
 COPY --from=planner /recipe.json /recipe.json
 COPY rust-toolchain.toml /src/
 COPY .cargo /src/.cargo
+COPY --from=seed /opt/orca-deps-target /opt/orca-deps-target
+COPY .github/ci-deps/seeded-cook.sh /usr/local/bin/seeded-cook
 ENV CARGO_TARGET_DIR=/opt/orca-deps-target \
     CARGO_INCREMENTAL=0 \
     CARGO_NET_GIT_FETCH_WITH_CLI=true \
@@ -30,7 +38,7 @@ ENV RUSTC_WRAPPER=/usr/local/bin/checksum-bootstrap \
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=mold" \
     CARGO_UNSTABLE_CHECKSUM_FRESHNESS=true \
     __CARGO_TEST_CHANNEL_OVERRIDE_DO_NOT_USE_THIS=nightly
-RUN cargo chef cook --locked --all-features --tests --recipe-path /recipe.json
+RUN seeded-cook --locked --all-features --tests
 
 FROM recipe AS release-cook
 ARG TRIPLE
@@ -45,7 +53,7 @@ RUN set -eu; \
       *-musl) RUSTFLAGS="-C target-feature=+crt-static" ;; \
     esac; \
     export RUSTFLAGS CARGO_BUILD_TARGET="$TRIPLE"; \
-    cargo chef cook --release --locked --target "$TRIPLE" --bin orca $builder --recipe-path /recipe.json
+    seeded-cook --release --locked --target "$TRIPLE" --bin orca $builder
 
 FROM ${COOK} AS cooked
 
