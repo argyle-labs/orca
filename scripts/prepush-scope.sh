@@ -3,59 +3,123 @@ set -euo pipefail
 
 base="$1"
 sha="$2"
-changed="$(git diff --name-only "$base" "$sha")"
+actions_dir="${ORCA_ACTIONS_DIR:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")/../.github}"
+manifest_inputs="$actions_dir/.github/actions/crate-hashes/manifest-inputs.sh"
+embeds_script="$actions_dir/.github/actions/crate-hashes/embeds.sh"
+for script in "$manifest_inputs" "$embeds_script"; do
+  [ -f "$script" ] || {
+    echo "prepush-scope: $script not found; check out a current argyle-labs/.github beside orca or set ORCA_ACTIONS_DIR" >&2
+    exit 1
+  }
+done
 
-dependency_tables() {
-  git show "$1" 2>/dev/null | awk '
-    /^[[:space:]]*\[/ { keep = ($0 ~ /dependencies/ || $0 ~ /^[[:space:]]*\[(patch|replace)/) }
+strip_versions() {
+  bash "$manifest_inputs" strip_versions "$1"
+}
+
+manifest_at() {
+  git show "$1:$2" 2>/dev/null | strip_versions "$2" || true
+}
+
+beyond_versions() {
+  local path
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+      Cargo.toml | */Cargo.toml | Cargo.lock | */Cargo.lock)
+        if git cat-file -e "$base:$path" 2>/dev/null && git cat-file -e "$sha:$path" 2>/dev/null &&
+          [ "$(manifest_at "$base" "$path")" = "$(manifest_at "$sha" "$path")" ]; then
+          continue
+        fi
+        ;;
+    esac
+    printf '%s\n' "$path"
+  done
+}
+
+changed="$(git diff --name-only "$base" "$sha" | beyond_versions)"
+
+root_tables() {
+  git show "$1:Cargo.toml" 2>/dev/null | awk -v want="$2" '
+    /^[[:space:]]*\[/ { keep = ($0 ~ want) }
     keep && !/^[[:space:]]*(#|$)/
   ' || true
 }
 
-lint_tables() {
-  git show "$1" 2>/dev/null | awk '
-    /^[[:space:]]*\[/ { keep = ($0 ~ /^[[:space:]]*\[(workspace\.)?lints/) }
-    keep && !/^[[:space:]]*(#|$)/
-  ' || true
+root_changed() {
+  grep -qx 'Cargo.toml' <<<"$changed" && [ "$(root_tables "$base" "$1")" != "$(root_tables "$sha" "$1")" ]
 }
 
-dependencies_changed() {
-  local manifest
-  while IFS= read -r manifest; do
-    [ -n "$manifest" ] || continue
-    if ! git cat-file -e "$base:$manifest" 2>/dev/null; then
-      continue
-    fi
-    if ! git cat-file -e "$sha:$manifest" 2>/dev/null; then
-      return 0
-    fi
-    [ "$(dependency_tables "$base:$manifest")" = "$(dependency_tables "$sha:$manifest")" ] || return 0
-  done < <(grep -E '(^|/)Cargo\.toml$' <<<"$changed" || true)
-  return 1
+jq_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+scope_jq() { jq -L "$jq_lib" "${@:1:$#-1}" "include \"prepush-scope\"; ${*: -1}"; }
+toolchain="${RUSTUP_TOOLCHAIN:-}"
+if [ -z "$toolchain" ] && [ -f rust-toolchain.toml ]; then
+  toolchain="$(sed -n -E "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" rust-toolchain.toml)"
+fi
+
+resolved_graph() {
+  local meta toolchain_env=()
+  [ -z "$toolchain" ] || toolchain_env=(RUSTUP_TOOLCHAIN="$toolchain")
+  meta="$(env "${toolchain_env[@]}" cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>&1)" || {
+    printf 'cargo metadata failed at %s: %s\n' "$2" "$(tail -1 <<<"$meta")" >&2
+    return 1
+  }
+  scope_jq resolved_graph <<<"$meta"
 }
 
-clippy_workspace=""
-if grep -qE '^(rust-toolchain(\.toml)?|\.cargo/.*|clippy\.toml|\.config/lint-baseline\.json)$' <<<"$changed"; then
-  clippy_workspace="lint config"
+extract_base_manifests() {
+  local paths
+  mapfile -t paths < <(git ls-tree -r --name-only "$base" |
+    grep -E '^(Cargo\.lock|rust-toolchain\.toml|\.cargo/.*)$|(^|/)(Cargo\.toml|src/(lib|main)\.rs|src/bin/[^/]+\.rs|src/bin/[^/]+/main\.rs|build\.rs)$')
+  git archive "$base" -- "${paths[@]}" | tar -x -C "$1"
+}
+
+changed_profile_tables() {
+  local rev
+  for rev in "$base" "$sha"; do
+    root_tables "$rev" '^[[:space:]]*\\[profile' | awk '/^[[:space:]]*\[/ { h = $0; next } { print h "\t" $0 }'
+  done | sort | uniq -u | cut -f1 | sort -u | jq -R . | jq -s .
+}
+
+every_clippy=""
+every_crate=""
+if grep -qE '^(clippy\.toml|\.config/lint-baseline\.json)$' <<<"$changed"; then
+  every_clippy="lint config applies to every crate"
 fi
-if grep -qx 'Cargo.toml' <<<"$changed" && [ "$(lint_tables "$base:Cargo.toml")" != "$(lint_tables "$sha:Cargo.toml")" ]; then
-  clippy_workspace="workspace lints"
+if root_changed '^[[:space:]]*\\[(workspace\\.)?lints'; then
+  every_clippy="workspace lints apply to every crate"
 fi
-if dependencies_changed; then
-  clippy_workspace="dependencies"
+if grep -qE '^(rust-toolchain(\.toml)?|\.cargo/.*)$' <<<"$changed"; then
+  every_crate="toolchain or cargo config applies to every crate"
+fi
+
+graph_changed="[]"
+if grep -qE '^Cargo\.(toml|lock)$' <<<"$changed"; then
+  base_tree="$(mktemp -d)"
+  trap 'rm -rf "$base_tree"' EXIT
+  extract_base_manifests "$base_tree"
+  profiles="$(changed_profile_tables)"
+  if jq -e 'any(.[]; test("^\\[profile\\.[^.]+\\.package\\.(\"[^*\"]+\"|[A-Za-z0-9_-]+)\\]$") | not)' <<<"$profiles" >/dev/null; then
+    every_crate="profile settings apply to every crate"
+  fi
+  if old_graph="$(resolved_graph "$base_tree" base)" && new_graph="$(resolved_graph "$PWD" HEAD)"; then
+    graph_changed="$(jq -n --argjson old "$old_graph" --argjson new "$new_graph" --argjson profiles "$profiles" '
+      ($profiles | map(capture("package\\.\"?(?<n>[^\"\\]]+)").n)) as $tuned
+      | [$new | to_entries[] | select(.value != $old[.key] or any(.value[]; .name as $n | $tuned | index($n))) | .key]
+    ')"
+  else
+    every_crate="the resolved dependency graph could not be compared"
+  fi
 fi
 
 meta="$(cargo metadata --no-deps --format-version 1 --locked)"
-selection="$(printf '%s\n' "$meta" | jq -r --arg root "$PWD/" --arg files "$changed" '
-  (.packages | map({name, dir: (.manifest_path | sub("/Cargo.toml$"; "/") | ltrimstr($root)), deps: [.dependencies[] | select(.path != null) | .name]})
-    | if any(.[]; .dir | startswith("/")) then error("manifest outside the snapshot") else . end) as $pkgs
-  | ($files | split("\n") | map(select(length > 0))) as $fs
-  | [$fs[] as $f | [$pkgs[] | select(.dir as $d | $f | startswith($d))] | max_by(.dir | length) | .name? // empty] | unique as $changed
-  | $changed[]
-')"
+embeds="$(scope_jq -r --arg root "$PWD/" members_tsv <<<"$meta" | bash "$embeds_script")"
+selection="$(printf '%s\n' "$meta" | scope_jq -r --arg root "$PWD/" --arg files "$changed" --argjson graph "$graph_changed" --arg embeds "$embeds" \
+  --arg every_clippy "$every_clippy" --arg every_crate "$every_crate" selection)"
 
-if [ -n "$clippy_workspace" ]; then
-  echo "clippy workspace $clippy_workspace"
-else
-  awk 'NF { print "clippy crate " $1 }' <<<"$selection"
+if [ -n "$every_crate" ]; then
+  echo "scope for=clippy,test $every_crate"
+elif [ -n "$every_clippy" ]; then
+  echo "scope for=clippy $every_clippy"
 fi
+[ -z "$selection" ] || printf '%s\n' "$selection"
