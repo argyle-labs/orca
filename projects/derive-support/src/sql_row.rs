@@ -108,6 +108,13 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
                         ))
                     })
                 }
+
+                fn list<Q: ::contract::resource::Resource<Item = Self>>(
+                    query: ::contract::resource::Query<Q>,
+                    _ctx: &::contract::ToolCtx,
+                ) -> ::utils::BoxFuture<'_, ::anyhow::Result<::contract::paging::Page<Self>>> {
+                    ::std::boxed::Box::pin(async move { ::db::table::Table::<Self>::list::<Q>(&query) })
+                }
             }
         }
     });
