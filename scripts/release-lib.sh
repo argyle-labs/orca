@@ -97,7 +97,7 @@ require_release_version() {
     log "rebuilding $1, cut before workspace versions; the build writes $want"
     return 0
   fi
-  die "workspace version $have != release $want; merge the version bump PR first"
+  die "workspace version $have != release $want; the merge to main sets the version"
 }
 
 require_plain_tag() {
@@ -111,6 +111,25 @@ next_patch_version() {
   echo "${major}.${minor}.$((patch + 1))"
 }
 
+latest_release_tag() {
+  git tag -l 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true
+}
+
+release_next_version() {
+  local version latest
+  version="$(release_version)"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "workspace version $version is a prerelease; set a plain X.Y.Z"
+  git fetch --tags --quiet
+  latest="$(latest_release_tag)"
+  if [ -z "$latest" ] || { [ "$version" != "${latest#v}" ] && version_at_least "$version" "${latest#v}"; }; then
+    echo "$version"
+    return 0
+  fi
+  version_at_least "$version" "${latest#v}" \
+    || log "workspace version $version is behind the latest release $latest; raising it" >&2
+  next_patch_version "$latest"
+}
+
 version_at_least() {
   [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
 }
@@ -121,10 +140,10 @@ release_draft_tag() {
   require_plain_tag "v$version"
   git fetch --tags --quiet
   if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
-    log "v$version is already released; the version bump PR opens the next draft" >&2
+    log "v$version is already released" >&2
     return 0
   fi
-  latest="$(git tag -l 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true)"
+  latest="$(latest_release_tag)"
   [ -z "$latest" ] || version_at_least "$version" "${latest#v}" \
     || die "workspace version $version is behind the latest release $latest"
   echo "v$version"
