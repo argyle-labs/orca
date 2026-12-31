@@ -49,28 +49,6 @@ pub struct NamespaceMutationResult {
     pub changed: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct NamespaceShareEntry {
-    pub user_id: String,
-    #[orca(description = "`viewer` | `collaborator`")]
-    pub role: String,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct NamespaceSharesReport {
-    pub namespace_id: String,
-    pub shares: Vec<NamespaceShareEntry>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total rows across all pages.")]
-    pub total: Option<u64>,
-}
-
 #[derive::orca_struct(args, no_clone)]
 #[orca(default)]
 pub struct NamespaceListArgs {
@@ -106,36 +84,6 @@ pub struct NamespaceSpecArgs {
     #[orca(description = "Namespace id or name.")]
     #[arg(help = "Namespace id or name")]
     pub spec: String,
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct NamespaceAccessListArgs {
-    #[orca(description = "Namespace id or name.")]
-    pub spec: String,
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct NamespaceShareArgs {
-    pub spec: String,
-    pub user: String,
-    #[orca(description = "`viewer` | `collaborator`")]
-    #[arg(help = "`viewer` | `collaborator`")]
-    pub role: String,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct NamespaceUnshareArgs {
-    pub spec: String,
-    pub user: String,
 }
 
 #[orca_tool(
@@ -215,56 +163,4 @@ fn namespace_use(
 ) -> anyhow::Result<NamespaceMutationResult> {
     let NamespaceSpecArgs { spec } = args;
     native::use_namespace(&ctx.config, &spec)
-}
-
-#[orca_tool(
-    id = "d72c8bea-85d9-7cc2-b1ee-a5da968f9177",
-    domain = "namespace.access",
-    verb = "create",
-    description = "Grant another user access to a namespace.\n\n`role` is `viewer` (read-only) or `collaborator` (read/write). The word \"share\" is intentionally avoided here because orca reserves `share.*` for filesystem-protocol shares (smb/nfs/s3). Granting another principal access to a namespace is an access-control change, not a share."
-)]
-fn namespace_access_create(
-    args: NamespaceShareArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<NamespaceMutationResult> {
-    let NamespaceShareArgs { spec, user, role } = args;
-    native::share(&ctx.config, &spec, &user, &role)
-}
-
-#[orca_tool(
-    id = "eac732da-fa70-7a01-977e-4c32f2fa4eac",
-    domain = "namespace.access",
-    verb = "delete",
-    description = "Revoke a user's access to a namespace."
-)]
-fn namespace_access_delete(
-    args: NamespaceUnshareArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<NamespaceMutationResult> {
-    let NamespaceUnshareArgs { spec, user } = args;
-    native::unshare(&ctx.config, &spec, &user)
-}
-
-#[orca_tool(
-    id = "2a7718f4-d09d-7052-9b96-5de587eb35b7",
-    domain = "namespace.access",
-    verb = "list",
-    description = "List the access grants on a namespace (owner only)."
-)]
-fn namespace_access_list(
-    args: NamespaceAccessListArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<NamespaceSharesReport> {
-    let (namespace_id, shares) = native::shares(&ctx.config, &args.spec)?;
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(shares, &params);
-    Ok(NamespaceSharesReport {
-        namespace_id,
-        shares: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
 }

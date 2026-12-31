@@ -3757,6 +3757,7 @@ dependencies = [
  "orca-identities",
  "orca-macro-runtime",
  "orca-model",
+ "orca-namespace",
  "orca-net",
  "orca-pki",
  "orca-scrub",
@@ -3765,7 +3766,6 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rand 0.10.5",
- "rpassword",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3773,7 +3773,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]
@@ -4246,8 +4245,10 @@ dependencies = [
  "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
+ "rusqlite",
  "serde_json",
  "tempfile",
+ "tokio",
  "tracing",
 ]
 
@@ -4436,7 +4437,6 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-derive",
- "orca-derive-tool",
  "orca-files",
  "orca-macro-runtime",
  "orca-net",

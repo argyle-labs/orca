@@ -16,7 +16,6 @@ pub fn is_read_shaped(verb: &str) -> bool {
             | "logs"
             | "history"
             | "audit"
-            | "backends_check"
             | "exports"
             | "entities"
             | "server_info"

@@ -668,7 +668,7 @@ fn step_mcp_registration(env: &InstallEnv, home: &Path, report: &mut InstallRepo
             }
             if token.is_none() {
                 note.push_str(
-                    " — NO bearer token: run `orca auth token create`, then `orca update`, \
+                    " — NO bearer token: run `orca users tokens create --id <user-id> --name <name> --role admin`, then `orca update`, \
                      or every tool call 401s",
                 );
             }

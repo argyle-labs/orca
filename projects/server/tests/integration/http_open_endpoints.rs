@@ -133,7 +133,7 @@ async fn prefix_confusion_paths_are_not_public() -> anyhow::Result<()> {
     for path in [
         "/api/healthX",
         "/api/health/x",
-        "/api/health/../v1/auth.token.list",
+        "/api/health/../v1/users.list",
         "/api/auth/web/signinX",
         "/api/auth/bootstrap/x",
         "/docs.jsonX",
@@ -153,7 +153,7 @@ async fn prefix_confusion_paths_are_not_public() -> anyhow::Result<()> {
     let (status, _) = oneshot_raw(
         prod_router(&env)?,
         "POST",
-        "/api/health/../v1/auth.token.list",
+        "/api/health/../v1/users.list",
         None,
         Some(serde_json::json!({})),
     )

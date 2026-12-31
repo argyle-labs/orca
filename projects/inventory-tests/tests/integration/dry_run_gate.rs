@@ -60,16 +60,6 @@ fn cron_verbs_are_admin_and_only_update_is_gated() {
     assert!(!gated.contains(&"system.cron.diff"));
 }
 
-#[test]
-fn model_backends_check_is_an_ungated_read() {
-    assert!(!dispatch::core_planned_names().contains(&"model.backends_check"));
-    assert!(!dispatch::data_mutation_names().contains(&"model.backends_check"));
-    assert_eq!(
-        dispatch::required_role("model.backends_check"),
-        Some("read")
-    );
-}
-
 const ALLOWED_DATA_MUTATIONS: &[&str] = &[
     "backup.check",
     "backup.restore",

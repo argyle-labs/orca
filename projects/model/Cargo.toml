@@ -14,7 +14,6 @@ clap = { workspace = true }
 macro-runtime = { workspace = true }
 contract = { workspace = true, default-features = true }
 derive = { workspace = true }
-derive-tool = { workspace = true }
 tool-registry = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }

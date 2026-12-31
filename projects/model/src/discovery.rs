@@ -233,6 +233,17 @@ pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
             }
         }
     }
+    if let Ok(conn) = db::open(&config.db_path)
+        && let Ok(models) = db::models::list(&conn)
+    {
+        for m in models.into_iter().filter(|m| m.enabled) {
+            if let Some(url) = m.endpoint.filter(|u| u.starts_with("http"))
+                && !endpoints.iter().any(|(_, u)| u == &url)
+            {
+                endpoints.push((m.provider, url));
+            }
+        }
+    }
 
     join_all(
         endpoints

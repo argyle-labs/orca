@@ -392,7 +392,7 @@ pub struct SystemUpdateArgs {
     #[orca(optional)]
     #[arg(long)]
     #[orca(
-        description = "Toggle local (loopback) operator login on THIS host. `true` (default when unset) accepts `orca auth login`/MCP/REST login over loopback; `false` refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session."
+        description = "Toggle local (loopback) operator login on THIS host. `true` (default when unset) accepts `orca sessions create`/MCP/REST login over loopback; `false` refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session."
     )]
     pub local_login: Option<bool>,
 

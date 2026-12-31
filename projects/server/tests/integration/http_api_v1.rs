@@ -169,20 +169,22 @@ async fn system_detail_capabilities_view_lists_capabilities() -> anyhow::Result<
 }
 
 #[tokio::test]
-async fn auth_token_list_round_trips_minted_token() -> anyhow::Result<()> {
+async fn users_list_round_trips_minted_token() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
     let (status, body) = oneshot_json(
         env.router().unwrap(),
         "POST",
-        "/api/v1/auth.token.list",
+        "/api/v1/users.list",
         Some(&token),
         Some(serde_json::json!({})),
     )
     .await
     .unwrap();
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    let tokens = body["tokens"].as_array().expect("tokens array present");
+    let tokens = body["items"][0]["tokens"]
+        .as_array()
+        .expect("tokens array present");
     assert_eq!(tokens.len(), 1, "the one minted token should be listed");
     assert!(
         tokens[0]["name"]
@@ -408,7 +410,7 @@ async fn oneshot_with_peer_header(
     Ok((status, String::from_utf8_lossy(&bytes).into_owned()))
 }
 
-const ENCODED_ADMIN_TOOL: &str = "/api/v1/auth.token%2Ecreate";
+const ENCODED_ADMIN_TOOL: &str = "/api/v1/users%2Ecreate";
 
 #[tokio::test]
 async fn read_token_forbidden_on_a_percent_encoded_admin_tool() -> anyhow::Result<()> {
@@ -416,22 +418,22 @@ async fn read_token_forbidden_on_a_percent_encoded_admin_tool() -> anyhow::Resul
     let token = mint_token(&env, "read")?;
     for path in [
         ENCODED_ADMIN_TOOL,
-        "/api/v1/auth%2Etoken%2Ecreate",
-        "/api/v1/auth.token%2ecreate",
-        "/api/v1/%61uth.token.create",
+        "/api/v1/users%2ecreate",
+        "/api/v1/%75sers.create",
+        "/api/v1/user%73.create",
     ] {
         let (status, bytes) = oneshot_raw(
             env.router().unwrap(),
             "POST",
             path,
             Some(&token),
-            Some(serde_json::json!({ "name": "x", "role": "admin" })),
+            Some(serde_json::json!({ "role": "admin" })),
         )
         .await
         .unwrap();
         let text = String::from_utf8_lossy(&bytes);
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {text}");
-        assert!(text.contains("auth.token.create"), "{path}: {text}");
+        assert!(text.contains("users.create"), "{path}: {text}");
     }
     drop(env);
     Ok(())
@@ -442,9 +444,9 @@ async fn double_encoded_or_mixed_case_tool_names_are_unknown() -> anyhow::Result
     let env = with_isolated_env()?;
     let token = mint_admin_token(&env)?;
     for path in [
-        "/api/v1/auth.token%252Ecreate",
-        "/api/v1/Auth.Token.Create",
-        "/api/v1/auth.token.CREATE",
+        "/api/v1/users%252Ecreate",
+        "/api/v1/Users.Create",
+        "/api/v1/users.CREATE",
     ] {
         let (status, bytes) = oneshot_raw(
             env.router().unwrap(),
@@ -470,14 +472,14 @@ async fn admin_token_still_reaches_admin_tools() -> anyhow::Result<()> {
     let (status, body) = oneshot_json(
         env.router().unwrap(),
         "POST",
-        "/api/v1/auth.token.create",
+        "/api/v1/users.create",
         Some(&token),
-        Some(serde_json::json!({ "name": "x", "role": "read" })),
+        Some(serde_json::json!({ "role": "user" })),
     )
     .await
     .unwrap();
     assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert!(body["token"].is_string(), "body: {body}");
+    assert!(body["value"]["invite"]["link"].is_string(), "body: {body}");
     drop(env);
     Ok(())
 }

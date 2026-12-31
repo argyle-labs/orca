@@ -409,33 +409,47 @@ fn not_found(key: &str) -> anyhow::Error {
     OrcaError::not_found(format!("no secret '{key}'")).into()
 }
 
-fn holder_of(grant: &SecretAccessGrant) -> anyhow::Result<&str> {
-    match (&grant.principal, grant.access) {
-        (GrantPrincipal::Workload { name }, GrantAccess::Read) => Ok(name.as_str()),
-        (GrantPrincipal::User { .. }, _) => Err(OrcaError::invalid_field(
-            "grants",
-            "a grant to a user has no backing yet; grant a workload",
-        )),
-        _ => Err(OrcaError::invalid_field(
-            "grants",
-            "a grant needs a known principal and `read` access",
-        )),
-    }
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Holders {
+    workloads: Vec<String>,
+    users: Vec<String>,
 }
 
-fn holders(grants: &[SecretAccessGrant]) -> anyhow::Result<Vec<String>> {
-    let mut holders = grants
-        .iter()
-        .map(|grant| holder_of(grant).map(str::to_owned))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    holders.sort();
-    holders.dedup();
+fn holders(grants: &[SecretAccessGrant]) -> anyhow::Result<Holders> {
+    let mut holders = Holders::default();
+    for grant in grants {
+        match (&grant.principal, grant.access) {
+            (GrantPrincipal::Workload { name }, GrantAccess::Read) => {
+                holders.workloads.push(name.clone());
+            }
+            (GrantPrincipal::User { id }, GrantAccess::Read) => {
+                holders.users.push(id.as_str().to_owned());
+            }
+            _ => {
+                return Err(OrcaError::invalid_field(
+                    "grants",
+                    "a grant needs a known principal and `read` access",
+                ));
+            }
+        }
+    }
+    for list in [&mut holders.workloads, &mut holders.users] {
+        list.sort();
+        list.dedup();
+    }
     Ok(holders)
 }
 
 const fn workload_read(holder: String) -> SecretAccessGrant {
     SecretAccessGrant {
         principal: GrantPrincipal::Workload { name: holder },
+        access: GrantAccess::Read,
+    }
+}
+
+const fn user_read(id: Id) -> SecretAccessGrant {
+    SecretAccessGrant {
+        principal: GrantPrincipal::User { id },
         access: GrantAccess::Read,
     }
 }
@@ -447,22 +461,39 @@ fn caller_name(ctx: &ToolCtx) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow!("no caller identity"))
 }
 
-fn set_grants(id: &str, wanted: &[String], by: &str) -> anyhow::Result<()> {
+fn set_grants(id: &str, wanted: &Holders, by: &str) -> anyhow::Result<()> {
     db::pool::Db::process().tx(|conn| {
         let current: Vec<String> = secrets::list_grants(conn)?
             .into_iter()
             .filter(|g| g.secret_name == id)
             .map(|g| g.holder)
             .collect();
-        for holder in current.iter().filter(|h| !wanted.contains(h)) {
+        for holder in current.iter().filter(|h| !wanted.workloads.contains(h)) {
             secrets::revoke(conn, holder, id)?;
         }
-        for holder in wanted.iter().filter(|h| !current.contains(h)) {
+        for holder in wanted.workloads.iter().filter(|h| !current.contains(h)) {
             secrets::grant_checked(conn, holder, id, by)?;
+        }
+        let users: Vec<String> = secrets::list_user_grants(conn)?
+            .into_iter()
+            .filter(|(_, name)| name == id)
+            .map(|(user, _)| user)
+            .collect();
+        for user in users.iter().filter(|u| !wanted.users.contains(u)) {
+            secrets::revoke_user(conn, user, id)?;
+        }
+        for user in wanted.users.iter().filter(|u| !users.contains(u)) {
+            if identities::users::find_by_id(conn, user)?.is_none() {
+                return Err(OrcaError::invalid_field(
+                    "grants",
+                    format!("no user has the id `{user}`"),
+                ));
+            }
+            secrets::grant_user(conn, user, id, by)?;
         }
         Ok(())
     })?;
-    tracing::info!(target: "audit", caller = %by, secret = %id, holders = ?wanted, "secret grants set");
+    tracing::info!(target: "audit", caller = %by, secret = %id, holders = ?wanted.workloads, users = ?wanted.users, "secret grants set");
     Ok(())
 }
 
@@ -476,6 +507,7 @@ fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
         })?;
     }
     let grants = store.read(secrets::list_grants)?;
+    let user_grants = store.read(secrets::list_user_grants)?;
     rows.into_iter()
         .map(|row| {
             Ok(OrcaSecret {
@@ -484,6 +516,12 @@ fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
                     .iter()
                     .filter(|g| g.secret_name == row.name)
                     .map(|g| workload_read(g.holder.clone()))
+                    .chain(
+                        user_grants
+                            .iter()
+                            .filter(|(_, name)| *name == row.name)
+                            .filter_map(|(user, _)| user.parse().ok().map(user_read)),
+                    )
                     .collect(),
                 name: row.name,
                 source: row.backend,
@@ -1362,6 +1400,26 @@ mod tests {
                 load_named("shared.token").unwrap().grants,
                 vec![grant("sonarr")]
             );
+            let user = Id::mint();
+            db::pool::Db::process()
+                .write(|conn| {
+                    identities::users::insert(
+                        conn,
+                        &identities::users::NewUser {
+                            id: user.as_str(),
+                            username: "amy",
+                            password_hash: "h",
+                            role: "user",
+                            now: "t",
+                        },
+                    )
+                })
+                .unwrap();
+            let amy = user_read(user);
+            let both = applied(
+                OrcaSecret::patch(shared(), set(vec![grant("sonarr"), amy.clone()]), &ctx).await,
+            );
+            assert_eq!(both.grants, vec![grant("sonarr"), amy]);
         })
         .await;
     }

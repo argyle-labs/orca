@@ -97,7 +97,7 @@ pub fn find_active(conn: &Connection, id: &str) -> Result<Option<SessionWithUser
                     s.client_verified, s.insecure
              FROM sessions s
              JOIN users u ON u.id = s.user_id
-             WHERE s.id = ?1 AND s.revoked_at IS NULL",
+             WHERE s.id = ?1 AND s.revoked_at IS NULL AND u.disabled = 0",
             params![id],
             |r| {
                 Ok(SessionWithUser {

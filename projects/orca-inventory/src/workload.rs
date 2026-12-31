@@ -291,7 +291,7 @@ fn audited(workload: &Workload, provider: &str, finding: &str) -> bool {
     }
 }
 
-async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
+pub(crate) async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
     let settings = defaults(ctx).await?;
     let instances = mesh::collect_mesh_instances().await?.members;
     let audits = notifications::dismissable::OpenAudits::load(&[

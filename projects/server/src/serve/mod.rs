@@ -26,6 +26,7 @@ use utils::state::{DaemonMode, DaemonState};
 
 const GLOBAL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
 const DEV_SOURCE_POLL_EVERY: Duration = Duration::from_secs(10);
+const MODEL_PROBE_EVERY: Duration = Duration::from_mins(1);
 
 pub const RESTART_EXIT_CODE: i32 = 75;
 
@@ -974,6 +975,28 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         env.clone(),
     ));
     spawn_dev_source_poll();
+    spawn_model_probe();
+}
+
+fn spawn_model_probe() {
+    match db::startup::shared_config() {
+        Ok(config) => drop(system::periodic::spawn(
+            system::periodic::PeriodicSpec {
+                name: "models.probe",
+                initial_delay: Duration::ZERO,
+                interval: MODEL_PROBE_EVERY,
+                record: system::periodic::Record::FailuresAndChanges,
+            },
+            system::periodic::boxed(move || {
+                let config = Arc::clone(&config);
+                async move {
+                    model::models::probe_backends(&config).await;
+                    Ok(())
+                }
+            }),
+        )),
+        Err(e) => tracing::warn!("model probe not started: {e:#}"),
+    }
 }
 
 fn spawn_dev_source_poll() {

@@ -1,3 +1,5 @@
+pub mod areas;
+pub mod automations;
 pub mod container_reconcile;
 pub mod networks;
 mod provided;

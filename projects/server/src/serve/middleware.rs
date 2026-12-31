@@ -279,9 +279,9 @@ const AUTH_OPEN_PATHS: &[&str] = &[
 
 const OPTIONAL_AUTH_PATHS: &[&str] = &["/api/auth/web/signout", "/api/discovery", "/signin"];
 
-const BOOTSTRAP_ALLOWED_TOOL: &str = "/api/v1/auth.token.create";
+const BOOTSTRAP_ALLOWED_TOOL: &str = "/api/v1/users.tokens.create";
 
-const LOGIN_TOOL_PATH: &str = "/api/v1/auth.login";
+const LOGIN_TOOL_PATH: &str = "/api/v1/sessions.create";
 
 fn declared_auth(path: &str) -> Option<RouteAuth> {
     dispatch::routes::declared(path).map(|entry| entry.auth)
@@ -2273,13 +2273,13 @@ mod tests {
         let _db_guard = override_default_db(&dir);
         let router = axum::Router::new()
             .route(
-                "/api/v1/auth.token.create",
+                "/api/v1/users.tokens.create",
                 axum::routing::post(|| async { (StatusCode::OK, "ok") }),
             )
             .layer(axum::middleware::from_fn(require_auth));
         let mut req = AxumReq::builder()
             .method("POST")
-            .uri("/api/v1/auth.token.create")
+            .uri("/api/v1/users.tokens.create")
             .body(Body::empty())
             .unwrap();
         req.extensions_mut()

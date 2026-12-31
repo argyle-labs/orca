@@ -10,6 +10,7 @@ pub enum ErrorCode {
     ChangesRequired,
     ConfirmationMismatch,
     CredentialCallerRequired,
+    DevicesNotFound,
     FilterRequired,
     LogUnknownSubject,
     MethodUndeclared,
@@ -29,12 +30,13 @@ pub enum ErrorCode {
     SharesNotFound,
     ToolLocalOnly,
     ToolUnknown,
+    UsersNotFound,
     ViewNotImplemented,
     WorkloadsNotFound,
     Other(String),
 }
 
-static KNOWN: [ErrorCode; 31] = [
+static KNOWN: [ErrorCode; 33] = [
     ErrorCode::ActionUnknown,
     ErrorCode::ArgsConflict,
     ErrorCode::ArgsInvalid,
@@ -45,6 +47,7 @@ static KNOWN: [ErrorCode; 31] = [
     ErrorCode::ChangesRequired,
     ErrorCode::ConfirmationMismatch,
     ErrorCode::CredentialCallerRequired,
+    ErrorCode::DevicesNotFound,
     ErrorCode::FilterRequired,
     ErrorCode::LogUnknownSubject,
     ErrorCode::MethodUndeclared,
@@ -64,6 +67,7 @@ static KNOWN: [ErrorCode; 31] = [
     ErrorCode::SharesNotFound,
     ErrorCode::ToolLocalOnly,
     ErrorCode::ToolUnknown,
+    ErrorCode::UsersNotFound,
     ErrorCode::ViewNotImplemented,
     ErrorCode::WorkloadsNotFound,
 ];
@@ -82,6 +86,7 @@ impl ErrorCode {
             Self::ChangesRequired => "changes.required",
             Self::ConfirmationMismatch => "confirmation_mismatch",
             Self::CredentialCallerRequired => "credential.caller_required",
+            Self::DevicesNotFound => "devices.not_found",
             Self::FilterRequired => "filter.required",
             Self::LogUnknownSubject => "log.unknown_subject",
             Self::MethodUndeclared => "method.undeclared",
@@ -101,6 +106,7 @@ impl ErrorCode {
             Self::SharesNotFound => "shares.not_found",
             Self::ToolLocalOnly => "tool.local_only",
             Self::ToolUnknown => "tool.unknown",
+            Self::UsersNotFound => "users.not_found",
             Self::ViewNotImplemented => "view.not_implemented",
             Self::WorkloadsNotFound => "workloads.not_found",
             Self::Other(code) => code,

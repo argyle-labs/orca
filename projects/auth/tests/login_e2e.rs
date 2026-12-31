@@ -1,11 +1,8 @@
-use auth::auth::{
-    AuthLogin, AuthLoginArgs, AuthLogout, AuthLogoutArgs, AuthSessionCreate, AuthSessionDelete,
-    AuthSessionDetail, AuthStatusArgs, AuthTokenCreate, AuthTokenDelete, AuthTokenList, LoginArgs,
-    LoginOutput, LogoutArgs, LogoutOutput, TokenCreateArgs, TokenListArgs, TokenRevokeArgs,
-};
-use contract::OrcaTool;
+use auth::auth::{OrcaSession, SessionDraft};
 use contract::ToolCtx;
+use contract::api::{Mutation, Singleton};
 use contract::config::Config;
+use contract::resource::Resource;
 use std::sync::Arc;
 
 #[derive(Debug)]
@@ -48,19 +45,29 @@ fn seed_admin(username: &str, password: &str) -> anyhow::Result<String> {
     Ok(id)
 }
 
-async fn login(h: &Fixture, username: &str, password: &str) -> anyhow::Result<LoginOutput> {
-    AuthLogin::run(
-        LoginArgs {
-            username: Some(username.into()),
-            password: Some(password.into()),
+fn applied(mutation: Mutation<OrcaSession>) -> anyhow::Result<OrcaSession> {
+    let Mutation::Applied { value } = mutation else {
+        anyhow::bail!("expected an applied write");
+    };
+    Ok(value)
+}
+
+async fn login(h: &Fixture, username: &str, password: &str) -> anyhow::Result<OrcaSession> {
+    OrcaSession::create(
+        SessionDraft {
+            username: username.into(),
+            password: password.into(),
         },
         &make_ctx(h),
     )
     .await
+    .and_then(applied)
 }
 
-async fn logout(h: &Fixture) -> anyhow::Result<LogoutOutput> {
-    AuthLogout::run(LogoutArgs {}, &make_ctx(h)).await
+async fn logout(h: &Fixture) -> anyhow::Result<OrcaSession> {
+    OrcaSession::delete(Singleton {}, &make_ctx(h))
+        .await
+        .and_then(applied)
 }
 
 #[tokio::test(flavor = "current_thread")]
@@ -71,7 +78,7 @@ async fn login_then_logout_roundtrips() {
     let out = login(&h, "alice", "hunter2").await.unwrap();
     assert_eq!(out.user_id, uid);
     assert_eq!(out.username, "alice");
-    assert_eq!(out.role, "admin");
+    assert_eq!(out.role, contract::roles::RoleName::Admin);
 
     let path = h.dir.path().join("session");
     assert!(path.exists(), "session file should exist");
@@ -90,7 +97,7 @@ async fn login_then_logout_roundtrips() {
     assert_eq!(row.user_id, uid);
 
     let out = logout(&h).await.unwrap();
-    assert!(out.revoked, "logout should revoke the active session");
+    assert_eq!(out.user_id, uid, "logout returns the revoked session");
     assert!(!path.exists(), "session file should be removed");
     assert!(
         auth::sessions::find_active(&conn, sid.trim())
@@ -148,565 +155,8 @@ async fn second_login_revokes_prior_session() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn logout_with_no_session_is_noop() {
+async fn logout_with_no_session_is_not_found() {
     let h = fixture_home().unwrap();
-    let out = logout(&h).await.unwrap();
-    assert!(!out.revoked);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn anthropic_session_create_detail_delete_lifecycle() {
-    let h = fixture_home().unwrap();
-    let ctx = make_ctx(&h);
-
-    let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
-        .await
-        .unwrap();
-    let anthropic = report
-        .providers
-        .iter()
-        .find(|p| p.provider == "anthropic")
-        .expect("anthropic row present");
-    assert!(!anthropic.configured);
-    assert!(anthropic.identity.is_none());
-    for want in ["anthropic", "github", "atlassian"] {
-        assert!(
-            report.providers.iter().any(|p| p.provider == want),
-            "missing provider row {want}"
-        );
-    }
-
-    let out = AuthSessionCreate::run(
-        AuthLoginArgs {
-            provider: "anthropic".into(),
-            key: Some("sk-ant-secret-1234567890".into()),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(out.provider, "anthropic");
-    assert!(out.stored);
-    let identity = out.identity.expect("masked identity returned");
-    assert_ne!(identity, "sk-ant-secret-1234567890");
-    assert_ne!(identity, "");
-
-    let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
-        .await
-        .unwrap();
-    let anthropic = report
-        .providers
-        .iter()
-        .find(|p| p.provider == "anthropic")
-        .unwrap();
-    assert!(anthropic.configured);
-    assert_eq!(anthropic.identity.as_deref(), Some(identity.as_str()));
-
-    let del = AuthSessionDelete::run(
-        AuthLogoutArgs {
-            provider: "anthropic".into(),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(del.provider, "anthropic");
-    assert!(del.removed);
-
-    let del2 = AuthSessionDelete::run(
-        AuthLogoutArgs {
-            provider: "anthropic".into(),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert!(!del2.removed);
-
-    let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
-        .await
-        .unwrap();
-    let anthropic = report
-        .providers
-        .iter()
-        .find(|p| p.provider == "anthropic")
-        .unwrap();
-    assert!(!anthropic.configured);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn github_oauth_session_detail_and_delete() {
-    let h = fixture_home().unwrap();
-    let conn = db::open_default().unwrap();
-    auth::oauth_store::upsert(
-        &conn,
-        &auth::oauth_store::TokenRow {
-            service: "github".into(),
-            access_token: "gho_test_access_token_abcdef".into(),
-            refresh_token: None,
-            expires_at: None,
-        },
-    )
-    .unwrap();
-
-    let ctx = make_ctx(&h);
-    let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
-        .await
-        .unwrap();
-    let github = report
-        .providers
-        .iter()
-        .find(|p| p.provider == "github")
-        .unwrap();
-    assert!(github.configured);
-    assert!(github.identity.is_some());
-
-    let del = AuthSessionDelete::run(
-        AuthLogoutArgs {
-            provider: "github".into(),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert!(del.removed);
-
-    let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
-        .await
-        .unwrap();
-    let github = report
-        .providers
-        .iter()
-        .find(|p| p.provider == "github")
-        .unwrap();
-    assert!(!github.configured);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn session_create_anthropic_without_key_errors() {
-    let h = fixture_home().unwrap();
-    let err = AuthSessionCreate::run(
-        AuthLoginArgs {
-            provider: "anthropic".into(),
-            key: None,
-        },
-        &make_ctx(&h),
-    )
-    .await
-    .expect_err("expected error");
-    assert!(err.to_string().contains("`key` is required"), "got: {err}");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn session_create_unknown_provider_errors() {
-    let h = fixture_home().unwrap();
-    let err = AuthSessionCreate::run(
-        AuthLoginArgs {
-            provider: "gitlab".into(),
-            key: None,
-        },
-        &make_ctx(&h),
-    )
-    .await
-    .expect_err("expected error");
-    let msg = err.to_string();
-    assert!(msg.contains("unknown provider 'gitlab'"), "got: {msg}");
-    assert!(msg.contains("anthropic|github|atlassian"), "got: {msg}");
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn session_delete_unknown_provider_errors() {
-    let h = fixture_home().unwrap();
-    let err = AuthSessionDelete::run(
-        AuthLogoutArgs {
-            provider: "gitlab".into(),
-        },
-        &make_ctx(&h),
-    )
-    .await
-    .expect_err("expected error");
-    assert!(
-        err.to_string().contains("unknown provider 'gitlab'"),
-        "got: {err}"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn token_create_list_revoke_lifecycle() {
-    let h = fixture_home().unwrap();
-    let ctx = make_ctx(&h);
-
-    let created = AuthTokenCreate::run(
-        TokenCreateArgs {
-            name: "ci-runner".into(),
-            role: "read".into(),
-            expires_in_days: Some(30),
-            can_mutate: true,
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(created.name, "ci-runner");
-    assert!(created.token.starts_with("orca_"));
-    assert_ne!(created.id, "");
-
-    let listed = AuthTokenList::run(TokenListArgs::default(), &ctx)
-        .await
-        .unwrap();
-    let row = listed
-        .tokens
-        .iter()
-        .find(|t| t.id == created.id)
-        .expect("created token present in list");
-    assert_eq!(row.name, "ci-runner");
-    assert_eq!(row.role, "read");
-    assert!(row.can_mutate);
-    assert!(row.expires_at.is_some());
-    let listed_json = serde_json::to_string(&listed).unwrap();
-    assert!(!listed_json.contains(&created.token));
-
-    let revoked = AuthTokenDelete::run(
-        TokenRevokeArgs {
-            id: created.id.parse().unwrap(),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert!(revoked.revoked);
-
-    let revoked2 = AuthTokenDelete::run(
-        TokenRevokeArgs {
-            id: created.id.parse().unwrap(),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert!(!revoked2.revoked);
-
-    let listed = AuthTokenList::run(TokenListArgs::default(), &ctx)
-        .await
-        .unwrap();
-    assert!(
-        !listed.tokens.iter().any(|t| t.id == created.id),
-        "revoked token must be gone from the list"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn token_create_without_expiry_never_expires() {
-    let h = fixture_home().unwrap();
-    let ctx = make_ctx(&h);
-    let created = AuthTokenCreate::run(
-        TokenCreateArgs {
-            name: "forever".into(),
-            role: "admin".into(),
-            expires_in_days: None,
-            can_mutate: false,
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    let listed = AuthTokenList::run(TokenListArgs::default(), &ctx)
-        .await
-        .unwrap();
-    let row = listed.tokens.iter().find(|t| t.id == created.id).unwrap();
-    assert!(row.expires_at.is_none());
-    assert_eq!(row.role, "admin");
-    assert!(!row.can_mutate);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn token_create_rejects_bad_role_before_touching_db() {
-    let h = fixture_home().unwrap();
-    let err = AuthTokenCreate::run(
-        TokenCreateArgs {
-            name: "bad".into(),
-            role: "superuser".into(),
-            expires_in_days: None,
-            can_mutate: false,
-        },
-        &make_ctx(&h),
-    )
-    .await
-    .expect_err("expected error");
-    assert!(
-        err.to_string().contains("role must be 'admin' or 'read'"),
-        "got: {err}"
-    );
-    let listed = AuthTokenList::run(TokenListArgs::default(), &make_ctx(&h))
-        .await
-        .unwrap();
-    assert!(listed.tokens.iter().all(|t| t.name != "bad"));
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn token_list_sorted_by_id_and_paginated() {
-    let h = fixture_home().unwrap();
-    let ctx = make_ctx(&h);
-    for i in 0..3 {
-        AuthTokenCreate::run(
-            TokenCreateArgs {
-                name: format!("tok-{i}"),
-                role: "read".into(),
-                expires_in_days: None,
-                can_mutate: false,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap();
-    }
-    let page = AuthTokenList::run(
-        TokenListArgs {
-            limit: Some(2),
-            cursor: None,
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(page.tokens.len(), 2, "limit clamps the page size");
-    assert_eq!(page.total, Some(3), "total counts across pages");
-    assert!(page.next_cursor.is_some(), "more pages remain");
-    assert!(page.tokens[0].id <= page.tokens[1].id);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn token_list_cursor_follows_to_final_page() {
-    let h = fixture_home().unwrap();
-    let ctx = make_ctx(&h);
-    for i in 0..5 {
-        AuthTokenCreate::run(
-            TokenCreateArgs {
-                name: format!("page-tok-{i}"),
-                role: "read".into(),
-                expires_in_days: None,
-                can_mutate: false,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap();
-    }
-
-    let first = AuthTokenList::run(
-        TokenListArgs {
-            limit: Some(3),
-            cursor: None,
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(first.tokens.len(), 3);
-    let cursor = first.next_cursor.clone().expect("first page has a cursor");
-
-    let second = AuthTokenList::run(
-        TokenListArgs {
-            limit: Some(3),
-            cursor: Some(cursor),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(second.tokens.len(), 2, "remaining rows on the final page");
-    assert!(
-        second.next_cursor.is_none(),
-        "final page must not advertise another cursor"
-    );
-
-    let mut ids: Vec<String> = first
-        .tokens
-        .iter()
-        .chain(second.tokens.iter())
-        .map(|t| t.id.clone())
-        .collect();
-    ids.sort();
-    ids.dedup();
-    assert_eq!(ids.len(), 5, "pages partition the rows with no overlap");
-    assert!(first.tokens.last().unwrap().id <= second.tokens.first().unwrap().id);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn token_list_large_limit_returns_all_on_one_page() {
-    let h = fixture_home().unwrap();
-    let ctx = make_ctx(&h);
-    for i in 0..4 {
-        AuthTokenCreate::run(
-            TokenCreateArgs {
-                name: format!("all-tok-{i}"),
-                role: "read".into(),
-                expires_in_days: None,
-                can_mutate: false,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap();
-    }
-    let page = AuthTokenList::run(
-        TokenListArgs {
-            limit: Some(10_000),
-            cursor: None,
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert_eq!(page.tokens.len(), 4);
-    assert_eq!(page.total, Some(4));
-    assert!(page.next_cursor.is_none());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn anthropic_session_create_overwrites_existing_key() {
-    let h = fixture_home().unwrap();
-    let ctx = make_ctx(&h);
-
-    let first = AuthSessionCreate::run(
-        AuthLoginArgs {
-            provider: "anthropic".into(),
-            key: Some("sk-ant-first-000000000000".into()),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    let second = AuthSessionCreate::run(
-        AuthLoginArgs {
-            provider: "anthropic".into(),
-            key: Some("sk-ant-second-999999999999".into()),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert!(second.stored);
-    assert_ne!(
-        first.identity, second.identity,
-        "masked identity reflects the replacement key"
-    );
-
-    let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
-        .await
-        .unwrap();
-    let anthropic = report
-        .providers
-        .iter()
-        .find(|p| p.provider == "anthropic")
-        .unwrap();
-    assert!(anthropic.configured);
-    assert_eq!(anthropic.identity, second.identity);
-
-    let del = AuthSessionDelete::run(
-        AuthLogoutArgs {
-            provider: "anthropic".into(),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert!(del.removed);
-    let del_again = AuthSessionDelete::run(
-        AuthLogoutArgs {
-            provider: "anthropic".into(),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert!(
-        !del_again.removed,
-        "only one credential existed after the overwrite"
-    );
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn atlassian_oauth_session_detail_and_delete() {
-    let h = fixture_home().unwrap();
-    let conn = db::open_default().unwrap();
-    auth::oauth_store::upsert(
-        &conn,
-        &auth::oauth_store::TokenRow {
-            service: "atlassian".into(),
-            access_token: "atl_test_access_token_1234567890".into(),
-            refresh_token: Some("atl_refresh_abc".into()),
-            expires_at: None,
-        },
-    )
-    .unwrap();
-
-    let ctx = make_ctx(&h);
-    let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
-        .await
-        .unwrap();
-    let atlassian = report
-        .providers
-        .iter()
-        .find(|p| p.provider == "atlassian")
-        .unwrap();
-    assert!(atlassian.configured);
-    assert!(atlassian.identity.is_some());
-
-    let del = AuthSessionDelete::run(
-        AuthLogoutArgs {
-            provider: "atlassian".into(),
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    assert!(del.removed);
-
-    let report = AuthSessionDetail::run(AuthStatusArgs {}, &ctx)
-        .await
-        .unwrap();
-    let atlassian = report
-        .providers
-        .iter()
-        .find(|p| p.provider == "atlassian")
-        .unwrap();
-    assert!(!atlassian.configured);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn token_list_reflects_per_row_can_mutate() {
-    let h = fixture_home().unwrap();
-    let ctx = make_ctx(&h);
-    let mutating = AuthTokenCreate::run(
-        TokenCreateArgs {
-            name: "mutator".into(),
-            role: "read".into(),
-            expires_in_days: None,
-            can_mutate: true,
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-    let readonly = AuthTokenCreate::run(
-        TokenCreateArgs {
-            name: "readonly".into(),
-            role: "read".into(),
-            expires_in_days: None,
-            can_mutate: false,
-        },
-        &ctx,
-    )
-    .await
-    .unwrap();
-
-    let listed = AuthTokenList::run(TokenListArgs::default(), &ctx)
-        .await
-        .unwrap();
-    let m = listed.tokens.iter().find(|t| t.id == mutating.id).unwrap();
-    let r = listed.tokens.iter().find(|t| t.id == readonly.id).unwrap();
-    assert!(m.can_mutate);
-    assert!(!r.can_mutate);
-    assert_ne!(mutating.token, readonly.token, "each mint is unique");
+    let err = logout(&h).await.unwrap_err();
+    assert!(err.to_string().contains("no CLI session"), "got: {err}");
 }

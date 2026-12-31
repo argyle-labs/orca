@@ -1,5 +1,5 @@
-use crate::manager::{Grant, NamespaceManager, Role};
-use crate::{NamespaceDetail, NamespaceMutationResult, NamespaceShareEntry, NamespaceSummary};
+use crate::manager::NamespaceManager;
+use crate::{NamespaceDetail, NamespaceMutationResult, NamespaceSummary};
 use anyhow::{Context, Result, anyhow};
 use contract::config::{Config, LOCAL_USER};
 
@@ -101,67 +101,6 @@ pub(crate) fn use_namespace(cfg: &Config, spec: &str) -> Result<NamespaceMutatio
         name: p.name,
         changed: true,
     })
-}
-
-pub(crate) fn share(
-    cfg: &Config,
-    spec: &str,
-    user: &str,
-    role: &str,
-) -> Result<NamespaceMutationResult> {
-    let (conn, mgr) = open(cfg)?;
-    let me = user_id();
-    let p = mgr
-        .resolve_spec(&conn, &me, spec)?
-        .ok_or_else(|| anyhow!("namespace not found: {spec}"))?;
-    let role_enum = Role::parse(role)
-        .ok_or_else(|| anyhow!("invalid role: {role} (want viewer|collaborator)"))?;
-    mgr.share(
-        &conn,
-        &p.id,
-        &me,
-        Grant {
-            user_id: user,
-            role: role_enum,
-        },
-    )?;
-    Ok(NamespaceMutationResult {
-        id: p.id,
-        name: p.name,
-        changed: true,
-    })
-}
-
-pub(crate) fn unshare(cfg: &Config, spec: &str, user: &str) -> Result<NamespaceMutationResult> {
-    let (conn, mgr) = open(cfg)?;
-    let me = user_id();
-    let p = mgr
-        .resolve_spec(&conn, &me, spec)?
-        .ok_or_else(|| anyhow!("namespace not found: {spec}"))?;
-    let removed = mgr.unshare(&conn, &p.id, &me, user)?;
-    Ok(NamespaceMutationResult {
-        id: p.id,
-        name: p.name,
-        changed: removed,
-    })
-}
-
-pub(crate) fn shares(cfg: &Config, spec: &str) -> Result<(String, Vec<NamespaceShareEntry>)> {
-    let (conn, mgr) = open(cfg)?;
-    let me = user_id();
-    let p = mgr
-        .resolve_spec(&conn, &me, spec)?
-        .ok_or_else(|| anyhow!("namespace not found: {spec}"))?;
-    let mut shares: Vec<NamespaceShareEntry> = mgr
-        .list_shares(&conn, &p.id, &me)?
-        .into_iter()
-        .map(|(user_id, role)| NamespaceShareEntry {
-            user_id,
-            role: role.as_str().into(),
-        })
-        .collect();
-    shares.sort_by(|a, b| a.user_id.cmp(&b.user_id));
-    Ok((p.id, shares))
 }
 
 #[cfg(test)]
@@ -311,95 +250,6 @@ mod tests {
     fn delete_unknown_spec_errors() {
         let (cfg, _tmp) = test_cfg();
         let err = err_str(delete(&cfg, "ghost"));
-        assert!(err.contains("namespace not found: ghost"), "{err}");
-    }
-
-    #[test]
-    fn share_grants_role_and_shares_lists_it() {
-        let (cfg, _tmp) = test_cfg();
-        let d = create(&cfg, "homelab", None).unwrap();
-
-        let res = share(&cfg, "homelab", "bob", "viewer").unwrap();
-        assert!(res.changed);
-        assert_eq!(res.id, d.id);
-
-        let (ns_id, entries) = shares(&cfg, "homelab").unwrap();
-        assert_eq!(ns_id, d.id);
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].user_id, "bob");
-        assert_eq!(entries[0].role, "viewer");
-    }
-
-    #[test]
-    fn share_collaborator_role_recorded() {
-        let (cfg, _tmp) = test_cfg();
-        create(&cfg, "homelab", None).unwrap();
-        share(&cfg, "homelab", "carol", "collaborator").unwrap();
-        let (_id, entries) = shares(&cfg, "homelab").unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].user_id, "carol");
-        assert_eq!(entries[0].role, "collaborator");
-    }
-
-    #[test]
-    fn shares_are_sorted_by_user_id() {
-        let (cfg, _tmp) = test_cfg();
-        create(&cfg, "homelab", None).unwrap();
-        share(&cfg, "homelab", "zoe", "viewer").unwrap();
-        share(&cfg, "homelab", "amy", "viewer").unwrap();
-        share(&cfg, "homelab", "max", "viewer").unwrap();
-        let (_id, entries) = shares(&cfg, "homelab").unwrap();
-        let users: Vec<String> = entries.iter().map(|e| e.user_id.clone()).collect();
-        assert_eq!(users, vec!["amy", "max", "zoe"]);
-    }
-
-    #[test]
-    fn share_invalid_role_errors() {
-        let (cfg, _tmp) = test_cfg();
-        create(&cfg, "homelab", None).unwrap();
-        let err = err_str(share(&cfg, "homelab", "bob", "admin"));
-        assert!(err.contains("invalid role: admin"), "{err}");
-        assert!(err.contains("viewer|collaborator"), "{err}");
-    }
-
-    #[test]
-    fn share_unknown_spec_errors() {
-        let (cfg, _tmp) = test_cfg();
-        let err = err_str(share(&cfg, "ghost", "bob", "viewer"));
-        assert!(err.contains("namespace not found: ghost"), "{err}");
-    }
-
-    #[test]
-    fn unshare_removes_grant() {
-        let (cfg, _tmp) = test_cfg();
-        create(&cfg, "homelab", None).unwrap();
-        share(&cfg, "homelab", "bob", "viewer").unwrap();
-
-        let res = unshare(&cfg, "homelab", "bob").unwrap();
-        assert!(res.changed);
-        let (_id, entries) = shares(&cfg, "homelab").unwrap();
-        assert!(entries.is_empty());
-    }
-
-    #[test]
-    fn unshare_absent_user_reports_unchanged() {
-        let (cfg, _tmp) = test_cfg();
-        create(&cfg, "homelab", None).unwrap();
-        let res = unshare(&cfg, "homelab", "nobody").unwrap();
-        assert!(!res.changed);
-    }
-
-    #[test]
-    fn unshare_unknown_spec_errors() {
-        let (cfg, _tmp) = test_cfg();
-        let err = err_str(unshare(&cfg, "ghost", "bob"));
-        assert!(err.contains("namespace not found: ghost"), "{err}");
-    }
-
-    #[test]
-    fn shares_unknown_spec_errors() {
-        let (cfg, _tmp) = test_cfg();
-        let err = err_str(shares(&cfg, "ghost"));
         assert!(err.contains("namespace not found: ghost"), "{err}");
     }
 }

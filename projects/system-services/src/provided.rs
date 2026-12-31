@@ -301,6 +301,10 @@ fn id_for<P: Provided>(name: &str) -> Result<Id> {
         .ok_or_else(|| not_found::<P>(name))
 }
 
+pub(crate) fn id_named<P: Provided>(name: &str) -> Option<Id> {
+    known_ids::<P>().ok()?.remove(name)
+}
+
 pub(crate) fn name_of<P: Provided>(id: &Id) -> Result<String> {
     db::stable_ids::name_of(P::NAME, id)?.ok_or_else(|| not_found::<P>(id))
 }

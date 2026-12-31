@@ -498,6 +498,45 @@ impl Plugin {
     }
 
     #[must_use]
+    pub fn device_provider<
+        P: contract::network::ProviderSeam<
+                Item = contract::device::DeviceReport,
+                Write = contract::device::DeviceReport,
+            > + 'static,
+    >(
+        self,
+        provider: P,
+    ) -> Self {
+        self.provider_facet(contract::device::DEVICE_DOMAIN, provider)
+    }
+
+    #[must_use]
+    pub fn automation_provider<
+        P: contract::network::ProviderSeam<
+                Item = contract::automation::Automation,
+                Write = contract::automation::Automation,
+            > + 'static,
+    >(
+        self,
+        provider: P,
+    ) -> Self {
+        self.provider_facet(contract::automation::AUTOMATION_DOMAIN, provider)
+    }
+
+    #[must_use]
+    pub fn area_provider<
+        P: contract::network::ProviderSeam<
+                Item = contract::area::Area,
+                Write = contract::area::Area,
+            > + 'static,
+    >(
+        self,
+        provider: P,
+    ) -> Self {
+        self.provider_facet(contract::area::AREA_DOMAIN, provider)
+    }
+
+    #[must_use]
     pub fn provider_facet<S: contract::network::ProviderSeam + 'static>(
         self,
         domain: &str,

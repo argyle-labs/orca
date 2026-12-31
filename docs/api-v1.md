@@ -223,7 +223,7 @@ list, get, create, patch, bulk patch, delete. Reads need `admin`, writes need
 | `path` | the value's path in its source; empty for `inline` |
 | `description` | free text |
 | `updatedAt` | when it last changed |
-| `grants` | who may read the value besides the plugin whose namespace holds it |
+| `grants` | who may read the value besides the plugin whose namespace holds it: a `workload` by name or a `user` by id |
 
 `value` is write-only: it is accepted by create and by a patch of one secret
 and never returned. Filters: `name`, `source`. Find a secret's `id` by name with
@@ -256,7 +256,10 @@ list, get, create, patch, bulk patch, delete.
 
 `apiKey` is write-only: create and a patch of one model accept it, and a patch
 with an empty `apiKey` removes the stored key. An `anthropic` model without a
-key carries the finding `models.no_api_key`. Filters: `name`, `provider`,
+key carries the finding `models.no_api_key`. Every minute the daemon probes
+each `lmstudio` and `ollama` server into a cache that `health` reads: a model
+whose server did not answer carries `models.backend_unreachable`, and one its
+server does not serve carries `models.not_served`. Filters: `name`, `provider`,
 `isDefault`, `enabled`, `health`.
 
 ## Share
@@ -431,6 +434,118 @@ plugins.
 | `media-series` | `<series>/<backend>` | a series misses sequence numbers |
 | `media-parity` | `<source>:<id>/<backend>` | a title lacks one of its backend's formats |
 
+## User
+
+Collection `users`: `/v1/users`, `users_<verb>`, `orca users <verb>`; list,
+get, create, patch, bulk patch, delete. Reads and writes need `admin`, and no
+write grants a role above the caller's.
+
+| Field | Meaning |
+|---|---|
+| `id` | the user's id; an invite's id while it is `invited` |
+| `username` | the sign-in name; empty for an invite |
+| `role` | `read-only`, `user`, `admin` or `super-admin` |
+| `state` | `invited`, `active` or `disabled`; a disabled user cannot sign in and its sessions and tokens stop working |
+| `email` | the contact address |
+| `createdAt` | when it was created |
+| `tokens` | the user's API tokens, without their secrets |
+| `profiles` | the profiles the user owns or was given access to, with `owner`, `collaborator` or `viewer` access |
+| `invite` | an invite's terms: who sent it, its note, uses and expiry |
+
+A create with `state=invited` (the default) makes an invite and returns its
+signup `link` once; `active` takes a `username` and a `password`. A patch sets
+`role`, `state` (`active` or `disabled`), `email`, `profiles` (replacing every
+granted profile) and `tokens` (the ids to keep; the rest are revoked). Delete
+revokes an invite or removes a user; the last super-admin is never disabled or
+deleted. Filters: `username`, `role`, `state`.
+
+### Tokens
+
+`POST /v1/users/{id}/tokens` (`users_tokens_create`, `orca users tokens create
+--id <id> --name <name> --role <role>`) mints an API token for an active user
+and returns its secret once. Its role is `super-admin`, `admin` or `read` and
+never above the user's or the caller's. On a host with no tokens yet, a
+loopback caller may mint the first one.
+
+## Session
+
+Singleton `sessions`: `/v1/sessions`, `sessions_<verb>`, `orca sessions
+<verb>`; create and delete. Any caller may use them.
+
+| Field | Meaning |
+|---|---|
+| `userId` | the signed-in user's id |
+| `username` | the signed-in user's name |
+| `role` | the user's role |
+| `expiresAt` | when the session ends, 24 hours after it starts |
+
+Create takes `username` and a write-only `password` (or `--password-stdin`),
+signs the operator in on this host and keeps the session at
+`$ORCA_HOME/session`, revoking the one it replaces. Delete signs it out and
+removes the file. Credentials for providers such as Anthropic, GitHub and
+Atlassian are secrets: create one with `orca secrets create` and grant it to a
+user with a `user` grant.
+
+## Device
+
+Collection `devices`: `/v1/devices`, `devices_<verb>`, `orca devices <verb>`;
+list, get, patch, bulk patch.
+
+| Field | Meaning |
+|---|---|
+| `id` | the device's UUID, kept for as long as any of its identities is seen |
+| `name` | the first name a provider reports, else its first identity |
+| `kind` | `network`, `client`, `compute`, `storage`, `sensor`, `light`, `switch`, `media`, `peripheral` or `unknown` |
+| `identities` | every stable identity reported for it, `<scheme>:<value>` |
+| `manufacturer`, `model`, `mac`, `ip`, `area` | what the providers report |
+| `provenance` | the provider that supplied each field |
+| `sources` | every provider that reports it |
+| `claimedBy` | the id of the user who owns it |
+
+Reports from every device provider and the devices passed through to
+workloads (identity `host:<workload>:<device>`) are merged: reports sharing any
+identity are one device, and each field takes the first provider's value.
+Providers are read every minute into a cache, so a list does no provider I/O.
+A patch sets only `claimedBy`; an empty value releases it. Filters: `name`,
+`kind`, `mac`, `ip`, `area`, `claimedBy`.
+
+## Automation
+
+Collection `automations`: `/v1/automations`, `automations_<verb>`, `orca
+automations <verb>`; list, get, create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id` | the automation's UUID |
+| `name` | its unique name |
+| `description` | free text |
+| `enabled` | an automation that is off never runs |
+| `mode` | `single`, `restart`, `queued` or `parallel`: what a trigger does while a run is going |
+| `definition` | its triggers, conditions and actions in the provider's own format |
+
+Automations are read from every automation provider (such as Home Assistant)
+every minute into a cache, so a list does no provider I/O. A write is kept as
+desired state and applied through every provider; one no provider holds carries
+`automations.unrealized`. Filters: `name`, `enabled`, `health`.
+
+## Area
+
+Collection `areas`: `/v1/areas`, `areas_<verb>`, `orca areas <verb>`; list,
+get, create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id` | the area's UUID |
+| `name` | its unique name |
+| `kind` | `home`, `floor` or `room` |
+| `parent` | the name of the area it is in; unset for a home |
+| `parentId` | the id of that area |
+
+Areas are read from every area provider (such as Home Assistant's floors and
+areas) every minute into a cache, so a list does no provider I/O. A write is
+kept as desired state and applied through every provider. An area holding
+others is not deleted. Filters: `name`, `kind`, `parentId`, `health`.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as
@@ -442,6 +557,9 @@ as `<domain>.__backend.<provider>.<verb>`.
 | `contract::route::RouteRealizer` | `route_realizer` | `route` | `realize {route, target}`, `withdraw <route>` | Route |
 | `contract::network::NetworkProvider` | `network_provider` | `network` | `list`, `upsert <NetworkSegment>`, `remove {name}` | Network |
 | `contract::network::RuleProvider` | `rule_provider` | `rule` | `list`, `upsert <ResolvedTrafficRule>`, `remove {name}` | Rule |
+| `ProviderSeam<Item = DeviceReport>` | `device_provider` | `device` | `list` | Device |
+| `ProviderSeam<Item = Automation>` | `automation_provider` | `automation` | `list`, `upsert <Automation>`, `remove {name}` | Automation |
+| `ProviderSeam<Item = Area>` | `area_provider` | `area` | `list`, `upsert <Area>`, `remove {name}` | Area |
 
 A route realizer declares the route kinds it handles (`fqdn`, `lan_v4`, ...) as
 its capabilities. A network or rule provider lists what it holds and applies
@@ -452,7 +570,7 @@ means any address.
 ### ProviderRegistry
 
 Each seam has one `contract::provider_registry::ProviderRegistry`
-(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`):
+(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`, `device::DEVICES`, `automation::AUTOMATIONS`, `area::AREAS`):
 
 - A provider name may not contain `.`.
 - A name belongs to the plugin that first registered it. The same plugin
