@@ -35,7 +35,6 @@ dependencies_changed() {
 }
 
 clippy_workspace=""
-test_workspace=""
 if grep -qE '^(rust-toolchain(\.toml)?|\.cargo/.*|clippy\.toml|\.config/lint-baseline\.json)$' <<<"$changed"; then
   clippy_workspace="lint config"
 fi
@@ -44,7 +43,6 @@ if grep -qx 'Cargo.toml' <<<"$changed" && [ "$(lint_tables "$base:Cargo.toml")" 
 fi
 if dependencies_changed; then
   clippy_workspace="dependencies"
-  test_workspace="dependencies"
 fi
 
 meta="$(cargo metadata --no-deps --format-version 1 --locked)"
@@ -53,17 +51,11 @@ selection="$(printf '%s\n' "$meta" | jq -r --arg root "$PWD/" --arg files "$chan
     | if any(.[]; .dir | startswith("/")) then error("manifest outside the snapshot") else . end) as $pkgs
   | ($files | split("\n") | map(select(length > 0))) as $fs
   | [$fs[] as $f | [$pkgs[] | select(.dir as $d | $f | startswith($d))] | max_by(.dir | length) | .name? // empty] | unique as $changed
-  | [$pkgs[] | select(.name as $n | $changed | index($n) | not) | select(any(.deps[]; . as $d | $changed | index($d))) | .name] | unique as $direct
-  | ($changed | map("changed " + .)[]), ($direct | map("dependent " + .)[])
+  | $changed[]
 ')"
 
 if [ -n "$clippy_workspace" ]; then
   echo "clippy workspace $clippy_workspace"
 else
-  awk '$1 == "changed" { print "clippy crate " $2 }' <<<"$selection"
-fi
-if [ -n "$test_workspace" ]; then
-  echo "test workspace $test_workspace"
-else
-  awk 'NF { print "test crate " $2 }' <<<"$selection"
+  awk 'NF { print "clippy crate " $1 }' <<<"$selection"
 fi

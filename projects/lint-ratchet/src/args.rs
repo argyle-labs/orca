@@ -9,11 +9,17 @@ pub(crate) enum Subcommand {
     Update,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Reach {
+    WithDependents,
+    Exact,
+}
+
 #[derive(Debug)]
 pub(crate) enum ScopeRequest {
     Workspace,
     Since(String),
-    Crates(BTreeSet<String>),
+    Crates(BTreeSet<String>, Reach),
 }
 
 #[derive(Debug)]
@@ -39,11 +45,16 @@ impl Args {
         let mut since = None;
         let mut crates = BTreeSet::new();
         let mut allow_raise = false;
+        let mut reach = Reach::WithDependents;
         let mut from_json = None;
         let mut os = std::env::consts::OS.to_owned();
         while let Some(flag) = raw.next() {
             if flag == "--allow-raise" {
                 allow_raise = true;
+                continue;
+            }
+            if flag == "--exact" {
+                reach = Reach::Exact;
                 continue;
             }
             let value = raw
@@ -64,7 +75,7 @@ impl Args {
         let scope = match (since, crates.is_empty()) {
             (Some(_), false) => return Err(usage("--since and --crate are exclusive")),
             (Some(reference), true) => ScopeRequest::Since(reference),
-            (None, false) => ScopeRequest::Crates(crates),
+            (None, false) => ScopeRequest::Crates(crates, reach),
             (None, true) => ScopeRequest::Workspace,
         };
         Ok(Self {

@@ -214,6 +214,45 @@ jobs:
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: Input hash (repo-text)
+        id: repo-text-hash
+        if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
+        uses: argyle-labs/.github/.github/actions/source-hash@main
+        with:
+          image: ci-rust:1.95.0
+          workflow-file: .github/workflows/ci.yml
+          actions: ci-pass-cache
+          paths: .
+      - name: Pass cache (repo-text)
+        id: repo-text-pass
+        if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        with:
+          mode: check
+          job: lint-repo-text
+          hash: ${{ steps.repo-text-hash.outputs.hash }}
+          force: ${{ steps.force.outputs.force }}
+          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: Doc paths and source discipline
+        id: repo-text-run
+        if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.repo-text-pass.outputs.hit != 'true' }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --experimental-strip-types --no-warnings lint/repo-paths.ts
+          node --experimental-strip-types --no-warnings lint/source-discipline.ts
+      - name: Record pass (repo-text)
+        if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.repo-text-run.outcome == 'success' }}
+        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
+        with:
+          mode: record
+          job: lint-repo-text
+          hash: ${{ steps.repo-text-hash.outputs.hash }}
+          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
+          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
+          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: Input hash (no-compile)
         id: no-compile-hash
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' }}
@@ -548,7 +587,6 @@ jobs:
         timeout-minutes: 30
         uses: argyle-labs/.github/.github/actions/job-rust-build@main
         with:
-          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           slices: ".config/lint-baseline.json: [.[][$crate]]"
           features: "--all-features"
           force: ${{ inputs.force == true }}
@@ -646,7 +684,6 @@ jobs:
       - name: Test
         uses: argyle-labs/.github/.github/actions/job-rust-test@main
         with:
-          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           force: ${{ inputs.force == true }}
           drop-cargo-config: 'false'
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}
@@ -690,7 +727,6 @@ jobs:
         with:
           image: ci-rust:1.95.0
           workflow-file: .github/workflows/ci.yml
-          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
       - name: Publishable crates
         id: publish
         shell: bash
@@ -898,7 +934,6 @@ jobs:
         timeout-minutes: 60
         uses: argyle-labs/.github/.github/actions/job-rust-build@main
         with:
-          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           slices: ".config/lint-baseline.json: [.[][$crate]]"
           features: "--all-features"
           force: ${{ inputs.force == true }}
@@ -928,7 +963,6 @@ jobs:
       - name: Test with coverage
         uses: argyle-labs/.github/.github/actions/job-rust-test@main
         with:
-          extra-paths: "orca-inventory-tests: README.md CRATE_RESPONSIBILITIES.md projects docs"
           force: ${{ inputs.force == true }}
           drop-cargo-config: 'false'
           sccache-endpoint: ${{ vars.SCCACHE_ENDPOINT }}

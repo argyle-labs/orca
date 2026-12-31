@@ -4,7 +4,7 @@ use std::process::Command;
 
 use environment::OrcaEnv;
 
-use crate::args::ScopeRequest;
+use crate::args::{Reach, ScopeRequest};
 use crate::baseline::{LintCounts, lint_counts_of_json};
 use crate::error::RatchetError;
 
@@ -179,11 +179,14 @@ impl Workspace {
     ) -> Result<CrateSelection, RatchetError> {
         match request {
             ScopeRequest::Workspace => Ok(CrateSelection::Workspace("requested".to_owned())),
-            ScopeRequest::Crates(crates) => {
+            ScopeRequest::Crates(crates, reach) => {
                 if let Some(unknown) = crates.iter().find(|c| !self.dirs.contains_key(*c)) {
                     return Err(RatchetError::UnknownCrate(unknown.clone()));
                 }
-                Ok(CrateSelection::Crates(self.with_dependents(crates.clone())))
+                Ok(CrateSelection::Crates(match reach {
+                    Reach::WithDependents => self.with_dependents(crates.clone()),
+                    Reach::Exact => crates.clone(),
+                }))
             }
             ScopeRequest::Since(reference) => {
                 let stdout = run(command("git")
@@ -490,6 +493,21 @@ mod tests {
     #[test]
     fn crate_file_selects_only_its_crate() {
         assert!(matches!(select(&["a/src/lib.rs"]), CrateSelection::Crates(c) if c.len() == 1));
+    }
+
+    #[test]
+    fn exact_crates_leave_out_their_dependents() -> Result<(), RatchetError> {
+        let ws = Workspace::fixture(&[("a-id", "a", "/ws/a", &[]), ("b-id", "b", "/ws/b", &["a"])]);
+        let baseline = Path::new(".config/lint-baseline.json");
+        let crates = BTreeSet::from(["a".to_owned()]);
+        let widened = ws.select(
+            &ScopeRequest::Crates(crates.clone(), Reach::WithDependents),
+            baseline,
+        )?;
+        let exact = ws.select(&ScopeRequest::Crates(crates, Reach::Exact), baseline)?;
+        assert!(matches!(widened, CrateSelection::Crates(c) if c.len() == 2));
+        assert!(matches!(exact, CrateSelection::Crates(c) if c.len() == 1 && c.contains("a")));
+        Ok(())
     }
 
     #[test]
