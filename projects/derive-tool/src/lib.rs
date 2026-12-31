@@ -1437,7 +1437,6 @@ mod tests {
     fn audit_is_read_shaped() {
         assert!(verb_shape::is_read_shaped("audit"));
         assert!(verb_shape::is_read_shaped("privilege.audit"));
-        assert!(verb_shape::is_read_shaped("backends_check"));
     }
 
     #[test]

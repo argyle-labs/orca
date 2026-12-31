@@ -236,7 +236,10 @@ list, get, create, patch, bulk patch, delete.
 
 `apiKey` is write-only: create and a patch of one model accept it, and a patch
 with an empty `apiKey` removes the stored key. An `anthropic` model without a
-key carries the finding `models.no_api_key`. Filters: `name`, `provider`,
+key carries the finding `models.no_api_key`. Every minute the daemon probes
+each `lmstudio` and `ollama` server into a cache that `health` reads: a model
+whose server did not answer carries `models.backend_unreachable`, and one its
+server does not serve carries `models.not_served`. Filters: `name`, `provider`,
 `isDefault`, `enabled`, `health`.
 
 ## User

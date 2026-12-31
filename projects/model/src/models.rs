@@ -1,12 +1,13 @@
-use crate::discovery::{DiscoveredModel, EndpointProbe, claude_models, probe_endpoints};
+use crate::discovery::{EndpointProbe, probe_endpoints};
 use contract::api::{Finding, Health, HealthState, Mutation};
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
-use derive_tool::orca_tool;
+use std::sync::RwLock;
 use utils::BoxFuture;
 use utils::id::Id;
+use utils::sync::RwLockExt;
 
 #[derive::orca_struct(
     args,
@@ -234,28 +235,80 @@ fn nonblank_key(api_key: &str) -> anyhow::Result<&str> {
     Ok(trimmed)
 }
 
-fn health(provider: ModelProvider, api_key_masked: Option<&String>) -> Health {
-    if provider != ModelProvider::Anthropic || api_key_masked.is_some() {
-        return Health {
-            state: HealthState::Ok,
-            findings: Vec::new(),
-        };
+type Served = Result<Vec<String>, String>;
+
+static PROBED: RwLock<Vec<(String, Served)>> = RwLock::new(Vec::new());
+
+pub async fn probe_backends(config: &contract::config::Config) {
+    let probed = probe_endpoints(config).await;
+    *PROBED.write_now() = probed.into_iter().map(served).collect();
+}
+
+fn served(probe: EndpointProbe) -> (String, Served) {
+    let models = probe
+        .models
+        .map(|models| models.into_iter().map(|m| m.id).collect())
+        .map_err(|e| e.to_string());
+    (probe.url, models)
+}
+
+fn probed(endpoint: &str) -> Option<Served> {
+    PROBED
+        .read_now()
+        .iter()
+        .find(|(url, _)| url == endpoint)
+        .map(|(_, served)| served.clone())
+}
+
+fn finding(id: &str, cause: String, title: &str, step: &str) -> Finding {
+    Finding {
+        id: id.to_owned(),
+        cause,
+        remediation: vec![ManualSteps::new(title).step(title, step).into()],
+        dismissed: false,
+    }
+}
+
+fn health(row: &db::models::Model, api_key_masked: Option<&String>) -> Health {
+    let provider = ModelProvider::of_stored(&row.provider);
+    let mut findings = Vec::new();
+    if provider == ModelProvider::Anthropic && api_key_masked.is_none() {
+        findings.push(finding(
+            "models.no_api_key",
+            "An anthropic model has no API key, so agents using it cannot run.".to_owned(),
+            "Store an API key",
+            "Run `orca models patch --id <id> --api-key <key>`.",
+        ));
+    }
+    let served = row
+        .endpoint
+        .as_deref()
+        .filter(|_| provider.takes_endpoint())
+        .and_then(probed);
+    match served {
+        Some(Err(error)) => findings.push(finding(
+            "models.backend_unreachable",
+            format!("The model's server did not answer the last probe: {error}"),
+            "Start the server",
+            "Start the model server at the endpoint, or patch the model's `endpoint`.",
+        )),
+        Some(Ok(ids)) if !row.model_name.is_empty() && !ids.contains(&row.model_name) => {
+            findings.push(finding(
+                "models.not_served",
+                format!("The model's server does not serve `{}`.", row.model_name),
+                "Load the model",
+                "Load the model on its server, or patch the model's `modelName`.",
+            ));
+        }
+        Some(Ok(_)) | None => {}
     }
     Health {
-        state: HealthState::Degraded,
-        findings: vec![Finding {
-            id: "models.no_api_key".to_owned(),
-            cause: "An anthropic model has no API key, so agents using it cannot run.".to_owned(),
-            remediation: vec![
-                ManualSteps::new("Store an API key")
-                    .step(
-                        "Patch the key",
-                        "Run `orca models patch --id <id> --api-key <key>`.",
-                    )
-                    .into(),
-            ],
-            dismissed: false,
-        }],
+        state: if findings.is_empty() {
+            HealthState::Ok
+        } else {
+            HealthState::Degraded
+        },
+        findings,
     }
 }
 
@@ -265,7 +318,7 @@ fn item(conn: &rusqlite::Connection, row: db::models::Model) -> anyhow::Result<O
         db::settings::secret_get(conn, &key_name(&row.id))?.map(|key| db::settings::mask_key(&key));
     Ok(OrcaModel {
         id: row.uuid.parse()?,
-        health: health(provider, api_key_masked.as_ref()),
+        health: health(&row, api_key_masked.as_ref()),
         name: row.id,
         provider,
         endpoint: row.endpoint,
@@ -476,190 +529,43 @@ impl Resource for OrcaModel {
     }
 }
 
-#[derive::orca_struct(
-    verbatim,
-    description = "One probed backend and the models it currently serves."
-)]
-pub struct BackendStatus {
-    #[orca(description = "Backend kind: \"anthropic\" / \"lmstudio\" / \"ollama\".")]
-    pub backend: String,
-    #[orca(description = "Base URL probed (empty for the Anthropic API).")]
-    pub url: String,
-    #[orca(description = "Whether the backend answered its model listing.")]
-    pub reachable: bool,
-    #[orca(description = "Usable (non-embedding) model identifiers served right now.")]
-    pub models: Vec<String>,
-    #[orca(optional, description = "Why the backend is unreachable.")]
-    pub error: Option<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct BackendsCheckOutput {
-    #[orca(description = "One entry per distinct backend endpoint discovered.")]
-    pub backends: Vec<BackendStatus>,
-    #[orca(description = "Total count of usable models across all reachable backends.")]
-    pub total_models: u32,
-}
-
-#[derive::orca_struct(args, copy, verbatim)]
-#[orca(default)]
-pub struct BackendsCheckArgs {}
-
-#[orca_tool(
-    id = "7d1d9017-b946-79ce-b5a9-9e97f9f3679d",
-    domain = "model",
-    verb = "backends_check",
-    role = "read",
-    remote_admin = true,
-    description = "Probe every configured LLM backend (DB-registered providers + the `LMSTUDIO_URL` / `OLLAMA_URL` env defaults + the Anthropic API if a key is configured) and report which are reachable and what they serve right now. Availability is dynamic, so this reflects live state at call time, not stored configuration."
-)]
-async fn model_backends_check(
-    _args: BackendsCheckArgs,
-    ctx: &ToolCtx,
-) -> anyhow::Result<BackendsCheckOutput> {
-    Ok(backends_report(
-        probe_endpoints(&ctx.config).await,
-        claude_models(&ctx.config),
-    ))
-}
-
-fn backends_report(
-    probes: Vec<EndpointProbe>,
-    claude: Vec<DiscoveredModel>,
-) -> BackendsCheckOutput {
-    let ids = |models: Vec<DiscoveredModel>| models.into_iter().map(|m| m.id).collect();
-    let mut backends: Vec<BackendStatus> = probes
-        .into_iter()
-        .map(|probe| match probe.models {
-            Ok(models) => BackendStatus {
-                backend: probe.backend,
-                url: probe.url,
-                reachable: true,
-                models: ids(models),
-                error: None,
-            },
-            Err(error) => BackendStatus {
-                backend: probe.backend,
-                url: probe.url,
-                reachable: false,
-                models: Vec::new(),
-                error: Some(error.to_string()),
-            },
-        })
-        .collect();
-    if !claude.is_empty() {
-        backends.push(BackendStatus {
-            backend: "claude".into(),
-            url: String::new(),
-            reachable: true,
-            models: ids(claude),
-            error: None,
-        });
-    }
-    let total_models =
-        u32::try_from(backends.iter().map(|b| b.models.len()).sum::<usize>()).unwrap_or(u32::MAX);
-    BackendsCheckOutput {
-        backends,
-        total_models,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use contract::config::{DevMode, Ports};
 
-    fn discovered(id: &str, backend: &str) -> DiscoveredModel {
-        DiscoveredModel {
-            id: id.into(),
-            backend: backend.into(),
-            url: String::new(),
-            capabilities: crate::discovery::classify_model(id, backend),
+    fn row(provider: &str, endpoint: &str, model_name: &str) -> db::models::Model {
+        db::models::Model {
+            uuid: utils::id::new(),
+            id: "m".into(),
+            provider: provider.into(),
+            endpoint: Some(endpoint.into()),
+            model_name: model_name.into(),
+            is_default: false,
+            enabled: true,
+            created_at: String::new(),
         }
     }
 
     #[test]
-    fn backends_report_keeps_unreachable_backends_with_their_error() {
-        let report = backends_report(
-            vec![
-                EndpointProbe {
-                    backend: "lmstudio".into(),
-                    url: "http://a".into(),
-                    models: Ok(vec![discovered("qwen3-8b", "lmstudio")]),
-                },
-                EndpointProbe {
-                    backend: "ollama".into(),
-                    url: "http://b".into(),
-                    models: Err(crate::discovery::ProbeError::Listing(
-                        "connection refused".into(),
-                    )),
-                },
-            ],
-            vec![discovered("claude-opus", "claude")],
-        );
-        let summary: Vec<_> = report
-            .backends
-            .iter()
-            .map(|b| {
-                (
-                    b.backend.as_str(),
-                    b.reachable,
-                    b.models.len(),
-                    b.error.as_deref(),
-                )
-            })
-            .collect();
-        assert_eq!(
-            summary,
-            vec![
-                ("lmstudio", true, 1, None),
-                ("ollama", false, 0, Some("connection refused")),
-                ("claude", true, 1, None),
-            ]
-        );
-        assert_eq!(report.total_models, 2);
-    }
-
-    #[test]
-    fn backend_status_serializes_all_fields() {
-        let s = serde_json::to_string(&BackendStatus {
-            backend: "ollama".into(),
-            url: "http://localhost:11434".into(),
-            reachable: true,
-            models: vec!["llama3".into(), "qwen3".into()],
-            error: None,
-        })
-        .unwrap();
-        assert!(s.contains("\"backend\":\"ollama\""), "{s}");
-        assert!(s.contains("\"reachable\":true"), "{s}");
-        assert!(s.contains("\"models\":[\"llama3\",\"qwen3\"]"), "{s}");
-    }
-
-    #[test]
-    fn backends_check_output_round_trips() {
-        let out = BackendsCheckOutput {
-            backends: vec![BackendStatus {
-                backend: "lmstudio".into(),
-                url: "http://x".into(),
-                reachable: true,
-                models: vec!["m".into()],
-                error: None,
-            }],
-            total_models: 1,
+    fn a_probed_backend_marks_unreachable_and_unserved_models() {
+        *PROBED.write_now() = vec![
+            ("http://down".into(), Err("connection refused".into())),
+            ("http://up".into(), Ok(vec!["llama3".into()])),
+        ];
+        let ids = |r: &db::models::Model| -> Vec<String> {
+            health(r, None).findings.into_iter().map(|f| f.id).collect()
         };
-        let s = serde_json::to_string(&out).unwrap();
-        assert!(s.contains("\"totalModels\":1"), "{s}");
-        let back: BackendsCheckOutput = serde_json::from_str(&s).unwrap();
-        assert_eq!(back.total_models, 1);
-        assert_eq!(back.backends.len(), 1);
-        assert_eq!(back.backends[0].backend, "lmstudio");
-    }
-
-    #[test]
-    fn backends_check_args_empty_object() {
-        let _a: BackendsCheckArgs = serde_json::from_str("{}").unwrap();
-        let _d = BackendsCheckArgs::default();
+        assert_eq!(
+            ids(&row("ollama", "http://down", "llama3")),
+            vec!["models.backend_unreachable"]
+        );
+        assert_eq!(
+            ids(&row("ollama", "http://up", "qwen3")),
+            vec!["models.not_served"]
+        );
+        assert!(ids(&row("ollama", "http://up", "llama3")).is_empty());
+        assert!(ids(&row("ollama", "http://unprobed", "x")).is_empty());
     }
 
     use std::sync::Arc;

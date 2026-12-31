@@ -774,7 +774,7 @@ port_alias_set) exist.
 
 ### 20. Models (AI backends)
 
-`ModelBackend` (exists; `model.list/create/delete/backends_check` exist).
+`ModelBackend` (exists; the `models` resource exists, with backend reachability in its `health`).
 - Verbs: `List`, `Pull`, `Delete`, `Status { loaded }`.
 - Capabilities: `Tools`, `Local`, `Gpu(GpuKind)`, `Embeddings`.
 - Providers: ollama, lmstudio, whisper-ai.

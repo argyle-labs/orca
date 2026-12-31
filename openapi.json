@@ -855,44 +855,6 @@
         ],
         "type": "object"
       },
-      "BackendStatus": {
-        "description": "One probed backend and the models it currently serves.",
-        "properties": {
-          "backend": {
-            "description": "Backend kind: \"anthropic\" / \"lmstudio\" / \"ollama\".",
-            "type": "string"
-          },
-          "error": {
-            "description": "Why the backend is unreachable.",
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "models": {
-            "description": "Usable (non-embedding) model identifiers served right now.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          },
-          "reachable": {
-            "description": "Whether the backend answered its model listing.",
-            "type": "boolean"
-          },
-          "url": {
-            "description": "Base URL probed (empty for the Anthropic API).",
-            "type": "string"
-          }
-        },
-        "required": [
-          "backend",
-          "url",
-          "reachable",
-          "models"
-        ],
-        "type": "object"
-      },
       "BackupArtifact": {
         "description": "A backup artifact produced by [`ServiceBackend::backup`], restorable via [`ServiceBackend::restore`]. The path is on the deploy target's filesystem.",
         "properties": {
@@ -34973,108 +34935,6 @@
         "x-orca-sensitive": false
       }
     },
-    "/api/v1/model.backends_check": {
-      "post": {
-        "description": "Probe every configured LLM backend (DB-registered providers + the `LMSTUDIO_URL` / `OLLAMA_URL` env defaults + the Anthropic API if a key is configured) and report which are reachable and what they serve right now. Availability is dynamic, so this reflects live state at call time, not stored configuration.",
-        "operationId": "modelBackendsCheck",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "additionalProperties": false,
-                "title": "BackendsCheckArgs",
-                "type": "object"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "backends": {
-                      "description": "One entry per distinct backend endpoint discovered.",
-                      "items": {
-                        "$ref": "#/components/schemas/BackendStatus"
-                      },
-                      "type": "array"
-                    },
-                    "totalModels": {
-                      "description": "Total count of usable models across all reachable backends.",
-                      "format": "uint32",
-                      "minimum": 0,
-                      "type": "integer"
-                    }
-                  },
-                  "required": [
-                    "backends",
-                    "totalModels"
-                  ],
-                  "title": "BackendsCheckOutput",
-                  "type": "object"
-                }
-              }
-            },
-            "description": "Tool result"
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Unknown tool"
-          },
-          "500": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "Tool execution failed"
-          },
-          "default": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/OrcaError"
-                }
-              }
-            },
-            "description": "The call failed; `kind` sets the status"
-          }
-        },
-        "summary": "model.backends_check",
-        "tags": [
-          "model"
-        ],
-        "x-codeSamples": [
-          {
-            "label": "CLI",
-            "lang": "shell",
-            "source": "orca model backends_check '<args-json>'"
-          },
-          {
-            "label": "MCP",
-            "lang": "json",
-            "source": "{\n  \"jsonrpc\": \"2.0\",\n  \"id\": 1,\n  \"method\": \"tools/call\",\n  \"params\": {\n    \"name\": \"model_backends_check\",\n    \"arguments\": {}\n  }\n}"
-          }
-        ],
-        "x-orca-local-only": false,
-        "x-orca-mutates": false,
-        "x-orca-risk": "low",
-        "x-orca-role": "read",
-        "x-orca-second-factor": false,
-        "x-orca-sensitive": false
-      }
-    },
     "/api/v1/namespace.create": {
       "post": {
         "description": "Create a new namespace owned by the current user.",
@@ -58978,9 +58838,6 @@
       "name": "media.wanted"
     },
     {
-      "name": "model"
-    },
-    {
       "name": "namespace"
     },
     {
@@ -59264,12 +59121,6 @@
         "media.series",
         "media.unit",
         "media.wanted"
-      ]
-    },
-    {
-      "name": "Model",
-      "tags": [
-        "model"
       ]
     },
     {
