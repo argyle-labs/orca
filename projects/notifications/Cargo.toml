@@ -12,13 +12,12 @@ path = "src/lib.rs"
 [features]
 default = ["config", "store"]
 config = ["dep:toml"]
-store = ["dep:tls", "dep:db", "dep:tool-registry", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
+store = ["dep:tls", "dep:db", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
 
 [dependencies]
 macro-runtime = { workspace = true }
 db = { workspace = true, optional = true }
 contract = { workspace = true }
-tool-registry = { workspace = true, optional = true }
 utils = { workspace = true, features = ["reactor"] }
 tls = { workspace = true, optional = true }
 serde = { workspace = true }

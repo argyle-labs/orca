@@ -1,5 +1,6 @@
 pub mod action_items;
 pub mod activities;
+pub mod alerts;
 pub mod capacity_diagnostics;
 pub mod certs_tools;
 pub mod config_parse_diagnostics;
