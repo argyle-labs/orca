@@ -10,6 +10,7 @@ pub enum ErrorCode {
     ChangesRequired,
     ConfirmationMismatch,
     CredentialCallerRequired,
+    DevicesNotFound,
     FilterRequired,
     LogUnknownSubject,
     MethodUndeclared,
@@ -34,7 +35,7 @@ pub enum ErrorCode {
     Other(String),
 }
 
-static KNOWN: [ErrorCode; 31] = [
+static KNOWN: [ErrorCode; 32] = [
     ErrorCode::ActionUnknown,
     ErrorCode::ArgsConflict,
     ErrorCode::ArgsInvalid,
@@ -45,6 +46,7 @@ static KNOWN: [ErrorCode; 31] = [
     ErrorCode::ChangesRequired,
     ErrorCode::ConfirmationMismatch,
     ErrorCode::CredentialCallerRequired,
+    ErrorCode::DevicesNotFound,
     ErrorCode::FilterRequired,
     ErrorCode::LogUnknownSubject,
     ErrorCode::MethodUndeclared,
@@ -82,6 +84,7 @@ impl ErrorCode {
             Self::ChangesRequired => "changes.required",
             Self::ConfirmationMismatch => "confirmation_mismatch",
             Self::CredentialCallerRequired => "credential.caller_required",
+            Self::DevicesNotFound => "devices.not_found",
             Self::FilterRequired => "filter.required",
             Self::LogUnknownSubject => "log.unknown_subject",
             Self::MethodUndeclared => "method.undeclared",

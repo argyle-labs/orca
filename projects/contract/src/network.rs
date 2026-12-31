@@ -225,6 +225,13 @@ impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send 
         deregister = deregister_rule,
         Item = TrafficRule,
         Write = ResolvedTrafficRule
+    ),
+    bind(
+        domain = crate::device::DEVICE_DOMAIN,
+        register = crate::device::register_device,
+        deregister = crate::device::deregister_device,
+        Item = crate::device::DeviceReport,
+        Write = crate::device::DeviceReport
     )
 )]
 pub trait ProviderSeam: Send + Sync {

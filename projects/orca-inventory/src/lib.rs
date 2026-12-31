@@ -3,6 +3,7 @@ use derive_tool::orca_tool;
 use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+pub mod device;
 pub mod workload;
 
 #[derive::orca_struct(verbatim)]

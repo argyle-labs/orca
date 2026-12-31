@@ -10884,6 +10884,7 @@
               "changes.required",
               "confirmation_mismatch",
               "credential.caller_required",
+              "devices.not_found",
               "filter.required",
               "log.unknown_subject",
               "method.undeclared",

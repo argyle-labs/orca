@@ -291,6 +291,29 @@ removes the file. Credentials for providers such as Anthropic, GitHub and
 Atlassian are secrets: create one with `orca secrets create` and grant it to a
 user with a `user` grant.
 
+## Device
+
+Collection `devices`: `/v1/devices`, `devices_<verb>`, `orca devices <verb>`;
+list, get, patch, bulk patch.
+
+| Field | Meaning |
+|---|---|
+| `id` | the device's UUID, kept for as long as any of its identities is seen |
+| `name` | the first name a provider reports, else its first identity |
+| `kind` | `network`, `client`, `compute`, `storage`, `sensor`, `light`, `switch`, `media`, `peripheral` or `unknown` |
+| `identities` | every stable identity reported for it, `<scheme>:<value>` |
+| `manufacturer`, `model`, `mac`, `ip`, `area` | what the providers report |
+| `provenance` | the provider that supplied each field |
+| `sources` | every provider that reports it |
+| `claimedBy` | the id of the user who owns it |
+
+Reports from every device provider and the devices passed through to
+workloads (identity `host:<workload>:<device>`) are merged: reports sharing any
+identity are one device, and each field takes the first provider's value.
+Providers are read every minute into a cache, so a list does no provider I/O.
+A patch sets only `claimedBy`; an empty value releases it. Filters: `name`,
+`kind`, `mac`, `ip`, `area`, `claimedBy`.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as
@@ -302,6 +325,7 @@ as `<domain>.__backend.<provider>.<verb>`.
 | `contract::route::RouteRealizer` | `route_realizer` | `route` | `realize {route, target}`, `withdraw <route>` | Route |
 | `contract::network::NetworkProvider` | `network_provider` | `network` | `list`, `upsert <NetworkSegment>`, `remove {name}` | Network |
 | `contract::network::RuleProvider` | `rule_provider` | `rule` | `list`, `upsert <ResolvedTrafficRule>`, `remove {name}` | Rule |
+| `ProviderSeam<Item = DeviceReport>` | `device_provider` | `device` | `list` | Device |
 
 A route realizer declares the route kinds it handles (`fqdn`, `lan_v4`, ...) as
 its capabilities. A network or rule provider lists what it holds and applies
@@ -312,7 +336,7 @@ means any address.
 ### ProviderRegistry
 
 Each seam has one `contract::provider_registry::ProviderRegistry`
-(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`):
+(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`, `device::DEVICES`):
 
 - A provider name may not contain `.`.
 - A name belongs to the plugin that first registered it. The same plugin

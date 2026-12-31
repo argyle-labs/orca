@@ -4244,8 +4244,10 @@ dependencies = [
  "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
+ "rusqlite",
  "serde_json",
  "tempfile",
+ "tokio",
  "tracing",
 ]
 

@@ -60,6 +60,10 @@ container.update
 db.detail
 db.update
 deploy.list
+devices.bulk_patch
+devices.get
+devices.list
+devices.patch
 disk.cleanup
 disk.guard.config.upsert
 disk.logs.audit

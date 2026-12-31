@@ -72,6 +72,7 @@ Core domains (always present). Verbs shown are representative — use
 | Noun | Verbs | What |
 |---|---|---|
 | `system` | list, join, mesh.update, mesh.delete, topology, certs.list, telemetry.list | the systems in the mesh, and membership |
+| `devices` | list, get, patch, bulk-patch | every device the providers and workloads report, merged by identity |
 | `namespace` | list, detail, create, use, delete | per-user shareable workspaces (access is granted through a user's `profiles`) |
 
 There is no `pod` noun. A peer is just another **system**, reached locally or

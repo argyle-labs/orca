@@ -280,7 +280,7 @@ fn remember_placements(workloads: &[Workload]) {
     *PLACEMENTS.write_now() = Some(index);
 }
 
-async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
+pub(crate) async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
     let settings = defaults(ctx).await?;
     let instances = mesh::collect_mesh_instances().await?.members;
     let workloads = assemble(&instances, settings);

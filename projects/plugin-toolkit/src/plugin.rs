@@ -498,6 +498,19 @@ impl Plugin {
     }
 
     #[must_use]
+    pub fn device_provider<
+        P: contract::network::ProviderSeam<
+                Item = contract::device::DeviceReport,
+                Write = contract::device::DeviceReport,
+            > + 'static,
+    >(
+        self,
+        provider: P,
+    ) -> Self {
+        self.provider_facet(contract::device::DEVICE_DOMAIN, provider)
+    }
+
+    #[must_use]
     pub fn provider_facet<S: contract::network::ProviderSeam + 'static>(
         self,
         domain: &str,
