@@ -36,57 +36,74 @@ beyond_versions() {
 
 changed="$(git diff --name-only "$base" "$sha" | beyond_versions)"
 
-dependency_tables() {
-  manifest_at "${1%%:*}" "${1#*:}" | awk '
-    /^[[:space:]]*\[/ { keep = ($0 ~ /dependencies/ || $0 ~ /^[[:space:]]*\[(patch|replace)/) }
-    keep && !/^[[:space:]]*(#|$)/
-  '
-}
-
-lint_tables() {
-  git show "$1" 2>/dev/null | awk '
-    /^[[:space:]]*\[/ { keep = ($0 ~ /^[[:space:]]*\[(workspace\.)?lints/) }
+root_tables() {
+  git show "$1:Cargo.toml" 2>/dev/null | awk -v want="$2" '
+    /^[[:space:]]*\[/ { keep = ($0 ~ want) }
     keep && !/^[[:space:]]*(#|$)/
   ' || true
 }
 
-dependencies_changed() {
-  local manifest
-  while IFS= read -r manifest; do
-    [ -n "$manifest" ] || continue
-    if ! git cat-file -e "$base:$manifest" 2>/dev/null; then
-      continue
-    fi
-    if ! git cat-file -e "$sha:$manifest" 2>/dev/null; then
-      return 0
-    fi
-    [ "$(dependency_tables "$base:$manifest")" = "$(dependency_tables "$sha:$manifest")" ] || return 0
-  done < <(grep -E '(^|/)Cargo\.toml$' <<<"$changed" || true)
-  return 1
+root_changed() {
+  grep -qx 'Cargo.toml' <<<"$changed" && [ "$(root_tables "$base" "$1")" != "$(root_tables "$sha" "$1")" ]
 }
 
-clippy_workspace=""
+grow="def grow(f): ([.[], (.[] | f)] | unique) as \$n | if (\$n | length) == length then . else (\$n | grow(f)) end;"
+
+resolved_graph() {
+  cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" | jq "$grow"'
+    (.packages | map({key: .id, value: ({name, source, edition, rust_version, links} + if .source == null then {} else {version} end)}) | from_entries) as $pkgs
+    | (.resolve.nodes | map({key: .id, value: .}) | from_entries) as $nodes
+    | [.workspace_members[] as $m
+        | {key: $pkgs[$m].name,
+           value: ([$m] | grow($nodes[.].deps[].pkg) | map($pkgs[.] + {features: $nodes[.].features}) | sort_by(.name, .source))}]
+    | from_entries
+  '
+}
+
+changed_profile_tables() {
+  local rev
+  for rev in "$base" "$sha"; do
+    root_tables "$rev" '^[[:space:]]*\\[profile' | awk '/^[[:space:]]*\[/ { h = $0; next } { print h "\t" $0 }'
+  done | sort | uniq -u | cut -f1 | sort -u | jq -R . | jq -s .
+}
+
+scope_reason=""
 if grep -qE '^(rust-toolchain(\.toml)?|\.cargo/.*|clippy\.toml|\.config/lint-baseline\.json)$' <<<"$changed"; then
-  clippy_workspace="lint config"
+  scope_reason="lint config applies to every crate"
 fi
-if grep -qx 'Cargo.toml' <<<"$changed" && [ "$(lint_tables "$base:Cargo.toml")" != "$(lint_tables "$sha:Cargo.toml")" ]; then
-  clippy_workspace="workspace lints"
+if root_changed '^[[:space:]]*\\[(workspace\\.)?lints'; then
+  scope_reason="workspace lints apply to every crate"
 fi
-if dependencies_changed; then
-  clippy_workspace="dependencies"
+
+graph_changed="[]"
+if grep -qE '^Cargo\.(toml|lock)$' <<<"$changed"; then
+  base_tree="$(mktemp -d)"
+  trap 'rm -rf "$base_tree"' EXIT
+  git archive "$base" | tar -x -C "$base_tree"
+  new_graph="$(resolved_graph "$PWD")"
+  profiles="$(changed_profile_tables)"
+  if jq -e 'any(.[]; test("^\\[profile\\.[^.]+\\.package\\.\"[^*\"]+\"\\]$") | not)' <<<"$profiles" >/dev/null; then
+    scope_reason="profile settings apply to every crate"
+  fi
+  graph_changed="$(jq -n --argjson old "$(resolved_graph "$base_tree")" --argjson new "$new_graph" --argjson profiles "$profiles" '
+    ($profiles | map(capture("package\\.\"(?<n>[^\"]+)\"").n)) as $tuned
+    | [$new | to_entries[] | select(.value != $old[.key] or any(.value[]; .name as $n | $tuned | index($n))) | .key]
+  ')"
 fi
 
 meta="$(cargo metadata --no-deps --format-version 1 --locked)"
-selection="$(printf '%s\n' "$meta" | jq -r --arg root "$PWD/" --arg files "$changed" '
+selection="$(printf '%s\n' "$meta" | jq -r --arg root "$PWD/" --arg files "$changed" --argjson graph "$graph_changed" --arg every "$scope_reason" "$grow"'
   (.packages | map({name, dir: (.manifest_path | sub("/Cargo.toml$"; "/") | ltrimstr($root)), deps: [.dependencies[] | select(.path != null) | .name]})
     | if any(.[]; .dir | startswith("/")) then error("manifest outside the snapshot") else . end) as $pkgs
   | ($files | split("\n") | map(select(length > 0))) as $fs
-  | [$fs[] as $f | [$pkgs[] | select(.dir as $d | $f | startswith($d))] | max_by(.dir | length) | .name? // empty] | unique as $changed
-  | $changed[]
+  | if $every != "" then [$pkgs[].name]
+    else [$fs[] as $f | [$pkgs[] | select(.dir as $d | $f | startswith($d))] | max_by(.dir | length) | .name? // empty] + $graph
+      | grow(. as $d | $pkgs[] | select(.deps | index($d)) | .name)
+    end
+  | .[]
 ')"
 
-if [ -n "$clippy_workspace" ]; then
-  echo "clippy workspace $clippy_workspace"
-else
-  awk 'NF { print "clippy crate " $1 }' <<<"$selection"
+if [ -n "$scope_reason" ]; then
+  echo "scope workspace $scope_reason"
 fi
+awk 'NF { print "clippy crate " $1 }' <<<"$selection"

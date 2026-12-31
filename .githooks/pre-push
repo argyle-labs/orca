@@ -116,8 +116,8 @@ stamped() {
 parallel() {
   local name pids=() names=() failed=0 i
   for name in "$@"; do
-    if [ "$name" = clippy ]; then
-      check_clippy >"$GATE_TMP/$name.log" 2>&1 &
+    if [ "$name" = clippy ] || [ "$name" = tests ]; then
+      "check_$name" >"$GATE_TMP/$name.log" 2>&1 &
     else
       stamped "$name" >"$GATE_TMP/$name.log" 2>&1 &
     fi
@@ -147,22 +147,25 @@ check_workspace_hack() {
   cargo hakari manage-deps --dry-run >/dev/null || { echo "workspace-hack deps are stale: run cargo hakari manage-deps" >&2; return 1; }
 }
 
+selected_crates() { awk '$1 == "clippy" && $2 == "crate" { print $3 }' <<<"$scope"; }
+
 check_clippy() {
-  local ratchet=() kind what name
-  while read -r kind what name; do
-    case "$kind $what" in
-      "clippy workspace") echo "    clippy: whole workspace ($name)"; ratchet=(--workspace) ;;
-      "clippy crate") echo "    clippy: $name"; ratchet+=(--crate "$name") ;;
-    esac
-  done <<<"$scope"
+  local ratchet=() name
+  awk '$1 == "scope" && $2 == "workspace" { $1 = $2 = ""; print "    every crate:" $0 }' <<<"$scope"
+  while read -r name; do
+    echo "    clippy: $name"
+    ratchet+=(--crate "$name")
+  done < <(selected_crates)
   [ "${#ratchet[@]}" -gt 0 ] || return 0
-  if [ "${ratchet[0]}" = --workspace ]; then
-    ratchet=()
-  else
-    ratchet+=(--exact)
-  fi
   CARGO_TARGET_DIR="$GATE_DIR/tools" cargo-slot build --locked -q -p orca-lint-ratchet
-  "$GATE_DIR/tools/debug/lint-ratchet" check --root . --baseline .config/lint-baseline.json "${ratchet[@]}"
+  "$GATE_DIR/tools/debug/lint-ratchet" check --root . --baseline .config/lint-baseline.json "${ratchet[@]}" --exact
+}
+
+check_tests() {
+  local packages=() name
+  while read -r name; do packages+=(-p "$name"); done < <(selected_crates)
+  [ "${#packages[@]}" -gt 0 ] || return 0
+  cargo-slot nextest run --locked --all-features --no-fail-fast --no-tests=pass "${packages[@]}"
 }
 
 gate() {
@@ -182,9 +185,9 @@ gate() {
   gate_sha="$sha"
   scope="$(snapshot_git ./scripts/prepush-scope.sh "$base" "$sha")"
   if [ -n "$scope" ]; then
-    checks+=(clippy)
+    checks+=(clippy tests)
   else
-    echo "==> no crate affected, skipping clippy"
+    echo "==> no crate affected, skipping clippy and tests"
   fi
   if [ "${#checks[@]}" -gt 0 ]; then
     parallel "${checks[@]}"
@@ -218,4 +221,4 @@ if [ -x scripts/worktree-gc.sh ]; then
   nohup nice -n 19 scripts/worktree-gc.sh </dev/null >"$(gate_root)/worktree-gc.log" 2>&1 &
 fi
 
-echo "pre-push checks passed. Clippy covered the changed crates only; no tests run here. Dependents and every test run once in PR CI."
+echo "pre-push checks passed. Clippy and tests covered the changed crates and their dependents; PR CI runs the full suite."
