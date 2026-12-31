@@ -61,7 +61,7 @@ What install actually does:
    `~/.orca`); `--prerelease`, or a `--version` whose release is flagged prerelease, selects
    `beta`.
 5. **When run as root**, re-execs under sudo to target the `orca` service user
-   and runs `orca system install --service-user orca` — the binary detects the
+   and runs `orca install --service-user orca` — the binary detects the
    init system (systemd / OpenRC / Unraid) and writes the appropriate
    system-level unit, creates the `orca` user + group with linger, installs the
    `--admin-pubkey` SSH key when provided, creates + chowns the PKI dir, and
@@ -286,7 +286,7 @@ flag, not the tag, decides which channel the daemon updates along.
 | Unraid | push only | `/etc/rc.d/rc.orca`, binary persisted to appdata |
 | macOS | manual (laptop) | launchd |
 
-The init system is detected and written by `orca system install` — the same
+The init system is detected and written by `orca install` — the same
 binary handles systemd, OpenRC, and Unraid rc scripts.
 
 ---

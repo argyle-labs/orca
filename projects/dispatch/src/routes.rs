@@ -21,7 +21,6 @@ pub enum RouteAuth {
 pub enum RouteMount {
     Api,
     Dev,
-    Tools,
     Rest,
     DevServe,
 }
@@ -31,15 +30,7 @@ impl RouteMount {
     pub const fn documented(self) -> bool {
         match self {
             Self::Api | Self::Rest => true,
-            Self::Tools | Self::Dev | Self::DevServe => false,
-        }
-    }
-
-    #[must_use]
-    pub const fn prefix(self) -> &'static str {
-        match self {
-            Self::Tools => "/api/v1",
-            Self::Api | Self::Dev | Self::Rest | Self::DevServe => "",
+            Self::Dev | Self::DevServe => false,
         }
     }
 }
@@ -73,13 +64,6 @@ pub struct RouteEntry {
     pub handler: fn(&RouteStates) -> RouteResult,
 }
 
-impl RouteEntry {
-    #[must_use]
-    pub fn served_path(&self) -> String {
-        format!("{}{}", self.mount.prefix(), self.path)
-    }
-}
-
 inventory::collect!(RouteEntry);
 
 pub fn entries() -> impl Iterator<Item = &'static RouteEntry> {
@@ -92,7 +76,7 @@ pub fn mounted(mount: RouteMount) -> impl Iterator<Item = &'static RouteEntry> {
 
 #[must_use]
 pub fn declared(path: &str) -> Option<&'static RouteEntry> {
-    entries().find(|entry| entry.served_path() == path)
+    entries().find(|entry| entry.path == path)
 }
 
 pub fn route_by_path<S: Clone + Send + Sync + 'static>(
@@ -141,7 +125,7 @@ pub fn verify(expected: &[(&str, HttpMethod)]) -> Result<()> {
     let missing: Vec<&(&str, HttpMethod)> = expected
         .iter()
         .filter(|(path, method)| {
-            !entries().any(|entry| entry.served_path() == *path && entry.method == *method)
+            !entries().any(|entry| entry.path == *path && entry.method == *method)
         })
         .collect();
     anyhow::ensure!(

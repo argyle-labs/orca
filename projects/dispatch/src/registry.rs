@@ -4,13 +4,6 @@
 )]
 
 use anyhow::Result;
-#[cfg(feature = "server")]
-use axum::{
-    Extension, Json, Router,
-    extract::{Path, Query, State, rejection::QueryRejection},
-    http::{HeaderMap, StatusCode},
-    response::IntoResponse,
-};
 use utils::sync::LockExt;
 
 #[cfg(feature = "server")]
@@ -669,114 +662,6 @@ pub async fn dispatch_text(name: &str, args: Value, ctx: &ToolCtx) -> Result<Str
 }
 
 #[cfg(feature = "server")]
-pub fn axum_router(ctx: Arc<ToolCtx>) -> Result<Router> {
-    crate::routes::router(
-        crate::routes::RouteMount::Tools,
-        &crate::routes::RouteStates::default().with(ToolHttpState { ctx }),
-    )
-}
-
-#[cfg(feature = "server")]
-#[derive(Clone)]
-struct ToolHttpState {
-    ctx: Arc<ToolCtx>,
-}
-
-#[cfg(feature = "server")]
-type HttpReply = std::result::Result<axum::response::Response, (StatusCode, Json<Value>)>;
-
-#[cfg(feature = "server")]
-type QueryPairs = std::result::Result<Query<Vec<(String, String)>>, QueryRejection>;
-
-#[cfg(feature = "server")]
-#[derive(axum::extract::FromRequestParts)]
-struct DispatchRequest {
-    name: Path<String>,
-    caller: Option<Extension<contract::CallerIdentity>>,
-    in_person: Option<Extension<contract::InPersonSession>>,
-    unbound: Option<Extension<UnboundCaller>>,
-    headers: HeaderMap,
-    query: QueryPairs,
-}
-
-#[cfg(feature = "server")]
-#[orca::route("/{name}", auth = Session, mount = Tools, crate = crate)]
-async fn http_dispatch(
-    State(state): State<ToolHttpState>,
-    request: DispatchRequest,
-    Json(mut args): Json<Value>,
-) -> HttpReply {
-    let DispatchRequest {
-        name: Path(name),
-        caller,
-        in_person,
-        unbound,
-        headers,
-        query,
-    } = request;
-    let Query(query) = query.map_err(|e| {
-        orca_error_response(
-            &contract::OrcaError::invalid(format!("invalid query string: {e}"))
-                .with_code(contract::ErrorCode::ArgsInvalid),
-        )
-    })?;
-    apply_dry_run_query(&query, &mut args).map_err(|e| orca_error_response(&e))?;
-    let peer = request_peer(&headers, &mut args).map_err(|e| orca_error_response(&e))?;
-    let body_correlation_id = take_correlation_id(&mut args);
-    let correlation_id = headers
-        .get("x-correlation-id")
-        .and_then(|v| v.to_str().ok())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(String::from)
-        .or(body_correlation_id);
-    if find(&name).is_none() {
-        let oe = contract::OrcaError::not_found(format!("unknown tool: {name}"))
-            .with_code(contract::ErrorCode::ToolUnknown);
-        return Err(orca_error_response(&oe));
-    }
-    let mut ctx = http_caller_ctx(
-        &state.ctx,
-        HttpCaller {
-            caller: caller.map(|Extension(c)| c),
-            in_person: in_person.is_some(),
-            unbound: unbound.is_some(),
-            correlation_id,
-        },
-    );
-    if let Some(p) = peer {
-        ctx.set_peer(Some(p));
-    }
-    let ctx_ref: &ToolCtx = &ctx;
-    let private = sensitive(&name);
-    dispatch(&name, args, ctx_ref)
-        .await
-        .map(|v| {
-            let mut reply = Json(v).into_response();
-            if private {
-                reply.headers_mut().insert(
-                    axum::http::header::CACHE_CONTROL,
-                    axum::http::HeaderValue::from_static("no-store"),
-                );
-            }
-            reply
-        })
-        .map_err(|e| {
-            if let Some(oe) = find_orca_error(&e) {
-                let kind = oe.kind;
-                let body = serde_json::to_value(oe).unwrap_or_else(
-                    |_| json!({ "kind": "internal", "message": "serialize failure" }),
-                );
-                let status = StatusCode::from_u16(kind.http_status())
-                    .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-                return (status, Json(body));
-            }
-            let oe = contract::OrcaError::internal(e.to_string());
-            orca_error_response(&oe)
-        })
-}
-
-#[cfg(feature = "server")]
 pub(crate) struct HttpCaller {
     pub caller: Option<contract::CallerIdentity>,
     pub in_person: bool,
@@ -804,87 +689,12 @@ pub(crate) fn http_caller_ctx(base: &ToolCtx, http: HttpCaller) -> ToolCtx {
     ctx
 }
 
-#[cfg(feature = "server")]
-fn request_peer(
-    headers: &HeaderMap,
-    args: &mut Value,
-) -> std::result::Result<Option<String>, contract::OrcaError> {
-    let body_peer = args
-        .as_object_mut()
-        .and_then(|obj| obj.remove(AMBIENT_PEER_KEY));
-    let body_peer = peer_selector(body_peer.as_ref())?;
-    let header_peer = headers
-        .get(PEER_HEADER)
-        .map(|v| {
-            v.to_str()
-                .map(|s| Value::String(s.to_owned()))
-                .map_err(|_| invalid_peer("the X-Orca-Peer header is not valid UTF-8"))
-        })
-        .transpose()?;
-    let header_peer = peer_selector(header_peer.as_ref())?;
-    match (header_peer, body_peer) {
-        (Some(h), Some(b)) if !h.eq_ignore_ascii_case(&b) => Err(invalid_peer(&format!(
-            "the X-Orca-Peer header '{h}' and the body peer '{b}' name different systems"
-        ))),
-        (h, b) => Ok(h.or(b)),
-    }
-}
-
-#[cfg(feature = "server")]
-fn apply_dry_run_query(
-    query: &[(String, String)],
-    args: &mut Value,
-) -> std::result::Result<(), contract::OrcaError> {
-    let field = contract::plan::DRY_RUN_FIELD;
-    let invalid =
-        |msg: String| contract::OrcaError::invalid(msg).with_code(contract::ErrorCode::ArgsInvalid);
-    let mut values = query.iter().filter(|(k, _)| k == field).map(|(_, v)| v);
-    let Some(raw) = values.next() else {
-        return Ok(());
-    };
-    if values.next().is_some() {
-        return Err(invalid(format!("?{field} given more than once")));
-    }
-    let dry_run = match raw.as_str() {
-        "true" => true,
-        "false" => false,
-        _ => {
-            return Err(invalid(format!(
-                "?{field} must be true or false, got '{raw}'"
-            )));
-        }
-    };
-    let Some(obj) = args.as_object_mut() else {
-        return Err(invalid(format!(
-            "?{field} needs a JSON object request body"
-        )));
-    };
-    match obj.get(field) {
-        Some(body) if *body != Value::Bool(dry_run) => Err(invalid(format!(
-            "?{field}={dry_run} and the body {field} {body} disagree"
-        ))),
-        _ => {
-            obj.insert(field.to_owned(), Value::Bool(dry_run));
-            Ok(())
-        }
-    }
-}
-
-#[cfg(any(feature = "server", test))]
+#[cfg(test)]
 fn find_orca_error(e: &anyhow::Error) -> Option<&contract::OrcaError> {
     e.downcast_ref::<contract::OrcaError>().or_else(|| {
         e.chain()
             .find_map(|c| c.downcast_ref::<contract::OrcaError>())
     })
-}
-
-#[cfg(feature = "server")]
-fn orca_error_response(oe: &contract::OrcaError) -> (StatusCode, Json<Value>) {
-    let status =
-        StatusCode::from_u16(oe.kind.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    let body = serde_json::to_value(oe)
-        .unwrap_or_else(|_| json!({ "kind": "internal", "message": oe.message }));
-    (status, Json(body))
 }
 
 #[must_use]
@@ -1752,23 +1562,6 @@ mod tests {
         assert_eq!(clean, json!({ "secure": true }));
     }
 
-    #[cfg(feature = "server")]
-    #[test]
-    fn rest_error_body_carries_remediation_intact() {
-        let oe = contract::OrcaError::blocked(
-            "x.off",
-            "service off",
-            contract::ManualSteps::new("no API")
-                .step("Enable", "in the UI")
-                .verify("x status"),
-        );
-        let (status, Json(body)) = orca_error_response(&oe);
-        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert_eq!(body["code"], "x.off");
-        assert_eq!(body["remediation"]["type"], "manual");
-        assert_eq!(body["remediation"]["steps"][0]["verify"], "x status");
-    }
-
     #[test]
     fn find_orca_error_sees_wrapped_and_context_held_errors() {
         #[derive(Debug)]
@@ -2047,30 +1840,6 @@ mod tests {
         let pretty = value_to_text(&serde_json::json!({"a": 1}));
         assert!(pretty.contains('\n'));
         assert!(pretty.contains("\"a\""));
-    }
-
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn http_dispatch_returns_404_for_unknown_tool() {
-        use axum::body::{Body, to_bytes};
-        use axum::http::Request as AxumReq;
-        use tower::ServiceExt;
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-
-        let router = axum_router(Arc::new(make_ctx())).unwrap();
-        let req = AxumReq::builder()
-            .method("POST")
-            .uri("/ghost.tool")
-            .header(
-                axum::http::header::CONTENT_TYPE,
-                utils::mime::ContentType::Json.as_str(),
-            )
-            .body(Body::from("{}"))
-            .unwrap();
-        let resp = router.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::NOT_FOUND);
-        let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
-        assert!(String::from_utf8_lossy(&bytes).contains("unknown tool"));
     }
 
     const FAKE_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.adopt";
@@ -2497,43 +2266,6 @@ mod tests {
 
     static GATED_SEEN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
-    #[cfg(feature = "server")]
-    async fn post_json(uri: &str, body: Value) -> (StatusCode, Value) {
-        use axum::body::{Body, to_bytes};
-        use axum::http::Request as AxumReq;
-        use tower::ServiceExt;
-
-        let router = axum_router(Arc::new(make_ctx())).unwrap();
-        let req = AxumReq::builder()
-            .method("POST")
-            .uri(uri)
-            .header(
-                axum::http::header::CONTENT_TYPE,
-                utils::mime::ContentType::Json.as_str(),
-            )
-            .body(Body::from(body.to_string()))
-            .unwrap();
-        let resp = router.oneshot(req).await.unwrap();
-        let status = resp.status();
-        let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
-        (
-            status,
-            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
-        )
-    }
-
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn a_plugin_tool_has_no_rest_route() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        let _serial = SEEN_TESTS.lock().await;
-        install_fake_plugin();
-        for name in [FAKE_PLUGIN_TOOL, GATED_PLUGIN_TOOL] {
-            let (status, body) = post_json(&format!("/{name}"), json!({})).await;
-            assert_eq!(status, StatusCode::NOT_FOUND, "{name}: {body}");
-        }
-    }
-
     #[tokio::test]
     async fn a_gated_plugin_is_confirmed_unless_it_is_a_dry_run() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
@@ -2557,47 +2289,6 @@ mod tests {
                 json!({ "id": "a", "dryRun": true }),
             ]
         );
-    }
-
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn dry_run_query_must_be_a_boolean() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        for q in ["1", "yes", "True", ""] {
-            let (status, body) = post_json(&format!("/ghost.tool?dryRun={q}"), json!({})).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{q}: {body}");
-            assert_eq!(body["code"], json!("args.invalid"), "{q}: {body}");
-        }
-    }
-
-    #[cfg(feature = "server")]
-    #[test]
-    fn dry_run_query_and_body_must_agree() {
-        let q = |v: &str| vec![("dryRun".to_owned(), v.to_owned())];
-        let mut args = json!({ "dryRun": true });
-        let err = apply_dry_run_query(&q("false"), &mut args).unwrap_err();
-        assert_eq!(err.code.as_deref(), Some("args.invalid"));
-        let mut args = json!({ "dryRun": "true" });
-        assert!(apply_dry_run_query(&q("true"), &mut args).is_err());
-        let mut args = json!({ "dryRun": true });
-        apply_dry_run_query(&q("true"), &mut args).unwrap();
-        let mut args = json!({});
-        apply_dry_run_query(&q("false"), &mut args).unwrap();
-        assert_eq!(args, json!({ "dryRun": false }));
-        let mut args = json!({});
-        apply_dry_run_query(&[], &mut args).unwrap();
-        assert_eq!(args, json!({}));
-    }
-
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn a_repeated_dry_run_query_is_refused() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        for q in ["dryRun=true&dryRun=false", "dryRun=true&dryRun=true"] {
-            let (status, body) = post_json(&format!("/ghost.tool?{q}"), json!({})).await;
-            assert_eq!(status, StatusCode::BAD_REQUEST, "{q}: {body}");
-            assert_eq!(body["code"], json!("args.invalid"), "{q}: {body}");
-        }
     }
 
     #[tokio::test]

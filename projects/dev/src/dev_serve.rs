@@ -30,7 +30,7 @@ fn announce(
     writeln!(out, "[orca dev serve]   GET /binary         — binary bytes")?;
     writeln!(
         out,
-        "[orca dev serve] On each peer: orca update --source http://<host-i-ip>:{port}"
+        "[orca dev serve] Peers with dev source http://<host-i-ip>:{port} pull each new build"
     )
 }
 

@@ -45,7 +45,7 @@ curl -fsSL https://github.com/argyle-labs/orca/releases/latest/download/install.
 Then run it:
 
 ```sh
-orca <noun> <verb>       # the CLI surface — every capability, e.g. `orca system list`
+orca <resource> <verb>   # the CLI surface, generated from /v1, e.g. `orca users list`
 orca serve               # web UI + REST + MCP over HTTP on :12000 / :12443
 orca --help              # full, build-current command list
 ```
@@ -99,7 +99,7 @@ The binary wears three hats from one build: CLI, web server, and MCP server.
 ```sh
 orca serve                     # start web UI + REST + MCP-over-HTTP on :12000 / :12443
 orca mcp-serve                 # MCP stdio server (register with Claude Code)
-orca <noun> <verb>             # any capability from the CLI (see Tool surface below)
+orca <resource> <verb>         # any /v1 resource from the CLI (see docs/cli-reference.md)
 ```
 
 Register as an MCP server with Claude Code:
@@ -108,40 +108,11 @@ Register as an MCP server with Claude Code:
 claude mcp add orca-local -- orca mcp-serve
 ```
 
-### Tool surface
+### CLI surface
 
-Every `#[orca::tool]` in a domain crate is emitted to all three surfaces. On the
-CLI they appear as `orca <noun> <verb>`:
-
-```sh
-# Fleet & host
-orca system detail
-orca system list
-orca system join --action connect <addr>
-
-# Storage data plane
-orca shares list
-
-# Containers
-orca container list
-orca container detail <id>
-
-# Plugins
-orca plugin create ~/code/my-plugin/orca-plugin.toml
-orca plugin list
-orca plugin data create my-plugin my-key "value"
-
-# MCP server federation
-orca mcp list
-orca mcp run <server> <tool> '{"arg":"value"}'
-
-# Models & agents
-orca models list
-orca agent list
-```
-
-Run `orca --help` for the full, build-current command list — it is generated
-from the registered tools, not hand-maintained.
+Every `/v1` resource is a CLI noun: `orca <resource> <verb>` with typed flags
+and `--output table|json`. See [docs/cli-reference.md](docs/cli-reference.md)
+and the generated [docs/cli/](docs/cli/).
 
 ## Config
 

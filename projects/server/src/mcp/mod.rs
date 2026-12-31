@@ -359,12 +359,12 @@ async fn tools_call(
     if let Some((server_name, internal_name)) = federated.0.get(name).cloned() {
         let result = call_federated(rpc.pool, &server_name, &internal_name, args, &id).await;
         reply(id, result)
+    } else if !caller.in_daemon && tool_registry::resource::is_resource_tool(name) {
+        reply(id, call_via_daemon(name, args, rpc.tool_ctx).await)
     } else if dispatch::tool_exists(name) {
         reply(id, call_registered(name, args, rpc.tool_ctx).await)
-    } else if caller.in_daemon {
-        reply(id, call_legacy(name, args, rpc.config).await)
     } else {
-        reply(id, call_via_daemon(name, args, rpc.config).await)
+        reply(id, call_legacy(name, args, rpc.config).await)
     }
 }
 
@@ -420,9 +420,9 @@ async fn call_legacy(name: &str, args: &JsonRpcValue, config: &Config) -> JsonRp
     }
 }
 
-async fn call_via_daemon(name: &str, args: &JsonRpcValue, config: &Config) -> JsonRpcValue {
-    match call_core_tool_via_daemon(name, args).await {
-        Ok(Some(result)) => json!({
+async fn call_via_daemon(name: &str, args: &JsonRpcValue, tool_ctx: &ToolCtx) -> JsonRpcValue {
+    match tool_registry::cli::call_v1(name, args.clone(), tool_ctx).await {
+        Ok(result) => json!({
             "content": [{
                 "type": "text",
                 "text": serde_json::to_string(&result).unwrap_or_default()
@@ -430,7 +430,6 @@ async fn call_via_daemon(name: &str, args: &JsonRpcValue, config: &Config) -> Js
             "isError": false,
             "structuredContent": result,
         }),
-        Ok(None) => call_legacy(name, args, config).await,
         Err(e) => tool_error_result(&e),
     }
 }
@@ -451,8 +450,6 @@ fn tool_names_hash(names: &[&str]) -> u64 {
     }
     h.finish()
 }
-
-const DAEMON_TOOL_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
 
 fn daemon_http_base() -> String {
     let ports = db::ports::current();
@@ -521,57 +518,6 @@ async fn fetch_daemon_catalog() -> Option<(String, Vec<JsonRpcValue>)> {
 
 async fn daemon_version() -> Option<String> {
     fetch_daemon_catalog().await.map(|(v, _)| v)
-}
-
-async fn call_core_tool_via_daemon(
-    name: &str,
-    args: &JsonRpcValue,
-) -> Result<Option<JsonRpcValue>> {
-    use anyhow::Context;
-    let url = format!("{}/api/v1/{name}", daemon_http_base());
-    let token = auth::loopback_token::get()
-        .map(ToOwned::to_owned)
-        .or_else(auth::loopback_token::read_from_disk)
-        .context("loopback token unavailable — is the daemon running?")?;
-    let resp = auth::loopback_token::loopback_only_request("POST", &url)?
-        .bearer(token)
-        .json(args)
-        .timeout(DAEMON_TOOL_CALL_TIMEOUT)
-        .max_body(usize::MAX)
-        .send_raw()
-        .await
-        .with_context(|| format!("POST {url}"))?;
-    let status = resp.status;
-    let payload: JsonRpcValue =
-        serde_json::from_slice(&resp.body).context("tool response was not JSON")?;
-    if (200..300).contains(&status) {
-        return Ok(Some(payload));
-    }
-    let code = payload
-        .get("code")
-        .and_then(JsonRpcValue::as_str)
-        .unwrap_or("");
-    let kind = payload
-        .get("kind")
-        .and_then(JsonRpcValue::as_str)
-        .unwrap_or("");
-    if status == 404 || code == "tool.unknown" || kind == "not_found" {
-        return Ok(None);
-    }
-    if let Some(oe) = structured_daemon_error(&payload) {
-        return Err(oe.into());
-    }
-    let msg = payload
-        .get("message")
-        .or_else(|| payload.get("error"))
-        .and_then(JsonRpcValue::as_str)
-        .unwrap_or("unknown error");
-    anyhow::bail!("tool '{name}' failed ({status}): {msg}");
-}
-
-fn structured_daemon_error(payload: &JsonRpcValue) -> Option<contract::OrcaError> {
-    payload.get("remediation")?;
-    serde_json::from_value(payload.clone()).ok()
 }
 
 fn tool_ok_result(value: &JsonRpcValue) -> JsonRpcValue {
@@ -681,17 +627,6 @@ mod tests {
 
         let plain = tool_error_result(&anyhow::anyhow!("boom"));
         assert!(plain.get("structuredContent").is_none());
-    }
-
-    #[test]
-    fn structured_daemon_error_needs_a_remediation() {
-        let body = serde_json::json!({"kind": "unavailable", "message": "m"});
-        assert!(structured_daemon_error(&body).is_none());
-        let body = serde_json::json!({
-            "kind": "unavailable", "message": "m",
-            "remediation": {"type": "manual", "reason": "r", "steps": []}
-        });
-        assert!(structured_daemon_error(&body).is_some());
     }
 
     use super::*;
@@ -1578,16 +1513,6 @@ mod tests {
         assert!(
             call_text(&resp).contains("does not take systemId"),
             "{resp}"
-        );
-    }
-
-    #[tokio::test]
-    async fn call_core_tool_via_daemon_never_succeeds_for_unknown_tool() {
-        ::model::ensure_crypto_provider();
-        let res = call_core_tool_via_daemon("definitely_not_a_registered_tool", &json!({})).await;
-        assert!(
-            !matches!(res, Ok(Some(_))),
-            "unknown core tool must never yield a success payload: {res:?}"
         );
     }
 }

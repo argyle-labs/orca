@@ -261,7 +261,7 @@ pub fn document() -> OpenApiDocument {
     for entry in crate::routes::entries().filter(|entry| entry.mount.documented()) {
         document
             .paths
-            .entry(entry.served_path())
+            .entry(entry.path.to_owned())
             .or_default()
             .insert(
                 entry.method.as_str().to_owned(),

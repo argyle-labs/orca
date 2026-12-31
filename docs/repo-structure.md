@@ -180,7 +180,7 @@ version per format (deb `0.2.1~rc.21`, rpm release `0.rc.21`, apk `0.2.1_rc21`,
 pkgbuild `0.2.1rc21`).
 
 The daemon is installed as a launchd (macOS) / systemd (Linux) service via
-`orca system install` (run by `make deploy`); `orca system delete` removes it.
+`orca install` (run by `make deploy`); `orca uninstall` removes it.
 On port handoff the dev process parks the running daemon (SIGUSR1) and reclaims
 the port on exit — see `projects/system-lifecycle/src/daemon.rs`.
 

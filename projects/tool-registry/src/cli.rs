@@ -6,31 +6,158 @@ use std::sync::{Arc, OnceLock};
 use anyhow::Result;
 use clap::{ArgMatches, Command};
 use contract::{OrcaTool, OrcaToolDef, RemoteExec, ToolCtx};
+use utils::json::JsonRpcValue;
 
 use crate::ToolDispatcher;
+use crate::resource::V1Call;
+
+pub type FrameFn<'a> = dyn FnMut(Vec<u8>) -> Result<()> + Send + 'a;
 
 pub trait DaemonClient: Send + Sync {
-    #[expect(
-        clippy::disallowed_types,
-        reason = "posts arbitrary tool args to the daemon and returns its untyped JSON reply"
-    )]
-    fn post_tool<'a>(
+    fn call<'a>(
         &'a self,
         daemon: &'a DaemonEndpoint,
-        name: &'a str,
-        args: serde_json::Value,
+        call: V1Call,
         correlation_id: Option<String>,
-    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>>;
+    ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>>;
 
-    #[expect(
-        clippy::disallowed_types,
-        reason = "generic daemon GET returns untyped JSON for the caller to decode"
-    )]
-    fn get_json<'a>(
+    fn watch<'a>(
         &'a self,
         daemon: &'a DaemonEndpoint,
-        path: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<serde_json::Value>> + Send + 'a>>;
+        call: V1Call,
+        frames: &'a mut FrameFn<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>>;
+}
+
+pub const OUTPUT_FLAG: &str = "output";
+
+#[orca_macros::object(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "lowercase",
+    description = "How the CLI prints a reply."
+)]
+pub enum OutputFormat {
+    #[default]
+    #[orca(description = "Aligned columns, one row per item.")]
+    Table,
+    #[orca(description = "The reply as pretty-printed JSON.")]
+    Json,
+}
+
+#[must_use]
+pub fn output_format(m: &ArgMatches) -> OutputFormat {
+    m.try_get_one::<OutputFormat>(OUTPUT_FLAG)
+        .ok()
+        .flatten()
+        .copied()
+        .unwrap_or_default()
+}
+
+pub fn print(value: &JsonRpcValue, format: OutputFormat) -> std::io::Result<()> {
+    let text = match format {
+        OutputFormat::Json => {
+            serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+        }
+        OutputFormat::Table => table(value),
+    };
+    writeln!(std::io::stdout().lock(), "{text}")
+}
+
+fn cell(value: &JsonRpcValue) -> String {
+    match value {
+        JsonRpcValue::Null => String::new(),
+        JsonRpcValue::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn aligned(rows: &[Vec<String>]) -> String {
+    let widths: Vec<usize> = (0..rows.first().map_or(0, Vec::len))
+        .map(|col| {
+            rows.iter()
+                .filter_map(|row| row.get(col))
+                .map(|text| text.chars().count())
+                .max()
+                .unwrap_or(0)
+        })
+        .collect();
+    rows.iter()
+        .map(|row| {
+            row.iter()
+                .zip(&widths)
+                .map(|(text, width)| format!("{text:<width$}"))
+                .collect::<Vec<_>>()
+                .join("  ")
+                .trim_end()
+                .to_owned()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn table(value: &JsonRpcValue) -> String {
+    let (items, next) = match value {
+        JsonRpcValue::Array(items) => (items, None),
+        _ => match value.get("items").and_then(JsonRpcValue::as_array) {
+            Some(items) => (
+                items,
+                value.get("nextCursor").and_then(JsonRpcValue::as_str),
+            ),
+            None => {
+                let Some(fields) = value.as_object() else {
+                    return cell(value);
+                };
+                let rows: Vec<Vec<String>> = fields
+                    .iter()
+                    .map(|(key, field)| vec![key.clone(), cell(field)])
+                    .collect();
+                return aligned(&rows);
+            }
+        },
+    };
+    let mut columns: Vec<&str> = Vec::new();
+    for key in items
+        .iter()
+        .filter_map(JsonRpcValue::as_object)
+        .flat_map(|row| row.keys())
+    {
+        if !columns.contains(&key.as_str()) {
+            columns.push(key.as_str());
+        }
+    }
+    let mut rows = vec![
+        columns
+            .iter()
+            .map(|col| col.to_uppercase())
+            .collect::<Vec<_>>(),
+    ];
+    rows.extend(items.iter().map(|item| {
+        columns
+            .iter()
+            .map(|col| item.get(*col).map(cell).unwrap_or_default())
+            .collect()
+    }));
+    let text = aligned(&rows);
+    match next {
+        Some(cursor) => format!("{text}\nnext cursor: {cursor}"),
+        None => text,
+    }
+}
+
+pub async fn call_v1(name: &str, args: JsonRpcValue, ctx: &ToolCtx) -> Result<JsonRpcValue> {
+    let client =
+        daemon_client().ok_or_else(|| anyhow::anyhow!("no daemon client installed for {name}"))?;
+    let call = crate::resource::v1_call(name, args)?;
+    client
+        .call(
+            &DaemonEndpoint::for_ctx(ctx),
+            call,
+            ctx.correlation_id().map(str::to_owned),
+        )
+        .await
 }
 
 static DAEMON_CLIENT: OnceLock<Box<dyn DaemonClient>> = OnceLock::new();
@@ -99,27 +226,20 @@ pub async fn exec_remote<T: OrcaToolDef>(
 
 pub const DRY_RUN_FLAG: &str = "dry-run";
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "forwards erased tool args to local or remote dispatch and returns the untyped result"
-)]
 pub async fn exec_gated<T: OrcaToolDef>(
     dispatcher: &ToolDispatcher,
     mut args: T::Args,
     dry_run: bool,
     peer: Option<&str>,
     ctx: &ToolCtx,
-) -> Result<serde_json::Value> {
+) -> Result<JsonRpcValue> {
     if dry_run && peer.is_some() {
         T::neutralize_for_dry_run(&mut args);
     }
     let mut body =
         serde_json::to_value(&args).map_err(|e| anyhow::anyhow!("serialize args: {e}"))?;
     if dry_run && let Some(obj) = body.as_object_mut() {
-        obj.insert(
-            contract::plan::DRY_RUN_FIELD.to_owned(),
-            serde_json::Value::Bool(true),
-        );
+        obj.insert(contract::plan::DRY_RUN_FIELD.to_owned(), true.into());
     }
     if let Some(peer) = peer {
         let svc = ctx.service::<Arc<dyn RemoteExec>>()?;
@@ -141,20 +261,7 @@ pub async fn exec_gated<T: OrcaToolDef>(
             .await
             .map(|out| out.0);
     }
-    let client = daemon_client().ok_or_else(|| {
-        anyhow::anyhow!(
-            "no daemon client installed for local dispatch of {}",
-            T::NAME
-        )
-    })?;
-    client
-        .post_tool(
-            &daemon,
-            T::NAME,
-            body,
-            ctx.correlation_id().map(str::to_owned),
-        )
-        .await
+    call_v1(T::NAME, body, ctx).await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -312,27 +419,16 @@ where
     <T::Args as clap::FromArgMatches>::from_arg_matches(m).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
-pub fn run_op<T: OrcaTool>(
-    m: &ArgMatches,
-    ctx: Arc<ToolCtx>,
-    dispatcher: &'static ToolDispatcher,
-    render: fn(T::Output),
-) -> CliRunFuture
-where
-    T::Args: clap::FromArgMatches,
-{
-    run_op_with::<T>(m, ctx, dispatcher, render, parse_op_args::<T>)
-}
-
 pub fn run_op_with<T: OrcaTool>(
     m: &ArgMatches,
     ctx: Arc<ToolCtx>,
     dispatcher: &'static ToolDispatcher,
-    render: fn(T::Output),
+    render: fn(T::Output, OutputFormat),
     parse: fn(&ArgMatches) -> Result<T::Args>,
 ) -> CliRunFuture {
     let m = m.clone();
     Box::pin(async move {
+        let format = output_format(&m);
         let peer = ctx.peer().map(str::to_owned);
         let args = parse(&m)?;
         let dry_run =
@@ -340,14 +436,12 @@ pub fn run_op_with<T: OrcaTool>(
         if T::CORE_PLANNED || dry_run {
             let value = exec_gated::<T>(dispatcher, args, dry_run, peer.as_deref(), &ctx).await?;
             if dry_run && T::CORE_PLANNED {
-                let plan =
-                    serde_json::to_string_pretty(&value).unwrap_or_else(|_| value.to_string());
-                writeln!(std::io::stdout().lock(), "{plan}")?;
+                print(&value, format)?;
                 return Ok(());
             }
             let out = serde_json::from_value(value)
                 .map_err(|e| anyhow::anyhow!("decode {} output: {e}", T::NAME))?;
-            render(out);
+            render(out, format);
             return Ok(());
         }
         let out = if let Some(peer) = peer {
@@ -357,115 +451,15 @@ pub fn run_op_with<T: OrcaTool>(
         } else {
             exec_local_daemon::<T>(dispatcher, args, &ctx).await?
         };
-        render(out);
+        render(out, format);
         Ok(())
     })
 }
 
-#[macro_export]
-macro_rules! register_op {
-    (
-        tool: $tool:path,
-        domain: $domain:expr,
-        verb: $verb:expr,
-        summary: $summary:expr $(,)?
-    ) => {
-        $crate::register_op! {
-            crate_path: ::plugin_toolkit,
-            tool: $tool,
-            domain: $domain,
-            verb: $verb,
-            summary: $summary,
-        }
-    };
-    (
-        crate_path: $cp:path,
-        tool: $tool:path,
-        domain: $domain:expr,
-        verb: $verb:expr,
-        summary: $summary:expr $(,)?
-    ) => {
-        $crate::register_op! {
-            crate_path: $cp,
-            tool: $tool,
-            domain: $domain,
-            verb: $verb,
-            summary: $summary,
-            render: |out| {
-                let s = __cp::serde_json::to_string_pretty(&out)
-                    .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
-                println!("{s}");
-            }
-        }
-    };
-    (
-        tool: $tool:path,
-        domain: $domain:expr,
-        verb: $verb:expr,
-        summary: $summary:expr,
-        render: |$out:ident| $render:block $(,)?
-    ) => {
-        $crate::register_op! {
-            crate_path: ::plugin_toolkit,
-            tool: $tool,
-            domain: $domain,
-            verb: $verb,
-            summary: $summary,
-            render: |$out| $render
-        }
-    };
-    (
-        crate_path: $cp:path,
-        tool: $tool:path,
-        domain: $domain:expr,
-        verb: $verb:expr,
-        summary: $summary:expr,
-        render: |$out:ident| $render:block $(,)?
-    ) => {
-        const _: () = {
-            use $cp as __cp;
-            use __cp::tool_registry::cli::{CliBuildFn, CliOp, CliRunFn};
-
-            fn build() -> __cp::clap::Command {
-                __cp::tool_registry::cli::build_op::<$tool>($verb, $summary)
-            }
-
-            fn render($out: <$tool as __cp::contract::OrcaToolDef>::Output) $render
-
-            fn run(
-                m: &__cp::clap::ArgMatches,
-                ctx: ::std::sync::Arc<__cp::contract::ToolCtx>,
-                dispatcher: &'static __cp::tool_registry::ToolDispatcher,
-            ) -> __cp::tool_registry::cli::CliRunFuture {
-                __cp::tool_registry::cli::run_op::<$tool>(m, ctx, dispatcher, render)
-            }
-
-            __cp::inventory::submit! {
-                CliOp {
-                    domain: $domain,
-                    verb: $verb,
-                    summary: $summary,
-                    build: build as CliBuildFn,
-                    run: run as CliRunFn,
-                }
-            }
-        };
-    };
-}
-
-pub(crate) fn post_daemon<'a>(
+pub fn post_daemon<'a>(
     name: &'a str,
     body: contract::JsonAny,
     ctx: &'a ToolCtx,
 ) -> futures::future::BoxFuture<'a, Result<contract::JsonAny>> {
-    Box::pin(async move {
-        let client = daemon_client()
-            .ok_or_else(|| anyhow::anyhow!("no daemon client installed for {name}"))?;
-        let cid = ctx.correlation_id().map(str::to_owned);
-        let daemon = DaemonEndpoint::for_ctx(ctx);
-        client
-            .post_tool(&daemon, name, body.0, cid)
-            .await
-            .map(contract::JsonAny)
-    })
+    Box::pin(async move { call_v1(name, body.0, ctx).await.map(contract::JsonAny) })
 }

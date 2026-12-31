@@ -290,10 +290,10 @@ async fn every_routed_v1_operation_is_in_the_spec() {
         assert!(!declared.is_empty());
         for entry in declared {
             assert!(
-                served["paths"][entry.served_path()][entry.method.as_str()].is_object(),
+                served["paths"][entry.path][entry.method.as_str()].is_object(),
                 "{} {} is declared but missing from /v1/openapi.json",
                 entry.method.as_str(),
-                entry.served_path()
+                entry.path
             );
         }
         let routes: Vec<_> = rest_routes().collect();
