@@ -109,7 +109,7 @@ fn reject_unknown_keys(tool: &str, args: &Value, accepted: &AcceptedKeys) -> Res
             .collect::<Vec<_>>()
             .join(", ")
     ))
-    .with_code("args.invalid")
+    .with_code(contract::ErrorCode::ArgsInvalid)
     .with_field(field)
     .into())
 }
@@ -157,7 +157,7 @@ pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value)
         let field = e.path().to_string();
         let hint = camel_case_hint(&e.inner().to_string()).unwrap_or_default();
         let err = contract::OrcaError::invalid(format!("invalid args for {tool}: {e}{hint}"))
-            .with_code("args.invalid");
+            .with_code(contract::ErrorCode::ArgsInvalid);
         if field == "." {
             err.into()
         } else {
@@ -313,7 +313,7 @@ fn dry_run_ctx_for<T: OrcaTool>(ctx: &ToolCtx) -> Result<ToolCtx> {
     if !T::DRY_RUN_AWARE {
         return Err(
             contract::OrcaError::invalid(format!("{} does not support dryRun", T::NAME))
-                .with_code("args.invalid")
+                .with_code(contract::ErrorCode::ArgsInvalid)
                 .into(),
         );
     }

@@ -4,7 +4,7 @@ use contract::network::PeerKind;
 use contract::patch::Apply;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
-use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
+use contract::resource::{ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, Watchable};
 use contract::route::{self, RealizeOutcome, RealizeTarget, RouteCapabilities, RouteError};
 use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
@@ -22,14 +22,47 @@ const NAMES: [RouteKind; 3] = [
     RouteKind::PublicFqdn,
 ];
 const UPSTREAM: RouteKind = RouteKind::LanV4;
-const PUBLISHED_SCHEME: &str = "https";
+const PUBLISHED_SCHEME: ProxyScheme = ProxyScheme::Https;
+
+#[derive::orca_struct(
+    eq,
+    rename_all = "snake_case",
+    description = "The protocol the proxy speaks to the workload."
+)]
+pub enum ProxyScheme {
+    Http,
+    Https,
+    #[orca(untagged)]
+    Other(String),
+}
+
+impl ProxyScheme {
+    const KNOWN: [Self; 2] = [Self::Http, Self::Https];
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Http => "http",
+            Self::Https => "https",
+            Self::Other(scheme) => scheme,
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Self {
+        Self::KNOWN
+            .into_iter()
+            .find(|s| s.as_str().eq_ignore_ascii_case(raw))
+            .unwrap_or_else(|| Self::Other(raw.to_owned()))
+    }
+}
 
 #[derive::orca_struct(
     eq,
     description = "How the proxy reaches the workload: the scheme and port of its LAN address."
 )]
 pub struct RouteProxy {
-    pub scheme: String,
+    pub scheme: ProxyScheme,
     pub port: u16,
 }
 
@@ -118,6 +151,13 @@ pub struct RouteKey {
 }
 
 tool_registry::orca_resource!(collection WorkloadRoute = "route", [list, get, create, patch, delete]);
+tool_registry::orca_watch!(WorkloadRoute = "route");
+
+impl Watchable for WorkloadRoute {
+    fn changes() -> Box<dyn ChangeFeed> {
+        db::replicate::changes(&["endpoints"])
+    }
+}
 
 impl Resource for WorkloadRoute {
     type Item = Self;
@@ -285,7 +325,7 @@ fn read(id: &Id, routes: &Routes, realizers: &RouteCapabilities) -> WorkloadRout
         public: name(RouteKind::PublicFqdn),
         proxy: upstream.and_then(|r| {
             Some(RouteProxy {
-                scheme: r.scheme.clone()?,
+                scheme: ProxyScheme::parse(r.scheme.as_deref()?),
                 port: r.port?,
             })
         }),
@@ -314,7 +354,7 @@ fn rewritten(current: &WorkloadRoute, routes: Routes, next: &WorkloadRoute) -> R
 fn name_route(kind: RouteKind, value: &str) -> Route {
     Route {
         register: true,
-        ..Route::new(kind.as_str(), PUBLISHED_SCHEME, value, None)
+        ..Route::new(kind.as_str(), PUBLISHED_SCHEME.as_str(), value, None)
     }
 }
 
@@ -423,7 +463,7 @@ impl WorkloadRoute {
         RealizeTarget {
             host: self.lan.clone().unwrap_or_default(),
             port: self.proxy.as_ref().map(|p| p.port),
-            scheme: self.proxy.as_ref().map(|p| p.scheme.clone()),
+            scheme: self.proxy.as_ref().map(|p| p.scheme.as_str().to_owned()),
         }
     }
 
@@ -463,15 +503,8 @@ impl WorkloadRoute {
                 format!("`{lan}` is not a host name or IP"),
             ));
         }
-        if self
-            .proxy
-            .as_ref()
-            .is_some_and(|p| p.port == 0 || p.scheme.trim().is_empty())
-        {
-            return Err(OrcaError::invalid_field(
-                "proxy",
-                "give a scheme and a non-zero port",
-            ));
+        if self.proxy.as_ref().is_some_and(|p| p.port == 0) {
+            return Err(OrcaError::invalid_field("proxy", "give a non-zero port"));
         }
         Ok(())
     }
@@ -557,7 +590,7 @@ fn is_dns_name(name: &str) -> bool {
 
 fn missing(id: &str) -> anyhow::Error {
     OrcaError::not_found(format!("workload `{id}` has no route"))
-        .with_code("route.not_found")
+        .with_code(contract::ErrorCode::RouteNotFound)
         .into()
 }
 
@@ -681,6 +714,23 @@ mod tests {
         for name in names {
             route::REALIZERS.deregister(name);
         }
+    }
+
+    #[test]
+    fn a_scheme_parses_case_insensitively_and_an_unknown_one_is_kept() {
+        assert_eq!(ProxyScheme::parse("HTTP"), ProxyScheme::Http);
+        let h2c = ProxyScheme::parse("h2c");
+        assert_eq!(h2c, ProxyScheme::Other("h2c".to_owned()));
+        let json = serde_json::to_string(&h2c).unwrap();
+        assert_eq!(json, "\"h2c\"");
+        assert_eq!(serde_json::from_str::<ProxyScheme>(&json).unwrap(), h2c);
+        let routes = Routes::from(vec![Route::new("lan_v4", "h2c", "10.0.0.5", Some(8080))]);
+        let id = Id::mint();
+        let read = read(&id, &routes, &route::capabilities());
+        let proxy = read.proxy.clone().unwrap();
+        assert_eq!(proxy.scheme.as_str(), "h2c");
+        let kept = upstream_route("10.0.0.5", read.proxy.as_ref());
+        assert_eq!(kept.scheme.as_deref(), Some("h2c"));
     }
 
     #[test]

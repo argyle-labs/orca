@@ -13,7 +13,7 @@ path = "src/lib.rs"
 [features]
 default = ["full"]
 full = ["in-process"]
-in-process = ["dep:tokio", "utils/reactor"]
+in-process = ["dep:tokio", "dep:inventory", "dep:plugin-abi", "utils/reactor"]
 testing = []
 
 [dependencies]
@@ -34,6 +34,12 @@ arc-swap = { workspace = true }
 getrandom = { workspace = true }
 include_dir = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"], optional = true }
+inventory = { workspace = true, optional = true }
+plugin-abi = { workspace = true, optional = true }
+
+[build-dependencies]
+environment = { workspace = true }
+jiff = { workspace = true }
 
 [dev-dependencies]
 tempfile = { workspace = true }

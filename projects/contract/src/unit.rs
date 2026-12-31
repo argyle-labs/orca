@@ -184,7 +184,7 @@ pub struct DeleteArgs {
 pub struct UpsertArgs {
     pub id: UnitId,
     #[orca(
-        default = "default_upsert_action",
+        default = "set",
         description = "Discriminates the upsert variant. Plugin declares supported actions via [`VerbDecl::actions`]; defaults to `set` for single-variant kinds."
     )]
     pub action: String,
@@ -199,10 +199,6 @@ pub struct UpsertArgs {
     )]
     #[schemars(skip)]
     pub caller: Option<crate::CallerIdentity>,
-}
-
-fn default_upsert_action() -> String {
-    "set".to_owned()
 }
 
 #[derive::orca_struct(
@@ -266,6 +262,7 @@ pub fn cheapest_source(
 }
 
 #[derive::orca_struct(
+    omit_empty,
     verbatim,
     description = "A single item returned by [`Verb::Detail`] or a [`Verb::Create`]/[`Verb::Update`] that produces one resource. `payload` is schema-validated JSON from the plugin."
 )]
@@ -287,7 +284,6 @@ pub struct ItemOutcome {
     pub canonical_id: Option<String>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Every manager that contributed this unit, accumulated during the List merge. Empty on a raw provider item; populated (≥1) after dedup."
     )]
     pub sources: Vec<UnitSource>,
@@ -449,21 +445,21 @@ pub enum VerbOutcome {
     Action(ActionOutcome),
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct ActionDecl {
     pub action: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub payload_schema: Option<Schema>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub response_schema: Option<Schema>,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct VerbDecl {
     pub verb: Verb,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub query_schema: Option<Schema>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub actions: Vec<ActionDecl>,
 }
 
@@ -636,13 +632,23 @@ pub struct UnitDescriptor {
     pub parent: Option<UnitId>,
 }
 
+#[derive::orca_seam(
+    domain = "unit",
+    register = register_provider,
+    deregister = deregister_provider,
+    state(declarations: Vec<KindDeclaration> = binding_declarations)
+)]
 pub trait UnitProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
+    #[orca_seam(field = declarations)]
     fn declarations(&self) -> Vec<KindDeclaration>;
 
+    #[orca_seam(map_err = units_failed)]
     fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>>;
 
+    #[orca_seam(named, map_err = invoke_failed, after = forget_changed_listings)]
     fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>>;
 }
 
@@ -853,20 +859,7 @@ pub async fn dispatch_guarded(args: VerbArgs, back_up: bool) -> Result<VerbOutco
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-pub const UNITS_OP: &str = "units";
-pub const DECLARATIONS_OP: &str = "declarations";
-pub const INVOKE_OP: &str = "invoke";
+pub use crate::backend_thunk::InvokeThunk;
 
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct InvokeCall {
@@ -874,92 +867,45 @@ pub struct InvokeCall {
 }
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    let declarations = invoke(DECLARATIONS_OP, serde_json::json!({}), None).map_or_else(
+fn declarations_of(invoke: &InvokeThunk) -> Vec<KindDeclaration> {
+    invoke(UnitProviderOp::DECLARATIONS, serde_json::json!({}), None).map_or_else(
         |_| Vec::new(),
         |value| serde_json::from_value(value).unwrap_or_default(),
-    );
-    register_provider(Arc::new(FfiUnitProvider {
-        name,
-        invoke,
-        declarations,
-    }));
-    Ok(())
+    )
 }
 
 #[cfg(feature = "in-process")]
-struct FfiUnitProvider {
-    name: String,
-    invoke: InvokeThunk,
-    declarations: Vec<KindDeclaration>,
+fn binding_declarations(binding: &crate::seam::SeamBinding<'_>) -> Vec<KindDeclaration> {
+    declarations_of(&binding.invoke)
 }
 
 #[cfg(feature = "in-process")]
-impl UnitProvider for FfiUnitProvider {
-    fn name(&self) -> &str {
-        &self.name
-    }
+fn invoke_failed(err: crate::seam::SeamCallError, _args: &VerbArgs) -> anyhow::Error {
+    let kind = match &err {
+        crate::seam::SeamCallError::Reply { raw, .. } => crate::invoke_error_kind(raw),
+        crate::seam::SeamCallError::Encode { .. }
+        | crate::seam::SeamCallError::Rejected { .. }
+        | crate::seam::SeamCallError::Transport { .. }
+        | crate::seam::SeamCallError::Decode { .. } => None,
+    };
+    kind.map_or_else(|| err.invalid_reply_as("outcome JSON"), anyhow::Error::from)
+}
 
-    fn declarations(&self) -> Vec<KindDeclaration> {
-        self.declarations.clone()
-    }
+#[cfg(feature = "in-process")]
+fn units_failed(err: crate::seam::SeamCallError) -> anyhow::Error {
+    err.invalid_reply_as("units JSON")
+}
 
-    fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("unit", &name);
-            let out = utils::task::blocking(
-                || format!("unit '{name}' units"),
-                move || invoke(UNITS_OP, serde_json::json!({}), call),
-            )
-            .await?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "unit '{name}' units failed: {}",
-                    crate::render_invoke_error(&e)
-                )
-            })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("unit '{name}' returned invalid units JSON: {e}"))
-        })
+#[cfg(feature = "in-process")]
+fn forget_changed_listings(
+    out: Result<VerbOutcome>,
+    _name: &str,
+    args: &VerbArgs,
+) -> Result<VerbOutcome> {
+    if changes_units(args) {
+        crate::swr::forget_container_listings();
     }
-
-    fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let mutates = changes_units(&args);
-        let call = InvokeCall { args };
-        Box::pin(async move {
-            let args = serde_json::to_value(&call)
-                .map_err(|e| anyhow::anyhow!("unit '{name}' encode invoke args: {e}"))?;
-            let call = crate::invocation_scope::capture("unit", &name);
-            let out = utils::task::blocking(
-                || format!("unit '{name}' invoke"),
-                move || {
-                    let out = invoke(INVOKE_OP, args, call);
-                    if mutates {
-                        crate::swr::forget_container_listings();
-                    }
-                    out
-                },
-            )
-            .await?
-            .map_err(|e| {
-                crate::invoke_error_kind(&e).map_or_else(
-                    || {
-                        anyhow::anyhow!(
-                            "unit '{name}' invoke failed: {}",
-                            crate::render_invoke_error(&e)
-                        )
-                    },
-                    anyhow::Error::from,
-                )
-            })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("unit '{name}' returned invalid outcome JSON: {e}"))
-        })
-    }
+    out
 }
 
 #[cfg(feature = "in-process")]
@@ -976,12 +922,12 @@ pub async fn dispatch_op(
         encode_reply(&v)
     }
     match op {
-        DECLARATIONS_OP => enc(&provider.declarations()),
-        UNITS_OP => {
+        UnitProviderOp::DECLARATIONS => enc(&provider.declarations()),
+        UnitProviderOp::UNITS => {
             let units = provider.units().await.map_err(op_failed)?;
             enc(&units)
         }
-        INVOKE_OP => {
+        UnitProviderOp::INVOKE => {
             let call: InvokeCall = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode invoke args: {e}")))?;
             let outcome = provider
@@ -1006,7 +952,7 @@ mod tests {
         use std::time::Duration;
         static LISTING: LazyLock<Swr<u32>> =
             LazyLock::new(|| Swr::new(Duration::from_mins(1)).listing_containers());
-        let provider = FfiUnitProvider {
+        let provider = UnitProviderProxy {
             name: "swr-unit".to_owned(),
             invoke: Arc::new(|_, _, _| Err(JsonRpcValue::Null)),
             declarations: Vec::new(),
@@ -1139,7 +1085,7 @@ mod tests {
     #[cfg(feature = "in-process")]
     fn fake_thunk() -> InvokeThunk {
         Arc::new(|op: &str, args: JsonRpcValue, _call| match op {
-            DECLARATIONS_OP => Ok(serde_json::to_value(vec![KindDeclaration {
+            UnitProviderOp::DECLARATIONS => Ok(serde_json::to_value(vec![KindDeclaration {
                 kind: "vm".into(),
                 backup_spec: None,
                 verbs: vec![
@@ -1174,7 +1120,7 @@ mod tests {
                 ],
             }])
             .unwrap()),
-            UNITS_OP => Ok(serde_json::to_value(vec![UnitDescriptor {
+            UnitProviderOp::UNITS => Ok(serde_json::to_value(vec![UnitDescriptor {
                 id: UnitId {
                     manager: "fake@x".into(),
                     kind: "vm".into(),
@@ -1185,7 +1131,7 @@ mod tests {
                 parent: None,
             }])
             .unwrap()),
-            INVOKE_OP => {
+            UnitProviderOp::INVOKE => {
                 let call: InvokeCall = serde_json::from_value(args).unwrap();
                 let out = match call.args {
                     VerbArgs::Update(u) => VerbOutcome::Action(ActionOutcome {
@@ -1207,7 +1153,8 @@ mod tests {
     #[cfg(feature = "in-process")]
     #[tokio::test]
     async fn ffi_provider_round_trips_units_and_invoke() {
-        register_from_def("prov-unit-test-v2".into(), fake_thunk()).unwrap();
+        let thunk = fake_thunk();
+        register_from_def("prov-unit-test-v2".into(), declarations_of(&thunk), thunk).unwrap();
 
         let prov = providers()
             .into_iter()
@@ -1249,12 +1196,12 @@ mod tests {
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
         let record = Arc::clone(&seen);
         let thunk: InvokeThunk = Arc::new(move |op: &str, _args, call| {
-            if op == INVOKE_OP {
+            if op == UnitProviderOp::INVOKE {
                 record.lock().unwrap().push(call.map(|c| c.targeted()));
             }
             Err(serde_json::json!("refused"))
         });
-        register_from_def("prov-unit-target".into(), thunk).unwrap();
+        register_from_def("prov-unit-target".into(), declarations_of(&thunk), thunk).unwrap();
         let verb = core_verb_of(
             VerbCaller {
                 user_id: "u".into(),
@@ -2212,13 +2159,13 @@ mod tests {
             unit_ids: vec![uid("dop-a", "vm", "1")],
         };
 
-        let decls = dispatch_op(&prov, DECLARATIONS_OP, serde_json::json!({}))
+        let decls = dispatch_op(&prov, UnitProviderOp::DECLARATIONS, serde_json::json!({}))
             .await
             .unwrap();
         let decls: Vec<KindDeclaration> = serde_json::from_value(decls).unwrap();
         assert_eq!(decls[0].kind, "vm");
 
-        let units = dispatch_op(&prov, UNITS_OP, serde_json::json!({}))
+        let units = dispatch_op(&prov, UnitProviderOp::UNITS, serde_json::json!({}))
             .await
             .unwrap();
         let units: Vec<UnitDescriptor> = serde_json::from_value(units).unwrap();
@@ -2232,9 +2179,13 @@ mod tests {
                 payload: None,
             }),
         };
-        let out = dispatch_op(&prov, INVOKE_OP, serde_json::to_value(&call).unwrap())
-            .await
-            .unwrap();
+        let out = dispatch_op(
+            &prov,
+            UnitProviderOp::INVOKE,
+            serde_json::to_value(&call).unwrap(),
+        )
+        .await
+        .unwrap();
         let out: VerbOutcome = serde_json::from_value(out).unwrap();
         match out {
             VerbOutcome::Action(a) => assert_eq!(a.message, "dop-a:start"),
@@ -2251,9 +2202,13 @@ mod tests {
             "got: {err}"
         );
 
-        let err = dispatch_op(&prov, INVOKE_OP, serde_json::json!({"nope": true}))
-            .await
-            .unwrap_err();
+        let err = dispatch_op(
+            &prov,
+            UnitProviderOp::INVOKE,
+            serde_json::json!({"nope": true}),
+        )
+        .await
+        .unwrap_err();
         assert!(
             err.as_str().unwrap().contains("decode invoke args"),
             "got: {err}"
@@ -2279,7 +2234,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_op_propagates_provider_errors() {
         let p = FailingProvider;
-        let err = dispatch_op(&p, UNITS_OP, serde_json::json!({}))
+        let err = dispatch_op(&p, UnitProviderOp::UNITS, serde_json::json!({}))
             .await
             .unwrap_err();
         assert!(err.as_str().unwrap().contains("boom-units"), "got: {err}");
@@ -2287,9 +2242,13 @@ mod tests {
         let call = InvokeCall {
             args: VerbArgs::List(ListArgs::default()),
         };
-        let err = dispatch_op(&p, INVOKE_OP, serde_json::to_value(&call).unwrap())
-            .await
-            .unwrap_err();
+        let err = dispatch_op(
+            &p,
+            UnitProviderOp::INVOKE,
+            serde_json::to_value(&call).unwrap(),
+        )
+        .await
+        .unwrap_err();
         assert!(err.as_str().unwrap().contains("boom-invoke"), "got: {err}");
     }
 
@@ -2328,7 +2287,7 @@ mod tests {
             .join()
             .unwrap()
         });
-        register_from_def("ffi-refuse".into(), thunk).unwrap();
+        register_from_def("ffi-refuse".into(), declarations_of(&thunk), thunk).unwrap();
         let p = providers()
             .into_iter()
             .find(|p| p.name() == "ffi-refuse")
@@ -2356,7 +2315,7 @@ mod tests {
         };
         let err = dispatch_op(
             &RefusingProvider,
-            INVOKE_OP,
+            UnitProviderOp::INVOKE,
             serde_json::to_value(&call).unwrap(),
         )
         .await
@@ -2372,7 +2331,7 @@ mod tests {
         };
         let err = dispatch_op(
             &FailingProvider,
-            INVOKE_OP,
+            UnitProviderOp::INVOKE,
             serde_json::to_value(&call).unwrap(),
         )
         .await
@@ -2659,12 +2618,12 @@ mod tests {
     #[tokio::test]
     async fn ffi_provider_surfaces_declaration_and_units_and_outcome_errors() {
         let thunk: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
-            DECLARATIONS_OP => Err(JsonRpcValue::String("no decls".into())),
-            UNITS_OP => Err(JsonRpcValue::String("units exploded".into())),
-            INVOKE_OP => Ok(JsonRpcValue::String("not an outcome".into())),
+            UnitProviderOp::DECLARATIONS => Err(JsonRpcValue::String("no decls".into())),
+            UnitProviderOp::UNITS => Err(JsonRpcValue::String("units exploded".into())),
+            UnitProviderOp::INVOKE => Ok(JsonRpcValue::String("not an outcome".into())),
             other => Err(JsonRpcValue::String(format!("op {other}"))),
         });
-        register_from_def("ffi-err".into(), thunk).unwrap();
+        register_from_def("ffi-err".into(), declarations_of(&thunk), thunk).unwrap();
         let p = providers()
             .into_iter()
             .find(|p| p.name() == "ffi-err")
@@ -2690,12 +2649,14 @@ mod tests {
     #[tokio::test]
     async fn ffi_provider_surfaces_bad_units_json_and_invoke_error() {
         let thunk: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
-            DECLARATIONS_OP => Ok(serde_json::to_value(Vec::<KindDeclaration>::new()).unwrap()),
-            UNITS_OP => Ok(JsonRpcValue::String("not units".into())),
-            INVOKE_OP => Err(JsonRpcValue::String("invoke exploded".into())),
+            UnitProviderOp::DECLARATIONS => {
+                Ok(serde_json::to_value(Vec::<KindDeclaration>::new()).unwrap())
+            }
+            UnitProviderOp::UNITS => Ok(JsonRpcValue::String("not units".into())),
+            UnitProviderOp::INVOKE => Err(JsonRpcValue::String("invoke exploded".into())),
             other => Err(JsonRpcValue::String(format!("op {other}"))),
         });
-        register_from_def("ffi-err2".into(), thunk).unwrap();
+        register_from_def("ffi-err2".into(), declarations_of(&thunk), thunk).unwrap();
         let p = providers()
             .into_iter()
             .find(|p| p.name() == "ffi-err2")

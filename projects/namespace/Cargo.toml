@@ -17,7 +17,7 @@ contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
 
-utils = { workspace = true }
+utils = { workspace = true, features = ["sqlite"] }
 db = { workspace = true, default-features = true }
 anyhow = { workspace = true }
 rusqlite = { workspace = true }

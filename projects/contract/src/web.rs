@@ -1,7 +1,5 @@
 use std::fmt;
 use std::sync::{Arc, LazyLock, RwLock};
-#[cfg(feature = "in-process")]
-use utils::json::JsonRpcValue;
 
 use anyhow::Result;
 
@@ -63,6 +61,7 @@ pub struct WebConflict {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     eq,
     verbatim,
     description = "Where a [`WebProvider`] is mounted and how unmatched paths are handled. Constructed by the loader from the plugin's `BackendDef` (`endpoint` → `prefix`, `capabilities` contains `\"spa_fallback\"` → `spa_fallback`)."
@@ -82,11 +81,11 @@ pub struct WebRoute {
         description = "Dev-mode upstream origin (e.g. `\"http://127.0.0.1:12004\"`). When set and the daemon is in dev mode, the server proxies this provider's path to the upstream (the plugin's `npm run dev` Vite server) instead of calling `render`. `None` in prod builds where the plugin serves rendered assets."
     )]
     pub dev_upstream: Option<String>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub csp_script_hashes: Vec<String>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub csp_style_hashes: Vec<String>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub csp_style_attr_hashes: Vec<String>,
 }
 
@@ -162,7 +161,7 @@ pub struct WebRequest {
     )]
     pub path: String,
     #[orca(
-        default = "default_method",
+        default = "GET",
         description = "HTTP method, uppercased (`\"GET\"`, `\"POST\"`, …)."
     )]
     pub method: String,
@@ -176,10 +175,6 @@ pub struct WebRequest {
         description = "Base64-encoded request body. Empty string = no body."
     )]
     pub body_b64: String,
-}
-
-fn default_method() -> String {
-    "GET".to_owned()
 }
 
 #[derive::orca_struct(
@@ -212,9 +207,17 @@ impl WebResponse {
     }
 }
 
+#[derive::orca_seam(
+    domain = "web",
+    register = register_provider,
+    deregister = deregister_provider,
+    state(route: WebRoute = binding_route)
+)]
 pub trait WebProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
+    #[orca_seam(field = route)]
     fn route(&self) -> &WebRoute;
 
     fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>>;
@@ -325,70 +328,11 @@ pub fn resolve(path: &str) -> Option<Arc<dyn WebProvider>> {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-pub const RENDER_OP: &str = "render";
+pub use crate::backend_thunk::InvokeThunk;
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(
-    name: String,
-    route: WebRoute,
-    invoke: InvokeThunk,
-) -> std::result::Result<(), WebRegistryError> {
-    register_provider(Arc::new(WebProxy {
-        name,
-        route,
-        invoke,
-    }))
-}
-
-#[cfg(feature = "in-process")]
-struct WebProxy {
-    name: String,
-    route: WebRoute,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl WebProvider for WebProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn route(&self) -> &WebRoute {
-        &self.route
-    }
-
-    fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let args = serde_json::to_value(&req).unwrap_or_else(|_| serde_json::json!({}));
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("web", &name);
-            let out = utils::task::blocking(
-                || format!("web '{name}' render"),
-                move || invoke(RENDER_OP, args, call),
-            )
-            .await?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "web '{name}' render failed: {}",
-                    crate::render_invoke_error(&e)
-                )
-            })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("web '{name}' render returned invalid JSON: {e}"))
-        })
-    }
+fn binding_route(binding: &crate::seam::SeamBinding<'_>) -> WebRoute {
+    WebRoute::from_def_axes(&binding.def.endpoint, &binding.def.capabilities)
 }
 
 #[cfg(test)]
@@ -689,7 +633,7 @@ mod tests {
         assert_eq!(req.method, "GET");
         assert!(req.headers.is_empty());
         assert!(req.body_b64.is_empty());
-        assert_eq!(default_method(), "GET");
+        assert_eq!(WebRequest::orca_default_method(), "GET");
     }
 
     #[test]
@@ -757,8 +701,8 @@ mod tests {
     #[tokio::test]
     async fn web_proxy_render_success_deserializes_response() {
         let serialized = guard();
-        let invoke: InvokeThunk = Arc::new(|op: &str, args: JsonRpcValue, _call| {
-            assert_eq!(op, RENDER_OP);
+        let invoke: InvokeThunk = Arc::new(|op: &str, args: utils::json::JsonRpcValue, _call| {
+            assert_eq!(op, WebProviderOp::RENDER);
             assert_eq!(args["path"], "/hello");
             Ok(serde_json::json!({
                 "status": 200,

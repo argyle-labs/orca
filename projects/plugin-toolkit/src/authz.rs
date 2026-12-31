@@ -18,7 +18,7 @@ pub fn require_caller_admin(subject: &str, caller: Option<&CallerIdentity>) -> R
 
 fn check_admin(subject: &str, caller: Option<&CallerIdentity>) -> Result<()> {
     match caller {
-        Some(c) if c.satisfies("admin") => Ok(()),
+        Some(c) if c.satisfies(contract::roles::RoleName::Admin.as_str()) => Ok(()),
         Some(c) => bail!(
             "{}",
             contract::refusal::deny(

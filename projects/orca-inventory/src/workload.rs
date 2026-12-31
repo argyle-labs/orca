@@ -6,18 +6,21 @@ use anyhow::Result;
 use contract::ToolCtx;
 use contract::api::{Finding, Health, HealthState, Singleton, Versioned};
 use contract::channel::Channel;
-use contract::resource::{Listed, Placement, Resource, ResourceStore, SearchText};
+use contract::resource::{
+    ChangeFeed, Listed, Placement, Resource, ResourceStore, SearchText, Watchable,
+};
 use contract::topology::Routes;
+use contract::tz::Tz;
 use mesh::{MeshInstance, SystemState};
 use utils::BoxFuture;
-use utils::id::Id;
+use utils::id::{Id, StoredId};
 
 use crate::{ClaimNode, canonicalize_instances, place_claims, place_peers};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct InheritedSettings {
     pub channel: Channel,
-    pub timezone: Option<String>,
+    pub timezone: Option<Tz>,
     pub auto_update: bool,
 }
 
@@ -38,7 +41,7 @@ async fn defaults(ctx: &ToolCtx) -> Result<InheritedSettings> {
 
 #[derive::orca_struct(eq, ord, description = "The id of a workload.")]
 #[orca(transparent)]
-pub struct WorkloadId(pub String);
+pub struct WorkloadId(pub StoredId);
 
 #[derive::orca_struct(
     args,
@@ -107,10 +110,22 @@ pub struct WorkloadHardware {
     pub memory_bytes: Option<u64>,
 }
 
+#[derive::orca_struct(eq, description = "What sort of host device is passed through.")]
+pub enum PassthroughKind {
+    Usb,
+    Pci,
+    Gpu,
+    Serial,
+    Block,
+    Net,
+    #[orca(untagged)]
+    Other(String),
+}
+
 #[derive::orca_struct(eq, description = "A host device passed through to a workload.")]
 pub struct WorkloadPassthrough {
     pub device: String,
-    pub kind: String,
+    pub kind: PassthroughKind,
 }
 
 #[derive::orca_struct(
@@ -161,7 +176,7 @@ pub struct Workload {
         optional,
         description = "This workload's IANA timezone; `null` follows the settings."
     )]
-    pub timezone: Option<String>,
+    pub timezone: Option<Tz>,
     #[orca(
         optional,
         description = "This workload's auto-update; `null` follows the settings."
@@ -169,10 +184,10 @@ pub struct Workload {
     pub auto_update: Option<bool>,
     pub effective_channel: Channel,
     #[orca(optional, description = "`null` is the system's local time.")]
-    pub effective_timezone: Option<String>,
+    pub effective_timezone: Option<Tz>,
     pub effective_auto_update: bool,
     #[orca(optional, filter(ty = Id, with = in_area))]
-    pub area_id: Option<String>,
+    pub area_id: Option<Id>,
     #[orca(default)]
     pub routes: Routes,
     #[orca(default)]
@@ -192,11 +207,12 @@ pub struct Workload {
 }
 
 fn runs_on(workload: &Workload, parent: &str) -> bool {
-    workload.parent.as_ref().is_some_and(|p| p.0 == parent)
+    let wanted = StoredId::stored(parent.to_owned());
+    workload.parent.as_ref().is_some_and(|p| p.0 == wanted)
 }
 
 fn in_area(workload: &Workload, area: &Id) -> bool {
-    workload.area_id.as_deref() == Some(area.as_str())
+    workload.area_id.as_ref() == Some(area)
 }
 
 impl SearchText for WorkloadId {
@@ -212,6 +228,13 @@ pub struct WorkloadKey {
 }
 
 tool_registry::orca_resource!(collection Workload = "workloads", [list, get]);
+tool_registry::orca_watch!(Workload = "workloads");
+
+impl Watchable for Workload {
+    fn changes() -> Box<dyn ChangeFeed> {
+        db::replicate::changes(&["mesh_peers"])
+    }
+}
 
 impl Resource for Workload {
     type Item = Self;
@@ -230,7 +253,7 @@ impl Resource for Workload {
         PLACEMENTS
             .read_now()
             .as_ref()
-            .and_then(|index| index.get(id).cloned())
+            .and_then(|index| index.get(&StoredId::stored(id.to_owned())).cloned())
             .unwrap_or_default()
     }
 }
@@ -241,7 +264,7 @@ impl ResourceStore<Self> for Workload {
     }
 }
 
-static PLACEMENTS: RwLock<Option<HashMap<String, Placement>>> = RwLock::new(None);
+static PLACEMENTS: RwLock<Option<HashMap<StoredId, Placement>>> = RwLock::new(None);
 
 fn remember_placements(workloads: &[Workload]) {
     let index = workloads
@@ -260,22 +283,27 @@ fn remember_placements(workloads: &[Workload]) {
 async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
     let settings = defaults(ctx).await?;
     let instances = mesh::collect_mesh_instances().await?.members;
-    let workloads = assemble(&instances, &settings);
+    let workloads = assemble(&instances, settings);
     remember_placements(&workloads);
     Ok(workloads)
 }
 
 fn find(workloads: Vec<Workload>, id: &str) -> Result<Workload> {
-    workloads.into_iter().find(|w| w.id.0 == id).ok_or_else(|| {
-        contract::OrcaError::not_found(format!("no workload has the id `{id}`"))
-            .with_code("workloads.not_found")
-            .into()
-    })
+    let wanted = StoredId::stored(id.to_owned());
+    workloads
+        .into_iter()
+        .find(|w| w.id.0 == wanted)
+        .ok_or_else(|| {
+            contract::OrcaError::not_found(format!("no workload has the id `{id}`"))
+                .with_code(contract::ErrorCode::WorkloadsNotFound)
+                .into()
+        })
 }
 
+#[derive(Clone, Copy)]
 struct Overrides {
     channel: Option<Channel>,
-    timezone: Option<String>,
+    timezone: Option<Tz>,
     auto_update: Option<bool>,
 }
 
@@ -306,13 +334,13 @@ struct WorkloadReading {
 fn workload(
     observed: WorkloadReading,
     overrides: Overrides,
-    settings: &InheritedSettings,
+    settings: InheritedSettings,
 ) -> Workload {
     let effective_channel = overrides.channel.unwrap_or(settings.channel);
     Workload {
-        id: WorkloadId(observed.id),
+        id: WorkloadId(StoredId::stored(observed.id)),
         name: observed.name,
-        parent: observed.parent.map(WorkloadId),
+        parent: observed.parent.map(|p| WorkloadId(StoredId::stored(p))),
         kind: observed.kind,
         member: observed.member,
         plugin: observed.plugin,
@@ -324,10 +352,7 @@ fn workload(
             pin: observed.pin,
         },
         health: observed.health,
-        effective_timezone: overrides
-            .timezone
-            .clone()
-            .or_else(|| settings.timezone.clone()),
+        effective_timezone: overrides.timezone.or(settings.timezone),
         effective_auto_update: overrides.auto_update.unwrap_or(settings.auto_update),
         effective_channel,
         channel: overrides.channel,
@@ -343,7 +368,7 @@ fn workload(
     }
 }
 
-fn assemble(instances: &[MeshInstance], settings: &InheritedSettings) -> Vec<Workload> {
+fn assemble(instances: &[MeshInstance], settings: InheritedSettings) -> Vec<Workload> {
     let instances = canonicalize_instances(instances);
     let guest_kinds = guest_kinds_by_mac(&instances);
     let (_, children_of) = place_peers(&instances);
@@ -528,7 +553,7 @@ mod tests {
 
     fn settings() -> InheritedSettings {
         InheritedSettings {
-            timezone: Some("America/Chicago".to_owned()),
+            timezone: Some(Tz::AmericaChicago),
             channel: Channel::Stable,
             auto_update: true,
         }
@@ -592,32 +617,59 @@ mod tests {
 
     #[test]
     fn members_and_guests_form_one_tree() {
-        let all = assemble(&fleet(), &settings());
+        let all = assemble(&fleet(), settings());
         let freyr = find(all.clone(), "freyr").expect("freyr");
         assert_eq!(freyr.kind, WorkloadKind::Vm);
         assert!(freyr.member);
-        assert_eq!(freyr.parent, Some(WorkloadId("thor".into())));
+        assert_eq!(
+            freyr.parent,
+            Some(WorkloadId(StoredId::stored("thor".to_owned())))
+        );
         let adguard = find(all.clone(), APP_UUID).expect("adguard");
         assert_eq!(adguard.kind, WorkloadKind::Lxc);
         assert!(!adguard.member);
         assert_eq!(adguard.plugin.as_deref(), Some("proxmox"));
         assert_eq!(adguard.state, WorkloadState::Running);
+        assert_eq!(
+            find(all.clone(), &APP_UUID.to_uppercase())
+                .expect("upper")
+                .id,
+            adguard.id
+        );
+        assert_eq!(
+            find(all.clone(), &APP_UUID.replace('-', ""))
+                .expect("bare")
+                .id,
+            adguard.id
+        );
         assert!(find(all.clone(), VM_UUID).is_err());
         assert_eq!(find(all, "loki").expect("loki").kind, WorkloadKind::Machine);
     }
 
     #[test]
+    fn an_unknown_passthrough_kind_round_trips_exactly() {
+        let kind: PassthroughKind = serde_json::from_str("\"Thunderbolt\"").unwrap();
+        assert_eq!(kind, PassthroughKind::Other("Thunderbolt".to_owned()));
+        assert_eq!(serde_json::to_string(&kind).unwrap(), "\"Thunderbolt\"");
+        let usb = serde_json::to_string(&PassthroughKind::Usb).unwrap();
+        assert_eq!(
+            serde_json::from_str::<PassthroughKind>(&usb).unwrap(),
+            PassthroughKind::Usb
+        );
+    }
+
+    #[test]
     fn a_missing_id_is_not_found() {
-        let error = find(assemble(&fleet(), &settings()), "nope").unwrap_err();
+        let error = find(assemble(&fleet(), settings()), "nope").unwrap_err();
         let code = error
             .downcast_ref::<contract::OrcaError>()
-            .and_then(|e| e.code.clone());
+            .and_then(|e| e.code.as_ref().map(ToString::to_string));
         assert_eq!(code.as_deref(), Some("workloads.not_found"));
     }
 
     #[test]
     fn effective_values_fall_back_to_the_settings() {
-        let all = assemble(&fleet(), &settings());
+        let all = assemble(&fleet(), settings());
         let freyr = find(all.clone(), "freyr").expect("freyr");
         assert_eq!(freyr.channel, Some(Channel::Beta));
         assert_eq!(freyr.effective_channel, Channel::Beta);
@@ -626,14 +678,14 @@ mod tests {
         assert_eq!(loki.channel, None);
         assert_eq!(loki.effective_channel, Channel::Stable);
         assert_eq!(loki.timezone, None);
-        assert_eq!(loki.effective_timezone.as_deref(), Some("America/Chicago"));
+        assert_eq!(loki.effective_timezone, Some(Tz::AmericaChicago));
         assert_eq!(loki.auto_update, None);
         assert!(loki.effective_auto_update);
     }
 
     #[test]
     fn an_unreachable_member_carries_its_finding() {
-        let freyr = find(assemble(&fleet(), &settings()), "freyr").expect("freyr");
+        let freyr = find(assemble(&fleet(), settings()), "freyr").expect("freyr");
         assert_eq!(freyr.health.state, HealthState::Down);
         assert_eq!(
             freyr.health.findings.first().map(|f| f.id.as_str()),
@@ -643,7 +695,7 @@ mod tests {
 
     #[test]
     fn list_filters_searches_sorts_and_pages() {
-        let all = assemble(&fleet(), &settings());
+        let all = assemble(&fleet(), settings());
         let members = paged::<Workload>(
             all.clone(),
             &query(WorkloadFilter {
@@ -694,18 +746,18 @@ mod tests {
 
     #[test]
     fn placement_follows_parent_and_member() {
-        remember_placements(&assemble(&fleet(), &settings()));
+        remember_placements(&assemble(&fleet(), settings()));
         assert_eq!(
             Workload::placement("freyr"),
             Placement {
-                parent: Some("thor".into()),
+                parent: Some(StoredId::stored("thor".to_owned())),
                 member: true,
             }
         );
         assert_eq!(
             Workload::placement(APP_UUID),
             Placement {
-                parent: Some("thor".into()),
+                parent: Some(StoredId::stored("thor".to_owned())),
                 member: false,
             }
         );

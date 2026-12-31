@@ -69,7 +69,10 @@ fn require_verified_dispatch() -> anyhow::Result<()> {
         )
         .into());
     };
-    if !dispatch::tool_roles::satisfies(&verb.caller().role, "admin") {
+    if !dispatch::tool_roles::satisfies(
+        &verb.caller().role,
+        contract::roles::RoleName::Admin.as_str(),
+    ) {
         return Err(contract::OrcaError::forbidden(contract::refusal::deny(
             "security.scan",
             &format!("requires role 'admin'; caller has '{}'", verb.caller().role),
@@ -115,25 +118,20 @@ async fn security_scan(
     .await
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[derive::orca_struct(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct SecurityFindingsListArgs {
     #[arg(long)]
-    #[orca(skip_if_none)]
     pub unit_id: Option<Id>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     pub scanner: Option<String>,
     #[arg(long, value_parser = severity_parser())]
-    #[orca(skip_if_none)]
     pub min_severity: Option<String>,
     #[arg(long)]
     pub include_resolved: bool,
     #[arg(long)]
-    #[orca(skip_if_none)]
     pub limit: Option<u32>,
     #[arg(long)]
-    #[orca(skip_if_none)]
     pub cursor: Option<String>,
 }
 

@@ -249,7 +249,7 @@ pub(crate) fn view_plan(plan: ExecutionPlan) -> anyhow::Result<PlanView> {
         return Err(OrcaError::forbidden(
             "this plan was not recorded: a plan belongs to the signed-in person who asked for it",
         )
-        .with_code("plan_caller_required")
+        .with_code(contract::ErrorCode::PlanCallerRequired)
         .into());
     };
     let id = Uuid::parse_str(plan_id.as_str())
@@ -312,7 +312,7 @@ async fn action_plan_verb(args: ActionPlanArgs, ctx: &ToolCtx) -> anyhow::Result
         return Err(OrcaError::not_found(
             "this fix is no longer offered to you; reload the page to see what can be done now",
         )
-        .with_code("action.unknown")
+        .with_code(contract::ErrorCode::ActionUnknown)
         .into());
     };
     planned(&offer.verb, &offer.args, ctx).await

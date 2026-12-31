@@ -2,19 +2,15 @@ use std::collections::HashMap;
 
 use db::schema_databases::DbTls;
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct SchemaDbEntry {
     pub name: String,
     pub driver: String,
-    #[orca(skip_if_none)]
     pub host: Option<String>,
-    #[orca(skip_if_none)]
     pub port: Option<u16>,
     pub user: String,
     pub database: String,
-    #[orca(skip_if_none)]
     pub container: Option<String>,
-    #[orca(skip_if_none)]
     pub domains_file: Option<String>,
     pub enabled: bool,
     pub tls: DbTls,

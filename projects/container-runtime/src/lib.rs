@@ -335,22 +335,43 @@ pub struct ContainerLogFile {
 
 pub type ExecOutput = ContainerExecOutput;
 
+pub const DOMAIN: &str = "container_runtime";
+
+#[derive::orca_seam(
+    path = contract::seam,
+    feature = "in-process",
+    domain = DOMAIN,
+    state(
+        kind: RuntimeKind = seam_proxy::runtime_kind?,
+        capabilities: Vec<String> = seam_proxy::capabilities,
+    ),
+    before = seam_proxy::note_op,
+    reply = seam_proxy::forget_changed_listings,
+    failed = seam_proxy::forget_listings_changed_by,
+    map_err = seam_proxy::adapter_error,
+)]
 #[orca_async]
 pub trait RuntimeAdapter: Send + Sync {
+    #[orca_seam(field = kind)]
     fn kind(&self) -> RuntimeKind;
 
     async fn list(&self, filter: &ListFilter) -> Result<Vec<Container>, AdapterError>;
 
+    #[orca_seam(named)]
     async fn inspect(&self, id: &str) -> Result<Container, AdapterError>;
 
+    #[orca_seam(named)]
     async fn start(&self, id: &str) -> Result<(), AdapterError>;
 
+    #[orca_seam(named)]
     async fn stop(&self, id: &str) -> Result<(), AdapterError>;
 
+    #[orca_seam(named)]
     async fn restart(&self, id: &str) -> Result<(), AdapterError>;
 
     async fn logs(&self, id: &str, tail: LogTail) -> Result<String, AdapterError>;
 
+    #[orca_seam(proxy)]
     async fn exec(
         &self,
         _id: &str,
@@ -362,28 +383,34 @@ pub trait RuntimeAdapter: Send + Sync {
         ))
     }
 
+    #[orca_seam(or_default)]
     async fn observe(&self, _container: &Container) -> HostObservation {
         HostObservation::default()
     }
 
+    #[orca_seam(or_else = |_| Liveness::Unknown)]
     async fn probe_liveness(&self, _container: &Container) -> Liveness {
         Liveness::NotApplicable
     }
 
+    #[orca_seam(with = seam_proxy::wedge_recoverer)]
     fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
         None
     }
 
+    #[orca_seam(with = seam_proxy::supports_engine_log_policy)]
     fn supports_engine_log_policy(&self) -> bool {
         false
     }
 
+    #[orca_seam(proxy)]
     async fn engine_log_policy(&self) -> Result<EngineLogPolicy, AdapterError> {
         Err(AdapterError::Refused(
             "engine log policy not supported by this runtime adapter".into(),
         ))
     }
 
+    #[orca_seam(proxy)]
     async fn set_engine_log_policy(
         &self,
         _arg: &EngineLogPolicySetArg,
@@ -393,16 +420,19 @@ pub trait RuntimeAdapter: Send + Sync {
         ))
     }
 
+    #[orca_seam(proxy)]
     async fn container_log_files(&self) -> Result<Vec<ContainerLogFile>, AdapterError> {
         Err(AdapterError::Refused(
             "container log files not supported by this runtime adapter".into(),
         ))
     }
 
+    #[orca_seam(with = seam_proxy::supports_container_recreate)]
     fn supports_container_recreate(&self) -> bool {
         false
     }
 
+    #[orca_seam(named)]
     async fn recreate(&self, _id: &str) -> Result<(), AdapterError> {
         Err(AdapterError::Refused(
             "container recreate not supported by this runtime adapter".into(),
@@ -445,9 +475,101 @@ impl Liveness {
     }
 }
 
+#[derive::orca_seam(
+    path = contract::seam,
+    feature = "in-process",
+    domain = DOMAIN,
+    proxy = RuntimeAdapterProxy,
+    before = seam_proxy::note_op,
+    reply = seam_proxy::forget_changed_listings,
+    failed = seam_proxy::forget_listings_changed_by,
+    map_err = seam_proxy::adapter_error,
+)]
 #[orca_async]
 pub trait WedgeRecoverer: Send + Sync {
     async fn attempt_unwedge(&self, container: &Container) -> Result<(), AdapterError>;
+}
+
+#[cfg(feature = "in-process")]
+pub mod seam_proxy {
+    use contract::seam::{SeamBinding, SeamCallError, anyhow};
+    use serde::Deserialize;
+    use utils::json::JsonRpcValue;
+
+    use super::{
+        AdapterError, CAP_CONTAINER_RECREATE, CAP_ENGINE_LOG_POLICY, CAP_WEDGE_RECOVER,
+        RuntimeAdapterProxy, RuntimeKind, WedgeRecoverer,
+    };
+
+    pub(crate) fn runtime_kind(binding: &SeamBinding<'_>) -> contract::seam::Result<RuntimeKind> {
+        let kind = &binding.def.kind;
+        RuntimeKind::parse(kind)
+            .ok_or_else(|| anyhow::anyhow!("unknown container runtime kind '{kind}'"))
+    }
+
+    pub(crate) fn capabilities(binding: &SeamBinding<'_>) -> Vec<String> {
+        binding.def.capabilities.clone()
+    }
+
+    fn advertises(proxy: &RuntimeAdapterProxy, capability: &str) -> bool {
+        proxy.capabilities.iter().any(|c| c == capability)
+    }
+
+    pub(crate) fn wedge_recoverer(proxy: &RuntimeAdapterProxy) -> Option<&dyn WedgeRecoverer> {
+        advertises(proxy, CAP_WEDGE_RECOVER).then_some(proxy)
+    }
+
+    pub(crate) fn supports_engine_log_policy(proxy: &RuntimeAdapterProxy) -> bool {
+        advertises(proxy, CAP_ENGINE_LOG_POLICY)
+    }
+
+    pub(crate) fn supports_container_recreate(proxy: &RuntimeAdapterProxy) -> bool {
+        advertises(proxy, CAP_CONTAINER_RECREATE)
+    }
+
+    pub const fn note_op(op: &'static str, _: &mut JsonRpcValue) -> Result<&'static str, String> {
+        Ok(op)
+    }
+
+    pub fn forget_changed_listings(op: &&'static str, _: &mut JsonRpcValue) {
+        forget_listings_changed_by(op);
+    }
+
+    pub fn forget_listings_changed_by(op: &&'static str) {
+        if changes_containers(op) {
+            contract::swr::forget_container_listings();
+        }
+    }
+
+    #[must_use]
+    pub fn changes_containers(op: &str) -> bool {
+        matches!(
+            op,
+            "start"
+                | "stop"
+                | "restart"
+                | "exec"
+                | "attempt_unwedge"
+                | "set_engine_log_policy"
+                | "recreate"
+        )
+    }
+
+    #[must_use]
+    pub fn adapter_error(error: SeamCallError) -> AdapterError {
+        match error {
+            SeamCallError::Encode { target, source } => {
+                AdapterError::Malformed(format!("encode {} args: {source}", target.op))
+            }
+            SeamCallError::Decode { target, source, .. } => {
+                AdapterError::Malformed(format!("decode {} result: {source}", target.op))
+            }
+            SeamCallError::Reply { raw, .. } => AdapterError::deserialize(&*raw)
+                .unwrap_or_else(|_| AdapterError::Transport(contract::render_invoke_error(&raw))),
+            SeamCallError::Transport { source, .. } => AdapterError::Transport(source.to_string()),
+            SeamCallError::Rejected { reason, .. } => AdapterError::Transport(reason),
+        }
+    }
 }
 
 pub fn local_hostname() -> &'static str {

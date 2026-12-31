@@ -455,27 +455,21 @@ fn step_git_hooks(env: &InstallEnv, report: &mut InstallReport) {
         return;
     }
 
-    let output = env
-        .command("git")
-        .args([
-            "-C",
-            root.to_str().unwrap_or("."),
-            "config",
-            "core.hooksPath",
-            ".githooks",
-        ])
-        .output();
+    let mut git = env.command("git");
+    git.args([
+        "-C",
+        root.to_str().unwrap_or("."),
+        "config",
+        "core.hooksPath",
+        ".githooks",
+    ]);
 
-    match output {
-        Ok(o) if o.status.success() => {
+    match utils::cmd::run_checked(&mut git, "git config core.hooksPath") {
+        Ok(_) => {
             report.ok("git hooks: core.hooksPath = .githooks".to_owned());
         }
-        Ok(o) => {
-            let err = String::from_utf8_lossy(&o.stderr);
-            report.err(format!("git hooks: failed to set core.hooksPath: {err}"));
-        }
         Err(e) => {
-            report.err(format!("git hooks: git not found: {e}"));
+            report.err(format!("git hooks: {e}"));
         }
     }
 }
@@ -567,25 +561,19 @@ fn step_global_commit_guard(env: &InstallEnv, home: &Path, report: &mut InstallR
         return;
     }
 
-    let out = env
-        .command("git")
-        .args([
-            "config",
-            "--global",
-            "core.hooksPath",
-            &hooks_dir.to_string_lossy(),
-        ])
-        .output();
-    match out {
-        Ok(o) if o.status.success() => report.ok(format!(
+    let mut git = env.command("git");
+    git.args([
+        "config",
+        "--global",
+        "core.hooksPath",
+        &hooks_dir.to_string_lossy(),
+    ]);
+    match utils::cmd::run_checked(&mut git, "git config --global core.hooksPath") {
+        Ok(_) => report.ok(format!(
             "commit guard: installed + global core.hooksPath = {}",
             hooks_dir.display()
         )),
-        Ok(o) => report.err(format!(
-            "commit guard: set core.hooksPath failed: {}",
-            String::from_utf8_lossy(&o.stderr)
-        )),
-        Err(e) => report.err(format!("commit guard: git not found: {e}")),
+        Err(e) => report.err(format!("commit guard: {e}")),
     }
 }
 
@@ -2366,7 +2354,8 @@ mod tests {
             report
                 .errors
                 .iter()
-                .any(|m| m.contains("commit guard: git not found")),
+                .any(|m| m
+                    .contains("commit guard: git config --global core.hooksPath: spawn failed")),
             "expected git-not-found error, got {:?}",
             report.errors
         );

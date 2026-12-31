@@ -140,8 +140,8 @@ fn load_artifact(payload_dir: &Path) -> Result<BackupArtifact> {
 
 fn write_sidecar(payload_dir: &Path, artifact: &BackupArtifact) -> Result<()> {
     let path = payload_dir.join(SIDECAR);
-    let json = serde_json::to_string_pretty(artifact).context("serialize service artifact")?;
-    std::fs::write(&path, json).with_context(|| format!("write sidecar {}", path.display()))
+    utils::atomic::write_json(&path, artifact, 0o644)
+        .with_context(|| format!("write sidecar {}", path.display()))
 }
 
 fn read_sidecar(payload_dir: &Path) -> Result<BackupArtifact> {

@@ -6,7 +6,9 @@ use contract::api::{Mutation, NoFilter, NoSortKey, Singleton, parse_json};
 use contract::channel::Channel;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{NoStore, Resource, ResourceDecl};
+use contract::roles::RoleName;
 use contract::secrets_backend::SecretSource;
+use contract::tz::Tz;
 use contract::{OrcaError, ToolCtx};
 use orca_inventory::workload::{InheritedSettings, InheritedSettingsSource};
 use rusqlite::Connection;
@@ -16,11 +18,11 @@ use utils::BoxFuture;
 const TIMEZONE: &str = "settings.timezone";
 const CHANNEL: &str = "settings.channel";
 const AUTO_UPDATE: &str = "settings.auto_update";
-const LOCAL_ONLY_ROLE: &str = "super-admin";
-const SECRET_SETTINGS_ROLE: &str = "admin";
+const LOCAL_ONLY_ROLE: RoleName = RoleName::SuperAdmin;
+const SECRET_SETTINGS_ROLE: RoleName = RoleName::Admin;
 
 fn is_iana_timezone(name: &str) -> bool {
-    jiff::tz::TimeZoneDatabase::bundled().get(name).is_ok()
+    Tz::parse(name).is_some()
 }
 
 #[derive::orca_struct(
@@ -31,7 +33,7 @@ pub struct Settings {
         optional,
         description = "IANA timezone, e.g. `America/Chicago`; `null` is the system's local time."
     )]
-    pub timezone: Option<String>,
+    pub timezone: Option<Tz>,
     pub channel: Channel,
     #[orca(description = "Where releases come from, in the order tried.")]
     pub release_sources: Vec<ReleaseSource>,
@@ -226,11 +228,11 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
 fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
     let allowed = ctx
         .relay_caller()
-        .is_some_and(|c| contract::roles::satisfies(&c.role, LOCAL_ONLY_ROLE));
+        .is_some_and(|c| contract::roles::satisfies(&c.role, LOCAL_ONLY_ROLE.as_str()));
     if !allowed || !ctx.local_transport() || ctx.relayed() || ctx.peer().is_some() {
         return Err(OrcaError::forbidden(contract::refusal::deny(
             Settings::TOOLS.patch.name,
-            &format!("{what} needs `{LOCAL_ONLY_ROLE}` on this system"),
+            &format!("{what} needs `{}` on this system", LOCAL_ONLY_ROLE.as_str()),
         ))
         .into());
     }
@@ -239,7 +241,7 @@ fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
 
 fn sees_secret_settings(ctx: &ToolCtx) -> bool {
     ctx.relay_caller()
-        .is_some_and(|c| contract::roles::satisfies(&c.role, SECRET_SETTINGS_ROLE))
+        .is_some_and(|c| contract::roles::satisfies(&c.role, SECRET_SETTINGS_ROLE.as_str()))
 }
 
 fn config_repo(args: ConfigRepoUpsertArgs) -> Result<ConfigRepo> {
@@ -265,8 +267,8 @@ impl Settings {
     }
 
     fn with(mut self, changes: &SettingsChanges, repo: Option<ConfigRepo>) -> Self {
-        if let Some(timezone) = &changes.timezone {
-            self.timezone = Some(timezone.clone());
+        if let Some(timezone) = changes.timezone.as_deref().and_then(Tz::parse) {
+            self.timezone = Some(timezone);
         }
         if let Some(channel) = changes.channel {
             self.channel = channel;
@@ -337,7 +339,7 @@ fn stored<T: serde::de::DeserializeOwned>(conn: &Connection, key: &str) -> Resul
 
 fn load(conn: &Connection) -> Result<Settings> {
     Ok(Settings {
-        timezone: stored::<Option<String>>(conn, TIMEZONE)?.flatten(),
+        timezone: stored::<Option<Tz>>(conn, TIMEZONE)?.flatten(),
         channel: stored(conn, CHANNEL)?.unwrap_or(Channel::Stable),
         release_sources: release_source::load(conn)?,
         auto_update: stored(conn, AUTO_UPDATE)?.unwrap_or(false),
@@ -446,6 +448,22 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(stored, vec!["orca/gitea".to_owned()]);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_lower_case_stored_timezone_loads_as_its_canonical_zone() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        db::with_db_path(tmp.path().join("orca.db"), async {
+            let loaded = db::pool::Db::process()
+                .write_async(|c| {
+                    db::settings::set(c, TIMEZONE, "\"america/chicago\"")?;
+                    load(c)
+                })
+                .await
+                .unwrap();
+            assert_eq!(loaded.timezone, Some(Tz::AmericaChicago));
         })
         .await;
     }

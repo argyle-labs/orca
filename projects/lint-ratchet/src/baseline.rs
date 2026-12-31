@@ -92,16 +92,9 @@ impl Baseline {
     }
 
     pub(crate) fn write(&self, path: &Path) -> Result<(), RatchetError> {
-        let mut text = serde_json::to_string_pretty(&self.platforms).map_err(|source| {
-            RatchetError::Parse {
-                what: path.display().to_string(),
-                source,
-            }
-        })?;
-        text.push('\n');
-        std::fs::write(path, text).map_err(|source| RatchetError::Write {
+        utils::json::write_pretty_public(path, &self.platforms).map_err(|e| RatchetError::Write {
             path: path.to_path_buf(),
-            source,
+            detail: format!("{e:#}"),
         })
     }
 

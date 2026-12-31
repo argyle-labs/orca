@@ -35,6 +35,8 @@ pub mod remediation;
 pub mod route;
 #[cfg(feature = "endpoints")]
 pub mod runtime;
+#[cfg(all(feature = "in-process", feature = "tools", feature = "notify"))]
+pub mod seam_domains;
 #[cfg(feature = "endpoints")]
 pub mod secrets;
 pub mod serde_ext;

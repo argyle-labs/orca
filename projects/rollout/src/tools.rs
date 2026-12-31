@@ -505,7 +505,7 @@ pub struct PlanSummary {
     pub version: String,
     pub state: PlanState,
     pub created_at: String,
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
     #[orca(
         skip_if_none,
         description = "The ring rolling or next to roll; absent once every ring is done."
@@ -573,7 +573,7 @@ fn summarize(plan: &RolloutPlan) -> PlanSummary {
         version: plan.version.clone(),
         state: plan.state,
         created_at: plan.created_at.clone(),
-        updated_at: plan.updated_at.clone(),
+        updated_at: plan.updated_at,
         current_ring: plan
             .current_ring()
             .and_then(|i| plan.rings.get(i))

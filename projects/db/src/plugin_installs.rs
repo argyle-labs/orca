@@ -12,7 +12,7 @@ pub struct PluginInstallRow {
     pub desired_version: Option<String>,
     pub installed_version: Option<String>,
     pub installed_at: Option<String>,
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
     pub source: String,
 }
 
@@ -138,7 +138,7 @@ pub fn list(conn: &Connection, system_id: &str) -> Result<Vec<PluginInstallRow>>
          FROM plugin_installs WHERE system_id = ?1 ORDER BY plugin_id",
     )?;
     let rows = stmt.query_map([system_id], install_row)?;
-    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    Ok(utils::rows::collect_readable(rows)?)
 }
 
 #[cfg(test)]

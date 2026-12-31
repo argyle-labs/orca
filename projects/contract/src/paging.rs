@@ -5,6 +5,7 @@ pub const DEFAULT_LIMIT: u32 = 50;
 pub const MAX_LIMIT: u32 = 200;
 
 #[derive::orca_struct(
+    omit_empty,
     eq,
     default,
     description = "Pagination request, embedded in any `*.list` args struct.\n\nBoth fields are optional: omit-all = first page at [`DEFAULT_LIMIT`]."
@@ -12,12 +13,10 @@ pub const MAX_LIMIT: u32 = 200;
 #[orca(default)]
 pub struct PageParams {
     #[orca(
-        skip_if_none,
         description = "Max items to return this page. Clamped to `[1, MAX_LIMIT]`; defaults to [`DEFAULT_LIMIT`] when unset."
     )]
     pub limit: Option<u32>,
     #[orca(
-        skip_if_none,
         description = "Opaque cursor from a previous page's `next_cursor`. Omit for the first page. Treat as a blob — its contents are an implementation detail."
     )]
     pub cursor: Option<String>,
@@ -134,19 +133,17 @@ impl ListQuery {
 }
 
 #[must_use]
-pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::Item> {
+pub fn admits<R: Resource>(query: &Query<R>, item: &R::Item) -> bool {
     let search = ListQuery {
         search: query.q.clone(),
-        page: query.page_params(),
+        page: PageParams::default(),
     };
-    let searching = search
-        .search
-        .as_deref()
-        .is_some_and(|q| !q.trim().is_empty());
-    items.retain(|item| {
-        query.filter.matches(item)
-            && (!searching || search.matches(<R::Filter as Filterable<R::Item>>::searched(item)))
-    });
+    query.filter.matches(item) && search.matches(<R::Filter as Filterable<R::Item>>::searched(item))
+}
+
+#[must_use]
+pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::Item> {
+    items.retain(|item| admits::<R>(query, item));
     let (key, dir) = query.sort.as_ref().map_or(
         (<R::SortKey as Sortable<R::Item>>::DEFAULT, SortDir::Asc),
         |sort| (Some(sort.key), sort.dir),
@@ -157,7 +154,7 @@ pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::
             |key| key.compare(a, b),
         ))
     });
-    Page::from_slice(items, &search.page)
+    Page::from_slice(items, &query.page_params())
 }
 
 #[must_use]

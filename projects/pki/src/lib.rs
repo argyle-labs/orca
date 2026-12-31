@@ -1042,6 +1042,7 @@ pub struct CertInfo {
 
 #[derive::snake_aliases]
 #[derive::orca_struct(
+    omit_empty,
     default,
     description = "Mesh cert + trust status for a host: founder/member flags, each mesh cert's days-remaining, and the running orca version."
 )]
@@ -1058,15 +1059,10 @@ pub struct MeshCertStatus {
         description = "Tier-2 secrets-storage permission. Independent of cert trust — a fully paired host can still refuse to be a secrets sink. Left at its default by [`mesh_cert_status`]; the caller fills it from the DB policy."
     )]
     pub secure: bool,
-    #[orca(skip_if_none)]
     pub mesh_ca: Option<CertInfo>,
-    #[orca(skip_if_none)]
     pub leaf_server: Option<CertInfo>,
-    #[orca(skip_if_none)]
     pub leaf_client: Option<CertInfo>,
-    #[orca(skip_if_none)]
     pub ca_previous: Option<CertInfo>,
-    #[orca(skip_if_none)]
     pub bootstrap: Option<CertInfo>,
 }
 
@@ -2151,12 +2147,12 @@ pub fn spki_fingerprint_der(cert_der: &[u8]) -> Result<String> {
     Ok(hex_prefix(&h.finalize()))
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct SignedEnvelope {
     pub payload: String,
     pub signer_pubkey_b64: String,
     pub signature_b64: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub binding: Option<BoundEnvelope>,
 }
 

@@ -68,7 +68,10 @@ pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
     let inner = err.get(ORCA_ERROR_ENVELOPE)?;
     let mut oe: OrcaError = serde_json::from_value(scrub::redact_json(inner.clone())).ok()?;
     oe.message = redact_error_text(&oe.message);
-    oe.code = oe.code.as_deref().map(redact_error_text);
+    oe.code = oe
+        .code
+        .as_ref()
+        .map(|code| ErrorCode::from(redact_error_text(code.as_str())));
     oe.context = oe.context.as_deref().map(redact_error_text);
     if matches!(oe.kind, ErrorKind::Forbidden | ErrorKind::Unauthorized) {
         let detail = match oe.context.take() {
@@ -84,7 +87,9 @@ mod def;
 pub use def::{OrcaOp, OrcaToolDef, OwnedTarget};
 
 mod error;
+mod error_code;
 pub use error::{ErrorKind, OrcaError, OrcaResult};
+pub use error_code::ErrorCode;
 
 pub mod json_any;
 
@@ -197,6 +202,7 @@ pub use remote::{CallerIdentity, InPersonSession, PeerRef, RemoteCallOrigin, Rem
 pub use tool::OrcaTool;
 
 pub mod topology;
+pub mod tz;
 pub use topology::TopologyClaim;
 
 pub mod host_facts;
@@ -221,6 +227,8 @@ pub mod health;
 #[cfg(feature = "in-process")]
 mod backend_thunk;
 pub mod notification_source;
+#[cfg(feature = "in-process")]
+pub mod seam;
 
 pub mod permissions;
 pub use permissions::{PermCandidate, PermInfo, PermissionsProvider};

@@ -134,7 +134,9 @@ pub struct UpsConfigSetArgs {
     pub config: UpsConfig,
 }
 
+#[derive::orca_seam(domain = "ups", register = register_provider, deregister = deregister_provider)]
 pub trait UpsProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn state(&self, args: UpsQueryArgs) -> BoxFuture<'_, Result<Vec<UpsState>>>;
@@ -207,20 +209,7 @@ pub async fn config_set(args: UpsConfigSetArgs) -> Result<UpsConfigOutcome> {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-pub const STATE_OP: &str = "state";
-pub const CONFIG_GET_OP: &str = "config_get";
-pub const CONFIG_SET_OP: &str = "config_set";
+pub use crate::backend_thunk::InvokeThunk;
 
 pub async fn dispatch_op(
     provider: &dyn UpsProvider,
@@ -228,21 +217,21 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        STATE_OP => {
+        UpsProviderOp::STATE => {
             let out = provider
                 .state(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        CONFIG_GET_OP => {
+        UpsProviderOp::CONFIG_GET => {
             let out = provider
                 .config_get(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        CONFIG_SET_OP => {
+        UpsProviderOp::CONFIG_SET => {
             let out = provider
                 .config_set(decode_args(op, args)?)
                 .await
@@ -250,68 +239,6 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown ups op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(UpsProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct UpsProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl UpsProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: JsonRpcValue,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("ups", &name);
-            let out = utils::task::blocking(
-                || format!("ups '{name}' {op}"),
-                move || invoke(op, args, call),
-            )
-            .await?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "ups '{name}' {op} failed: {}",
-                    crate::render_invoke_error(&e)
-                )
-            })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("ups '{name}' {op} returned invalid JSON: {e}"))
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl UpsProvider for UpsProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn state(&self, args: UpsQueryArgs) -> BoxFuture<'_, Result<Vec<UpsState>>> {
-        let args = serde_json::to_value(&args).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(STATE_OP, args)
-    }
-
-    fn config_get(&self, args: UpsQueryArgs) -> BoxFuture<'_, Result<Vec<UpsConfig>>> {
-        let args = serde_json::to_value(&args).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(CONFIG_GET_OP, args)
-    }
-
-    fn config_set(&self, config: UpsConfig) -> BoxFuture<'_, Result<UpsConfigOutcome>> {
-        let args = serde_json::to_value(&config).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(CONFIG_SET_OP, args)
     }
 }
 

@@ -173,10 +173,7 @@ impl SseHttp {
         let req = self
             .get(utils::url::join(base_url, "sse"))
             .header("Accept", "text/event-stream");
-        match tokio::time::timeout(self.open_timeout, req.send_stream()).await {
-            Ok(r) => Ok(r?),
-            Err(_) => anyhow::bail!("SSE open timed out"),
-        }
+        Ok(utils::time::bounded(self.open_timeout, "SSE open", req.send_stream()).await??)
     }
 }
 
@@ -362,9 +359,7 @@ impl McpClient {
             Transport::Stdio { stdin, stdout, .. } => {
                 let line = serde_json::to_string(&msg)? + "\n";
                 wire::framing::write_flush_locked(stdin, line.as_bytes()).await?;
-                tokio::time::timeout(timeout, read_stdio_response(stdout, id))
-                    .await
-                    .map_err(|_| anyhow::anyhow!("MCP server timed out"))?
+                utils::time::bounded(timeout, "MCP server", read_stdio_response(stdout, id)).await?
             }
             Transport::Sse { base_url, http } => {
                 let sse_resp = http.open_sse(base_url).await?;
@@ -372,19 +367,22 @@ impl McpClient {
                     anyhow::bail!("SSE open failed: HTTP {}", sse_resp.status());
                 }
                 let mut stream = Box::pin(sse_resp.bytes_stream());
-                let session_post = tokio::time::timeout(
+                let session_post = utils::time::bounded(
                     std::time::Duration::from_secs(10),
+                    "SSE endpoint event",
                     read_sse_endpoint(&mut stream),
                 )
-                .await
-                .map_err(|_| anyhow::anyhow!("SSE endpoint event timed out"))??;
+                .await??;
                 http.post(session_url(base_url, session_post))
                     .json(&msg)
                     .send_raw()
                     .await?;
-                tokio::time::timeout(timeout, read_sse_response(&mut stream, id))
-                    .await
-                    .map_err(|_| anyhow::anyhow!("MCP SSE request timed out"))?
+                utils::time::bounded(
+                    timeout,
+                    "MCP SSE request",
+                    read_sse_response(&mut stream, id),
+                )
+                .await?
             }
         }
     }

@@ -373,14 +373,13 @@ async fn query_database_docker(cfg: &DbConfig, container: &str) -> anyhow::Resul
         let mut args = base_args.clone();
         args.extend(["-e".into(), sql.to_owned()]);
         async move {
-            let out = utils::privileged::host_command("docker")?
-                .env(MYSQL_PWD, &cfg.password)
-                .args(&args)
-                .output()
-                .await?;
-            if !out.status.success() {
-                anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
-            }
+            let out = utils::cmd::run_checked_async(
+                utils::privileged::host_command("docker")?
+                    .env(MYSQL_PWD, &cfg.password)
+                    .args(&args),
+                "docker mysql",
+            )
+            .await?;
             anyhow::Ok(String::from_utf8_lossy(&out.stdout).to_string())
         }
     };

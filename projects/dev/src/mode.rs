@@ -441,11 +441,7 @@ fn read_overlay(env: &DevEnv) -> Result<Option<DevOverlay>> {
 
 fn write_overlay(env: &DevEnv, overlay: &DevOverlay) -> Result<()> {
     let path = overlay_path(env).context("no ORCA_HOME or HOME set")?;
-    utils::atomic::write_mode(
-        &path,
-        serde_json::to_string_pretty(overlay)?.as_bytes(),
-        0o644,
-    )
+    utils::atomic::write_json(&path, overlay, 0o644)
 }
 
 fn clear_overlay(env: &DevEnv) {
@@ -859,17 +855,12 @@ fn checkout_target_dir(cargo_bin: &Path, checkout: &Path) -> Result<PathBuf> {
     struct Metadata {
         target_directory: PathBuf,
     }
-    let out = utils::command::new(cargo_bin)
-        .args(["metadata", "--no-deps", "--format-version", "1"])
-        .current_dir(checkout)
-        .output()
-        .context("run cargo metadata")?;
-    anyhow::ensure!(
-        out.status.success(),
-        "cargo metadata in {} failed: {}",
-        checkout.display(),
-        String::from_utf8_lossy(&out.stderr).trim()
-    );
+    let out = utils::cmd::run_checked(
+        utils::command::new(cargo_bin)
+            .args(["metadata", "--no-deps", "--format-version", "1"])
+            .current_dir(checkout),
+        format!("cargo metadata in {}", checkout.display()),
+    )?;
     let meta: Metadata = serde_json::from_slice(&out.stdout).context("parse cargo metadata")?;
     Ok(meta.target_directory)
 }

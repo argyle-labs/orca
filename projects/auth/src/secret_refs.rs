@@ -288,7 +288,9 @@ async fn registered_schemes() -> Vec<String> {
 pub struct SecretRefs;
 
 fn is_admin(caller: Option<&contract::CallerIdentity>) -> bool {
-    caller.is_some_and(|c| contract::roles::satisfies(&c.role, "admin"))
+    caller.is_some_and(|c| {
+        contract::roles::satisfies(&c.role, contract::roles::RoleName::Admin.as_str())
+    })
 }
 
 fn may_resolve(ctx: &contract::ToolCtx) -> Result<(), contract::OrcaError> {
@@ -305,7 +307,7 @@ fn may_resolve(ctx: &contract::ToolCtx) -> Result<(), contract::OrcaError> {
     Err(contract::OrcaError::forbidden(
         "resolving a secret reference needs an admin caller on this system, or a CA-proven relay of one",
     )
-    .with_code("secrets.ref_forbidden"))
+    .with_code(contract::ErrorCode::SecretsRefForbidden))
 }
 
 impl contract::SecretRefResolver for SecretRefs {
@@ -760,7 +762,7 @@ mod tests {
         contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()))
     }
 
-    fn refusal(ctx: &contract::ToolCtx) -> Option<String> {
+    fn refusal(ctx: &contract::ToolCtx) -> Option<contract::ErrorCode> {
         may_resolve(ctx).err().and_then(|e| e.code)
     }
 

@@ -22,7 +22,7 @@ pub struct ClaimEndpoint {
     )]
     pub published_port: Option<u16>,
     #[orca(
-        default = "default_protocol",
+        default = "tcp",
         skip_if = "is_tcp",
         description = "`\"tcp\"` | `\"udp\"`. Defaults to `\"tcp\"`."
     )]
@@ -36,16 +36,13 @@ pub struct ClaimEndpoint {
 
 pub use ::utils::route::{Route, Routes};
 
-fn default_protocol() -> String {
-    "tcp".to_owned()
-}
-
 fn is_tcp(p: &str) -> bool {
     p == "tcp"
 }
 
 #[derive::camel_aliases]
 #[derive::orca_struct(
+    omit_empty,
     default,
     verbatim,
     description = "One child entity a host claims to run. The inference layer matches each claim's `macs` against other peers' `interfaces[].mac` to derive `parent_peer_id`."
@@ -66,7 +63,6 @@ pub struct TopologyClaim {
     pub name: String,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "MAC addresses associated with this child (lowercase, colon-separated)."
     )]
     pub macs: Vec<String>,
@@ -85,7 +81,6 @@ pub struct TopologyClaim {
     pub runs_on: Option<String>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Endpoints (ports) this workload listens on, when the provider can see them (docker publishes container ports; proxmox/dockge often can't). The join key for service-identity correlation."
     )]
     pub endpoints: Vec<ClaimEndpoint>,
@@ -192,8 +187,10 @@ fn normalize_path_key(path: &str) -> String {
     out
 }
 
+#[derive::orca_seam(domain = "topology", register = register_collector, deregister = deregister_collector)]
 #[async_trait::async_trait]
 pub trait TopologyCollector: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     async fn collect_claims(&self) -> Result<Vec<TopologyClaim>>;
@@ -224,18 +221,7 @@ pub fn deregister_collector(name: &str) -> bool {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-pub const COLLECT_OP: &str = "collect_claims";
+pub use crate::backend_thunk::InvokeThunk;
 
 pub async fn dispatch_op(
     collector: &dyn TopologyCollector,
@@ -243,51 +229,11 @@ pub async fn dispatch_op(
     _args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        COLLECT_OP => {
+        TopologyCollectorOp::COLLECT_CLAIMS => {
             let claims = collector.collect_claims().await.map_err(op_failed)?;
             encode_reply(&claims)
         }
         other => Err(op_error(format!("unknown topology op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_collector(Arc::new(TopologyCollectorProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct TopologyCollectorProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-#[async_trait::async_trait]
-impl TopologyCollector for TopologyCollectorProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    async fn collect_claims(&self) -> Result<Vec<TopologyClaim>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        let call = crate::invocation_scope::capture("topology", &name);
-        let out = utils::task::blocking(
-            || format!("topology '{name}' invoke"),
-            move || invoke(COLLECT_OP, serde_json::json!({}), call),
-        )
-        .await?
-        .map_err(|e| {
-            anyhow::anyhow!(
-                "topology '{name}' invoke failed: {}",
-                crate::render_invoke_error(&e)
-            )
-        })?;
-        let claims: Vec<TopologyClaim> = serde_json::from_value(out)
-            .map_err(|e| anyhow::anyhow!("topology '{name}' returned invalid JSON: {e}"))?;
-        Ok(claims)
     }
 }
 

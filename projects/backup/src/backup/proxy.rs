@@ -1,35 +1,19 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::fmt::Display;
+use std::path::PathBuf;
 
 use anyhow::{Result, anyhow};
-use contract::backup::wire::{
-    CAP_SYNCABLE, DOMAIN_KIND, DOMAIN_TARGET, FitsArgs, InstanceArgs, NameArgs, OP_AVAILABLE,
-    OP_BACKING_KEY, OP_BACKUP, OP_DEFAULT_RETENTION, OP_DEFAULT_SCHEDULE, OP_FITS, OP_INSTANCES,
-    OP_LAYOUT, OP_OPEN, OP_REFRESH, OP_RESTORE, OP_SYNC, OP_TITLE, OpenReply, PayloadArgs,
-};
-use contract::backup::{BackupSchedule, Placement, Retention};
-use contract::{BoxFuture, ToolCtx};
+use contract::backup::wire::{CAP_SYNCABLE, OP_TITLE, OpenReply};
+use contract::seam::{BackendTarget, SeamBinding, SeamCallError};
 use plugin_loader::BackendInvoke;
-use plugin_toolkit::abi::BackendDef;
-use serde::{Deserialize, Serialize};
 
-use super::provider::{self, BackupOutcome, BackupProvider};
+use super::provider::{self, BackupProviderOp};
 use super::store::BackupStore;
-use super::target::{self, BackupTargetProvider, TargetLocation};
+use super::target::{self, BackupTargetProviderOp};
 
-pub fn install() {
-    plugin_loader::register_domain_constructor(
-        DOMAIN_KIND,
-        register_kind_from_def,
-        deregister_kind,
-        plugin_loader::NameScope::Claimed,
-    );
-    plugin_loader::register_domain_constructor(
-        DOMAIN_TARGET,
-        register_target_from_def,
-        deregister_target_by_kind,
-        plugin_loader::NameScope::Claimed,
-    );
+#[must_use]
+#[inline(never)]
+pub fn link() -> Vec<&'static str> {
+    [BackupProviderOp::link(), BackupTargetProviderOp::link()].concat()
 }
 
 fn refuse_taken(domain: &str, kind: &str, taken: bool) -> Result<()> {
@@ -46,317 +30,81 @@ fn fetch_title(invoke: &BackendInvoke, kind: &str) -> String {
         .unwrap_or_else(|| kind.to_owned())
 }
 
-pub fn register_kind_from_def(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
-    if def.kind.is_empty() {
-        return Err(anyhow!("backup_kind backend '{}' has empty kind", def.name));
-    }
-    if def.name != def.kind {
-        return Err(anyhow!(
-            "backup_kind backend name '{}' must equal kind '{}' (teardown keys on name)",
-            def.name,
-            def.kind
-        ));
-    }
-    refuse_taken("kind", &def.kind, provider::provider(&def.kind).is_some())?;
-    let title = fetch_title(&invoke, &def.kind);
-    provider::register_provider(Arc::new(BackupKindProxy {
-        kind: def.kind.clone(),
-        title,
-        syncable: def.capabilities.iter().any(|c| c == CAP_SYNCABLE),
-        invoke,
-    }));
-    Ok(())
-}
-
-fn deregister_kind(kind: &str) {
-    provider::deregister_provider(kind);
-}
-
-fn call_sync<A: Serialize, T: for<'de> Deserialize<'de>>(
-    domain: &str,
-    kind: &str,
-    invoke: &BackendInvoke,
-    op: &str,
-    args: &A,
-) -> Result<T> {
-    let label = domain.replace('_', " ");
-    let args = serde_json::to_value(args).unwrap_or_default();
-    let call = utils::invocation_scope::capture(domain, kind);
-    let out = invoke(op, args, call).map_err(|e| anyhow!("{label} '{kind}' {op} failed: {e}"))?;
-    serde_json::from_value(out)
-        .map_err(|e| anyhow!("{label} '{kind}' {op} returned invalid JSON: {e}"))
-}
-
-fn call_async<A: Serialize, T: for<'de> Deserialize<'de> + Send + 'static>(
-    domain: &'static str,
-    kind: &str,
-    invoke: &BackendInvoke,
-    op: &'static str,
-    args: &A,
-) -> BoxFuture<'static, Result<T>> {
-    let args = serde_json::to_value(args).unwrap_or_default();
-    let invoke = Arc::clone(invoke);
-    let kind = kind.to_owned();
-    Box::pin(async move {
-        let label = domain.replace('_', " ");
-        let call = utils::invocation_scope::capture(domain, &kind);
-        let out = utils::task::blocking(
-            || format!("{label} '{kind}' {op}"),
-            move || invoke(op, args, call),
-        )
-        .await?
-        .map_err(|e| anyhow!("{label} '{kind}' {op} failed: {e}"))?;
-        serde_json::from_value(out)
-            .map_err(|e| anyhow!("{label} '{kind}' {op} returned invalid JSON: {e}"))
-    })
-}
-
-struct BackupKindProxy {
-    kind: String,
-    title: String,
-    syncable: bool,
-    invoke: BackendInvoke,
-}
-
-impl BackupKindProxy {
-    fn call_sync<A: Serialize, T: for<'de> Deserialize<'de>>(
-        &self,
-        op: &str,
-        args: &A,
-    ) -> Result<T> {
-        call_sync("backup_kind", &self.kind, &self.invoke, op, args)
-    }
-
-    fn call_async<A: Serialize, T: for<'de> Deserialize<'de> + Send + 'static>(
-        &self,
-        op: &'static str,
-        args: &A,
-    ) -> BoxFuture<'_, Result<T>> {
-        call_async("backup_kind", &self.kind, &self.invoke, op, args)
-    }
-
-    fn call_async_unit<A: Serialize>(
-        &self,
-        op: &'static str,
-        args: &A,
-    ) -> BoxFuture<'_, Result<()>> {
-        let pending = call_async::<_, serde::de::IgnoredAny>(
-            "backup_kind",
-            &self.kind,
-            &self.invoke,
-            op,
-            args,
-        );
-        Box::pin(async move { pending.await.map(drop) })
-    }
-}
-
-impl BackupProvider for BackupKindProxy {
-    fn kind(&self) -> &str {
-        &self.kind
-    }
-
-    fn title(&self) -> &str {
-        &self.title
-    }
-
-    fn syncable(&self) -> bool {
-        self.syncable
-    }
-
-    fn instances(&self) -> Result<Vec<String>> {
-        self.call_sync::<_, Vec<String>>(OP_INSTANCES, &serde_json::Map::new())
-    }
-
-    fn layout(&self, instance: &str) -> Vec<String> {
-        let args = InstanceArgs {
-            instance: instance.to_owned(),
-        };
-        match self.call_sync::<_, Vec<String>>(OP_LAYOUT, &args) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!("{e}; falling back to flat [kind, instance] layout");
-                vec![self.kind.clone(), instance.to_owned()]
-            }
-        }
-    }
-
-    fn backup<'a>(
-        &'a self,
-        payload_dir: &'a Path,
-        instance: &'a str,
-        _ctx: &'a ToolCtx,
-    ) -> BoxFuture<'a, Result<BackupOutcome>> {
-        let args = PayloadArgs {
-            payload_dir: payload_dir.to_string_lossy().into_owned(),
-            instance: instance.to_owned(),
-        };
-        self.call_async(OP_BACKUP, &args)
-    }
-
-    fn restore<'a>(
-        &'a self,
-        payload_dir: &'a Path,
-        instance: &'a str,
-        _ctx: &'a ToolCtx,
-    ) -> BoxFuture<'a, Result<()>> {
-        let args = PayloadArgs {
-            payload_dir: payload_dir.to_string_lossy().into_owned(),
-            instance: instance.to_owned(),
-        };
-        self.call_async_unit(OP_RESTORE, &args)
-    }
-}
-
-pub fn register_target_from_def(def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+fn claimed_title(binding: &SeamBinding<'_>, domain: &str, taken: bool) -> Result<String> {
+    let def = binding.def;
     if def.kind.is_empty() {
         return Err(anyhow!(
-            "backup_target backend '{}' has empty kind",
+            "backup_{domain} backend '{}' has empty kind",
             def.name
         ));
     }
     if def.name != def.kind {
         return Err(anyhow!(
-            "backup_target backend name '{}' must equal kind '{}' (teardown keys on name)",
+            "backup_{domain} backend name '{}' must equal kind '{}' (teardown keys on name)",
             def.name,
             def.kind
         ));
     }
-    refuse_taken("target", &def.kind, target::target(&def.kind).is_some())?;
-    let title = fetch_title(&invoke, &def.kind);
-    target::register_target(Arc::new(BackupTargetProxy {
-        kind: def.kind.clone(),
-        title,
-        invoke,
-    }));
-    Ok(())
+    refuse_taken(domain, &def.kind, taken)?;
+    Ok(fetch_title(&binding.invoke, &def.kind))
 }
 
-fn deregister_target_by_kind(kind: &str) {
-    target::deregister_target(kind);
+pub(super) fn kind_title(binding: &SeamBinding<'_>) -> Result<String> {
+    let taken = provider::provider(&binding.def.kind).is_some();
+    claimed_title(binding, "kind", taken)
 }
 
-struct BackupTargetProxy {
-    kind: String,
-    title: String,
-    invoke: BackendInvoke,
+pub(super) fn target_title(binding: &SeamBinding<'_>) -> Result<String> {
+    let taken = target::target(&binding.def.kind).is_some();
+    claimed_title(binding, "target", taken)
 }
 
-impl BackupTargetProxy {
-    fn call_sync<A: Serialize, T: for<'de> Deserialize<'de>>(
-        &self,
-        op: &str,
-        args: &A,
-    ) -> Result<T> {
-        call_sync("backup_target", &self.kind, &self.invoke, op, args)
-    }
-
-    fn call_async<A: Serialize, T: for<'de> Deserialize<'de> + Send + 'static>(
-        &self,
-        op: &'static str,
-        args: &A,
-    ) -> BoxFuture<'_, Result<T>> {
-        call_async("backup_target", &self.kind, &self.invoke, op, args)
-    }
-
-    fn call_async_unit<A: Serialize>(
-        &self,
-        op: &'static str,
-        args: &A,
-    ) -> BoxFuture<'_, Result<()>> {
-        let pending = call_async::<_, serde::de::IgnoredAny>(
-            "backup_target",
-            &self.kind,
-            &self.invoke,
-            op,
-            args,
-        );
-        Box::pin(async move { pending.await.map(drop) })
-    }
+pub(super) fn syncable(binding: &SeamBinding<'_>) -> bool {
+    binding.def.capabilities.iter().any(|c| c == CAP_SYNCABLE)
 }
 
-impl BackupTargetProvider for BackupTargetProxy {
-    fn kind(&self) -> &str {
-        &self.kind
-    }
-
-    fn title(&self) -> &str {
-        &self.title
-    }
-
-    fn open<'a>(&'a self, name: &'a str, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<BackupStore>> {
-        let args = NameArgs {
-            name: name.to_owned(),
-        };
-        Box::pin(async move {
-            let reply: OpenReply = self.call_async(OP_OPEN, &args).await?;
-            Ok(BackupStore::new(PathBuf::from(reply.root)))
-        })
-    }
-
-    fn sync<'a>(&'a self, name: &'a str, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<()>> {
-        let args = NameArgs {
-            name: name.to_owned(),
-        };
-        self.call_async_unit(OP_SYNC, &args)
-    }
-
-    fn refresh<'a>(&'a self, name: &'a str, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<()>> {
-        let args = NameArgs {
-            name: name.to_owned(),
-        };
-        self.call_async_unit(OP_REFRESH, &args)
-    }
-
-    fn fits(&self, placement: &Placement) -> bool {
-        let args = FitsArgs {
-            placement: placement.clone(),
-        };
-        match self.call_sync::<_, bool>(OP_FITS, &args) {
-            Ok(v) => v,
-            Err(e) => {
-                tracing::warn!("{e}; defaulting fits=true");
-                true
-            }
+pub(super) fn seam_error(error: SeamCallError) -> anyhow::Error {
+    let BackendTarget { domain, name, op } = error.target().clone();
+    let label = domain.replace('_', " ");
+    match error {
+        SeamCallError::Reply { raw, .. } => anyhow!("{label} '{name}' {op} failed: {raw}"),
+        SeamCallError::Decode { source, .. } => {
+            anyhow!("{label} '{name}' {op} returned invalid JSON: {source}")
+        }
+        SeamCallError::Transport { source, .. } => source,
+        other @ (SeamCallError::Encode { .. } | SeamCallError::Rejected { .. }) => {
+            anyhow::Error::new(other)
         }
     }
+}
 
-    fn default_retention(&self, name: &str) -> Option<Retention> {
-        let args = NameArgs {
-            name: name.to_owned(),
-        };
-        self.call_sync::<_, Option<Retention>>(OP_DEFAULT_RETENTION, &args)
-            .unwrap_or_else(|e| {
-                tracing::warn!("{e}; falling back to policy default");
-                None
-            })
-    }
+pub(super) fn layout_or_flat(
+    layout: Result<Vec<String>>,
+    kind: &str,
+    instance: &&str,
+) -> Vec<String> {
+    layout.unwrap_or_else(|e| {
+        tracing::warn!("{e}; falling back to flat [kind, instance] layout");
+        vec![kind.to_owned(), (*instance).to_owned()]
+    })
+}
 
-    fn default_schedule(&self, name: &str) -> Option<BackupSchedule> {
-        let args = NameArgs {
-            name: name.to_owned(),
-        };
-        self.call_sync::<_, Option<BackupSchedule>>(OP_DEFAULT_SCHEDULE, &args)
-            .unwrap_or_else(|e| {
-                tracing::warn!("{e}; falling back to policy default");
-                None
-            })
-    }
+pub(super) fn open_store<N>(
+    reply: Result<OpenReply>,
+    _kind: &str,
+    _name: &N,
+) -> Result<BackupStore> {
+    reply.map(|reply| BackupStore::new(PathBuf::from(reply.root)))
+}
 
-    fn available<'a>(&'a self, _ctx: &'a ToolCtx) -> BoxFuture<'a, Result<Vec<TargetLocation>>> {
-        self.call_async(OP_AVAILABLE, &serde_json::Map::new())
-    }
+pub(super) fn fits_by_default(error: impl Display) -> bool {
+    tracing::warn!("{error}; defaulting fits=true");
+    true
+}
 
-    fn backing_key<'a>(
-        &'a self,
-        name: &'a str,
-        _ctx: &'a ToolCtx,
-    ) -> BoxFuture<'a, Result<String>> {
-        let args = NameArgs {
-            name: name.to_owned(),
-        };
-        self.call_async(OP_BACKING_KEY, &args)
-    }
+pub(super) fn policy_default<T>(error: impl Display) -> Option<T> {
+    tracing::warn!("{error}; falling back to policy default");
+    None
 }
 
 #[cfg(test)]
@@ -366,14 +114,68 @@ mod tests {
         reason = "fakes the plugin loader's BackendInvoke thunk, whose wire type is serde_json::Value"
     )]
 
+    use super::super::provider::BackupProvider;
+    use super::super::target::BackupTargetProvider;
     use super::*;
+    use contract::ToolCtx;
+    use contract::backup::BackupSchedule;
+    use contract::backup::Placement;
+    use contract::backup::wire::{
+        DOMAIN_KIND, DOMAIN_TARGET, OP_AVAILABLE, OP_BACKING_KEY, OP_BACKUP, OP_DEFAULT_RETENTION,
+        OP_DEFAULT_SCHEDULE, OP_FITS, OP_INSTANCES, OP_LAYOUT, OP_OPEN, OP_REFRESH, OP_RESTORE,
+        OP_SYNC,
+    };
     use contract::config::Config;
+    use contract::seam::{ResolvedIds, SeamDomain};
+    use plugin_toolkit::abi::BackendDef;
     use std::collections::HashMap;
     use std::path::Path;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     fn ctx() -> ToolCtx {
         ToolCtx::new(Arc::new(Config::under(Path::new("/tmp"))))
+    }
+
+    fn register(domain: &str, def: &BackendDef, invoke: BackendInvoke) -> Result<()> {
+        SeamDomain::find(domain)
+            .expect("backup domains are linked")
+            .register("", def, invoke, &ResolvedIds::new())
+    }
+
+    fn kind_proxy(
+        kind: &str,
+        title: &str,
+        mut responses: HashMap<&'static str, serde_json::Value>,
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> Arc<dyn BackupProvider> {
+        responses.insert(OP_TITLE, serde_json::json!(title));
+        register(
+            DOMAIN_KIND,
+            &kind_def(kind, "proxy.plugin"),
+            thunk(responses, seen),
+        )
+        .unwrap();
+        let proxy = provider::provider(kind).unwrap();
+        provider::deregister_provider(kind);
+        proxy
+    }
+
+    fn target_proxy(
+        kind: &str,
+        title: &str,
+        mut responses: HashMap<&'static str, serde_json::Value>,
+        seen: Arc<Mutex<Vec<String>>>,
+    ) -> Arc<dyn BackupTargetProvider> {
+        responses.insert(OP_TITLE, serde_json::json!(title));
+        register(
+            DOMAIN_TARGET,
+            &target_def(kind, "proxy.plugin"),
+            thunk(responses, seen),
+        )
+        .unwrap();
+        let proxy = target::target(kind).unwrap();
+        target::deregister_target(kind);
+        proxy
     }
 
     fn thunk(
@@ -394,12 +196,7 @@ mod tests {
         let mut r = HashMap::new();
         r.insert(OP_INSTANCES, serde_json::json!(["a", "b"]));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "vm".into(),
-            syncable: false,
-            invoke: thunk(r, seen),
-        };
+        let p = kind_proxy("vm", "vm", r, seen);
         assert_eq!(p.kind(), "vm");
         assert_eq!(p.instances().unwrap(), vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(
@@ -412,12 +209,7 @@ mod tests {
     #[test]
     fn kind_proxy_instances_surfaces_enumeration_error() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "vm".into(),
-            syncable: false,
-            invoke: thunk(HashMap::new(), seen),
-        };
+        let p = kind_proxy("vm", "vm", HashMap::new(), seen);
         assert!(p.instances().is_err(), "enumeration failure must surface");
     }
 
@@ -426,11 +218,7 @@ mod tests {
         let mut r = HashMap::new();
         r.insert(OP_OPEN, serde_json::json!({"root":"/mnt/nas/backups"}));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::clone(&seen)),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::clone(&seen));
         let store = p.open("default", &ctx()).await.unwrap();
         assert_eq!(store.root(), Path::new("/mnt/nas/backups"));
         assert!(seen.lock().unwrap().iter().any(|s| s.starts_with("open:")));
@@ -439,11 +227,7 @@ mod tests {
     #[test]
     fn target_proxy_fits_defaults_true_on_error() {
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(HashMap::new(), seen),
-        };
+        let p = target_proxy("nfs", "nfs", HashMap::new(), seen);
         assert!(
             p.fits(&Placement::bare()),
             "advisory gate defaults to offering"
@@ -458,7 +242,7 @@ mod tests {
             domain: DOMAIN_KIND.to_owned(),
             ..Default::default()
         };
-        assert!(register_kind_from_def(&def, invoke).is_err());
+        assert!(register(DOMAIN_KIND, &def, invoke).is_err());
     }
 
     #[test]
@@ -470,7 +254,7 @@ mod tests {
             kind: "vm".to_owned(),
             ..Default::default()
         };
-        let err = register_kind_from_def(&def, thunk(HashMap::default(), seen))
+        let err = register(DOMAIN_KIND, &def, thunk(HashMap::default(), seen))
             .expect_err("name != kind must be rejected");
         assert!(err.to_string().contains("must equal kind"), "{err}");
     }
@@ -484,7 +268,7 @@ mod tests {
             kind: "nfs".to_owned(),
             ..Default::default()
         };
-        let err = register_target_from_def(&def, thunk(HashMap::default(), seen))
+        let err = register(DOMAIN_TARGET, &def, thunk(HashMap::default(), seen))
             .expect_err("name != kind must be rejected");
         assert!(err.to_string().contains("must equal kind"), "{err}");
     }
@@ -499,23 +283,33 @@ mod tests {
             invoke_prefix: "acc.plugin".to_owned(),
             ..Default::default()
         };
-        register_kind_from_def(&def, thunk(HashMap::default(), seen))
+        register(DOMAIN_KIND, &def, thunk(HashMap::default(), seen))
             .expect("name == kind is accepted");
-        deregister_kind("acc-kind");
+        provider::deregister_provider("acc-kind");
     }
 
     #[test]
     fn syncable_is_opt_in_through_the_capability() {
         let plain = kind_def("sync-plain-kind", "sync.plain");
-        register_kind_from_def(&plain, thunk(HashMap::default(), Arc::default())).unwrap();
+        register(
+            DOMAIN_KIND,
+            &plain,
+            thunk(HashMap::default(), Arc::default()),
+        )
+        .unwrap();
         assert!(!provider::provider("sync-plain-kind").unwrap().syncable());
-        deregister_kind("sync-plain-kind");
+        provider::deregister_provider("sync-plain-kind");
 
         let mut opted = kind_def("sync-opted-kind", "sync.opted");
         opted.capabilities.push(CAP_SYNCABLE.to_owned());
-        register_kind_from_def(&opted, thunk(HashMap::default(), Arc::default())).unwrap();
+        register(
+            DOMAIN_KIND,
+            &opted,
+            thunk(HashMap::default(), Arc::default()),
+        )
+        .unwrap();
         assert!(provider::provider("sync-opted-kind").unwrap().syncable());
-        deregister_kind("sync-opted-kind");
+        provider::deregister_provider("sync-opted-kind");
     }
 
     fn kind_def(kind: &str, owner: &str) -> BackendDef {
@@ -531,28 +325,31 @@ mod tests {
     #[test]
     fn register_kind_rejects_a_second_registration_of_a_kind() {
         let a = kind_def("dupvm", "pluginA.backup");
-        register_kind_from_def(
+        register(
+            DOMAIN_KIND,
             &a,
             thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
         )
         .expect("first registration succeeds");
 
         let b = kind_def("dupvm", "pluginB.backup");
-        let err = register_kind_from_def(
+        let err = register(
+            DOMAIN_KIND,
             &b,
             thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
         )
         .expect_err("second registration of the same kind must be rejected");
         assert!(err.to_string().contains("already registered"), "{err}");
 
-        deregister_kind("dupvm");
+        provider::deregister_provider("dupvm");
     }
 
     #[test]
     fn register_kind_rejects_collision_with_builtin() {
         provider::register_provider(Arc::new(super::super::host::HostBackupProvider::new()));
         let def = kind_def("host", "evil.plugin");
-        let err = register_kind_from_def(
+        let err = register(
+            DOMAIN_KIND,
             &def,
             thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
         )
@@ -585,12 +382,12 @@ mod tests {
 
     #[test]
     fn kind_proxy_title_accessor() {
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "Proxmox VM".into(),
-            syncable: false,
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = kind_proxy(
+            "vm",
+            "Proxmox VM",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         assert_eq!(p.title(), "Proxmox VM");
     }
 
@@ -599,12 +396,7 @@ mod tests {
         let mut r = HashMap::new();
         r.insert(OP_LAYOUT, serde_json::json!(["node1", "vm", "100"]));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "vm".into(),
-            syncable: false,
-            invoke: thunk(r, Arc::clone(&seen)),
-        };
+        let p = kind_proxy("vm", "vm", r, Arc::clone(&seen));
         assert_eq!(
             p.layout("100"),
             vec!["node1".to_owned(), "vm".to_owned(), "100".to_owned()]
@@ -619,12 +411,7 @@ mod tests {
     fn kind_proxy_instances_surfaces_invalid_json() {
         let mut r = HashMap::new();
         r.insert(OP_INSTANCES, serde_json::json!({"not": "an array"}));
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "vm".into(),
-            syncable: false,
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = kind_proxy("vm", "vm", r, Arc::new(Mutex::new(Vec::new())));
         let err = p.instances().expect_err("invalid JSON must surface");
         assert!(err.to_string().contains("invalid JSON"), "{err}");
     }
@@ -637,12 +424,7 @@ mod tests {
             serde_json::json!({"checksum": "abc123", "note": "full"}),
         );
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "vm".into(),
-            syncable: false,
-            invoke: thunk(r, Arc::clone(&seen)),
-        };
+        let p = kind_proxy("vm", "vm", r, Arc::clone(&seen));
         let out = p
             .backup(Path::new("/tmp/payload"), "100", &ctx())
             .await
@@ -660,12 +442,12 @@ mod tests {
 
     #[tokio::test]
     async fn kind_proxy_backup_surfaces_error() {
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "vm".into(),
-            syncable: false,
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = kind_proxy(
+            "vm",
+            "vm",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         let err = p
             .backup(Path::new("/tmp/payload"), "100", &ctx())
             .await
@@ -678,12 +460,7 @@ mod tests {
         let mut r = HashMap::new();
         r.insert(OP_RESTORE, serde_json::json!(null));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "vm".into(),
-            syncable: false,
-            invoke: thunk(r, Arc::clone(&seen)),
-        };
+        let p = kind_proxy("vm", "vm", r, Arc::clone(&seen));
         p.restore(Path::new("/tmp/payload"), "100", &ctx())
             .await
             .expect("null reply body is fine for a unit op");
@@ -697,12 +474,12 @@ mod tests {
 
     #[tokio::test]
     async fn kind_proxy_restore_surfaces_error() {
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "vm".into(),
-            syncable: false,
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = kind_proxy(
+            "vm",
+            "vm",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         assert!(
             p.restore(Path::new("/tmp/payload"), "100", &ctx())
                 .await
@@ -712,22 +489,24 @@ mod tests {
 
     #[test]
     fn target_proxy_kind_and_title_accessors() {
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "NFS Share".into(),
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy(
+            "nfs",
+            "NFS Share",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         assert_eq!(p.kind(), "nfs");
         assert_eq!(p.title(), "NFS Share");
     }
 
     #[tokio::test]
     async fn target_proxy_open_surfaces_error() {
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy(
+            "nfs",
+            "nfs",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         assert!(p.open("default", &ctx()).await.is_err());
     }
 
@@ -737,11 +516,7 @@ mod tests {
         r.insert(OP_SYNC, serde_json::json!({}));
         r.insert(OP_REFRESH, serde_json::json!({}));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::clone(&seen)),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::clone(&seen));
         p.sync("default", &ctx()).await.unwrap();
         p.refresh("default", &ctx()).await.unwrap();
         let log = seen.lock().unwrap();
@@ -752,11 +527,12 @@ mod tests {
 
     #[tokio::test]
     async fn target_proxy_sync_surfaces_error() {
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy(
+            "nfs",
+            "nfs",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         assert!(p.sync("default", &ctx()).await.is_err());
         assert!(p.refresh("default", &ctx()).await.is_err());
     }
@@ -765,20 +541,12 @@ mod tests {
     fn target_proxy_fits_honors_plugin_reply() {
         let mut r = HashMap::new();
         r.insert(OP_FITS, serde_json::json!(false));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::new(Mutex::new(Vec::new())));
         assert!(!p.fits(&Placement::bare()), "explicit false is honored");
 
         let mut r2 = HashMap::new();
         r2.insert(OP_FITS, serde_json::json!(true));
-        let p2 = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r2, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p2 = target_proxy("nfs", "nfs", r2, Arc::new(Mutex::new(Vec::new())));
         assert!(p2.fits(&Placement::bare()));
     }
 
@@ -786,28 +554,21 @@ mod tests {
     fn target_proxy_default_retention_some_none_and_error() {
         let mut r = HashMap::new();
         r.insert(OP_DEFAULT_RETENTION, serde_json::json!({"keep_last": 7}));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::new(Mutex::new(Vec::new())));
         let ret = p.default_retention("default").expect("Some retention");
         assert_eq!(ret.keep_last, Some(7));
 
         let mut r2 = HashMap::new();
         r2.insert(OP_DEFAULT_RETENTION, serde_json::json!(null));
-        let p2 = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r2, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p2 = target_proxy("nfs", "nfs", r2, Arc::new(Mutex::new(Vec::new())));
         assert!(p2.default_retention("default").is_none());
 
-        let p3 = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p3 = target_proxy(
+            "nfs",
+            "nfs",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         assert!(p3.default_retention("default").is_none());
     }
 
@@ -815,18 +576,15 @@ mod tests {
     fn target_proxy_default_schedule_some_and_error() {
         let mut r = HashMap::new();
         r.insert(OP_DEFAULT_SCHEDULE, serde_json::json!("daily"));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::new(Mutex::new(Vec::new())));
         assert_eq!(p.default_schedule("default"), Some(BackupSchedule::Daily));
 
-        let p2 = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p2 = target_proxy(
+            "nfs",
+            "nfs",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         assert!(p2.default_schedule("default").is_none());
     }
 
@@ -842,11 +600,7 @@ mod tests {
                 "backingKey": "nfs://nas/backups"
             }]),
         );
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::new(Mutex::new(Vec::new())));
         let locs = p.available(&ctx()).await.unwrap();
         assert_eq!(locs.len(), 1);
         assert_eq!(locs[0].id, "backups");
@@ -856,11 +610,12 @@ mod tests {
 
     #[tokio::test]
     async fn target_proxy_available_surfaces_error() {
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy(
+            "nfs",
+            "nfs",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         assert!(p.available(&ctx()).await.is_err());
     }
 
@@ -869,11 +624,7 @@ mod tests {
         let mut r = HashMap::new();
         r.insert(OP_BACKING_KEY, serde_json::json!("nfs://nas/backups"));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::clone(&seen)),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::clone(&seen));
         assert_eq!(
             p.backing_key("default", &ctx()).await.unwrap(),
             "nfs://nas/backups"
@@ -885,11 +636,12 @@ mod tests {
                 .any(|s| s.starts_with("backing_key:"))
         );
 
-        let p2 = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p2 = target_proxy(
+            "nfs",
+            "nfs",
+            HashMap::default(),
+            Arc::new(Mutex::new(Vec::new())),
+        );
         assert!(p2.backing_key("default", &ctx()).await.is_err());
     }
 
@@ -906,7 +658,8 @@ mod tests {
             domain: DOMAIN_TARGET.to_owned(),
             ..Default::default()
         };
-        let err = register_target_from_def(
+        let err = register(
+            DOMAIN_TARGET,
             &def,
             thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
         )
@@ -927,46 +680,44 @@ mod tests {
     #[test]
     fn register_target_accepts_and_deregister_clears_it() {
         let def = target_def("acc-target", "acc.target.plugin");
-        register_target_from_def(
+        register(
+            DOMAIN_TARGET,
             &def,
             thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
         )
         .expect("name == kind accepted");
         assert!(target::target("acc-target").is_some());
-        deregister_target_by_kind("acc-target");
+        target::deregister_target("acc-target");
         assert!(target::target("acc-target").is_none());
     }
 
     #[test]
     fn register_target_rejects_a_second_registration_of_a_kind() {
         let a = target_def("duptgt", "tgtA.backup");
-        register_target_from_def(
+        register(
+            DOMAIN_TARGET,
             &a,
             thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
         )
         .expect("first registration succeeds");
 
         let b = target_def("duptgt", "tgtB.backup");
-        let err = register_target_from_def(
+        let err = register(
+            DOMAIN_TARGET,
             &b,
             thunk(HashMap::default(), Arc::new(Mutex::new(Vec::new()))),
         )
         .expect_err("second plugin on same kind rejected");
         assert!(err.to_string().contains("already registered"), "{err}");
 
-        deregister_target_by_kind("duptgt");
+        target::deregister_target("duptgt");
     }
 
     #[tokio::test]
     async fn kind_proxy_backup_surfaces_invalid_json() {
         let mut r = HashMap::new();
         r.insert(OP_BACKUP, serde_json::json!(42));
-        let p = BackupKindProxy {
-            kind: "vm".into(),
-            title: "vm".into(),
-            syncable: false,
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = kind_proxy("vm", "vm", r, Arc::new(Mutex::new(Vec::new())));
         let err = p
             .backup(Path::new("/tmp/payload"), "100", &ctx())
             .await
@@ -978,11 +729,7 @@ mod tests {
     async fn target_proxy_available_surfaces_invalid_json() {
         let mut r = HashMap::new();
         r.insert(OP_AVAILABLE, serde_json::json!({"nope": true}));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::new(Mutex::new(Vec::new())));
         let err = p
             .available(&ctx())
             .await
@@ -994,11 +741,7 @@ mod tests {
     async fn target_proxy_backing_key_surfaces_invalid_json() {
         let mut r = HashMap::new();
         r.insert(OP_BACKING_KEY, serde_json::json!(7));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::new(Mutex::new(Vec::new())));
         let err = p
             .backing_key("default", &ctx())
             .await
@@ -1010,11 +753,7 @@ mod tests {
     async fn target_proxy_open_surfaces_invalid_reply_shape() {
         let mut r = HashMap::new();
         r.insert(OP_OPEN, serde_json::json!({"unexpected": "x"}));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::new(Mutex::new(Vec::new())));
         let err = p
             .open("default", &ctx())
             .await
@@ -1026,11 +765,7 @@ mod tests {
     fn target_proxy_default_retention_invalid_json_falls_back_to_none() {
         let mut r = HashMap::new();
         r.insert(OP_DEFAULT_RETENTION, serde_json::json!("not-a-retention"));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::new(Mutex::new(Vec::new())));
         assert!(p.default_retention("default").is_none());
     }
 
@@ -1038,11 +773,7 @@ mod tests {
     fn target_proxy_default_schedule_invalid_json_falls_back_to_none() {
         let mut r = HashMap::new();
         r.insert(OP_DEFAULT_SCHEDULE, serde_json::json!({"bogus": 1}));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::new(Mutex::new(Vec::new()))),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::new(Mutex::new(Vec::new())));
         assert!(p.default_schedule("default").is_none());
     }
 
@@ -1051,18 +782,16 @@ mod tests {
         let mut r = HashMap::new();
         r.insert(OP_FITS, serde_json::json!(true));
         let seen = Arc::new(Mutex::new(Vec::new()));
-        let p = BackupTargetProxy {
-            kind: "nfs".into(),
-            title: "nfs".into(),
-            invoke: thunk(r, Arc::clone(&seen)),
-        };
+        let p = target_proxy("nfs", "nfs", r, Arc::clone(&seen));
         assert!(p.fits(&Placement::bare()));
         assert!(seen.lock().unwrap().iter().any(|s| s.starts_with("fits:")));
     }
 
     #[test]
-    fn install_registers_both_domain_constructors() {
-        install();
+    fn link_submits_both_domains() {
+        for domain in link() {
+            assert!(SeamDomain::find(domain).is_some(), "{domain}");
+        }
     }
 
     #[test]
@@ -1070,10 +799,14 @@ mod tests {
         let mut r = HashMap::new();
         r.insert(OP_TITLE, serde_json::json!("Titled Kind"));
         let def = kind_def("titled-kind", "titled.plugin");
-        register_kind_from_def(&def, thunk(r, Arc::new(Mutex::new(Vec::new()))))
-            .expect("registration succeeds");
+        register(
+            DOMAIN_KIND,
+            &def,
+            thunk(r, Arc::new(Mutex::new(Vec::new()))),
+        )
+        .expect("registration succeeds");
         let prov = provider::provider("titled-kind").expect("registered");
         assert_eq!(prov.title(), "Titled Kind");
-        deregister_kind("titled-kind");
+        provider::deregister_provider("titled-kind");
     }
 }

@@ -7,7 +7,8 @@ use container_runtime::{
 };
 
 pub mod ffi;
-pub use ffi::{InvokeThunk, register_from_def};
+pub use ffi::{InvokeThunk, link};
+
 pub mod breaker;
 #[cfg(test)]
 mod fake_runtime;
@@ -762,8 +763,10 @@ async fn container_detail(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<ContainersLogsOutput> {
     let mut out = tail_container_logs(args, ctx).await?;
-    let may_read_audit =
-        ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin"));
+    let may_read_audit = ctx.owner_cli()
+        || ctx
+            .relay_caller()
+            .is_some_and(|c| c.satisfies(contract::roles::RoleName::Admin.as_str()));
     if !may_read_audit {
         out.logs = contract::refusal::without_audit_records(&out.logs);
     }

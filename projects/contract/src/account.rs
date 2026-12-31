@@ -258,14 +258,10 @@ pub struct AccountInfo {
     pub kind: AccountKind,
     #[orca(default)]
     pub roles: Vec<String>,
-    #[orca(default = "default_enabled")]
+    #[orca(default = true)]
     pub enabled: bool,
     #[orca(default)]
     pub managed: bool,
-}
-
-const fn default_enabled() -> bool {
-    true
 }
 
 #[derive::orca_struct(eq, verbatim)]
@@ -398,12 +394,8 @@ pub struct RegenerateRequest {
     pub account: AccountRef,
     #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
-    #[orca(default = "min_secret_len")]
+    #[orca(default = MIN_SECRET_LEN)]
     pub min_len: usize,
-}
-
-const fn min_secret_len() -> usize {
-    MIN_SECRET_LEN
 }
 
 #[derive(Debug, Clone)]
@@ -445,53 +437,73 @@ pub struct VerifyOutcome {
     pub detail: JsonRpcValue,
 }
 
+#[derive::orca_seam(
+    domain = "account",
+    register = register_provider,
+    deregister = deregister_provider,
+    before = gate_secret,
+    reply = scrub_reply
+)]
 pub trait AccountProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
+    #[orca_seam(map_err = decl_error, after = validated_decl)]
     fn decl(&self) -> BoxFuture<'_, Result<AccountDecl>>;
 
+    #[orca_seam(map_err = account_error)]
     fn list(&self, _req: ListRequest) -> BoxFuture<'_, Result<Vec<AccountInfo>>> {
-        unsupported(LIST_OP)
+        unsupported(AccountProviderOp::LIST)
     }
 
+    #[orca_seam(map_err = account_error)]
     fn detail(&self, _req: DetailRequest) -> BoxFuture<'_, Result<Option<AccountInfo>>> {
-        unsupported(DETAIL_OP)
+        unsupported(AccountProviderOp::DETAIL)
     }
 
+    #[orca_seam(map_err = account_error, after = redacted_outcome)]
     fn create(&self, _req: CreateRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        unsupported(CREATE_OP)
+        unsupported(AccountProviderOp::CREATE)
     }
 
+    #[orca_seam(map_err = account_error, after = redacted_outcome)]
     fn update(&self, _req: UpdateRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        unsupported(UPDATE_OP)
+        unsupported(AccountProviderOp::UPDATE)
     }
 
+    #[orca_seam(map_err = account_error, after = redacted_outcome)]
     fn delete(&self, _req: DeleteRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        unsupported(DELETE_OP)
+        unsupported(AccountProviderOp::DELETE)
     }
 
+    #[orca_seam(map_err = account_error, after = restored_secret)]
     fn set_secret(&self, _req: SetSecretRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        unsupported(SET_SECRET_OP)
+        unsupported(AccountProviderOp::SET_SECRET)
     }
 
+    #[orca_seam(map_err = account_error, after = redacted_verify)]
     fn verify(&self, _req: VerifyRequest) -> BoxFuture<'_, Result<VerifyOutcome>> {
-        unsupported(VERIFY_OP)
+        unsupported(AccountProviderOp::VERIFY)
     }
 
+    #[orca_seam(map_err = account_error, after = rejected_short_secret)]
     fn regenerate(&self, _req: RegenerateRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        unsupported(REGENERATE_OP)
+        unsupported(AccountProviderOp::REGENERATE)
     }
 
+    #[orca_seam(map_err = account_error)]
     fn consumers(&self, _req: ConsumersRequest) -> BoxFuture<'_, Result<Vec<ConsumerDecl>>> {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    #[orca_seam(map_err = account_error, after = restored_consumer)]
     fn apply_consumer(&self, _req: ConsumerApplyRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        unsupported(APPLY_CONSUMER_OP)
+        unsupported(AccountProviderOp::APPLY_CONSUMER)
     }
 
+    #[orca_seam(map_err = account_error, after = redacted_verify)]
     fn verify_consumer(&self, _req: ConsumerVerifyRequest) -> BoxFuture<'_, Result<VerifyOutcome>> {
-        unsupported(VERIFY_CONSUMER_OP)
+        unsupported(AccountProviderOp::VERIFY_CONSUMER)
     }
 }
 
@@ -585,29 +597,7 @@ pub async fn consumers_in(
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-pub const DECL_OP: &str = "decl";
-pub const LIST_OP: &str = "list";
-pub const DETAIL_OP: &str = "detail";
-pub const CREATE_OP: &str = "create";
-pub const UPDATE_OP: &str = "update";
-pub const DELETE_OP: &str = "delete";
-pub const SET_SECRET_OP: &str = "set_secret";
-pub const VERIFY_OP: &str = "verify";
-pub const REGENERATE_OP: &str = "regenerate";
-pub const CONSUMERS_OP: &str = "consumers";
-pub const APPLY_CONSUMER_OP: &str = "apply_consumer";
-pub const VERIFY_CONSUMER_OP: &str = "verify_consumer";
+pub use crate::backend_thunk::InvokeThunk;
 
 fn gate_dry_run_secret(op: &str, args: &mut JsonRpcValue) -> std::result::Result<(), String> {
     let dry_run =
@@ -623,8 +613,10 @@ fn gate_dry_run_secret(op: &str, args: &mut JsonRpcValue) -> std::result::Result
         if let Some(obj) = args.as_object_mut() {
             obj.remove("secret");
         }
-    } else if matches!(op, SET_SECRET_OP | APPLY_CONSUMER_OP)
-        && args.get("secret").is_none_or(JsonRpcValue::is_null)
+    } else if matches!(
+        op,
+        AccountProviderOp::SET_SECRET | AccountProviderOp::APPLY_CONSUMER
+    ) && args.get("secret").is_none_or(JsonRpcValue::is_null)
     {
         return Err(format!("{op} requires a secret unless dryRun is set"));
     }
@@ -634,15 +626,19 @@ fn gate_dry_run_secret(op: &str, args: &mut JsonRpcValue) -> std::result::Result
     {
         return Err(format!("secret must be a string ({op})"));
     }
-    if matches!(op, SET_SECRET_OP | APPLY_CONSUMER_OP | CREATE_OP)
-        && args
-            .get("secret")
-            .and_then(JsonRpcValue::as_str)
-            .is_some_and(|v| !scrubbable(v))
+    if matches!(
+        op,
+        AccountProviderOp::SET_SECRET
+            | AccountProviderOp::APPLY_CONSUMER
+            | AccountProviderOp::CREATE
+    ) && args
+        .get("secret")
+        .and_then(JsonRpcValue::as_str)
+        .is_some_and(|v| !scrubbable(v))
     {
         return Err(short_secret(op));
     }
-    if op == REGENERATE_OP {
+    if op == AccountProviderOp::REGENERATE {
         let min_len = requested_min_len(args);
         if let Some(obj) = args.as_object_mut() {
             obj.insert("min_len".into(), min_len.into());
@@ -773,8 +769,10 @@ const UNSUPPORTED_KEY: &str = "unsupported";
 const ROLLBACK_UNREPORTED: &str = "rollback outcome must report `restored`";
 
 fn is_rollback(op: &str, flag: Option<&JsonRpcValue>) -> bool {
-    matches!(op, SET_SECRET_OP | APPLY_CONSUMER_OP)
-        && flag.and_then(JsonRpcValue::as_bool) == Some(true)
+    matches!(
+        op,
+        AccountProviderOp::SET_SECRET | AccountProviderOp::APPLY_CONSUMER
+    ) && flag.and_then(JsonRpcValue::as_bool) == Some(true)
 }
 
 #[cfg(feature = "in-process")]
@@ -819,49 +817,51 @@ async fn route_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, Fail> {
     match op {
-        DECL_OP => {
+        AccountProviderOp::DECL => {
             let decl = provider.decl().await.map_err(|e| fail(&e))?;
             decl.validate()?;
             enc(&decl)
         }
-        LIST_OP => enc(&provider.list(dec(op, args)?).await.map_err(|e| fail(&e))?),
-        DETAIL_OP => enc(&provider
+        AccountProviderOp::LIST => {
+            enc(&provider.list(dec(op, args)?).await.map_err(|e| fail(&e))?)
+        }
+        AccountProviderOp::DETAIL => enc(&provider
             .detail(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
-        CREATE_OP => enc(&provider
+        AccountProviderOp::CREATE => enc(&provider
             .create(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
-        UPDATE_OP => enc(&provider
+        AccountProviderOp::UPDATE => enc(&provider
             .update(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
-        DELETE_OP => enc(&provider
+        AccountProviderOp::DELETE => enc(&provider
             .delete(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
-        SET_SECRET_OP => enc(&provider
+        AccountProviderOp::SET_SECRET => enc(&provider
             .set_secret(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
-        VERIFY_OP => enc(&provider
+        AccountProviderOp::VERIFY => enc(&provider
             .verify(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
-        REGENERATE_OP => enc(&provider
+        AccountProviderOp::REGENERATE => enc(&provider
             .regenerate(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
-        CONSUMERS_OP => enc(&provider
+        AccountProviderOp::CONSUMERS => enc(&provider
             .consumers(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
-        APPLY_CONSUMER_OP => enc(&provider
+        AccountProviderOp::APPLY_CONSUMER => enc(&provider
             .apply_consumer(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
-        VERIFY_CONSUMER_OP => enc(&provider
+        AccountProviderOp::VERIFY_CONSUMER => enc(&provider
             .verify_consumer(dec(op, args)?)
             .await
             .map_err(|e| fail(&e))?),
@@ -888,7 +888,7 @@ pub async fn dispatch_op(
     let rollback = args.get("rollback").cloned();
     let out = route_op(provider, op, args).await;
     let mut out = out.map_err(err)?;
-    if op == REGENERATE_OP && generated_too_short(&out, min_len) {
+    if op == AccountProviderOp::REGENERATE && generated_too_short(&out, min_len) {
         return Err(serde_json::json!({ ROTATED_KEY: {
             "account": account_arg,
             "generated": out.get("generated"),
@@ -904,15 +904,78 @@ pub async fn dispatch_op(
 }
 
 #[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(AccountProxy { name, invoke }));
-    Ok(())
+struct KnownSecrets(Vec<String>);
+
+#[cfg(feature = "in-process")]
+fn gate_secret(
+    op: &'static str,
+    args: &mut JsonRpcValue,
+) -> std::result::Result<KnownSecrets, String> {
+    let secret = secret_values(args, "secret");
+    gate_dry_run_secret(op, args)?;
+    Ok(KnownSecrets(secret))
 }
 
 #[cfg(feature = "in-process")]
-struct AccountProxy {
-    name: String,
-    invoke: InvokeThunk,
+fn scrub_reply(known: &KnownSecrets, out: &mut JsonRpcValue) {
+    let mut leaked = known.0.clone();
+    leaked.extend(secret_values(out, "generated"));
+    scrub_known_values(out, &leaked);
+}
+
+#[cfg(feature = "in-process")]
+fn decl_error(err: crate::seam::SeamCallError) -> anyhow::Error {
+    scrub_backend_error(err, &[])
+}
+
+#[cfg(feature = "in-process")]
+fn account_error<A: Serialize>(err: crate::seam::SeamCallError, request: &A) -> anyhow::Error {
+    let secret = serde_json::to_value(request)
+        .map(|args| secret_values(&args, "secret"))
+        .unwrap_or_default();
+    scrub_backend_error(err, &secret)
+}
+
+#[cfg(feature = "in-process")]
+fn scrub_backend_error(err: crate::seam::SeamCallError, secret: &[String]) -> anyhow::Error {
+    use crate::seam::SeamCallError;
+    let text = err.to_string();
+    let with_generated = |raw: &JsonRpcValue| {
+        let mut known = secret.to_vec();
+        known.extend(secret_values(raw, "generated"));
+        anyhow::anyhow!(scrubbed(&text, &known))
+    };
+    match err {
+        SeamCallError::Encode { .. } => anyhow::anyhow!(scrubbed(&text, &[])),
+        SeamCallError::Rejected { .. } | SeamCallError::Transport { .. } => {
+            anyhow::anyhow!(scrubbed(&text, secret))
+        }
+        SeamCallError::Decode { raw, .. } => with_generated(raw.as_ref()),
+        SeamCallError::Reply { target, raw } => {
+            match raw.get(UNSUPPORTED_KEY).and_then(JsonRpcValue::as_str) {
+                Some(returned) if returned == target.op => anyhow::Error::new(Unsupported {
+                    op: target.op.to_owned(),
+                }),
+                _ if target.op == AccountProviderOp::REGENERATE
+                    && raw.get(ROTATED_KEY).is_some() =>
+                {
+                    raw.get(ROTATED_KEY)
+                        .and_then(rotated_but_rejected)
+                        .map_or_else(
+                            || {
+                                anyhow::anyhow!(
+                                    "account '{}' regenerate rotated the unit but returned a \
+                                     malformed rejection",
+                                    target.name
+                                )
+                            },
+                            |r| r.context(format!("account '{}' regenerate", target.name)),
+                        )
+                }
+                _ => with_generated(raw.as_ref()),
+            }
+        }
+    }
 }
 
 #[cfg(feature = "in-process")]
@@ -928,6 +991,71 @@ fn redact_verify(mut out: VerifyOutcome) -> VerifyOutcome {
 }
 
 #[cfg(feature = "in-process")]
+fn validated_decl(out: Result<AccountDecl>, name: &str) -> Result<AccountDecl> {
+    let decl = out?;
+    decl.validate()
+        .map_err(|e| anyhow::anyhow!("account '{name}' decl invalid: {e}"))?;
+    Ok(decl)
+}
+
+#[cfg(feature = "in-process")]
+fn redacted_outcome<R>(
+    out: Result<AccountOutcome>,
+    _name: &str,
+    _request: &R,
+) -> Result<AccountOutcome> {
+    out.map(redact_outcome)
+}
+
+#[cfg(feature = "in-process")]
+fn redacted_verify<R>(
+    out: Result<VerifyOutcome>,
+    _name: &str,
+    _request: &R,
+) -> Result<VerifyOutcome> {
+    out.map(redact_verify)
+}
+
+#[cfg(feature = "in-process")]
+fn restored_secret(
+    out: Result<AccountOutcome>,
+    _name: &str,
+    request: &SetSecretRequest,
+) -> Result<AccountOutcome> {
+    require_restored(request.rollback, redact_outcome(out?))
+}
+
+#[cfg(feature = "in-process")]
+fn restored_consumer(
+    out: Result<AccountOutcome>,
+    _name: &str,
+    request: &ConsumerApplyRequest,
+) -> Result<AccountOutcome> {
+    require_restored(request.rollback, redact_outcome(out?))
+}
+
+#[cfg(feature = "in-process")]
+fn rejected_short_secret(
+    out: Result<AccountOutcome>,
+    name: &str,
+    request: &RegenerateRequest,
+) -> Result<AccountOutcome> {
+    let mut out = redact_outcome(out?);
+    let min_len = request.min_len.max(MIN_SECRET_LEN);
+    if let Some(generated) = out
+        .generated
+        .take_if(|g| g.expose_secret().chars().count() < min_len)
+    {
+        return Err(anyhow::Error::new(RotatedButRejected {
+            account: request.account.clone(),
+            generated,
+        })
+        .context(format!("account '{name}' regenerate")));
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "in-process")]
 fn rotated_but_rejected(v: &JsonRpcValue) -> Option<anyhow::Error> {
     let account: AccountRef = serde_json::from_value(v.get("account")?.clone()).ok()?;
     let generated = v.get("generated")?.as_str()?.to_owned();
@@ -935,163 +1063,6 @@ fn rotated_but_rejected(v: &JsonRpcValue) -> Option<anyhow::Error> {
         account,
         generated: Secret::new(generated),
     }))
-}
-
-#[cfg(feature = "in-process")]
-impl AccountProxy {
-    fn call<T: for<'de> Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: serde_json::Result<JsonRpcValue>,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let mut args = args.map_err(|e| {
-                anyhow::anyhow!(scrubbed(
-                    &format!("account '{name}' {op} encode args: {e}"),
-                    &[]
-                ))
-            })?;
-            let secret = secret_values(&args, "secret");
-            gate_dry_run_secret(op, &mut args).map_err(|e| {
-                anyhow::anyhow!(scrubbed(&format!("account '{name}' {e}"), &secret))
-            })?;
-            let scrub = |msg: String| anyhow::anyhow!(scrubbed(&msg, &secret));
-            let call = crate::invocation_scope::capture("account", &name);
-            let out = utils::task::blocking(
-                || format!("account '{name}' {op}"),
-                move || invoke(op, args, call),
-            )
-            .await
-            .map_err(|e| scrub(e.to_string()))?
-            .map_err(|e| match e.get(UNSUPPORTED_KEY).and_then(|v| v.as_str()) {
-                Some(returned) if returned == op => {
-                    anyhow::Error::new(Unsupported { op: op.to_owned() })
-                }
-                _ if op == REGENERATE_OP && e.get(ROTATED_KEY).is_some() => e
-                    .get(ROTATED_KEY)
-                    .and_then(rotated_but_rejected)
-                    .map_or_else(
-                        || {
-                            anyhow::anyhow!(
-                                "account '{name}' regenerate rotated the unit but returned a \
-                                 malformed rejection"
-                            )
-                        },
-                        |r| r.context(format!("account '{name}' regenerate")),
-                    ),
-                _ => {
-                    let mut known = secret.clone();
-                    known.extend(secret_values(&e, "generated"));
-                    anyhow::anyhow!(scrubbed(
-                        &format!(
-                            "account '{name}' {op} failed: {}",
-                            crate::render_invoke_error(&e)
-                        ),
-                        &known
-                    ))
-                }
-            })?;
-            let mut out = out;
-            let mut leaked = secret.clone();
-            leaked.extend(secret_values(&out, "generated"));
-            scrub_known_values(&mut out, &leaked);
-            serde_json::from_value(out).map_err(|e| {
-                anyhow::anyhow!(scrubbed(
-                    &format!("account '{name}' {op} returned invalid JSON: {e}"),
-                    &leaked
-                ))
-            })
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl AccountProvider for AccountProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn decl(&self) -> BoxFuture<'_, Result<AccountDecl>> {
-        let name = self.name.clone();
-        let fut = self.call::<AccountDecl>(DECL_OP, Ok(serde_json::json!({})));
-        Box::pin(async move {
-            let decl = fut.await?;
-            decl.validate()
-                .map_err(|e| anyhow::anyhow!("account '{name}' decl invalid: {e}"))?;
-            Ok(decl)
-        })
-    }
-
-    fn list(&self, req: ListRequest) -> BoxFuture<'_, Result<Vec<AccountInfo>>> {
-        self.call(LIST_OP, serde_json::to_value(&req))
-    }
-
-    fn detail(&self, req: DetailRequest) -> BoxFuture<'_, Result<Option<AccountInfo>>> {
-        self.call(DETAIL_OP, serde_json::to_value(&req))
-    }
-
-    fn create(&self, req: CreateRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        let fut = self.call(CREATE_OP, serde_json::to_value(&req));
-        Box::pin(async move { fut.await.map(redact_outcome) })
-    }
-
-    fn update(&self, req: UpdateRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        let fut = self.call(UPDATE_OP, serde_json::to_value(&req));
-        Box::pin(async move { fut.await.map(redact_outcome) })
-    }
-
-    fn delete(&self, req: DeleteRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        let fut = self.call(DELETE_OP, serde_json::to_value(&req));
-        Box::pin(async move { fut.await.map(redact_outcome) })
-    }
-
-    fn set_secret(&self, req: SetSecretRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        let rollback = req.rollback;
-        let fut = self.call(SET_SECRET_OP, serde_json::to_value(&req));
-        Box::pin(async move { require_restored(rollback, redact_outcome(fut.await?)) })
-    }
-
-    fn verify(&self, req: VerifyRequest) -> BoxFuture<'_, Result<VerifyOutcome>> {
-        let fut = self.call(VERIFY_OP, serde_json::to_value(&req));
-        Box::pin(async move { fut.await.map(redact_verify) })
-    }
-
-    fn regenerate(&self, req: RegenerateRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        let account = req.account.clone();
-        let name = self.name.clone();
-        let min_len = req.min_len.max(MIN_SECRET_LEN);
-        let fut = self.call(REGENERATE_OP, serde_json::to_value(&req));
-        Box::pin(async move {
-            let mut out = redact_outcome(fut.await?);
-            if let Some(generated) = out
-                .generated
-                .take_if(|g| g.expose_secret().chars().count() < min_len)
-            {
-                return Err(
-                    anyhow::Error::new(RotatedButRejected { account, generated })
-                        .context(format!("account '{name}' regenerate")),
-                );
-            }
-            Ok(out)
-        })
-    }
-
-    fn consumers(&self, req: ConsumersRequest) -> BoxFuture<'_, Result<Vec<ConsumerDecl>>> {
-        self.call(CONSUMERS_OP, serde_json::to_value(&req))
-    }
-
-    fn apply_consumer(&self, req: ConsumerApplyRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-        let rollback = req.rollback;
-        let fut = self.call(APPLY_CONSUMER_OP, serde_json::to_value(&req));
-        Box::pin(async move { require_restored(rollback, redact_outcome(fut.await?)) })
-    }
-
-    fn verify_consumer(&self, req: ConsumerVerifyRequest) -> BoxFuture<'_, Result<VerifyOutcome>> {
-        let fut = self.call(VERIFY_CONSUMER_OP, serde_json::to_value(&req));
-        Box::pin(async move { fut.await.map(redact_verify) })
-    }
 }
 
 #[cfg(test)]
@@ -1425,17 +1396,21 @@ mod tests {
     async fn account_dispatch_op_routes_every_op() {
         let p = owner();
         let a = serde_json::to_value(acct()).unwrap();
-        let decl = dispatch_op(&p, DECL_OP, serde_json::json!({}))
+        let decl = dispatch_op(&p, AccountProviderOp::DECL, serde_json::json!({}))
             .await
             .unwrap();
         assert_eq!(decl["account_kinds"][0], "api_key");
-        let list = dispatch_op(&p, LIST_OP, serde_json::json!({"unit_id": OWNER}))
-            .await
-            .unwrap();
+        let list = dispatch_op(
+            &p,
+            AccountProviderOp::LIST,
+            serde_json::json!({"unit_id": OWNER}),
+        )
+        .await
+        .unwrap();
         assert_eq!(list[0]["name"], "api");
         let created = dispatch_op(
             &p,
-            CREATE_OP,
+            AccountProviderOp::CREATE,
             serde_json::json!({"account": a, "kind": "api_key", "secret": VALUE}),
         )
         .await
@@ -1443,19 +1418,23 @@ mod tests {
         assert_eq!(created["detail"]["has_secret"], true);
         let updated = dispatch_op(
             &p,
-            UPDATE_OP,
+            AccountProviderOp::UPDATE,
             serde_json::json!({"account": a, "enabled": false, "dryRun": true}),
         )
         .await
         .unwrap();
         assert_eq!(updated["executed"], false);
-        let deleted = dispatch_op(&p, DELETE_OP, serde_json::json!({"account": a}))
-            .await
-            .unwrap();
+        let deleted = dispatch_op(
+            &p,
+            AccountProviderOp::DELETE,
+            serde_json::json!({"account": a}),
+        )
+        .await
+        .unwrap();
         assert_eq!(deleted["executed"], true);
         let set = dispatch_op(
             &p,
-            SET_SECRET_OP,
+            AccountProviderOp::SET_SECRET,
             serde_json::json!({"account": a, "secret": VALUE}),
         )
         .await
@@ -1463,19 +1442,19 @@ mod tests {
         assert_eq!(set["executed"], true);
         let verified = dispatch_op(
             &p,
-            VERIFY_OP,
+            AccountProviderOp::VERIFY,
             serde_json::json!({"account": a, "secret": VALUE}),
         )
         .await
         .unwrap();
         assert_eq!(verified["matches"], true);
-        let none = dispatch_op(&p, CONSUMERS_OP, serde_json::json!({}))
+        let none = dispatch_op(&p, AccountProviderOp::CONSUMERS, serde_json::json!({}))
             .await
             .unwrap();
         assert_eq!(none, serde_json::json!([]));
         let err = dispatch_op(
             &p,
-            APPLY_CONSUMER_OP,
+            AccountProviderOp::APPLY_CONSUMER,
             serde_json::json!({"holding": holding(), "secret": VALUE}),
         )
         .await
@@ -1486,7 +1465,7 @@ mod tests {
     #[tokio::test]
     async fn account_consumer_ops_route_and_owner_ops_default_unsupported() {
         let c = FakeConsumer;
-        let held = dispatch_op(&c, CONSUMERS_OP, serde_json::json!({}))
+        let held = dispatch_op(&c, AccountProviderOp::CONSUMERS, serde_json::json!({}))
             .await
             .unwrap();
         let held: Vec<ConsumerDecl> = serde_json::from_value(held).unwrap();
@@ -1494,7 +1473,7 @@ mod tests {
         let h = serde_json::to_value(holding()).unwrap();
         let applied = dispatch_op(
             &c,
-            APPLY_CONSUMER_OP,
+            AccountProviderOp::APPLY_CONSUMER,
             serde_json::json!({"holding": h, "secret": VALUE, "dryRun": true}),
         )
         .await
@@ -1503,15 +1482,19 @@ mod tests {
         assert_eq!(applied["detail"]["setting"], "prowlarr_api_key");
         let verified = dispatch_op(
             &c,
-            VERIFY_CONSUMER_OP,
+            AccountProviderOp::VERIFY_CONSUMER,
             serde_json::json!({"holding": h, "secret": "stale"}),
         )
         .await
         .unwrap();
         assert_eq!(verified["matches"], false);
-        let err = dispatch_op(&c, LIST_OP, serde_json::json!({"unit_id": OWNER}))
-            .await
-            .unwrap_err();
+        let err = dispatch_op(
+            &c,
+            AccountProviderOp::LIST,
+            serde_json::json!({"unit_id": OWNER}),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err, serde_json::json!({"unsupported": "list"}));
     }
 
@@ -1519,7 +1502,7 @@ mod tests {
     async fn account_dispatch_op_scrubs_echoed_secret() {
         let err = dispatch_op(
             &owner(),
-            SET_SECRET_OP,
+            AccountProviderOp::SET_SECRET,
             serde_json::json!({
                 "account": {"unit_id": OWNER, "account": "boom"},
                 "secret": VALUE,
@@ -1542,9 +1525,13 @@ mod tests {
                 .unwrap()
                 .contains("unknown account op: explode")
         );
-        let err = dispatch_op(&owner(), LIST_OP, serde_json::json!({"unit_id": "node-16"}))
-            .await
-            .unwrap_err();
+        let err = dispatch_op(
+            &owner(),
+            AccountProviderOp::LIST,
+            serde_json::json!({"unit_id": "node-16"}),
+        )
+        .await
+        .unwrap_err();
         assert!(err.as_str().unwrap().starts_with("decode list args:"));
     }
 
@@ -1552,25 +1539,29 @@ mod tests {
     type CallLog = Arc<std::sync::Mutex<Vec<(String, JsonRpcValue)>>>;
 
     #[cfg(feature = "in-process")]
-    fn recording_proxy() -> (AccountProxy, CallLog) {
+    fn recording_proxy() -> (AccountProviderProxy, CallLog) {
         let calls = CallLog::default();
         let rec = Arc::clone(&calls);
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| {
             rec.lock().unwrap().push((op.to_owned(), args.clone()));
             match op {
-                DECL_OP => Ok(serde_json::json!({})),
-                LIST_OP | CONSUMERS_OP => Ok(serde_json::json!([])),
-                DETAIL_OP => Ok(JsonRpcValue::Null),
-                REGENERATE_OP => Ok(serde_json::json!({"executed": true, "generated": VALUE})),
-                VERIFY_OP | VERIFY_CONSUMER_OP => Ok(serde_json::json!({"matches": true})),
-                SET_SECRET_OP => Err(serde_json::json!(format!(
+                AccountProviderOp::DECL => Ok(serde_json::json!({})),
+                AccountProviderOp::LIST | AccountProviderOp::CONSUMERS => Ok(serde_json::json!([])),
+                AccountProviderOp::DETAIL => Ok(JsonRpcValue::Null),
+                AccountProviderOp::REGENERATE => {
+                    Ok(serde_json::json!({"executed": true, "generated": VALUE}))
+                }
+                AccountProviderOp::VERIFY | AccountProviderOp::VERIFY_CONSUMER => {
+                    Ok(serde_json::json!({"matches": true}))
+                }
+                AccountProviderOp::SET_SECRET => Err(serde_json::json!(format!(
                     "bad key {}",
                     args["secret"].as_str().unwrap()
                 ))),
                 _ => Ok(serde_json::json!({"executed": true, "detail": {"password": "leak"}})),
             }
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy".into(),
             invoke,
         };
@@ -1578,7 +1569,7 @@ mod tests {
     }
 
     #[cfg(feature = "in-process")]
-    async fn exercise_unit_ops(proxy: &AccountProxy) {
+    async fn exercise_unit_ops(proxy: &AccountProviderProxy) {
         proxy.decl().await.unwrap();
         assert!(
             proxy
@@ -1627,7 +1618,7 @@ mod tests {
     }
 
     #[cfg(feature = "in-process")]
-    async fn exercise_secret_ops(proxy: &AccountProxy) {
+    async fn exercise_secret_ops(proxy: &AccountProviderProxy) {
         let e = proxy
             .set_secret(SetSecretRequest {
                 account: acct(),
@@ -1717,7 +1708,7 @@ mod tests {
     async fn account_regenerate_returns_generated_outside_detail() {
         let out = dispatch_op(
             &owner(),
-            REGENERATE_OP,
+            AccountProviderOp::REGENERATE,
             serde_json::json!({"account": acct()}),
         )
         .await
@@ -1730,7 +1721,7 @@ mod tests {
 
         let dry = dispatch_op(
             &owner(),
-            REGENERATE_OP,
+            AccountProviderOp::REGENERATE,
             serde_json::json!({"account": acct(), "dryRun": true}),
         )
         .await
@@ -1790,7 +1781,7 @@ mod tests {
         };
         let none = dispatch_op(
             &FakeConsumer,
-            CONSUMERS_OP,
+            AccountProviderOp::CONSUMERS,
             serde_json::json!({"account": other}),
         )
         .await
@@ -1798,7 +1789,7 @@ mod tests {
         assert_eq!(none, serde_json::json!([]));
         let some = dispatch_op(
             &FakeConsumer,
-            CONSUMERS_OP,
+            AccountProviderOp::CONSUMERS,
             serde_json::json!({"account": acct()}),
         )
         .await
@@ -1919,7 +1910,7 @@ mod tests {
         let p = owner();
         let keys = dispatch_op(
             &p,
-            LIST_OP,
+            AccountProviderOp::LIST,
             serde_json::json!({"unit_id": OWNER, "kind": "api_key"}),
         )
         .await
@@ -1927,19 +1918,23 @@ mod tests {
         assert_eq!(keys[0]["managed"], true);
         let users = dispatch_op(
             &p,
-            LIST_OP,
+            AccountProviderOp::LIST,
             serde_json::json!({"unit_id": OWNER, "kind": "os_user"}),
         )
         .await
         .unwrap();
         assert_eq!(users, serde_json::json!([]));
-        let found = dispatch_op(&p, DETAIL_OP, serde_json::json!({"account": acct()}))
-            .await
-            .unwrap();
+        let found = dispatch_op(
+            &p,
+            AccountProviderOp::DETAIL,
+            serde_json::json!({"account": acct()}),
+        )
+        .await
+        .unwrap();
         assert_eq!(found["name"], "api");
         let missing = dispatch_op(
             &p,
-            DETAIL_OP,
+            AccountProviderOp::DETAIL,
             serde_json::json!({"account": {"unit_id": OWNER, "account": "nobody"}}),
         )
         .await
@@ -2025,15 +2020,15 @@ mod tests {
         let h = serde_json::to_value(holding()).unwrap();
         for (op, args) in [
             (
-                CREATE_OP,
+                AccountProviderOp::CREATE,
                 serde_json::json!({"account": a, "kind": "api_key", "secret": VALUE, "dryRun": true}),
             ),
             (
-                SET_SECRET_OP,
+                AccountProviderOp::SET_SECRET,
                 serde_json::json!({"account": a, "secret": VALUE, "dryRun": true}),
             ),
             (
-                APPLY_CONSUMER_OP,
+                AccountProviderOp::APPLY_CONSUMER,
                 serde_json::json!({"holding": h, "secret": VALUE, "dryRun": true}),
             ),
         ] {
@@ -2041,8 +2036,14 @@ mod tests {
             assert_eq!(out["detail"]["has_secret"], false, "{op}");
         }
         for (op, args) in [
-            (SET_SECRET_OP, serde_json::json!({"account": a})),
-            (APPLY_CONSUMER_OP, serde_json::json!({"holding": h})),
+            (
+                AccountProviderOp::SET_SECRET,
+                serde_json::json!({"account": a}),
+            ),
+            (
+                AccountProviderOp::APPLY_CONSUMER,
+                serde_json::json!({"holding": h}),
+            ),
         ] {
             let err = dispatch_op(&SeesSecret, op, args).await.unwrap_err();
             assert!(err.as_str().unwrap().contains("requires a secret"), "{op}");
@@ -2055,7 +2056,7 @@ mod tests {
         for key in ["dry_run", "DRY_RUN", "dry-run", "Execute"] {
             let err = dispatch_op(
                 &SeesSecret,
-                DELETE_OP,
+                AccountProviderOp::DELETE,
                 serde_json::json!({"account": a, key: true}),
             )
             .await
@@ -2075,7 +2076,7 @@ mod tests {
             rec.lock().unwrap().push(args);
             Ok(serde_json::json!({"executed": false}))
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-dry".into(),
             invoke,
         };
@@ -2129,10 +2130,10 @@ mod tests {
     #[tokio::test]
     async fn account_proxy_scrubs_panic_and_invalid_json_errors() {
         let invoke: InvokeThunk = Arc::new(move |op, _args, _call| match op {
-            SET_SECRET_OP => panic!("boom {VALUE}"),
+            AccountProviderOp::SET_SECRET => panic!("boom {VALUE}"),
             _ => Ok(serde_json::json!({"executed": true, "generated": 5_551_234_987_u64})),
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-errs".into(),
             invoke,
         };
@@ -2169,7 +2170,7 @@ mod tests {
         ] {
             let err = dispatch_op(
                 &owner(),
-                SET_SECRET_OP,
+                AccountProviderOp::SET_SECRET,
                 serde_json::json!({"account": acct(), "secret": bad.clone()}),
             )
             .await
@@ -2186,7 +2187,7 @@ mod tests {
         let h = serde_json::to_value(holding()).unwrap();
         let forward = dispatch_op(
             &FakeConsumer,
-            APPLY_CONSUMER_OP,
+            AccountProviderOp::APPLY_CONSUMER,
             serde_json::json!({"holding": h, "secret": VALUE}),
         )
         .await
@@ -2194,7 +2195,7 @@ mod tests {
         assert!(forward.get("restored").is_none());
         let back = dispatch_op(
             &FakeConsumer,
-            APPLY_CONSUMER_OP,
+            AccountProviderOp::APPLY_CONSUMER,
             serde_json::json!({"holding": h, "secret": "old-value", "rollback": true}),
         )
         .await
@@ -2208,13 +2209,12 @@ mod tests {
     #[tokio::test]
     async fn account_proxy_scrubs_consumer_errors_and_verify_detail() {
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| match op {
-            APPLY_CONSUMER_OP | VERIFY_CONSUMER_OP => Err(serde_json::json!(format!(
-                "rejected {}",
-                args["secret"].as_str().unwrap()
-            ))),
+            AccountProviderOp::APPLY_CONSUMER | AccountProviderOp::VERIFY_CONSUMER => Err(
+                serde_json::json!(format!("rejected {}", args["secret"].as_str().unwrap())),
+            ),
             _ => Ok(serde_json::json!({"matches": true, "detail": {"token": "leaky"}})),
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-consumer".into(),
             invoke,
         };
@@ -2285,7 +2285,7 @@ mod tests {
                 .unwrap()
                 .block_on(dispatch_op(&LeakyOwner, op, args))
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-e2e".into(),
             invoke,
         };
@@ -2345,7 +2345,7 @@ mod tests {
     async fn account_dispatch_op_scrubs_echoed_value_under_innocuous_key() {
         let out = dispatch_op(
             &EchoOwner,
-            SET_SECRET_OP,
+            AccountProviderOp::SET_SECRET,
             serde_json::json!({"account": acct(), "secret": VALUE}),
         )
         .await
@@ -2359,7 +2359,7 @@ mod tests {
         );
         let regen = dispatch_op(
             &EchoOwner,
-            REGENERATE_OP,
+            AccountProviderOp::REGENERATE,
             serde_json::json!({"account": acct()}),
         )
         .await
@@ -2369,26 +2369,26 @@ mod tests {
     }
 
     #[cfg(feature = "in-process")]
-    fn echo_proxy() -> AccountProxy {
+    fn echo_proxy() -> AccountProviderProxy {
         let invoke: InvokeThunk = Arc::new(|op, args, _call| {
             tokio::runtime::Builder::new_current_thread()
                 .build()
                 .unwrap()
                 .block_on(async {
                     let mut raw = match op {
-                        SET_SECRET_OP => serde_json::json!({
+                        AccountProviderOp::SET_SECRET => serde_json::json!({
                             "executed": true,
                             "detail": {"msg": format!("set key to {}", args["secret"].as_str().unwrap())},
                         }),
                         _ => dispatch_op(&EchoOwner, op, args).await?,
                     };
-                    if op == REGENERATE_OP {
+                    if op == AccountProviderOp::REGENERATE {
                         raw["detail"]["msg"] = serde_json::json!(format!("new key {VALUE}"));
                     }
                     Ok(raw)
                 })
         });
-        AccountProxy {
+        AccountProviderProxy {
             name: "account-proxy-echo".into(),
             invoke,
         }
@@ -2471,7 +2471,7 @@ mod tests {
                 .unwrap()
                 .block_on(dispatch_op(&FakeConsumer, op, args))
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-unsupported".into(),
             invoke,
         };
@@ -2493,7 +2493,7 @@ mod tests {
     async fn account_rollback_without_restored_is_refused() {
         let err = dispatch_op(
             &EchoOwner,
-            SET_SECRET_OP,
+            AccountProviderOp::SET_SECRET,
             serde_json::json!({"account": acct(), "secret": "old-value", "rollback": true}),
         )
         .await
@@ -2504,7 +2504,7 @@ mod tests {
         );
         let ok = dispatch_op(
             &FakeConsumer,
-            APPLY_CONSUMER_OP,
+            AccountProviderOp::APPLY_CONSUMER,
             serde_json::json!({"holding": holding(), "secret": "old-value", "rollback": true}),
         )
         .await
@@ -2517,7 +2517,7 @@ mod tests {
     async fn account_proxy_rollback_without_restored_is_refused() {
         let invoke: InvokeThunk =
             Arc::new(|_op, _args, _call| Ok(serde_json::json!({"executed": true})));
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-rollback".into(),
             invoke,
         };
@@ -2559,11 +2559,11 @@ mod tests {
     async fn account_rollback_dry_run_is_rejected() {
         for (op, args) in [
             (
-                SET_SECRET_OP,
+                AccountProviderOp::SET_SECRET,
                 serde_json::json!({"account": acct(), "secret": VALUE, "dryRun": true, "rollback": true}),
             ),
             (
-                APPLY_CONSUMER_OP,
+                AccountProviderOp::APPLY_CONSUMER,
                 serde_json::json!({"holding": holding(), "secret": VALUE, "dryRun": true, "rollback": true}),
             ),
         ] {
@@ -2579,7 +2579,7 @@ mod tests {
     async fn account_proxy_rollback_dry_run_never_reaches_the_wire() {
         let invoke: InvokeThunk =
             Arc::new(|_op, _args, _call| panic!("rollback dry run must not be sent"));
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-rollback-dry".into(),
             invoke,
         };
@@ -2654,7 +2654,7 @@ mod tests {
     async fn account_rollback_restored_false_is_passed_through() {
         let out = dispatch_op(
             &HalfRestorer,
-            APPLY_CONSUMER_OP,
+            AccountProviderOp::APPLY_CONSUMER,
             serde_json::json!({"holding": holding(), "secret": "old-value", "rollback": true}),
         )
         .await
@@ -2673,7 +2673,7 @@ mod tests {
                 .unwrap()
                 .block_on(dispatch_op(&HalfRestorer, op, args))
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-half".into(),
             invoke,
         };
@@ -2705,7 +2705,7 @@ mod tests {
             })
         }
         fn set_secret(&self, _req: SetSecretRequest) -> BoxFuture<'_, Result<AccountOutcome>> {
-            unsupported(VERIFY_OP)
+            unsupported(AccountProviderOp::VERIFY)
         }
     }
 
@@ -2713,7 +2713,7 @@ mod tests {
     async fn account_dispatch_op_unsupported_must_name_the_requested_op() {
         let err = dispatch_op(
             &WrongUnsupported,
-            SET_SECRET_OP,
+            AccountProviderOp::SET_SECRET,
             serde_json::json!({"account": acct(), "secret": VALUE}),
         )
         .await
@@ -2727,7 +2727,7 @@ mod tests {
     async fn account_proxy_ignores_spoofed_unsupported() {
         let invoke: InvokeThunk =
             Arc::new(|_op, _args, _call| Err(serde_json::json!({"unsupported": "delete"})));
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-spoof".into(),
             invoke,
         };
@@ -2743,7 +2743,7 @@ mod tests {
         assert!(err.downcast_ref::<Unsupported>().is_none(), "{err}");
         let invoke: InvokeThunk =
             Arc::new(|_op, _args, _call| Err(serde_json::json!({"unsupported": "delete"})));
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-honest".into(),
             invoke,
         };
@@ -2785,7 +2785,7 @@ mod tests {
         );
         assert!(ok.validate().is_ok());
         assert!(
-            dispatch_op(&DeclOf(ok), DECL_OP, serde_json::json!({}))
+            dispatch_op(&DeclOf(ok), AccountProviderOp::DECL, serde_json::json!({}))
                 .await
                 .is_ok()
         );
@@ -2813,7 +2813,7 @@ mod tests {
             ),
         ] {
             assert!(bad.validate().unwrap_err().contains(why));
-            let err = dispatch_op(&DeclOf(bad), DECL_OP, serde_json::json!({}))
+            let err = dispatch_op(&DeclOf(bad), AccountProviderOp::DECL, serde_json::json!({}))
                 .await
                 .unwrap_err();
             assert!(err.as_str().unwrap().contains(why), "{err}");
@@ -2829,7 +2829,7 @@ mod tests {
                 "capabilities": [{"kind": "os_user", "set_secret": true}],
             }))
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-decl".into(),
             invoke,
         };
@@ -2862,9 +2862,13 @@ mod tests {
             decl.capabilities_for(AccountKind::Unknown),
             KindCapabilities::none(AccountKind::Unknown)
         );
-        let out = dispatch_op(&DeclOf(decl), DECL_OP, serde_json::json!({}))
-            .await
-            .unwrap();
+        let out = dispatch_op(
+            &DeclOf(decl),
+            AccountProviderOp::DECL,
+            serde_json::json!({}),
+        )
+        .await
+        .unwrap();
         assert_eq!(out["account_kinds"][0], "api_key");
     }
 
@@ -2912,7 +2916,7 @@ mod tests {
                 "generated": MINTED,
             }))
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-regen-err".into(),
             invoke,
         };
@@ -2933,7 +2937,7 @@ mod tests {
                 "upstream said Authorization: Bearer eyJhbGciOi.eyJzdWIi.c2ln"
             ))
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-regen-generic".into(),
             invoke,
         };
@@ -2988,15 +2992,15 @@ mod tests {
         let h = serde_json::to_value(holding()).unwrap();
         for (op, args) in [
             (
-                SET_SECRET_OP,
+                AccountProviderOp::SET_SECRET,
                 serde_json::json!({"account": a, "secret": "ab1"}),
             ),
             (
-                APPLY_CONSUMER_OP,
+                AccountProviderOp::APPLY_CONSUMER,
                 serde_json::json!({"holding": h, "secret": "ab1"}),
             ),
             (
-                CREATE_OP,
+                AccountProviderOp::CREATE,
                 serde_json::json!({"account": a, "kind": "api_key", "secret": "ab1"}),
             ),
         ] {
@@ -3007,7 +3011,7 @@ mod tests {
         assert!(
             dispatch_op(
                 &SeesSecret,
-                SET_SECRET_OP,
+                AccountProviderOp::SET_SECRET,
                 serde_json::json!({"account": a, "secret": "ab1", "dryRun": true}),
             )
             .await
@@ -3052,7 +3056,7 @@ mod tests {
         let minter = ShortMinter::default();
         let err = dispatch_op(
             &minter,
-            REGENERATE_OP,
+            AccountProviderOp::REGENERATE,
             serde_json::json!({"account": acct(), "min_len": 1}),
         )
         .await
@@ -3067,10 +3071,10 @@ mod tests {
     #[tokio::test]
     async fn account_proxy_rejects_short_secret_and_generated() {
         let invoke: InvokeThunk = Arc::new(|op, _args, _call| match op {
-            SET_SECRET_OP => panic!("short secret must not reach the wire"),
+            AccountProviderOp::SET_SECRET => panic!("short secret must not reach the wire"),
             _ => Ok(serde_json::json!({"executed": true, "generated": "k9"})),
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-short".into(),
             invoke,
         };
@@ -3122,7 +3126,7 @@ mod tests {
                 .unwrap()
                 .block_on(dispatch_op(m.as_ref(), op, args))
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-rotated".into(),
             invoke,
         };
@@ -3163,7 +3167,7 @@ mod tests {
     async fn account_verify_refuses_non_string_secret() {
         let err = dispatch_op(
             &owner(),
-            VERIFY_OP,
+            AccountProviderOp::VERIFY,
             serde_json::json!({"account": acct(), "secret": 918_273_645}),
         )
         .await
@@ -3181,7 +3185,7 @@ mod tests {
                 serde_json::json!({"executed": false, "detail": {"note": format!("would set {VALUE}")}}),
             )
         });
-        let proxy = AccountProxy {
+        let proxy = AccountProviderProxy {
             name: "account-proxy-dry-scrub".into(),
             invoke,
         };

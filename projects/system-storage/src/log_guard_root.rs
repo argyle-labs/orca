@@ -428,20 +428,9 @@ fn item(
 
 fn run(argv: &[&str]) -> Result<String, String> {
     let (program, rest) = argv.split_first().ok_or("empty command")?;
-    let out = utils::command::new(program)
-        .args(rest)
-        .output()
-        .map_err(|e| format!("{}: {e}", argv.join(" ")))?;
-    if out.status.success() {
-        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
-    } else {
-        Err(format!(
-            "{} exited {}: {}",
-            argv.join(" "),
-            out.status,
-            String::from_utf8_lossy(&out.stderr).trim()
-        ))
-    }
+    let out = utils::cmd::run_checked(utils::command::new(program).args(rest), argv.join(" "))
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
 }
 
 fn restart_service(name: &str) -> Result<String, String> {

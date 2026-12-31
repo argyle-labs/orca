@@ -46,12 +46,8 @@ pub struct ClientConnection {
     pub username: Option<String>,
     #[orca(default)]
     pub secret: Option<SecretRef>,
-    #[orca(default = "verify_tls_default")]
+    #[orca(default = true)]
     pub verify_tls: bool,
-}
-
-const fn verify_tls_default() -> bool {
-    true
 }
 
 #[derive::orca_struct(eq, verbatim)]
@@ -112,7 +108,7 @@ pub struct Indexer {
     #[orca(default)]
     pub categories: Vec<u32>,
     pub provider: String,
-    #[orca(default = "verify_tls_default")]
+    #[orca(default = true)]
     pub verify_tls: bool,
     #[orca(default)]
     pub priority: Option<u32>,

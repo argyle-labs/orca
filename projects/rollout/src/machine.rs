@@ -97,7 +97,7 @@ pub fn apply_control(plan: &mut RolloutPlan, action: ControlAction) -> Result<()
             return refuse(state);
         }
     }
-    plan.updated_at = utils::time::now_rfc3339();
+    plan.updated_at = utils::time::now();
     Ok(())
 }
 
@@ -109,7 +109,7 @@ pub enum RingOutcome {
 }
 
 pub fn settle(plan: &mut RolloutPlan) -> RingOutcome {
-    plan.updated_at = utils::time::now_rfc3339();
+    plan.updated_at = utils::time::now();
     let failed = plan
         .rings
         .iter()

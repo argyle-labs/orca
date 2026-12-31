@@ -97,7 +97,7 @@ async fn docs_json_served_to_read_role() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn prod_router(env: &common::IsolatedEnv) -> axum::Router {
+fn prod_router(env: &common::IsolatedEnv) -> anyhow::Result<axum::Router> {
     env.scoped_router(false)
 }
 
@@ -107,7 +107,7 @@ async fn old_spec_routes_are_gone() -> anyhow::Result<()> {
     let token = common::mint_admin_token(&env)?;
     for path in ["/api/openapi.json", "/api/openapi/public.json", "/scalar"] {
         for bearer in [None, Some(token.as_str())] {
-            let (status, bytes) = oneshot_raw(prod_router(&env), "GET", path, bearer, None)
+            let (status, bytes) = oneshot_raw(prod_router(&env)?, "GET", path, bearer, None)
                 .await
                 .unwrap();
             let expected = if bearer.is_none() && path.starts_with("/api/") {
@@ -141,7 +141,7 @@ async fn prefix_confusion_paths_are_not_public() -> anyhow::Result<()> {
         "/docs.json/x",
         "/docs/../docs.json",
     ] {
-        let (status, bytes) = oneshot_raw(prod_router(&env), "GET", path, None, None)
+        let (status, bytes) = oneshot_raw(prod_router(&env)?, "GET", path, None, None)
             .await
             .unwrap();
         assert_ne!(status, StatusCode::OK, "{path}");
@@ -151,7 +151,7 @@ async fn prefix_confusion_paths_are_not_public() -> anyhow::Result<()> {
         );
     }
     let (status, _) = oneshot_raw(
-        prod_router(&env),
+        prod_router(&env)?,
         "POST",
         "/api/health/../v1/auth.token.list",
         None,
@@ -210,7 +210,7 @@ async fn unmatched_api_paths_never_reach_the_ui_fallback() -> anyhow::Result<()>
     let env = with_isolated_env()?;
     let token = common::mint_admin_token(&env)?;
     let dev_router = env.router()?;
-    let routers = [dev_router, prod_router(&env)];
+    let routers = [dev_router, prod_router(&env)?];
     let cases = routers
         .iter()
         .flat_map(|router| [None, Some(token.as_str())].map(|bearer| (router, bearer)));
@@ -246,12 +246,14 @@ async fn headers_for(router: axum::Router, path: &str) -> anyhow::Result<axum::h
 async fn strict_csp_on_api_web_shell_and_docs() {
     let env = with_isolated_env().unwrap();
     for path in ["/api/health", "/", "/api/nope"] {
-        let h = headers_for(prod_router(&env), path).await.unwrap();
+        let h = headers_for(prod_router(&env).unwrap(), path).await.unwrap();
         assert_eq!(h["content-security-policy"], STRICT_CSP, "{path}");
         assert_eq!(h["x-content-type-options"], "nosniff", "{path}");
         assert_eq!(h["referrer-policy"], "no-referrer", "{path}");
     }
-    let h = headers_for(prod_router(&env), "/docs").await.unwrap();
+    let h = headers_for(prod_router(&env).unwrap(), "/docs")
+        .await
+        .unwrap();
     let csp = h["content-security-policy"].to_str().unwrap();
     assert!(csp.starts_with(STRICT_CSP), "{csp}");
     assert!(csp.contains(
@@ -276,12 +278,7 @@ fn router_with_csp_config(env: &common::IsolatedEnv, json: &str) -> anyhow::Resu
     )?;
     drop(conn);
     let config = contract::config::Config::under(&env.home).with_db_path(path.clone());
-    Ok(orca::serve::build_router_with(
-        false,
-        &path,
-        std::sync::Arc::new(config),
-        &env.specs_dir(),
-    ))
+    orca::serve::build_router_with(false, &path, std::sync::Arc::new(config), &env.specs_dir())
 }
 
 #[tokio::test]
@@ -321,7 +318,7 @@ async fn cors_preflight_gets_security_headers() {
     req.extensions_mut().insert(axum::extract::ConnectInfo(
         "127.0.0.1:9999".parse::<std::net::SocketAddr>().unwrap(),
     ));
-    let resp = prod_router(&env).oneshot(req).await.unwrap();
+    let resp = prod_router(&env).unwrap().oneshot(req).await.unwrap();
     assert_eq!(resp.headers()["content-security-policy"], STRICT_CSP);
     assert_eq!(resp.headers()["x-content-type-options"], "nosniff");
     drop(env);

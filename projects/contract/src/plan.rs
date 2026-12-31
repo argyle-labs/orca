@@ -63,6 +63,7 @@ pub struct PlanRefusal {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     description = "What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run.\n\n`dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes."
 )]
 pub struct ExecutionPlan {
@@ -74,7 +75,6 @@ pub struct ExecutionPlan {
     pub summary: String,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "The changes this verb would make. **Empty means \"this verb has not implemented plan detail yet\"**, NOT \"nothing would change\" — those are very different claims and a UI must not present the first as the second. `detailed` disambiguates them."
     )]
     pub changes: Vec<PlannedChange>,
@@ -102,11 +102,10 @@ pub struct ExecutionPlan {
         description = "Unix milliseconds after which `plan.apply` answers `plan_expired`."
     )]
     pub expires_at_ms: Option<i64>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub refusals: Vec<PlanRefusal>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "The api-surface ops applying the plan may call."
     )]
     pub reaches: Vec<String>,
@@ -178,7 +177,7 @@ pub fn dry_run_requested(args: &JsonRpcValue) -> Result<bool, crate::OrcaError> 
         Some(other) => Err(crate::OrcaError::invalid(format!(
             "{DRY_RUN_FIELD} must be a boolean, got {other}"
         ))
-        .with_code("args.invalid")
+        .with_code(crate::ErrorCode::ArgsInvalid)
         .with_field(DRY_RUN_FIELD)),
     }
 }
@@ -194,7 +193,7 @@ pub fn refuse_non_canonical_switches(args: &JsonRpcValue) -> Result<(), crate::O
         return Ok(());
     };
     Err(crate::OrcaError::invalid(message)
-        .with_code("args.switch_spelling")
+        .with_code(crate::ErrorCode::ArgsSwitchSpelling)
         .with_field(key.clone()))
 }
 
@@ -225,7 +224,11 @@ mod tests {
 
     fn refusal(key: &str, value: bool) -> crate::OrcaError {
         let err = dry_run_requested(&serde_json::json!({ key: value })).expect_err(key);
-        assert_eq!(err.code.as_deref(), Some("args.switch_spelling"), "{key}");
+        assert_eq!(
+            err.code,
+            Some(crate::ErrorCode::ArgsSwitchSpelling),
+            "{key}"
+        );
         assert_eq!(err.field.as_deref(), Some(key));
         err
     }

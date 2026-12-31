@@ -1,6 +1,4 @@
 use std::sync::{Arc, LazyLock, RwLock};
-#[cfg(feature = "in-process")]
-use utils::json::JsonRpcValue;
 use utils::sync::{LockExt, RwLockExt};
 
 use anyhow::Result;
@@ -25,6 +23,7 @@ pub enum ServicePrimitive {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     eq,
     verbatim,
     description = "One service identity a plugin registers at runtime, bound to an endpoint.\n\nThis is a wire + FFI shape (crosses the JSON proxy and, later, gossip) — keep it additive: every non-essential field is `#[serde(default, …)]` so an older peer's payload still deserializes."
@@ -46,11 +45,13 @@ pub struct ServiceRegistration {
     pub provider: String,
     #[orca(optional)]
     pub version: Option<String>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub primitives: Vec<ServicePrimitive>,
 }
 
+#[derive::orca_seam(domain = "service_identity", register = register_backend, deregister = deregister_backend)]
 pub trait ServiceIdentityProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>>;
@@ -279,59 +280,7 @@ fn log_lag_change(provider: &str, lag: Option<ProviderLag>, error: Option<&anyho
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-pub const LIST_OP: &str = "list_registrations";
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_backend(Arc::new(ServiceIdentityProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct ServiceIdentityProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl ServiceIdentityProvider for ServiceIdentityProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("service_identity", &name);
-            let out = utils::task::blocking(
-                || format!("service_identity '{name}' invoke"),
-                move || invoke(LIST_OP, serde_json::json!({}), call),
-            )
-            .await?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "service_identity '{name}' invoke failed: {}",
-                    crate::render_invoke_error(&e)
-                )
-            })?;
-            serde_json::from_value(out).map_err(|e| {
-                anyhow::anyhow!("service_identity '{name}' returned invalid JSON: {e}")
-            })
-        })
-    }
-}
+pub use crate::backend_thunk::InvokeThunk;
 
 #[cfg(all(test, feature = "in-process"))]
 mod tests {

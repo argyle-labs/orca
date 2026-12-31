@@ -240,13 +240,10 @@ pub struct GpuRequest {
     pub count: Option<std::num::NonZeroU32>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, eq, default, verbatim)]
+#[derive::orca_struct(omit_empty, serialize_only, no_schema, eq, default, verbatim)]
 pub struct ComposeGpuFields {
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub deploy: Option<ComposeDeploy>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub devices: Vec<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub group_add: Vec<u32>,
 }
 

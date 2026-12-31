@@ -9,49 +9,37 @@ pub struct SpecFilesPresence {
     pub public: bool,
 }
 
-#[derive::orca_struct]
+#[derive::orca_struct(omit_empty)]
 pub struct SpecMetaRow {
     pub repo: String,
     pub project: String,
     #[orca(description = "\"manual\" | \"url\" | \"mcp\" | \"plugin\"")]
     pub source: String,
     pub namespace: String,
-    #[orca(skip_if_none)]
     pub source_mcp: Option<String>,
-    #[orca(skip_if_none)]
     pub base_url: Option<String>,
-    #[orca(skip_if_none)]
     pub captured_at: Option<String>,
-    #[orca(skip_if_none)]
     pub path_count: Option<u32>,
     pub has_graphql: bool,
     pub files: SpecFilesPresence,
 }
 
-#[derive::orca_struct]
+#[derive::orca_struct(omit_empty)]
 pub struct DbSpecRow {
     pub name: String,
-    #[orca(skip_if_none)]
     pub url: Option<String>,
-    #[orca(skip_if_none)]
     pub source_mcp: Option<String>,
-    #[orca(skip_if_none)]
     pub path_count: Option<u32>,
-    #[orca(skip_if_none)]
     pub cached_at: Option<String>,
     pub enabled: bool,
 }
 
-#[derive::orca_struct]
+#[derive::orca_struct(omit_empty)]
 pub struct RegisterSpecResult {
     pub name: String,
-    #[orca(skip_if_none)]
     pub url: Option<String>,
-    #[orca(skip_if_none)]
     pub source_mcp: Option<String>,
-    #[orca(skip_if_none)]
     pub path_count: Option<u32>,
-    #[orca(skip_if_none)]
     pub cached_at: Option<String>,
     pub enabled: bool,
 }
@@ -79,16 +67,15 @@ fn specs_dir_from(custom: Option<String>, home: Option<String>) -> PathBuf {
     )
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct SpecEntry {
     pub repo: String,
     pub project: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     pub source: String,
-    #[serde(rename = "baseUrl", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "baseUrl")]
     pub base_url: Option<String>,
-    #[serde(rename = "capturedAt", skip_serializing_if = "Option::is_none")]
+    #[serde(rename = "capturedAt")]
     pub captured_at: Option<String>,
 }
 
@@ -110,11 +97,7 @@ impl SpecRegistry {
     }
 
     pub fn save(&self) -> Result<()> {
-        let dir = specs_dir();
-        std::fs::create_dir_all(&dir)?;
-        let raw = serde_json::to_string_pretty(&self.entries)?;
-        std::fs::write(dir.join("registry.json"), raw)?;
-        Ok(())
+        utils::json::write_pretty_public(&specs_dir().join("registry.json"), &self.entries)
     }
 
     pub fn add(&mut self, entry: SpecEntry) -> Result<PathBuf> {
@@ -133,13 +116,10 @@ impl SpecRegistry {
         let public_path = dir.join(format!("{repo}.public.json"));
 
         if !full_path.exists() {
-            std::fs::write(&full_path, serde_json::to_string_pretty(&scaffold_full)?)?;
+            utils::json::write_pretty_public(&full_path, &scaffold_full)?;
         }
         if !public_path.exists() {
-            std::fs::write(
-                &public_path,
-                serde_json::to_string_pretty(&scaffold_public)?,
-            )?;
+            utils::json::write_pretty_public(&public_path, &scaffold_public)?;
         }
         Ok(full_path)
     }

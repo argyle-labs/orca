@@ -742,20 +742,17 @@ impl BackupEnv {
     }
 
     async fn run(&self, program: &str, args: &[String]) -> Result<(), ServiceError> {
-        let out = self
-            .command(program, args)
-            .output()
+        utils::cmd::run_checked_async(&mut self.command(program, args), format!("`{program}`"))
             .await
-            .map_err(|e| ServiceError::Transport(format!("spawn `{program}`: {e}")))?;
-        if !out.status.success() {
-            let stderr = String::from_utf8_lossy(&out.stderr);
-            return Err(ServiceError::Transport(format!(
-                "`{program}` failed ({}): {}",
-                out.status,
-                stderr.trim()
-            )));
-        }
-        Ok(())
+            .map(drop)
+            .map_err(|e| match e {
+                utils::cmd::CmdError::Spawn { source, .. } => {
+                    ServiceError::Transport(format!("spawn `{program}`: {source}"))
+                }
+                utils::cmd::CmdError::Failed { .. } => {
+                    ServiceError::Transport(format!("`{program}` failed: {e}"))
+                }
+            })
     }
 }
 

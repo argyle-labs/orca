@@ -23,7 +23,7 @@ derive = { workspace = true }
 tool-registry = { workspace = true }
 plugin-abi = { workspace = true }
 verb-shape = { workspace = true }
-utils = { workspace = true }
+utils = { workspace = true, features = ["reactor"] }
 scrub = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true, optional = true }

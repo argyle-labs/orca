@@ -35,35 +35,35 @@ pub enum SurfaceKind {
     Graphql,
 }
 
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Base {
     #[serde(default)]
     pub api_root: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub graphql_path: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointBinding {
-    #[serde(default = "default_endpoint_table")]
+    #[orca(default = "endpoints")]
     pub table: String,
-    #[serde(default = "default_endpoint_key")]
+    #[orca(default = "name")]
     pub key: String,
     #[serde(default)]
     pub fields: EndpointFields,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub columns: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub public_columns: Vec<String>,
 }
 
 impl Default for EndpointBinding {
     fn default() -> Self {
         Self {
-            table: default_endpoint_table(),
-            key: default_endpoint_key(),
+            table: Self::orca_default_table(),
+            key: Self::orca_default_key(),
             fields: EndpointFields::default(),
             columns: Vec::new(),
             public_columns: Vec::new(),
@@ -71,45 +71,25 @@ impl Default for EndpointBinding {
     }
 }
 
-fn default_endpoint_table() -> String {
-    "endpoints".to_owned()
-}
-
-fn default_endpoint_key() -> String {
-    "name".to_owned()
-}
-
 #[derive::orca_struct(no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct EndpointFields {
-    #[serde(default = "default_routes_field")]
+    #[orca(default = "routes")]
     pub routes: String,
-    #[serde(default = "default_insecure_field")]
+    #[orca(default = "insecure")]
     pub insecure: String,
-    #[serde(default = "default_enabled_field")]
+    #[orca(default = "enabled")]
     pub enabled: String,
 }
 
 impl Default for EndpointFields {
     fn default() -> Self {
         Self {
-            routes: default_routes_field(),
-            insecure: default_insecure_field(),
-            enabled: default_enabled_field(),
+            routes: Self::orca_default_routes(),
+            insecure: Self::orca_default_insecure(),
+            enabled: Self::orca_default_enabled(),
         }
     }
-}
-
-fn default_routes_field() -> String {
-    "routes".to_owned()
-}
-
-fn default_insecure_field() -> String {
-    "insecure".to_owned()
-}
-
-fn default_enabled_field() -> String {
-    "enabled".to_owned()
 }
 
 #[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
@@ -123,7 +103,7 @@ pub enum AuthScheme {
 pub struct Auth {
     pub scheme: AuthScheme,
     pub header: String,
-    #[serde(default = "default_template")]
+    #[orca(default = "{secret}")]
     pub template: String,
     pub secret: String,
 }
@@ -141,20 +121,12 @@ where
     }
 }
 
-fn default_template() -> String {
-    "{secret}".to_owned()
-}
-
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct ResponseRules {
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        deserialize_with = "envelope_key"
-    )]
+    #[serde(default, deserialize_with = "envelope_key")]
     pub envelope: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub null_as: Option<Value>,
     #[serde(default)]
     pub lenient_bool: bool,
@@ -189,13 +161,13 @@ pub enum ParamIn {
     Body,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct Param {
     pub name: String,
     #[serde(rename = "in")]
     pub location: ParamIn,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub wire: Option<String>,
     #[serde(default)]
     pub required: bool,
@@ -214,19 +186,15 @@ fn open_schema() -> Value {
     Value::Object(Map::new())
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct OpBody {
     #[serde(default = "open_schema")]
     pub schema: Value,
-    #[serde(default = "default_content_type")]
+    #[orca(default = "application/json")]
     pub content_type: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub param: Option<String>,
-}
-
-fn default_content_type() -> String {
-    "application/json".to_owned()
 }
 
 #[derive::orca_struct(no_schema, eq, verbatim)]

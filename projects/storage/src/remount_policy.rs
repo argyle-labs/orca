@@ -54,14 +54,6 @@ impl SourceProbe {
     }
 }
 
-const fn default_true() -> bool {
-    true
-}
-
-const fn default_confirm_ticks() -> u32 {
-    2
-}
-
 #[derive::camel_aliases]
 #[derive::orca_struct(
     copy,
@@ -71,17 +63,17 @@ const fn default_confirm_ticks() -> u32 {
 )]
 pub struct Failover {
     #[orca(
-        default = "default_true",
+        default = true,
         description = "Whether ordered-source fail-over is performed at all. When `false` the mount stays pinned to its primary source and is never re-elected."
     )]
     pub enabled: bool,
     #[orca(
-        default = "default_true",
+        default = true,
         description = "Whether to fail *back* to a higher-priority source once it is live again (index 0 = primary wins the next election). When `false`, a mount that degraded to a secondary stays there until it too fails."
     )]
     pub return_to_primary: bool,
     #[orca(
-        default = "default_confirm_ticks",
+        default = 2,
         description = "Consecutive confirming ticks a transition must persist before it is acted on — the blip filter that rides out a briefly-slow server."
     )]
     pub confirm_ticks: u32,
@@ -97,7 +89,7 @@ impl Default for Failover {
         Self {
             enabled: true,
             return_to_primary: true,
-            confirm_ticks: default_confirm_ticks(),
+            confirm_ticks: Self::orca_default_confirm_ticks(),
             probe: SourceProbe::default(),
         }
     }
@@ -118,10 +110,6 @@ pub enum DrainMode {
     Force,
 }
 
-const fn default_settle_secs() -> u32 {
-    15
-}
-
 #[derive::camel_aliases]
 #[derive::orca_struct(
     copy,
@@ -131,14 +119,14 @@ const fn default_settle_secs() -> u32 {
 )]
 pub struct Drain {
     #[orca(
-        default = "default_true",
+        default = true,
         description = "Whether a coordinated drain is performed at all."
     )]
     pub enabled: bool,
     #[orca(default, description = "Lazy vs lazy-force unmount.")]
     pub mode: DrainMode,
     #[orca(
-        default = "default_settle_secs",
+        default = 15,
         description = "Seconds to wait after the lazy unmount before the forced one, letting in-flight I/O settle."
     )]
     pub settle_secs: u32,
@@ -149,7 +137,7 @@ impl Default for Drain {
         Self {
             enabled: true,
             mode: DrainMode::default(),
-            settle_secs: default_settle_secs(),
+            settle_secs: Self::orca_default_settle_secs(),
         }
     }
 }

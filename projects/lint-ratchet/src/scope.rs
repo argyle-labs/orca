@@ -432,16 +432,7 @@ pub(crate) fn command(program: &str) -> Command {
 
 fn run(command: &mut Command) -> Result<String, RatchetError> {
     let shown = format!("{command:?}");
-    let output = command.output().map_err(|source| RatchetError::Spawn {
-        command: shown.clone(),
-        source,
-    })?;
-    if !output.status.success() {
-        return Err(RatchetError::Command {
-            command: shown,
-            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
-        });
-    }
+    let output = utils::cmd::run_checked(command, shown)?;
     Ok(String::from_utf8_lossy(&output.stdout).into_owned())
 }
 

@@ -139,7 +139,7 @@ pub(crate) fn not_built<T>(operation: &str, issue: u32, why: &str) -> anyhow::Re
         ErrorKind::Unavailable,
         format!("{operation} is not built yet: {why} Tracked in {ISSUES}{issue}"),
     )
-    .with_code("view.not_implemented")
+    .with_code(contract::ErrorCode::ViewNotImplemented)
     .into())
 }
 

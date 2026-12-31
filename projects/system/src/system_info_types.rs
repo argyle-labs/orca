@@ -1,5 +1,6 @@
 #[derive::snake_aliases]
 #[derive::orca_struct(
+    omit_empty,
     default,
     description = "Cross-platform OS / hardware / process / network snapshot. Every field is optional so the same shape works on macOS, Linux, and (eventually) Windows — a collector failure leaves the field `None` rather than breaking the whole report."
 )]
@@ -52,14 +53,12 @@ pub struct SystemInfoReport {
 
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Capabilities the detector observed on this host (e.g. `\"docker\"`, `\"vm-host\"`, `\"lxc-host\"`, `\"backup-target\"`, `\"gpu-nvidia\"`). Empty when none were detected. Compared against `expected_capabilities(system_type)` (a static table in the server crate) to produce anomaly badges in the UI."
     )]
     pub detected_capabilities: Vec<String>,
 
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Parallel-indexed human labels for `detected_capabilities`. Same length and ordering as `detected_capabilities`; empty when that vector is empty. Server-owned for the same reason as `system_type_label`."
     )]
     pub capability_labels: Vec<String>,
@@ -99,13 +98,11 @@ pub struct SystemInfoReport {
     pub swap_used_mb: Option<u64>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "GPUs detected on this host (NVIDIA via nvidia-smi; AMD via sysfs)."
     )]
     pub gpus: Vec<GpuInfo>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Host GIDs owning `/dev/kfd` and `/dev/dri/renderD*`, for AMD ROCm container `group_add`. Numeric because containers resolve group names against the image's `/etc/group`."
     )]
     pub amd_gpu_device_gids: Vec<u32>,
@@ -141,14 +138,12 @@ pub struct SystemInfoReport {
 
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Top processes by CPU usage at snapshot time. Capped at 10 entries (drawer renders them as a click-to-histogram table; widening the list is cheap server-side but wastes wire bytes the UI can't usefully render). Empty when sysinfo failed to enumerate."
     )]
     pub top_processes: Vec<TopProcess>,
 
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Rolling time-series — last N samples from this host's history ring (`~/.orca/history/system.jsonl`). Capped at ~720 points (≈1 h at the 5 s refresh cadence). Empty until the background refresher has written at least one tick."
     )]
     pub history: Vec<SystemHistoryPoint>,
@@ -185,7 +180,7 @@ pub struct SystemInfoReport {
     )]
     pub mesh_port: Option<u16>,
 
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub interfaces: Vec<NetIfaceDto>,
     #[orca(optional)]
     pub primary_ipv4: Option<String>,
@@ -210,20 +205,19 @@ pub struct SystemInfoReport {
     pub parent_kind: Option<String>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "Things this host claims to host (VMs it runs, containers under its docker socket, LXCs, etc.). Populated by colocated provider plugins (proxmox, unraid, docker, ...). Each entry's `macs` is the join key the inference layer matches against other peers' `interfaces[].mac`. `TopologyClaim` lives in `contract` so plugins can emit it without depending on `system`."
     )]
     pub claims: Vec<contract::TopologyClaim>,
 }
 
-#[derive::orca_struct(verbatim)]
+#[derive::orca_struct(omit_empty, verbatim)]
 pub struct NetIfaceDto {
     pub name: String,
     #[orca(optional)]
     pub mac: Option<String>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub ipv4: Vec<String>,
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub ipv6: Vec<String>,
     #[orca(default, description = "True for loopback interfaces (lo / lo0).")]
     pub loopback: bool,
@@ -376,6 +370,7 @@ mod tests {
 
 #[derive::camel_aliases]
 #[derive::orca_struct(
+    omit_empty,
     default,
     verbatim,
     description = "Lean topology facts surfaced on the roster's `system.detail` and carried through the mesh roster (`MeshPeerDto`/`MeshInstance`) so parent-inference, cluster grouping, and host-card rendering work without fetching the fat `SystemInfoReport`. Every field here is one the roster/topology consumers actually read — the heavy host facts (hardware, processes, interfaces, history, charts) live on `system.info.detail` and are never dialed on a read path. Projected from a collected `SystemInfoReport` via `From`."
@@ -418,7 +413,6 @@ pub struct TopologyFacts {
     pub primary_ipv6: Option<String>,
     #[orca(
         default,
-        skip_if = "Vec::is_empty",
         description = "This host's interface MACs — the join key inference matches against other peers' claims."
     )]
     pub macs: Vec<String>,

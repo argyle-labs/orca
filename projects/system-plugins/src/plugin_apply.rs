@@ -25,19 +25,18 @@ pub struct PluginApplyRequest {
     pub payload: Option<Box<RawValue>>,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginOp<'a> {
     op: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
     payload: Option<&'a RawValue>,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, no_schema, verbatim, no_clone)]
 pub struct SeamReply {
     pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -442,10 +441,9 @@ async fn apply_staged_in(
         .await??;
         run_staged(&stage, &input, caller_uid).await
     };
-    match tokio::time::timeout(timeout, run).await {
-        Ok(out) => out,
-        Err(_) => bail!("plugin did not finish within {}s", timeout.as_secs_f32()),
-    }
+    utils::time::bounded(timeout, "plugin run", run)
+        .await
+        .map_err(|_| anyhow::anyhow!("plugin did not finish within {}s", timeout.as_secs_f32()))?
 }
 
 async fn run_staged(stage: &Stage, input: &[u8], caller_uid: u32) -> Result<ApplyOutcome> {

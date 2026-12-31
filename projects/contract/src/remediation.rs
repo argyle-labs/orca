@@ -68,12 +68,13 @@ pub struct FollowUpCall {
 }
 
 #[derive::orca_struct(
+    omit_empty,
     eq,
     default,
     description = "What finishes the action: values to pass back, a read that proves the steps took effect, and the call orca retries once they have."
 )]
 pub struct Completion {
-    #[orca(default, skip_if = "Vec::is_empty")]
+    #[orca(default)]
     pub inputs: Vec<CompletionInput>,
     #[orca(optional)]
     pub check: Option<FollowUpCall>,
@@ -483,7 +484,12 @@ mod tests {
 
         let e = OrcaError::from(b);
         assert_eq!(e.kind, crate::ErrorKind::Unavailable);
-        assert_eq!(e.code.as_deref(), Some("unraid.vm_service_disabled"));
+        assert_eq!(
+            e.code,
+            Some(crate::ErrorCode::Other(
+                "unraid.vm_service_disabled".to_owned()
+            ))
+        );
         assert!(e.remediation.is_some());
     }
 

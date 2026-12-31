@@ -2058,7 +2058,11 @@ async fn storage_quota_list(
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<StorageQuotaListOutput> {
     let out = quota_list(ctx.config.env.home.as_deref()).await?;
-    if ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin")) {
+    if ctx.owner_cli()
+        || ctx
+            .relay_caller()
+            .is_some_and(|c| c.satisfies(contract::roles::RoleName::Admin.as_str()))
+    {
         Ok(out)
     } else {
         Ok(without_policy(out))
@@ -2728,11 +2732,10 @@ fn validate(cfg: &QuotaConfig, home: Option<&Path>, check_bases: bool) -> anyhow
     Ok(())
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[derive::orca_struct(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct StorageQuotaConfigUpsertArgs {
     #[arg(long)]
-    #[orca(skip_if_none)]
     #[orca(
         description = "`fleet`, `class:<name>` (e.g. `class:ci-runner`) or `member:<id>`; the most specific scope wins per field and per path class. Defaults to this member."
     )]
@@ -2742,11 +2745,10 @@ pub struct StorageQuotaConfigUpsertArgs {
     pub config: QuotaConfig,
 }
 
-#[derive::orca_struct(no_clone)]
+#[derive::orca_struct(omit_empty, no_clone)]
 pub struct StorageQuotaConfigUpsertOutput {
     pub scope: String,
     pub config: QuotaConfig,
-    #[orca(skip_if_none)]
     pub warning: Option<String>,
 }
 

@@ -16,12 +16,12 @@ impl Reconciled {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim, no_debug)]
+#[derive::orca_struct(omit_empty, no_schema, eq, verbatim, no_debug)]
 pub struct McpEntry {
     #[serde(rename = "type")]
     pub transport: String,
     pub url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default)]
     pub headers: Option<McpHeaders>,
 }
 

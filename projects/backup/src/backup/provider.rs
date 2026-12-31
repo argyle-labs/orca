@@ -3,41 +3,59 @@ use std::sync::{Arc, LazyLock, RwLock};
 use utils::sync::RwLockExt;
 
 use anyhow::Result;
+use contract::backup::wire::DOMAIN_KIND;
 use contract::{BoxFuture, ToolCtx};
 
 pub use contract::backup::BackupOutcome;
 
+#[derive::orca_seam(
+    path = contract::seam,
+    domain = DOMAIN_KIND,
+    register = register_provider,
+    deregister = deregister_provider,
+    scope = Claimed,
+    state(
+        title: String = super::proxy::kind_title?,
+        syncable: bool = super::proxy::syncable,
+    ),
+    map_err = super::proxy::seam_error,
+)]
 pub trait BackupProvider: Send + Sync {
+    #[orca_seam(name)]
     fn kind(&self) -> &str;
 
+    #[orca_seam(field = title)]
     fn title(&self) -> &str {
         self.kind()
     }
 
+    #[orca_seam(proxy)]
     fn instances(&self) -> Result<Vec<String>> {
         Ok(vec!["default".to_owned()])
     }
 
+    #[orca_seam(named, after = super::proxy::layout_or_flat)]
     fn layout(&self, instance: &str) -> Vec<String> {
         vec![self.kind().to_owned(), instance.to_owned()]
     }
 
+    #[orca_seam(field = syncable)]
     fn syncable(&self) -> bool {
         false
     }
 
     fn backup<'a>(
         &'a self,
-        payload_dir: &'a Path,
+        #[orca_seam(rename = "payload_dir")] payload_dir: &'a Path,
         instance: &'a str,
-        ctx: &'a ToolCtx,
+        #[orca_seam(skip)] ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<BackupOutcome>>;
 
     fn restore<'a>(
         &'a self,
-        payload_dir: &'a Path,
+        #[orca_seam(rename = "payload_dir")] payload_dir: &'a Path,
         instance: &'a str,
-        ctx: &'a ToolCtx,
+        #[orca_seam(skip)] ctx: &'a ToolCtx,
     ) -> BoxFuture<'a, Result<()>>;
 }
 

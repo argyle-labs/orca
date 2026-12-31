@@ -38,10 +38,15 @@ impl Channels {
             .header("content-type", "application/json")
             .body(Body::from(body.to_owned()))
             .unwrap();
-        let response = dispatch::v1::router(Arc::new(self.ctx.clone()))
-            .oneshot(request)
-            .await
-            .unwrap();
+        let response = dispatch::v1::router(
+            Arc::new(self.ctx.clone()),
+            super::watch_upgrade,
+            super::middleware::reauthenticate,
+        )
+        .unwrap()
+        .oneshot(request)
+        .await
+        .unwrap();
         let status = response.status();
         let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
             .await
@@ -167,7 +172,7 @@ async fn settings_get_and_patch_agree_over_rest_mcp_and_cli() {
         );
         let read = channels.every_channel_reads().await;
         assert_eq!(json(&cli), json(&read));
-        assert_eq!(read.timezone.as_deref(), Some("America/Chicago"));
+        assert_eq!(read.timezone, Some(contract::tz::Tz::AmericaChicago));
         assert_eq!(read.channel, Channel::Beta);
         assert!(read.auto_update);
     })
@@ -274,7 +279,22 @@ async fn every_routed_v1_operation_is_in_the_spec() {
         let (status, body) = channels.rest("GET", "/v1/openapi.json", "").await;
         assert_eq!(status, StatusCode::OK);
         let served: JsonRpcValue = serde_json::from_slice(&body).unwrap();
-        assert_eq!(served, serde_json::to_value(openapi()).unwrap());
+        assert_eq!(
+            served,
+            serde_json::to_value(dispatch::v1::document()).unwrap()
+        );
+        let declared: Vec<_> = dispatch::routes::entries()
+            .filter(|entry| entry.mount.documented())
+            .collect();
+        assert!(!declared.is_empty());
+        for entry in declared {
+            assert!(
+                served["paths"][entry.served_path()][entry.method.as_str()].is_object(),
+                "{} {} is declared but missing from /v1/openapi.json",
+                entry.method.as_str(),
+                entry.served_path()
+            );
+        }
         let routes: Vec<_> = rest_routes().collect();
         assert!(!routes.is_empty());
         for route in routes {
@@ -293,6 +313,27 @@ async fn every_routed_v1_operation_is_in_the_spec() {
                 let decoded_error = serde_json::from_slice::<contract::api::ApiError>(&body);
                 assert!(decoded_error.is_ok(), "{uri} is not routed");
             }
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unauthorized_watch_is_refused_before_any_upgrade() {
+    in_isolated_db(|| async {
+        let channels = Channels::new();
+        let watched: Vec<_> = rest_routes()
+            .filter(|route| {
+                matches!(route.method, Method::List)
+                    && tool_registry::resource::watch_route(route.path).is_some()
+            })
+            .collect();
+        assert!(!watched.is_empty());
+        for route in watched {
+            let (status, _) = channels
+                .rest("GET", &format!("{}?watch=true", route.path), "")
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{}", route.path);
         }
     })
     .await;

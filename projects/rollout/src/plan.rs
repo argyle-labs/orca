@@ -113,7 +113,7 @@ pub struct PlanTarget {
     #[orca(optional)]
     pub reason: Option<String>,
     #[orca(optional)]
-    pub updated_at: Option<String>,
+    pub updated_at: Option<utils::time::Timestamp>,
 }
 
 #[derive::orca_struct(eq)]
@@ -134,8 +134,7 @@ impl PlanRing {
     pub fn finished_at(&self) -> Option<i64> {
         self.targets
             .iter()
-            .filter_map(|t| t.updated_at.as_deref())
-            .filter_map(|at| utils::time::Timestamp::parse_rfc3339(at).ok())
+            .filter_map(|t| t.updated_at)
             .map(|t| t.unix_seconds())
             .max()
     }
@@ -195,7 +194,7 @@ pub struct RolloutPlan {
     )]
     pub forced: bool,
     pub created_at: String,
-    pub updated_at: String,
+    pub updated_at: utils::time::Timestamp,
     #[orca(
         description = "Rings in roll order: the canary first, then named rings, `fleet`, and `controller` last."
     )]
@@ -311,7 +310,7 @@ pub fn build_plan(
     for ring in &mut rings {
         ring.targets.sort_by(|a, b| a.host.cmp(&b.host));
     }
-    let now = utils::time::now_rfc3339();
+    let now = utils::time::now();
     Some(RolloutPlan {
         id: Id::mint(),
         artifact: release.artifact.clone(),
@@ -325,7 +324,7 @@ pub fn build_plan(
             PlanState::Scheduled
         },
         forced: false,
-        created_at: now.clone(),
+        created_at: now.to_rfc3339(),
         updated_at: now,
         rings,
         held,
@@ -802,7 +801,7 @@ systems = ["{GATEWAY}", "{NAS}", "{DESK}"]
         let done = 1_000_000;
         for t in &mut plan.rings[0].targets {
             t.status = RollTargetStatus::Healthy;
-            t.updated_at = utils::time::Timestamp::from_unix_seconds(done).map(|t| t.to_rfc3339());
+            t.updated_at = utils::time::Timestamp::from_unix_seconds(done);
         }
         assert!(!plan.soaked(1, done + 29 * 60));
         assert!(plan.soaked(1, done + 30 * 60));

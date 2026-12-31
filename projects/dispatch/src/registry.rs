@@ -10,7 +10,6 @@ use axum::{
     extract::{Path, Query, State, rejection::QueryRejection},
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
-    routing::post,
 };
 use utils::sync::LockExt;
 
@@ -135,12 +134,13 @@ async fn run_off_worker<T: Send + 'static>(
     f: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T> {
     let span = tracing::Span::current();
-    let permit = tokio::time::timeout(permit_wait, permits.acquire_owned())
-        .await
-        .map_err(|_| {
-            anyhow::anyhow!("timed out after {permit_wait:?} waiting for a plugin invoke thread")
-        })?
-        .map_err(|e| anyhow::anyhow!("plugin invoke pool closed: {e}"))?;
+    let permit = utils::time::bounded(
+        permit_wait,
+        "waiting for a plugin invoke thread",
+        permits.acquire_owned(),
+    )
+    .await?
+    .map_err(|e| anyhow::anyhow!("plugin invoke pool closed: {e}"))?;
     let (tx, rx) = futures::channel::oneshot::channel();
     std::thread::Builder::new()
         .name("plugin-invoke".into())
@@ -238,7 +238,8 @@ pub(crate) fn peer_selector(
 }
 
 fn invalid_peer(why: &str) -> contract::OrcaError {
-    contract::OrcaError::invalid(format!("{AMBIENT_PEER_KEY}: {why}")).with_code("args.invalid")
+    contract::OrcaError::invalid(format!("{AMBIENT_PEER_KEY}: {why}"))
+        .with_code(contract::ErrorCode::ArgsInvalid)
 }
 
 pub type Ambient = (Value, Option<String>, Option<String>);
@@ -533,7 +534,7 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
                 name,
                 "runs only for a caller on this system, never for a relayed call",
             ))
-            .with_code("tool.local_only")
+            .with_code(contract::ErrorCode::ToolLocalOnly)
             .into());
         }
         return tool.run_json(args, ctx).await;
@@ -565,7 +566,7 @@ fn refuse_unverifiable_remote_dry_run(name: &str, system: &str, args: &Value) ->
         format!("{name}: a dry run can't be verified on system {system}; run it without dryRun")
     };
     Err(contract::OrcaError::invalid(msg)
-        .with_code("args.invalid")
+        .with_code(contract::ErrorCode::ArgsInvalid)
         .into())
 }
 
@@ -593,7 +594,7 @@ fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
         || crate::vpn_surface::vpn_owns(name);
     if known_here {
         return contract::OrcaError::invalid(format!("{name} does not support dryRun"))
-            .with_code("args.invalid");
+            .with_code(contract::ErrorCode::ArgsInvalid);
     }
     let msg = ctx.peer().map_or_else(
         || format!("{name} is not available on this system; cannot verify dryRun support"),
@@ -604,7 +605,7 @@ fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
             )
         },
     );
-    contract::OrcaError::invalid(msg).with_code("args.invalid")
+    contract::OrcaError::invalid(msg).with_code(contract::ErrorCode::ArgsInvalid)
 }
 
 async fn dispatch_fixed_surfaces(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
@@ -755,10 +756,11 @@ pub async fn dispatch_text(name: &str, args: Value, ctx: &ToolCtx) -> Result<Str
 }
 
 #[cfg(feature = "server")]
-pub fn axum_router(ctx: Arc<ToolCtx>) -> Router {
-    Router::new()
-        .route("/{name}", post(http_dispatch))
-        .with_state(ToolHttpState { ctx })
+pub fn axum_router(ctx: Arc<ToolCtx>) -> Result<Router> {
+    crate::routes::router(
+        crate::routes::RouteMount::Tools,
+        &crate::routes::RouteStates::default().with(ToolHttpState { ctx }),
+    )
 }
 
 #[cfg(feature = "server")]
@@ -785,6 +787,7 @@ struct DispatchRequest {
 }
 
 #[cfg(feature = "server")]
+#[derive::orca_route(POST, "/{name}", auth = Session, mount = Tools, state = ToolHttpState, crate = crate)]
 async fn http_dispatch(
     State(state): State<ToolHttpState>,
     request: DispatchRequest,
@@ -801,7 +804,7 @@ async fn http_dispatch(
     let Query(query) = query.map_err(|e| {
         orca_error_response(
             &contract::OrcaError::invalid(format!("invalid query string: {e}"))
-                .with_code("args.invalid"),
+                .with_code(contract::ErrorCode::ArgsInvalid),
         )
     })?;
     apply_dry_run_query(&query, &mut args).map_err(|e| orca_error_response(&e))?;
@@ -816,7 +819,7 @@ async fn http_dispatch(
         .or(body_correlation_id);
     if peer.is_none() && !dispatchable(&name, &args) {
         let oe = contract::OrcaError::not_found(format!("unknown tool: {name}"))
-            .with_code("tool.unknown");
+            .with_code(contract::ErrorCode::ToolUnknown);
         return Err(orca_error_response(&oe));
     }
     let mut ctx = http_caller_ctx(
@@ -920,7 +923,8 @@ fn apply_dry_run_query(
     args: &mut Value,
 ) -> std::result::Result<(), contract::OrcaError> {
     let field = contract::plan::DRY_RUN_FIELD;
-    let invalid = |msg: String| contract::OrcaError::invalid(msg).with_code("args.invalid");
+    let invalid =
+        |msg: String| contract::OrcaError::invalid(msg).with_code(contract::ErrorCode::ArgsInvalid);
     let mut values = query.iter().filter(|(k, _)| k == field).map(|(_, v)| v);
     let Some(raw) = values.next() else {
         return Ok(());
@@ -1939,6 +1943,7 @@ mod tests {
             ))
             .unwrap();
         let resp = axum_router(Arc::new(make_ctx()))
+            .unwrap()
             .oneshot(req)
             .await
             .unwrap();
@@ -2257,7 +2262,7 @@ mod tests {
         use tower::ServiceExt;
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
 
-        let router = axum_router(Arc::new(make_ctx()));
+        let router = axum_router(Arc::new(make_ctx())).unwrap();
         let req = AxumReq::builder()
             .method("POST")
             .uri("/ghost.tool")
@@ -2456,7 +2461,7 @@ mod tests {
 
     fn plan_code(err: &anyhow::Error) -> Option<String> {
         err.downcast_ref::<contract::OrcaError>()
-            .and_then(|e| e.code.clone())
+            .and_then(|e| e.code.as_ref().map(ToString::to_string))
     }
 
     #[tokio::test]
@@ -2724,7 +2729,7 @@ mod tests {
         use axum::http::Request as AxumReq;
         use tower::ServiceExt;
 
-        let router = axum_router(Arc::new(make_ctx()));
+        let router = axum_router(Arc::new(make_ctx())).unwrap();
         let req = AxumReq::builder()
             .method("POST")
             .uri(uri)
@@ -2763,6 +2768,7 @@ mod tests {
                 req = req.header("x-forwarded-for", ip).header("x-real-ip", ip);
             }
             let resp = axum_router(Arc::new(local.clone()))
+                .unwrap()
                 .oneshot(req.body(Body::from("{}")).unwrap())
                 .await
                 .unwrap();
@@ -3089,7 +3095,7 @@ mod tests {
         use tower::ServiceExt;
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
 
-        let router = axum_router(Arc::new(roster_ctx()));
+        let router = axum_router(Arc::new(roster_ctx())).unwrap();
         let req = AxumReq::builder()
             .method("POST")
             .uri("/ghost.tool")
@@ -3286,7 +3292,7 @@ mod tests {
 
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
-        let router = axum_router(Arc::new(make_ctx().with_auth(identity("host_admin"))));
+        let router = axum_router(Arc::new(make_ctx().with_auth(identity("host_admin")))).unwrap();
         let post = || {
             AxumReq::builder()
                 .method("POST")
@@ -3339,7 +3345,7 @@ mod tests {
         let mut ctx = make_ctx().with_auth(identity("host_admin"));
         let spy: Arc<dyn RemoteExec> = Arc::new(SpyExec);
         ctx.register_service(spy);
-        let router = axum_router(Arc::new(ctx));
+        let router = axum_router(Arc::new(ctx)).unwrap();
         let post = |unbound: bool| {
             let mut req = AxumReq::builder()
                 .method("POST")

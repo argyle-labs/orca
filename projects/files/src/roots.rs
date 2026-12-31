@@ -16,7 +16,11 @@ pub enum RootScope {
 impl RootScope {
     #[must_use]
     pub fn for_ctx(ctx: &contract::ToolCtx) -> Self {
-        if ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies("admin")) {
+        if ctx.owner_cli()
+            || ctx
+                .relay_caller()
+                .is_some_and(|c| c.satisfies(contract::roles::RoleName::Admin.as_str()))
+        {
             Self::Admin
         } else {
             Self::Standard

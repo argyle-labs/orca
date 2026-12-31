@@ -14,14 +14,13 @@ use system::system_id::SystemId;
 pub const LLM_TAG: &str = "llm";
 pub const OPENAI_COMPATIBLE: &str = "openai-compatible";
 
-#[derive::orca_struct(eq)]
+#[derive::orca_struct(omit_empty, eq)]
 pub struct Endpoint {
     pub id: String,
     pub instance_id: String,
     pub url: String,
     pub protocol: String,
     pub tags: BTreeSet<String>,
-    #[orca(skip_if_none)]
     pub label: Option<String>,
     #[orca(
         description = "The system that created the endpoint; only it can repoint or delete it fleet-wide."

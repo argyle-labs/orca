@@ -14,23 +14,21 @@ pub struct McpServerEntry {
     pub enabled: bool,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, verbatim, no_clone)]
 pub struct MappingEntry {
     pub orca_tool: String,
     pub mcp_name: String,
     pub external_tool: String,
     pub match_type: String,
-    #[orca(skip_if_none)]
     pub confidence: Option<f64>,
     pub enabled: bool,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[derive::orca_struct(omit_empty, verbatim, no_clone)]
 pub struct SyncToolsServerEntry {
     pub server: String,
     pub added: u32,
     pub skipped: u32,
-    #[orca(skip_if_none)]
     pub error: Option<String>,
 }
 

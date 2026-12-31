@@ -191,14 +191,15 @@ async fn reserve_body_budget(
 ) -> Result<OwnedSemaphorePermit> {
     let total = u32::try_from(budget.available_permits()).unwrap_or(u32::MAX);
     let bytes = u32::try_from(bytes.min(BODY_BUDGET_BYTES)).unwrap_or(u32::MAX);
-    match tokio::time::timeout(wait, budget.acquire_many_owned(bytes)).await {
-        Ok(Ok(permit)) => Ok(permit),
-        Ok(Err(_)) => Err(anyhow!("http.request: in-flight body budget closed")),
-        Err(_) => Err(anyhow!(
-            "http.request: in-flight body budget exhausted; waited {}s for {bytes} bytes ({total} were free)",
-            wait.as_secs()
-        )),
-    }
+    utils::time::bounded(wait, "http.request: in-flight body budget", budget.acquire_many_owned(bytes))
+        .await
+        .map_err(|_| {
+            anyhow!(
+                "http.request: in-flight body budget exhausted; waited {}s for {bytes} bytes ({total} were free)",
+                wait.as_secs()
+            )
+        })?
+        .map_err(|_| anyhow!("http.request: in-flight body budget closed"))
 }
 
 async fn reserve_plugin_body_budget(

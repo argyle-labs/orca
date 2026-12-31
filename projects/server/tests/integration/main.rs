@@ -1,5 +1,6 @@
 mod common;
 mod daemon_test;
+mod declared_routes;
 mod http;
 mod http_api_v1;
 mod http_open_endpoints;

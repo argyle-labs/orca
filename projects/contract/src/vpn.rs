@@ -85,7 +85,9 @@ pub struct PortForwardArgs {
     pub port_forward: PortForwardReq,
 }
 
+#[derive::orca_seam(domain = "vpn", register = register_provider, deregister = deregister_provider)]
 pub trait VpnProvider: Send + Sync {
+    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn session(&self, req: SessionReq) -> BoxFuture<'_, Result<Session>>;
@@ -135,19 +137,7 @@ pub async fn port_forward(args: PortForwardArgs) -> Result<PortForward> {
 }
 
 #[cfg(feature = "in-process")]
-pub type InvokeThunk = Arc<
-    dyn Fn(
-            &str,
-            JsonRpcValue,
-            Option<crate::invocation_scope::BackendCall>,
-        ) -> std::result::Result<JsonRpcValue, JsonRpcValue>
-        + Send
-        + Sync
-        + 'static,
->;
-
-pub const SESSION_OP: &str = "session";
-pub const PORT_FORWARD_OP: &str = "port_forward";
+pub use crate::backend_thunk::InvokeThunk;
 
 pub async fn dispatch_op(
     provider: &dyn VpnProvider,
@@ -155,14 +145,14 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        SESSION_OP => {
+        VpnProviderOp::SESSION => {
             let out = provider
                 .session(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        PORT_FORWARD_OP => {
+        VpnProviderOp::PORT_FORWARD => {
             let out = provider
                 .port_forward(decode_args(op, args)?)
                 .await
@@ -170,63 +160,6 @@ pub async fn dispatch_op(
             encode_reply(&out)
         }
         other => Err(op_error(format!("unknown vpn op: {other}"))),
-    }
-}
-
-#[cfg(feature = "in-process")]
-pub fn register_from_def(name: String, invoke: InvokeThunk) -> Result<()> {
-    register_provider(Arc::new(VpnProxy { name, invoke }));
-    Ok(())
-}
-
-#[cfg(feature = "in-process")]
-struct VpnProxy {
-    name: String,
-    invoke: InvokeThunk,
-}
-
-#[cfg(feature = "in-process")]
-impl VpnProxy {
-    fn call<T: for<'de> serde::Deserialize<'de>>(
-        &self,
-        op: &'static str,
-        args: JsonRpcValue,
-    ) -> BoxFuture<'_, Result<T>> {
-        let invoke = Arc::clone(&self.invoke);
-        let name = self.name.clone();
-        Box::pin(async move {
-            let call = crate::invocation_scope::capture("vpn", &name);
-            let out = utils::task::blocking(
-                || format!("vpn '{name}' {op}"),
-                move || invoke(op, args, call),
-            )
-            .await?
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "vpn '{name}' {op} failed: {}",
-                    crate::render_invoke_error(&e)
-                )
-            })?;
-            serde_json::from_value(out)
-                .map_err(|e| anyhow::anyhow!("vpn '{name}' {op} returned invalid JSON: {e}"))
-        })
-    }
-}
-
-#[cfg(feature = "in-process")]
-impl VpnProvider for VpnProxy {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn session(&self, req: SessionReq) -> BoxFuture<'_, Result<Session>> {
-        let args = serde_json::to_value(&req).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(SESSION_OP, args)
-    }
-
-    fn port_forward(&self, req: PortForwardReq) -> BoxFuture<'_, Result<PortForward>> {
-        let args = serde_json::to_value(&req).unwrap_or_else(|_| serde_json::json!({}));
-        self.call(PORT_FORWARD_OP, args)
     }
 }
 
@@ -354,7 +287,7 @@ mod tests {
     #[tokio::test]
     async fn subprocess_errors_and_bad_json_are_rendered() {
         let invoke: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
-            SESSION_OP => Err(serde_json::json!("auth rejected")),
+            VpnProviderOp::SESSION => Err(serde_json::json!("auth rejected")),
             _ => Err(serde_json::json!({"code": 7})),
         });
         register_from_def("tprov-rt-err".into(), invoke).unwrap();
@@ -398,7 +331,7 @@ mod tests {
         assert_eq!(err, serde_json::json!("unknown vpn op: teardown"));
         let err = dispatch_op(
             &FakeVpn,
-            PORT_FORWARD_OP,
+            VpnProviderOp::PORT_FORWARD,
             serde_json::json!({"server_cn": 1}),
         )
         .await

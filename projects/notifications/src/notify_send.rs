@@ -34,11 +34,10 @@ pub struct NotifySendArgs {
     pub click: Option<String>,
 }
 
-#[derive::orca_struct(no_clone, crate = ::macro_runtime)]
+#[derive::orca_struct(omit_empty, no_clone, crate = ::macro_runtime)]
 pub struct NotifySendBackendResult {
     pub backend: String,
     pub ok: bool,
-    #[orca(skip_if_none)]
     pub error: Option<String>,
 }
 

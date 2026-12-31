@@ -247,6 +247,7 @@ fn usage(d: &system::host::DiskPressure) -> Progress {
 pub(crate) const FREE_UP_SPACE: &str = "Free up space\u{2026}";
 
 #[derive::orca_struct(
+    omit_empty,
     serialize_only,
     no_schema,
     no_clone,
@@ -254,7 +255,6 @@ pub(crate) const FREE_UP_SPACE: &str = "Free up space\u{2026}";
     rename_all = "camelCase"
 )]
 struct CleanupArgs<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
     system_id: Option<&'a str>,
     classes: &'a [system_storage::disk_guard::CleanupClass],
 }
