@@ -1,18 +1,17 @@
 #!/bin/sh
 set -eu
+if [ -n "${UNITS:-}" ]; then
+  exec cargo "$@" --message-format=json-render-diagnostics > "$UNITS"
+fi
 target=${CARGO_TARGET_DIR:?}
-toolchain=$(rustc -vV)
+toolchain=$(
+  rustc -vV
+  cargo chef --version
+  printf '%s\n' "${ORCA_DEPS_BASE:?}"
+  env | sed -n -E '/^(RUSTFLAGS|RUSTC_WRAPPER|CARGO_[A-Z0-9_]*(RUSTFLAGS|LINKER))=/p' | sort
+)
 [ "$(cat "$target/.toolchain" 2>/dev/null)" = "$toolchain" ] || find "$target" -mindepth 1 -delete
-cargo chef cook --recipe-path /recipe.json "$@"
-crates=" $(sed -n 's/^name = "\(.*\)"$/\1/p' Cargo.lock | tr '\n-' ' _') "
-find "$target" -mindepth 3 -maxdepth 4 \( -path '*/.fingerprint/*' -o -path '*/build/*' -o -path '*/deps/*' \) -prune -print |
-  while IFS= read -r unit; do
-    name=${unit##*/}
-    name=${name%%.*}
-    name=$(printf '%s' "${name%-*}" | tr - _)
-    case "$crates" in
-      *" $name "* | *" ${name#lib} "*) ;;
-      *) rm -rf "$unit" ;;
-    esac
-  done
+UNITS=$(mktemp)
+CARGO=$(command -v "$0") UNITS=$UNITS cargo-chef chef cook --recipe-path /recipe.json "$@"
+prune-units "$target" "$UNITS"
 printf '%s\n' "$toolchain" > "$target/.toolchain"

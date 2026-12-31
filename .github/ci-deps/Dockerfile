@@ -3,11 +3,13 @@ ARG COOK=cook
 ARG SEED
 FROM ${BASE} AS chef
 ARG CARGO_CHEF_VERSION=0.1.73
-RUN cargo install --locked "cargo-chef@${CARGO_CHEF_VERSION}"
+ADD --checksum=sha256:893a5737c9de98e18a001476d9900f916565088201b2f589b69ae51853c40445 \
+    https://github.com/LukeMathWalker/cargo-chef/releases/download/v${CARGO_CHEF_VERSION}/cargo-chef-x86_64-unknown-linux-musl.tar.gz /tmp/cargo-chef.tgz
+RUN tar -xzf /tmp/cargo-chef.tgz -C /usr/local/cargo/bin cargo-chef && rm /tmp/cargo-chef.tgz
 WORKDIR /src
 
-FROM chef AS unseeded
-RUN mkdir -p /opt/orca-deps-target
+FROM scratch AS unseeded
+COPY .github/ci-deps/unseeded /opt/orca-deps-target
 
 FROM ${SEED:-unseeded} AS seed
 
@@ -15,13 +17,19 @@ FROM chef AS planner
 COPY . .
 RUN cargo chef prepare --recipe-path /recipe.json
 
+FROM scratch AS recipe-json
+COPY --from=planner /recipe.json /recipe.json
+
 FROM chef AS recipe
+ARG BASE
 COPY --from=planner /recipe.json /recipe.json
 COPY rust-toolchain.toml /src/
 COPY .cargo /src/.cargo
 COPY --from=seed /opt/orca-deps-target /opt/orca-deps-target
 COPY .github/ci-deps/seeded-cook.sh /usr/local/bin/seeded-cook
-ENV CARGO_TARGET_DIR=/opt/orca-deps-target \
+COPY .github/ci-deps/prune-units.sh /usr/local/bin/prune-units
+ENV ORCA_DEPS_BASE=${BASE} \
+    CARGO_TARGET_DIR=/opt/orca-deps-target \
     CARGO_INCREMENTAL=0 \
     CARGO_NET_GIT_FETCH_WITH_CLI=true \
     CARGO_HTTP_MULTIPLEXING=false \
@@ -61,5 +69,5 @@ FROM ${BASE}
 ARG DEPS_TAG
 COPY --from=cooked /usr/local/cargo/registry /usr/local/cargo/registry
 COPY --from=cooked /opt/orca-deps-target /opt/orca-deps-target
-RUN printf '%s\n' "$DEPS_TAG" > /opt/orca-deps-target/.complete
+RUN printf '%s\n' "${DEPS_TAG:?}" > /opt/orca-deps-target/.complete
 ENV CI_PREBUILT_TARGET=/opt/orca-deps-target

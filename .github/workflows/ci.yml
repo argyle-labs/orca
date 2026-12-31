@@ -570,6 +570,7 @@ jobs:
       missing: ${{ steps.pick.outputs.missing }}
       seed: ${{ steps.pick.outputs.seed }}
       seed-tag: ${{ steps.pick.outputs.seed-tag }}
+      base: ${{ steps.pick.outputs.base }}
     steps:
       - uses: actions/checkout@v4
       - name: Pick the dependency image
@@ -577,7 +578,7 @@ jobs:
         uses: argyle-labs/.github/.github/actions/deps-image@main
         with:
           name: argyle-labs/orca-ci-deps
-          extra: ci-rust:1.95.0
+          base: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
           registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
           registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
           username: ${{ secrets.CI_REGISTRY_USER }}
@@ -595,10 +596,10 @@ jobs:
         with:
           name: argyle-labs/orca-ci-deps
           tag: ${{ needs.deps-image.outputs.tag }}
-          extra-tags: ${{ needs.deps-image.outputs.seed-tag }}
+          extra-tags: ${{ github.ref == 'refs/heads/main' && needs.deps-image.outputs.seed-tag || '' }}
           file: .github/ci-deps/Dockerfile
           build-args: |
-            BASE=${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+            BASE=${{ needs.deps-image.outputs.base }}
             DEPS_TAG=${{ needs.deps-image.outputs.tag }}
             SEED=${{ needs.deps-image.outputs.seed }}
           registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
