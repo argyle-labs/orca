@@ -70,6 +70,9 @@ yet; clients re-read the list.
 A resource's reads need `any` and its writes need `admin` unless the resource
 says otherwise below.
 
+A refusal's message is generic and carries a `ref` to its audit record. Admins
+and super-admins also get the reason in the error's `detail`.
+
 ## Settings
 
 Fields, verbs and filters: [`settings`](api/settings.md).

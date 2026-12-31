@@ -138,10 +138,10 @@ fn declared(tool: &str, tool_calls: &[String]) -> bool {
 }
 
 fn forbidden(principal: &str, tool: &str, why: &str) -> anyhow::Error {
-    contract::OrcaError::forbidden(contract::refusal::deny(
+    contract::refusal::denied(
         &format!("tool.call {tool}"),
         &format!("plugin '{principal}': {why}"),
-    ))
+    )
     .into()
 }
 

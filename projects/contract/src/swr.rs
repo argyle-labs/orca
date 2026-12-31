@@ -236,6 +236,7 @@ impl<T> Cached<T> {
             context: None,
             field: None,
             remediation: None,
+            detail: None,
         }
         .into()
     }

@@ -80,6 +80,12 @@ pub struct OrcaError {
         description = "How to unblock the failure, when the tool knows. Carried intact through REST, MCP, and plugin transport rather than flattened to text."
     )]
     pub remediation: Option<Box<crate::remediation::Remediation>>,
+    #[orca(
+        optional,
+        description = "Why a refusal was made. It reaches a caller only through `ApiError`, and only for admins and super-admins."
+    )]
+    #[orca(skip_serializing)]
+    pub detail: Option<String>,
 }
 
 impl OrcaError {
@@ -97,7 +103,14 @@ impl OrcaError {
             context: None,
             field: None,
             remediation: None,
+            detail: None,
         }
+    }
+
+    #[must_use]
+    pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
+        self.detail = Some(detail.into());
+        self
     }
 
     pub fn blocked(

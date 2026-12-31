@@ -236,13 +236,13 @@ pub struct ToolWrapper<T>(pub PhantomData<fn() -> T>);
 
 fn authorize_call<T: OrcaTool>(args: &Value, ctx: &ToolCtx) -> Result<()> {
     if ctx.has_no_role() && T::REQUIRED_ROLE != "any" {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             T::NAME,
             &format!(
                 "requires role '{}'; a token with no resolvable user has no role",
                 T::REQUIRED_ROLE
             ),
-        ))
+        )
         .into());
     }
     if let Some(caller) = ctx.relay_caller()
@@ -252,7 +252,7 @@ fn authorize_call<T: OrcaTool>(args: &Value, ctx: &ToolCtx) -> Result<()> {
         )
     {
         let Some(scope) = T::OWNER_SCOPE else {
-            return Err(contract::OrcaError::forbidden(contract::refusal::deny(
+            return Err(contract::refusal::denied(
                 T::NAME,
                 &format!(
                     "requires role '{}'; caller '{}' has '{}'",
@@ -260,17 +260,13 @@ fn authorize_call<T: OrcaTool>(args: &Value, ctx: &ToolCtx) -> Result<()> {
                     caller.username,
                     caller.role
                 ),
-            ))
+            )
             .into());
         };
         owner_check::<T>(scope, &caller, args, ctx)?;
     }
     if crate::second_factor_missing(T::REQUIRES_SECOND_FACTOR, ctx) {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-            T::NAME,
-            "requires a verified second factor",
-        ))
-        .into());
+        return Err(contract::refusal::denied(T::NAME, "requires a verified second factor").into());
     }
     Ok(())
 }

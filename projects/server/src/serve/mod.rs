@@ -1818,12 +1818,14 @@ async fn watch_socket(socket: ws::WebSocket, call: dispatch::v1::WatchCall) {
             }
         }
     };
+    let role = call.role();
     let failed = tokio::select! {
         watched = call.run(&mut frames) => watched.err(),
         () = closed => None,
     };
     if let Some(error) = failed {
-        let frame = serde_json::to_vec(&contract::api::ApiError::from(&error)).unwrap_or_default();
+        let body = contract::api::ApiError::from(&error).for_role(role.as_deref());
+        let frame = serde_json::to_vec(&body).unwrap_or_default();
         tool_registry::resource::FrameSink::send(&mut frames, frame).await;
     }
     drop(frames.0.close().await);

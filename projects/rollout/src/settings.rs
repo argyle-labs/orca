@@ -231,10 +231,10 @@ fn authorize_local_super_admin(ctx: &ToolCtx, what: &str) -> Result<()> {
         .relay_caller()
         .is_some_and(|c| contract::roles::satisfies(&c.role, LOCAL_ONLY_ROLE.as_str()));
     if !allowed || !ctx.local_transport() || ctx.relayed() || ctx.peer().is_some() {
-        return Err(OrcaError::forbidden(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             Settings::TOOLS.patch.name,
             &format!("{what} needs `{}` on this system", LOCAL_ONLY_ROLE.as_str()),
-        ))
+        )
         .into());
     }
     Ok(())

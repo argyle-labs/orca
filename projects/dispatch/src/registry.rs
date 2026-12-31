@@ -476,10 +476,10 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
     }
     if let Some(tool) = find(name) {
         if ctx.relayed() && !tool.remote_ok() {
-            return Err(contract::OrcaError::forbidden(contract::refusal::deny(
+            return Err(contract::refusal::denied(
                 name,
                 "runs only for a caller on this system, never for a relayed call",
-            ))
+            )
             .with_code(contract::ErrorCode::ToolLocalOnly)
             .into());
         }
@@ -554,11 +554,7 @@ fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
         crate::tool_roles::requires_fresh_second_factor(name),
         ctx,
     ) {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-            name,
-            "requires a verified second factor",
-        ))
-        .into());
+        return Err(contract::refusal::denied(name, "requires a verified second factor").into());
     }
     Ok(())
 }
@@ -568,10 +564,10 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
         && let Some(required) = crate::tool_roles::known_role(name)
         && required != "any"
     {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             name,
             &format!("requires role '{required}'; a token with no resolvable user has no role"),
-        ))
+        )
         .into());
     }
     let (Some(caller), Some(required)) = (ctx.relay_caller(), crate::tool_roles::known_role(name))
@@ -587,13 +583,13 @@ fn authorize_fallback_role(name: &str, ctx: &ToolCtx) -> Result<()> {
     ) {
         return Ok(());
     }
-    Err(contract::OrcaError::forbidden(contract::refusal::deny(
+    Err(contract::refusal::denied(
         name,
         &format!(
             "requires role '{required}'; caller '{}' has '{}'",
             caller.username, caller.role
         ),
-    ))
+    )
     .into())
 }
 

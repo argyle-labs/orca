@@ -938,10 +938,7 @@ mod tests {
         let err = validate_grants(&["role:admin".to_owned()], "user").unwrap_err();
         let text = err.to_string();
         assert!(text.contains("permission denied"), "{text}");
-        assert!(
-            !text.contains("admin") || contract::refusal::detail_enabled(),
-            "{text}"
-        );
+        assert!(!text.contains("admin"), "{text}");
     }
 
     #[test]

@@ -1129,11 +1129,7 @@ pub fn consume_promotion_grant(
         },
         now,
     )? {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-            "mesh.promote",
-            "already used",
-        ))
-        .into());
+        return Err(contract::refusal::denied("mesh.promote", "already used").into());
     }
     tx.execute(
         "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 1, ?1)

@@ -81,6 +81,7 @@ pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
             None => oe.message.clone(),
         };
         oe.message = refusal::reason("plugin backend", &detail);
+        oe.detail = Some(detail);
     }
     Some(oe)
 }
@@ -155,9 +156,8 @@ mod render_invoke_error_tests {
         let back = crate::invoke_error_kind(&wire).expect("typed");
         assert_eq!(back.kind, crate::ErrorKind::Forbidden);
         assert!(back.message.contains("(ref "), "{}", back.message);
-        if !crate::refusal::detail_enabled() {
-            assert!(!back.message.contains("admin"), "{}", back.message);
-        }
+        assert!(!back.message.contains("admin"), "{}", back.message);
+        assert_eq!(back.detail.as_deref(), Some("requires role admin"));
     }
 
     #[test]

@@ -42,6 +42,11 @@ impl WatchCall {
     pub async fn run(self, frames: &mut dyn FrameSink) -> anyhow::Result<()> {
         (self.watch)(self.request, &self.caller, &crate::DISPATCHER, frames).await
     }
+
+    #[must_use]
+    pub fn role(&self) -> Option<String> {
+        self.caller.ctx.caller().map(|caller| caller.role)
+    }
 }
 
 #[derive(Debug)]
@@ -115,8 +120,9 @@ fn json_reply(status: StatusCode, body: Vec<u8>) -> Response {
         .into_response()
 }
 
-fn error_reply(err: &anyhow::Error) -> Response {
-    let body = contract::api::ApiError::from(err);
+fn error_reply(err: &anyhow::Error, ctx: &ToolCtx) -> Response {
+    let role = ctx.caller().map(|caller| caller.role);
+    let body = contract::api::ApiError::from(err).for_role(role.as_deref());
     let status =
         StatusCode::from_u16(body.code.http_status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     json_reply(status, serde_json::to_vec(&body).unwrap_or_default())
@@ -158,7 +164,7 @@ async fn serve(
     };
     let mut reply = match (route.call)(call, &ctx, &crate::DISPATCHER).await {
         Ok(out) => json_reply(StatusCode::OK, out),
-        Err(e) => error_reply(&e),
+        Err(e) => error_reply(&e, &ctx),
     };
     if route.sensitive {
         reply.headers_mut().insert(
@@ -207,7 +213,7 @@ async fn serve_or_watch(
         body: Vec::new(),
     };
     if let Err(e) = authorize_watch(route, &request, &ctx).await {
-        return error_reply(&e);
+        return error_reply(&e, &ctx);
     }
     let call = WatchCall {
         watch,

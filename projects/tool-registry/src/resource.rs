@@ -323,7 +323,8 @@ async fn patch_one<R: Resource>(id: &str, changes: R::Changes, ctx: &ToolCtx) ->
         id: id.to_owned(),
         result: outcome.map_or_else(
             |e| BulkOutcome::Failed {
-                error: contract::api::ApiError::from(&e),
+                error: contract::api::ApiError::from(&e)
+                    .for_role(ctx.caller().map(|caller| caller.role).as_deref()),
             },
             |value| BulkOutcome::Applied { value },
         ),
@@ -474,12 +475,11 @@ fn authorize_reveal<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
         contract::roles::grants(&caller.role, contract::roles::Capability::Reveal)
     });
     if !allowed {
-        return Err(OrcaError::forbidden(contract::refusal::deny(
-            S::TOOL.name,
-            "this caller's role may not reveal",
-        ))
-        .with_code(contract::ErrorCode::AuthForbidden)
-        .into());
+        return Err(
+            contract::refusal::denied(S::TOOL.name, "this caller's role may not reveal")
+                .with_code(contract::ErrorCode::AuthForbidden)
+                .into(),
+        );
     }
     Ok(())
 }

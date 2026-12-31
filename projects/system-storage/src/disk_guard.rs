@@ -9,7 +9,8 @@ use crate::storage_quota::{
 };
 
 pub const CONFIG_NOUN: &str = "disk.guard";
-pub const CLEANUP_TOOL: &str = "disk.cleanup";
+pub const REPAIR_ACTION: &str = "systems.repair";
+pub const CLEANUP_TOOL: &str = REPAIR_ACTION;
 
 const GIB: u64 = 1024 * utils::bytes::MIB;
 const DAY_SECS: u64 = 86_400;

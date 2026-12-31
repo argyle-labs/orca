@@ -10,7 +10,7 @@ use container_runtime::{
 use crate::autofs::PrivilegedOp;
 use crate::disk_guard::DiskGuardConfig;
 
-pub const REPAIR_TOOL: &str = "disk.logs.repair";
+pub const REPAIR_TOOL: &str = crate::disk_guard::REPAIR_ACTION;
 pub const RUNNER_TASK_PREFIX: &str = "GITEA-ACTIONS-TASK-";
 
 const MIB: u64 = utils::bytes::MIB;
@@ -255,6 +255,10 @@ impl LogFinding {
     pub fn remedy(&self) -> contract::Remedy {
         contract::Remedy::new(format!("disk.logs.{}", self.kind.token()), &self.title)
             .cause(self.cause.clone())
+            .action(contract::Remediation::Automatic {
+                tool: REPAIR_TOOL.into(),
+                args: serde_json::json!({ "actions": self.actions }).into(),
+            })
     }
 }
 

@@ -122,21 +122,37 @@ pub struct ApiError {
     pub message: String,
     #[orca(default)]
     pub remediation: Vec<Remediation>,
+    #[orca(
+        optional,
+        description = "Why a refusal was made. Present only for admins and super-admins."
+    )]
+    pub detail: Option<String>,
+}
+
+impl ApiError {
+    #[must_use]
+    pub fn for_role(mut self, role: Option<&str>) -> Self {
+        if !matches!(role, Some("admin" | "super-admin")) {
+            self.detail = None;
+        }
+        self
+    }
 }
 
 impl From<&anyhow::Error> for ApiError {
     fn from(err: &anyhow::Error) -> Self {
-        let (code, message) = err
+        let (code, message, detail) = err
             .chain()
             .find_map(|c| c.downcast_ref::<crate::OrcaError>())
             .map_or_else(
-                || (ErrorKind::Internal, err.to_string()),
-                |oe| (oe.kind, oe.message.clone()),
+                || (ErrorKind::Internal, err.to_string(), None),
+                |oe| (oe.kind, oe.message.clone(), oe.detail.clone()),
             );
         Self {
             code,
             message,
             remediation: Vec::new(),
+            detail,
         }
     }
 }
