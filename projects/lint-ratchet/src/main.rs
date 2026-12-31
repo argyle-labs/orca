@@ -17,6 +17,7 @@ use environment::{EntryPoint, OrcaEnv};
 use error::RatchetError;
 
 fn main() -> ExitCode {
+    utils::set_build_kind!();
     match run() {
         Ok(true) => ExitCode::SUCCESS,
         Ok(false) => ExitCode::FAILURE,

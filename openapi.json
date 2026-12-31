@@ -16932,7 +16932,7 @@
           },
           "update_available": {
             "default": null,
-            "description": "True when `latest` is strictly newer than `current_version` under semver, ignoring dev-build suffixes (`-dev+g<sha>`, `-dev+local`, and the trailing `.dirty` older peers still report). Computed server-side so REST/MCP/CLI callers and the web UI all agree without re-implementing the comparator. `None` when either side is missing or unparseable.",
+            "description": "True when `latest` is strictly newer than `current_version` under semver. Always false for a dev build (`-dev+g<sha>`, `-dev+local`). Computed server-side so REST/MCP/CLI callers and the web UI all agree without re-implementing the comparator. `None` when either side is missing or unparseable.",
             "type": [
               "boolean",
               "null"
@@ -17937,7 +17937,7 @@
       "name": "LicenseRef-PolyForm-Strict-1.0.0"
     },
     "title": "orca API",
-    "version": "0.0.0"
+    "version": "1"
   },
   "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
   "openapi": "3.1.0",
