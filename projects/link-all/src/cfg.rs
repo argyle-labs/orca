@@ -1,120 +1,120 @@
-use std::collections::{BTreeMap, BTreeSet};
-use std::ffi::OsString;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
 use syn::{Attribute, Expr, Lit, Meta};
 
-use crate::Result;
-
-#[derive(Debug, Clone, Default)]
-pub struct BuildEnv {
-    features: BTreeSet<String>,
-    cfg: BTreeMap<String, BTreeSet<String>>,
-    target: String,
-}
-
-impl BuildEnv {
-    pub fn from_cargo(
-        features: &[(String, OsString)],
-        cfg: &[(String, OsString)],
-        target: &str,
-    ) -> Result<Self> {
-        let features = features
-            .iter()
-            .filter_map(|(key, _)| key.strip_prefix("CARGO_FEATURE_"))
-            .map(str::to_owned)
-            .collect();
-        let mut values = BTreeMap::new();
-        for (key, value) in cfg {
-            let Some(name) = key.strip_prefix("CARGO_CFG_") else {
-                return Err(format!("link-all: {key} is not a CARGO_CFG_ variable"));
-            };
-            let value = value
-                .to_str()
-                .ok_or_else(|| format!("link-all: {key} is not UTF-8"))?;
-            values.insert(
-                name.to_ascii_lowercase(),
-                value
-                    .split(',')
-                    .filter(|v| !v.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            );
-        }
-        Ok(Self {
-            features,
-            cfg: values,
-            target: target.to_owned(),
-        })
-    }
-
-    pub(crate) fn enables(&self, feature: &str) -> bool {
-        self.features
-            .contains(&feature.to_ascii_uppercase().replace('-', "_"))
-    }
-
-    pub(crate) fn targets(&self, key: &str, at: &Path) -> Result<bool> {
-        if !key.starts_with("cfg(") {
-            return Ok(key == self.target);
-        }
-        let unreadable = |e: syn::Error| {
-            format!(
-                "link-all: unreadable target `{key}` in {}: {e}",
-                at.display()
-            )
-        };
-        let meta: Meta = syn::parse_str(key).map_err(unreadable)?;
-        let predicate: Meta = meta
-            .require_list()
-            .map_err(unreadable)?
-            .parse_args()
-            .map_err(unreadable)?;
-        Cfg::new(self, &BTreeSet::new()).holds(&predicate, at)
-    }
-}
+use crate::LinkResult;
+use crate::cond::{Atom, Cond};
 
 pub(crate) struct Cfg<'a> {
-    env: &'a BuildEnv,
-    features: &'a BTreeSet<String>,
+    features: &'a BTreeMap<String, Cond>,
+}
+
+pub(crate) fn target(key: &str, at: &Path) -> LinkResult<Cond> {
+    let unreadable = |e: syn::Error| {
+        format!(
+            "link-all: unreadable target `{key}` in {}: {e}",
+            at.display()
+        )
+    };
+    if !key.starts_with("cfg(") {
+        return Err(format!(
+            "link-all: target `{key}` in {} names a triple; use a `cfg(...)` key",
+            at.display()
+        ));
+    }
+    let meta: Meta = syn::parse_str(key).map_err(unreadable)?;
+    let predicate: Meta = meta
+        .require_list()
+        .map_err(unreadable)?
+        .parse_args()
+        .map_err(unreadable)?;
+    Cfg::new(&BTreeMap::new()).holds(&predicate, at)
 }
 
 impl<'a> Cfg<'a> {
-    pub(crate) const fn new(env: &'a BuildEnv, features: &'a BTreeSet<String>) -> Self {
-        Self { env, features }
+    pub(crate) const fn new(features: &'a BTreeMap<String, Cond>) -> Self {
+        Self { features }
     }
 
-    pub(crate) fn has_feature(&self, feature: &str) -> bool {
-        self.features.contains(feature)
+    pub(crate) fn feature(&self, feature: &str) -> Cond {
+        self.features.get(feature).cloned().unwrap_or_default()
     }
 
-    pub(crate) fn admits(&self, attrs: &[Attribute], at: &Path) -> Result<bool> {
-        for attr in attrs.iter().filter(|attr| attr.path().is_ident("cfg")) {
-            let predicate: Meta = attr
-                .parse_args()
-                .map_err(|e| format!("link-all: unreadable #[cfg] in {}: {e}", at.display()))?;
-            if !self.holds(&predicate, at)? {
-                return Ok(false);
+    pub(crate) fn effective(
+        &self,
+        attrs: &[Attribute],
+        at: &Path,
+    ) -> LinkResult<Vec<(Meta, Cond)>> {
+        let mut metas = Vec::new();
+        for attr in attrs {
+            self.unfold(attr.meta.clone(), &Cond::always(), at, &mut metas)?;
+        }
+        Ok(metas)
+    }
+
+    fn unfold(
+        &self,
+        meta: Meta,
+        when: &Cond,
+        at: &Path,
+        metas: &mut Vec<(Meta, Cond)>,
+    ) -> LinkResult<()> {
+        let Meta::List(list) = &meta else {
+            metas.push((meta, when.clone()));
+            return Ok(());
+        };
+        if !list.path.is_ident("cfg_attr") {
+            metas.push((meta, when.clone()));
+            return Ok(());
+        }
+        let mut parts = list
+            .parse_args_with(Punctuated::<Meta, Comma>::parse_terminated)
+            .map_err(|e| format!("link-all: unreadable #[cfg_attr] in {}: {e}", at.display()))?
+            .into_iter();
+        let condition = parts
+            .next()
+            .ok_or_else(|| format!("link-all: empty #[cfg_attr] in {}", at.display()))?;
+        let when = when.and(&self.holds(&condition, at)?);
+        if !when.is_never() {
+            for part in parts {
+                self.unfold(part, &when, at, metas)?;
             }
         }
-        Ok(true)
+        Ok(())
     }
 
-    fn holds(&self, predicate: &Meta, at: &Path) -> Result<bool> {
+    pub(crate) fn admits(&self, metas: &[(Meta, Cond)], at: &Path) -> LinkResult<Cond> {
+        let mut admitted = Cond::always();
+        for (meta, when) in metas.iter().filter(|(meta, _)| meta.path().is_ident("cfg")) {
+            let predicate: Meta = meta
+                .require_list()
+                .and_then(syn::MetaList::parse_args)
+                .map_err(|e| format!("link-all: unreadable #[cfg] in {}: {e}", at.display()))?;
+            admitted = admitted.and(&when.not().or(&self.holds(&predicate, at)?));
+        }
+        Ok(admitted)
+    }
+
+    fn holds(&self, predicate: &Meta, at: &Path) -> LinkResult<Cond> {
         match predicate {
-            Meta::Path(path) => Ok(self.env.cfg.contains_key(&path_name(path))),
+            Meta::Path(path) => {
+                let name = path_name(path);
+                Ok(if name == "test" {
+                    Cond::never()
+                } else {
+                    Cond::when(Atom::Cfg(name))
+                })
+            }
             Meta::NameValue(pair) => {
                 let value = lit_str(&pair.value, at)?;
                 let name = path_name(&pair.path);
                 if name == "feature" {
-                    return Ok(self.has_feature(&value));
+                    return Ok(self.feature(&value));
                 }
-                Ok(self
-                    .env
-                    .cfg
-                    .get(&name)
-                    .is_some_and(|values| values.contains(&value)))
+                Ok(Cond::when(Atom::Cfg(format!("{name} = {value:?}"))))
             }
             Meta::List(list) => {
                 let nested = list
@@ -123,11 +123,17 @@ impl<'a> Cfg<'a> {
                 let held = nested
                     .iter()
                     .map(|m| self.holds(m, at))
-                    .collect::<Result<Vec<bool>>>()?;
+                    .collect::<LinkResult<Vec<Cond>>>()?;
                 match path_name(&list.path).as_str() {
-                    "all" => Ok(held.iter().all(|h| *h)),
-                    "any" => Ok(held.iter().any(|h| *h)),
-                    "not" => Ok(!held.iter().all(|h| *h)),
+                    "all" => Ok(held.iter().fold(Cond::always(), |acc, c| acc.and(c))),
+                    "any" => Ok(held.iter().fold(Cond::never(), |acc, c| acc.or(c))),
+                    "not" => match held.as_slice() {
+                        [single] => Ok(single.not()),
+                        _ => Err(format!(
+                            "link-all: cfg `not` takes exactly one predicate in {}",
+                            at.display()
+                        )),
+                    },
                     other => Err(format!(
                         "link-all: unknown cfg predicate `{other}` in {}",
                         at.display()
@@ -146,7 +152,7 @@ pub(crate) fn path_name(path: &syn::Path) -> String {
         .join("::")
 }
 
-pub(crate) fn lit_str(expr: &Expr, at: &Path) -> Result<String> {
+pub(crate) fn lit_str(expr: &Expr, at: &Path) -> LinkResult<String> {
     if let Expr::Lit(lit) = expr
         && let Lit::Str(text) = &lit.lit
     {

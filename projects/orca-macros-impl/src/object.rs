@@ -20,7 +20,7 @@ struct Sub {
 }
 
 #[derive(Default)]
-enum Body {
+enum ObjectKind {
     #[default]
     Shape,
     Error,
@@ -31,7 +31,7 @@ enum Body {
 #[derive(Default)]
 struct ObjectAttr {
     shape: Vec<Meta>,
-    body: Body,
+    body: ObjectKind,
     aliases: Option<Case>,
     replicate: Option<MetaList>,
     resource: Option<LitStr>,
@@ -51,8 +51,8 @@ impl ObjectAttr {
         let mut out = Self::default();
         for meta in metas {
             match &meta {
-                Meta::Path(p) if p.is_ident("error") => out.body = Body::Error,
-                Meta::Path(p) if p.is_ident("plain") => out.body = Body::Plain,
+                Meta::Path(p) if p.is_ident("error") => out.body = ObjectKind::Error,
+                Meta::Path(p) if p.is_ident("plain") => out.body = ObjectKind::Plain,
                 Meta::Path(p) if p.is_ident("singleton") => out.kind = p.get_ident().cloned(),
                 Meta::NameValue(nv) if nv.path.is_ident("aliases") => {
                     out.aliases = Some(parse_case(&nv.value)?);
@@ -69,7 +69,9 @@ impl ObjectAttr {
                     out.resource = Some(crate::lit_str(&nv.value)?);
                 }
                 Meta::List(l) if l.path.is_ident("replicate") => out.replicate = Some(l.clone()),
-                Meta::List(l) if l.path.is_ident("table") => out.body = Body::Table(l.clone()),
+                Meta::List(l) if l.path.is_ident("table") => {
+                    out.body = ObjectKind::Table(l.clone());
+                }
                 Meta::List(l) if l.path.is_ident("verbs") => {
                     out.verbs = l
                         .parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?
@@ -151,15 +153,15 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
         .as_ref()
         .map(|list| crate::replicated::expand_replicated_list(&input, list));
     let body = match &attr.body {
-        Body::Error => crate::orca_error::expand(input.clone()),
-        Body::Table(table) => {
+        ObjectKind::Error => crate::orca_error::expand(input.clone()),
+        ObjectKind::Table(table) => {
             let table: crate::endpoint_resource_attr::EndpointResourceAttr =
                 syn::parse2(table.tokens.clone())?;
             let item: syn::ItemStruct = syn::parse2(input.to_token_stream())?;
             crate::endpoint_resource_attr::expand(table, &item)?
         }
-        Body::Plain => input.to_token_stream(),
-        Body::Shape => {
+        ObjectKind::Plain => input.to_token_stream(),
+        ObjectKind::Shape => {
             let shape = &attr.shape;
             let shape: crate::plugin_struct::PluginStructAttr = syn::parse2(quote!(#(#shape),*))?;
             crate::plugin_struct::expand(&shape, input.clone())

@@ -38,6 +38,8 @@ async fn example_greet(args: GreetArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
 
 The tool registers via `inventory` at link time. If the domain crate is already a dependency of the `server` binary (most are), nothing more is needed. A brand-new crate must be added to [`projects/server/Cargo.toml`](../../projects/server/Cargo.toml) and referenced so the linker keeps its inventory entries.
 
+`projects/server/src/link_all.rs` is generated and committed; when it is stale the `orca-server` build fails and prints the `cp` command that refreshes it from `OUT_DIR`, then commit the result.
+
 ### Step 3: Verify
 
 ```bash

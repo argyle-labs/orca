@@ -4261,6 +4261,7 @@ version = "0.0.0"
 dependencies = [
  "orca-macros-impl",
  "orca-workspace-hack",
+ "proc-macro2",
  "syn 2.0.119",
  "tempfile",
  "toml 1.2.3+spec-1.1.0",
@@ -4845,6 +4846,7 @@ dependencies = [
  "orca-plugin-proto",
  "orca-plugin-toolkit",
  "orca-plugins",
+ "orca-replicate",
  "orca-rollout",
  "orca-scrub",
  "orca-service",

@@ -71,6 +71,7 @@ plugin-abi = { workspace = true }
 plugin-proto = { workspace = true }
 service = { workspace = true }
 storage = { workspace = true }
+replicate = { workspace = true }
 
 clap = { workspace = true, features = ["default"] }
 

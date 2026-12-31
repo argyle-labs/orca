@@ -4,130 +4,173 @@ use std::path::{Path, PathBuf};
 use syn::ext::IdentExt as _;
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
-use syn::visit::{self, Visit};
-use syn::{
-    Attribute, Item, ItemFn, ItemMod, ItemTrait, Macro, Meta, ReturnType, Type, UseTree, Visibility,
-};
+use syn::visit::Visit as _;
+use syn::{Item, ItemFn, ItemMod, ItemTrait, Meta, ReturnType, Type, Visibility};
 
-use crate::Result;
-use crate::cfg::{Cfg, lit_str, path_name};
-
-const ORCA_CRATES: &[&str] = &["orca", "orca_macros"];
-const SUBMITTING: &[&str] = &["object", "tool", "route"];
+use crate::LinkResult;
+use crate::cfg::{Cfg, lit_str};
+use crate::cond::Cond;
+use crate::usage::{ImportScope, MacroUsage, attrs};
 
 #[derive(Default)]
-pub(crate) struct Scan {
-    pub(crate) links: Vec<String>,
-    pub(crate) uses_macros: bool,
+pub(crate) struct SourceScan {
+    pub(crate) links: Vec<(String, Cond)>,
+    pub(crate) uses: Cond,
+    pub(crate) files: Vec<PathBuf>,
+    crates: Vec<String>,
 }
 
-struct Location {
+#[derive(Clone)]
+struct ModuleLocation {
     module: String,
     file: PathBuf,
     file_dir: PathBuf,
     child_dir: PathBuf,
     inline: bool,
+    when: Cond,
 }
 
-fn parse(path: &Path) -> Result<syn::File> {
+fn parse(path: &Path) -> LinkResult<syn::File> {
     let text = fs::read_to_string(path)
         .map_err(|e| format!("link-all: cannot read {}: {e}", path.display()))?;
     syn::parse_file(&text).map_err(|e| format!("link-all: cannot parse {}: {e}", path.display()))
 }
 
-fn parent(path: &Path) -> Result<PathBuf> {
+fn parent(path: &Path) -> LinkResult<PathBuf> {
     path.parent()
         .map(Path::to_path_buf)
         .ok_or_else(|| format!("link-all: {} has no parent", path.display()))
 }
 
-pub(crate) fn scan(root: &Path, cfg: &Cfg<'_>) -> Result<Scan> {
-    let mut scan = Scan::default();
+pub(crate) fn scan(
+    root: &Path,
+    cfg: &Cfg<'_>,
+    crates: Vec<String>,
+    when: Cond,
+) -> LinkResult<SourceScan> {
+    let mut scan = SourceScan {
+        crates,
+        ..SourceScan::default()
+    };
     let dir = parent(root)?;
-    let at = Location {
+    let at = ModuleLocation {
         module: String::new(),
         file: root.to_path_buf(),
         file_dir: dir.clone(),
         child_dir: dir,
         inline: false,
+        when,
     };
-    scan.items(&parse(root)?.items, &at, cfg)?;
+    let items = scan.read(root)?;
+    scan.items(&items, &at, cfg)?;
     Ok(scan)
 }
 
-fn orca_attr(attr: &Attribute, names: &[&str]) -> bool {
-    let segments: Vec<String> = attr
-        .path()
-        .segments
-        .iter()
-        .map(|s| s.ident.to_string())
-        .collect();
-    matches!(segments.as_slice(), [krate, name] if ORCA_CRATES.contains(&krate.as_str()) && names.contains(&name.as_str()))
-}
-
-impl Visit<'_> for Scan {
-    fn visit_attribute(&mut self, attr: &Attribute) {
-        self.uses_macros |= orca_attr(attr, SUBMITTING)
-            || (orca_attr(attr, &["seam"]) && matches!(attr.meta, Meta::List(_)));
+impl SourceScan {
+    fn read(&mut self, path: &Path) -> LinkResult<Vec<Item>> {
+        self.files.push(path.to_path_buf());
+        Ok(parse(path)?.items)
     }
 
-    fn visit_macro(&mut self, mac: &Macro) {
-        self.uses_macros |= path_name(&mac.path) == "inventory::submit";
-        visit::visit_macro(self, mac);
-    }
-}
-
-impl Scan {
-    fn items(&mut self, items: &[Item], at: &Location, cfg: &Cfg<'_>) -> Result<()> {
+    fn items(&mut self, items: &[Item], at: &ModuleLocation, cfg: &Cfg<'_>) -> LinkResult<()> {
+        let crates = self.crates.clone();
+        let scope = ImportScope::of(items, &crates);
         for item in items {
-            if !cfg.admits(attrs(item), &at.file)? {
+            let metas = cfg.effective(attrs(item), &at.file)?;
+            let admitted = at.when.and(&cfg.admits(&metas, &at.file)?);
+            if admitted.is_never() {
                 continue;
             }
             if let Item::Mod(module) = item {
-                module.attrs.iter().for_each(|a| self.visit_attribute(a));
-                self.module(module, at, cfg)?;
+                for (_, when) in metas.iter().filter(|(meta, _)| scope.marks(meta)) {
+                    self.uses = self.uses.or(&admitted.and(when));
+                }
+                let at = ModuleLocation {
+                    when: admitted,
+                    ..at.clone()
+                };
+                self.module(module, &metas, &at, cfg)?;
                 continue;
             }
-            self.visit_item(item);
+            let mut usage = MacroUsage::new(&scope, cfg, &at.file, at.when.clone());
+            usage.visit_item(item);
+            if let Some(error) = usage.error {
+                return Err(error);
+            }
+            self.uses = self.uses.or(&usage.uses);
             if let Item::Trait(seam) = item {
-                self.links.extend(seam_link(seam, at, cfg)?);
+                self.links.extend(
+                    seam_link(seam, &metas, &scope, at, cfg)?
+                        .map(|(link, when)| (link, admitted.and(&when))),
+                );
             }
             if let Item::Fn(link) = item
                 && is_domain_link(link)
             {
-                self.links.push(format!("{}::link()", at.module));
+                self.links
+                    .push((format!("{}::link()", at.module), admitted));
             }
         }
         Ok(())
     }
 
-    fn module(&mut self, module: &ItemMod, at: &Location, cfg: &Cfg<'_>) -> Result<()> {
+    fn module(
+        &mut self,
+        module: &ItemMod,
+        metas: &[(Meta, Cond)],
+        at: &ModuleLocation,
+        cfg: &Cfg<'_>,
+    ) -> LinkResult<()> {
+        let mut rest = at.when.clone();
+        for (meta, when) in metas
+            .iter()
+            .filter(|(meta, _)| meta.path().is_ident("path"))
+        {
+            let explicit = meta
+                .require_name_value()
+                .map_err(|e| format!("link-all: malformed #[path] in {}: {e}", at.file.display()))
+                .and_then(|pair| lit_str(&pair.value, &at.file))?;
+            let chosen = rest.and(when);
+            rest = rest.and(&when.not());
+            if !chosen.is_never() {
+                let at = ModuleLocation {
+                    when: chosen,
+                    ..at.clone()
+                };
+                self.module_at(module, Some(&explicit), &at, cfg)?;
+            }
+        }
+        if rest.is_never() {
+            return Ok(());
+        }
+        let at = ModuleLocation {
+            when: rest,
+            ..at.clone()
+        };
+        self.module_at(module, None, &at, cfg)
+    }
+
+    fn module_at(
+        &mut self,
+        module: &ItemMod,
+        explicit: Option<&str>,
+        at: &ModuleLocation,
+        cfg: &Cfg<'_>,
+    ) -> LinkResult<()> {
         let name = module.ident.unraw().to_string();
         let path = format!("{}::{}", at.module, module.ident);
-        let explicit = module
-            .attrs
-            .iter()
-            .find(|attr| attr.path().is_ident("path"))
-            .map(|attr| {
-                attr.meta
-                    .require_name_value()
-                    .map_err(|e| {
-                        format!("link-all: malformed #[path] in {}: {e}", at.file.display())
-                    })
-                    .and_then(|pair| lit_str(&pair.value, &at.file))
-            })
-            .transpose()?;
         if let Some((_, items)) = &module.content {
-            let inner = Location {
+            let inner = ModuleLocation {
                 module: path,
                 file: at.file.clone(),
                 file_dir: at.file_dir.clone(),
-                child_dir: at.child_dir.join(explicit.as_deref().unwrap_or(&name)),
+                child_dir: at.child_dir.join(explicit.unwrap_or(&name)),
                 inline: true,
+                when: at.when.clone(),
             };
             return self.items(items, &inner, cfg);
         }
-        let file = match &explicit {
+        let file = match explicit {
             Some(explicit) if at.inline => at.child_dir.join(explicit),
             Some(explicit) => at.file_dir.join(explicit),
             None => [
@@ -149,23 +192,30 @@ impl Scan {
         } else {
             file_dir.join(&name)
         };
-        let items = parse(&file)?.items;
-        let inner = Location {
+        let items = self.read(&file)?;
+        let inner = ModuleLocation {
             module: path,
             file,
             file_dir,
             child_dir,
             inline: false,
+            when: at.when.clone(),
         };
         self.items(&items, &inner, cfg)
     }
 }
 
-fn seam_link(seam: &ItemTrait, at: &Location, cfg: &Cfg<'_>) -> Result<Option<String>> {
-    let Some(attr) = seam.attrs.iter().find(|attr| orca_attr(attr, &["seam"])) else {
-        return Ok(None);
-    };
-    let Meta::List(list) = &attr.meta else {
+fn seam_link(
+    seam: &ItemTrait,
+    metas: &[(Meta, Cond)],
+    scope: &ImportScope<'_>,
+    at: &ModuleLocation,
+    cfg: &Cfg<'_>,
+) -> LinkResult<Option<(String, Cond)>> {
+    let Some((Meta::List(list), when)) = metas
+        .iter()
+        .find(|(meta, _)| scope.macro_name(meta.path()).as_deref() == Some("seam"))
+    else {
         return Ok(None);
     };
     let args = list
@@ -195,45 +245,15 @@ fn seam_link(seam: &ItemTrait, at: &Location, cfg: &Cfg<'_>) -> Result<Option<St
     if gate.is_none() && !args.iter().any(|arg| arg.path().is_ident("path")) {
         gate = Some("in-process".to_owned());
     }
-    Ok(gate
-        .is_none_or(|feature| cfg.has_feature(&feature))
-        .then(|| {
-            format!(
-                "{}::{}Seam::link()",
-                at.module,
-                orca_macros_impl::base_name(&seam.ident.to_string())
-            )
-        }))
-}
-
-macro_rules! attrs_of {
-    ($item:expr, $($variant:ident),*) => {
-        $(if let Item::$variant(inner) = $item {
-            return &inner.attrs;
-        })*
-    };
-}
-
-fn attrs(item: &Item) -> &[Attribute] {
-    attrs_of!(
-        item,
-        Const,
-        Enum,
-        ExternCrate,
-        Fn,
-        ForeignMod,
-        Impl,
-        Macro,
-        Mod,
-        Static,
-        Struct,
-        Trait,
-        TraitAlias,
-        Type,
-        Union,
-        Use
-    );
-    &[]
+    let gated = gate.map_or_else(Cond::always, |feature| cfg.feature(&feature));
+    Ok(Some((
+        format!(
+            "{}::{}Seam::link()",
+            at.module,
+            orca_macros_impl::base_name(&seam.ident.to_string())
+        ),
+        when.and(&gated),
+    )))
 }
 
 fn is_static_ref(ty: &Type, elem: impl Fn(&Type) -> bool) -> bool {
@@ -250,21 +270,4 @@ fn is_domain_link(link: &ItemFn) -> bool {
         && matches!(&link.sig.output, ReturnType::Type(_, ty) if is_static_ref(ty, |slice| {
             matches!(slice, Type::Slice(s) if is_static_ref(&s.elem, |s| matches!(s, Type::Path(p) if p.path.is_ident("str"))))
         }))
-}
-
-pub(crate) fn anchored_by_hand(lib: &Path) -> Result<Vec<String>> {
-    Ok(parse(lib)?
-        .items
-        .iter()
-        .filter_map(|item| {
-            if let Item::Use(item) = item
-                && !item.attrs.iter().any(|a| a.path().is_ident("cfg"))
-                && let UseTree::Rename(rename) = &item.tree
-                && rename.rename == "_"
-            {
-                return Some(rename.ident.to_string());
-            }
-            None
-        })
-        .collect())
 }
