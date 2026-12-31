@@ -1,6 +1,6 @@
 # orca API reference
 
-Generated from `openapi.json` by `orca openapi docs`. Do not edit by hand.
+Generated from `openapi.json` by `orca docs generate`. Do not edit by hand.
 
 ## Auth
 

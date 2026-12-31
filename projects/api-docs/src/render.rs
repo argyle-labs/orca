@@ -55,7 +55,7 @@ pub(crate) fn resources(document: &SpecDocument) -> Vec<Resource<'_>> {
     grouped.into_values().collect()
 }
 
-fn field_table(fields: &[Field], lines: &mut Vec<String>) {
+pub(crate) fn field_table(fields: &[Field], lines: &mut Vec<String>) {
     lines.push("| Field | Type | Required | Description |".to_owned());
     lines.push("|---|---|---|---|".to_owned());
     for field in fields {
@@ -69,15 +69,27 @@ fn field_table(fields: &[Field], lines: &mut Vec<String>) {
     }
 }
 
-const fn yes_no(flag: bool) -> &'static str {
+#[must_use]
+pub(crate) fn operation_ref((path, method, operation): (&str, &str, &SpecOperation)) -> String {
+    format!("`{method} {path}` (`{}`)", operation.operation_id)
+}
+
+#[must_use]
+pub(crate) fn first_paragraph(text: &str) -> String {
+    cell(text.split("\n\n").next().unwrap_or_default())
+}
+
+pub(crate) const fn yes_no(flag: bool) -> &'static str {
     if flag { "yes" } else { "no" }
 }
 
-fn schema_section(schemas: &Schemas<'_>, heading: &str, node: &SpecNode, lines: &mut Vec<String>) {
-    lines.push(format!(
-        "#### {heading} (`{}`)",
-        cell(&Schemas::type_name(node))
-    ));
+pub(crate) fn schema_section(
+    schemas: &Schemas<'_>,
+    heading: &str,
+    node: &SpecNode,
+    lines: &mut Vec<String>,
+) {
+    lines.push(format!("{heading} (`{}`)", cell(&Schemas::type_name(node))));
     lines.push(String::new());
     let fields = schemas.fields(node);
     if !fields.is_empty() {
@@ -162,7 +174,7 @@ fn operation_section(
     }
     if let Some(body) = operation.request_body.as_ref().and_then(|body| body.json()) {
         types.extend(schemas.referenced(body));
-        schema_section(schemas, "Request", body, lines);
+        schema_section(schemas, "#### Request", body, lines);
     }
     let mut errors = Vec::new();
     for (status, response) in &operation.responses {
@@ -178,7 +190,7 @@ fn operation_section(
         }
         if let Some(body) = body {
             types.extend(schemas.referenced(body));
-            schema_section(schemas, &format!("Response {status}"), body, lines);
+            schema_section(schemas, &format!("#### Response {status}"), body, lines);
         }
     }
     if !errors.is_empty() {

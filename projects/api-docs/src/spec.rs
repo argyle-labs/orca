@@ -146,4 +146,6 @@ pub struct SpecSchema {
     pub all_of: Option<Vec<SpecNode>>,
     pub any_of: Option<Vec<SpecNode>>,
     pub one_of: Option<Vec<SpecNode>>,
+    #[orca(rename = "$defs")]
+    pub defs: Option<BTreeMap<String, SpecNode>>,
 }

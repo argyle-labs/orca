@@ -710,7 +710,7 @@ pub mod wire {
         pub placement: Placement,
     }
 
-    #[orca_macros::object(no_schema, verbatim)]
+    #[orca_macros::object(verbatim)]
     pub struct OpenReply {
         pub root: String,
     }

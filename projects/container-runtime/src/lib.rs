@@ -317,6 +317,7 @@ pub const DOMAIN: &str = "container_runtime";
     path = contract::seam,
     feature = "in-process",
     domain = DOMAIN,
+    feeds = "workloads",
     state(
         kind: RuntimeKind = seam_proxy::runtime_kind?,
         capabilities: Vec<String> = seam_proxy::capabilities,
@@ -442,6 +443,7 @@ pub enum Liveness {
     path = contract::seam,
     feature = "in-process",
     domain = DOMAIN,
+    feeds = "workloads",
     proxy = RuntimeAdapterProxy,
     before = seam_proxy::note_op,
     reply = seam_proxy::forget_changed_listings,
@@ -562,7 +564,7 @@ fn strip_mdns_collision_suffix(name: &str) -> &str {
     trimmed
 }
 
-#[orca::object(no_schema, default, verbatim)]
+#[orca::object(default, verbatim)]
 pub struct HostObservation {
     pub lxc_journal_tail: Option<String>,
     pub lxc_previous_state: Option<ContainerState>,

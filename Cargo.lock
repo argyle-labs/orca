@@ -3765,6 +3765,7 @@ version = "0.2.27"
 dependencies = [
  "anyhow",
  "orca",
+ "orca-contract",
  "orca-wire",
  "orca-workspace-hack",
  "serde_json",

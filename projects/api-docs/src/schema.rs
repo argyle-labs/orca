@@ -4,7 +4,7 @@ use wire::json_schema::{InstanceType, JsonLiteral};
 
 use crate::spec::{SpecNode, SpecSchema, SpecType};
 
-const COMPONENTS: &str = "#/components/schemas/";
+const COMPONENT_PREFIXES: [&str; 2] = ["#/components/schemas/", "#/$defs/"];
 const MAX_REF_HOPS: usize = 8;
 
 pub(crate) struct Field {
@@ -27,7 +27,10 @@ fn object(node: &SpecNode) -> Option<&SpecSchema> {
 
 #[must_use]
 pub(crate) fn ref_name(node: &SpecNode) -> Option<&str> {
-    object(node)?.reference.as_deref()?.strip_prefix(COMPONENTS)
+    let reference = object(node)?.reference.as_deref()?;
+    COMPONENT_PREFIXES
+        .iter()
+        .find_map(|prefix| reference.strip_prefix(prefix))
 }
 
 const fn instance_name(instance: InstanceType) -> &'static str {

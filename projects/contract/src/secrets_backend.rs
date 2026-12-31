@@ -8,6 +8,7 @@ use anyhow::Result;
 
 #[orca_macros::seam(
     domain = "secrets_backend",
+    feeds = "secrets",
     register = register_provider,
     deregister = deregister_provider,
 )]

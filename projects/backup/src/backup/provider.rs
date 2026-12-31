@@ -11,6 +11,7 @@ pub use contract::backup::BackupOutcome;
 #[orca::seam(
     path = contract::seam,
     domain = DOMAIN_KIND,
+    feeds = "backups",
     register = register_provider,
     deregister = deregister_provider,
     scope = Claimed,

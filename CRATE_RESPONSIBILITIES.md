@@ -356,7 +356,7 @@ Takes the workspace root and baseline path as arguments so plugin repos run the
 same checker. Depends only on serde/serde_json/thiserror.
 
 ### `api-docs`  *(tooling)*
-Renders an OpenAPI 3.1 document to the Markdown API reference in `docs/api/`: an index plus one page per `/v1` resource. `orca openapi docs` writes it; a test fails when the committed pages differ from the committed `openapi.json`.
+Renders the four generated references: `docs/api/` from the `/v1` OpenAPI document, `docs/mcp/` from the MCP tool definitions, `docs/cli/` from the `orca` clap tree and `docs/seams/` from the `#[orca::seam]` registrations. `orca docs generate` writes them; a server test fails when the committed trees differ from the live registrations.
 
 ### Messaging / broker — decision: no broker domain
 Reconcile stays the **level-triggered source of truth** (self-healing; converges
