@@ -63,9 +63,6 @@ Core domains (always present). Verbs shown are representative — use
 | `secrets` | list, detail, upsert, delete | encrypted secret store |
 | `users` | list, get, create, patch, bulk-patch, delete, tokens create | users, invites, their roles, profiles and API tokens |
 | `sessions` | create, delete | sign this host's CLI in and out (`$ORCA_HOME/session`) |
-| `auth` | trusted_proxies | the proxies whose X-Forwarded-For is believed; provider credentials (Anthropic, GitHub, Atlassian) are `secrets` granted to a user |
-| `pki` | list, create | CA / peer certificate material |
-| `account` | list, detail, create, update, delete, rotate, recover, verify | credentials on every unit; `account.holder` records which units hold a credential, `account.rotation` lists the rotation journal |
 
 ### Fleet & mesh
 | Noun | Verbs | What |
@@ -74,7 +71,6 @@ Core domains (always present). Verbs shown are representative — use
 | `areas` | list, get, create, patch, bulk-patch, delete | homes, floors and rooms, filled from area providers such as Home Assistant |
 | `automations` | list, get, create, patch, bulk-patch, delete | automations kept by automation providers such as Home Assistant |
 | `devices` | list, get, patch, bulk-patch | every device the providers and workloads report, merged by identity |
-| `namespace` | list, detail, create, use, delete | per-user shareable workspaces (access is granted through a user's `profiles`) |
 
 There is no `pod` noun. A peer is just another **system**, reached locally or
 over a route, and membership lives on `system join` / `system mesh update` /

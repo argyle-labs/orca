@@ -20,7 +20,6 @@ serde_json = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
-pki = { workspace = true }
 scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }

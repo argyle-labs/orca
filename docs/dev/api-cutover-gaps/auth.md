@@ -1,0 +1,270 @@
+# API cutover gaps: auth, users and sessions
+
+Tools removed from the auth, identities, pki, secrets and namespace crates. Recover any of them with `git show f16fb2ebb:<file>`. Every tool listed here ran through the generic CLI (`orca <domain> <verb>`), MCP and `POST /api/v1/<domain>.<verb>`. None of them needed a second factor.
+
+The account tools share these types, all in `projects/auth/src/accounts/mod.rs` and at the same commit:
+- `Account`: `id`, `unitId`, `name`, `kind` (os_user|app_user|api_key|service_token|ssh_key), `provider`, `roles[]`, `secretRef`, `managed`, `enabled`, `state` (pending|active), `tags[]`, `createdAt`, `updatedAt`, `ownerUserId?`
+- `AccountHolder`: `accountId`, `consumerUnitId`, `provider`, `setting`, `createdAt`
+- `AccountRotateReport`: `accountId`, `status`, `targets[]`, `failure?{step,error}`
+
+Every account mutation writes an `audit` log line, and a failure is logged with its error scrubbed.
+
+## account.list
+- **Tool id:** `account.list`, `/api/v1/account.list`
+- **Source:** `projects/auth/src/accounts/mod.rs:219`
+- **Args:** `unitId: Id?`, `kind: AccountKind?`, `tag: String?`, `limit: u32?` (default 50, clamped to 1..200), `cursor: String?`. All are optional.
+- **Output:** `accounts: Account[]`, `nextCursor?`, `total?`
+- **Flags:** role admin. Not risky, not sensitive, no dry run, not local-only.
+- **What it does:** Lists the account records in the local DB that match the filter, paged. Never returns a credential value.
+- **Callers:** `views/src/overviews.rs:802,807` (the account overview, through `fetch_all("account.list")`) and `inventory-tests/tests/integration/account_gate.rs`.
+- **Status:** gap -> `accounts.list` (a new core resource)
+
+## account.detail
+- **Tool id:** `account.detail`, `/api/v1/account.detail`
+- **Source:** `projects/auth/src/accounts/mod.rs:251`
+- **Args:** `id: Id` (required)
+- **Output:** `Account`
+- **Flags:** role admin, read-only
+- **What it does:** Loads one account record from the local DB.
+- **Callers:** `inventory-tests/.../account_gate.rs`
+- **Status:** gap -> `accounts.get`
+
+## account.create
+- **Tool id:** `account.create`, `/api/v1/account.create`
+- **Source:** `projects/auth/src/accounts/mod.rs:345`
+- **Args:**
+  - `unitId: Id` (required)
+  - `name: String` (required, non-empty)
+  - `kind: AccountKind` (required)
+  - `provider: String` (required)
+  - `secretRef: String` (required)
+  - `roles: String[]` (default `[]`)
+  - `managed: bool` (default false)
+  - `tags: String[]` (default `[]`)
+  - `ownerUserId: Id?`: "The orca user this app login belongs to. Owning it is the authority to reveal or rotate it. Only an `app_user` account can have an owner."
+- **Output:** `Account`
+- **Flags:** role super-admin, sensitive, local-only, core-planned, no data mutation
+- **What it does:** Checks that the account provider plugin (`AccountProvider` seam) serves the kind, that the secret exists and that no other account uses it. It then inserts the record. When `managed` is set, it reads the secret value and calls the provider's `create` on the unit, which is external I/O. If that call fails, it removes the pending record.
+- **Callers:** `inventory-tests/.../account_gate.rs`
+- **Status:** gap -> `accounts.create`
+
+## account.update
+- **Tool id:** `account.update`, `/api/v1/account.update`
+- **Source:** `projects/auth/src/accounts/mod.rs:421`
+- **Args:**
+  - `id: Id` (required)
+  - `roles: String[]?`
+  - `enabled: bool?`
+  - `tags: String[]?`
+  - `ownerUserId: Id?`: "Hand this app login to another orca user."
+  - `clearOwner: bool` (default false): "Take this app login away from its owner."
+- **Output:** `Account`
+- **Flags:** role super-admin, local-only, core-planned
+- **What it does:** Updates the record. For a managed account, a change to `roles` or `enabled` is first applied on the unit through the provider's `update`. A change of owner is audited.
+- **Callers:** `inventory-tests/.../account_gate.rs`
+- **Status:** gap -> `accounts.patch`
+
+## account.delete
+- **Tool id:** `account.delete`, `/api/v1/account.delete`
+- **Source:** `projects/auth/src/accounts/mod.rs:502`
+- **Args:** `id: Id` (required)
+- **Output:** `deleted: bool`, `secretRef: String`, `secretExists: bool`
+- **Flags:** role super-admin, local-only, core-planned
+- **What it does:** Refuses while any holder bindings remain or a rotation is still running. For a managed account it first calls the provider's `delete` on the unit, then deletes the record. The secret is left in place.
+- **Callers:** `inventory-tests/.../account_gate.rs`
+- **Status:** gap -> `accounts.delete`
+
+## account.rotate
+- **Tool id:** `account.rotate`, `/api/v1/account.rotate`
+- **Source:** `projects/auth/src/accounts/mod.rs:526`
+- **Args:** `id: Id` (required). There is also a hidden `preview: bool` (default false), which a dry run sets.
+- **Output:** `AccountRotateReport`
+- **Flags:** role super-admin, sensitive, local-only, risk high, dry-run aware (`neutralize_rotate`), not core-planned
+- **What it does:** Runs `rotate::rotate` (the code is kept). It stores a new value and keeps the previous one restorable. It then applies the value through the provider on the owning unit and on every holder, and verifies each one. Any failure rolls all of them back.
+- **Callers:** `inventory-tests/.../account_gate.rs` (which also asserts dry-run neutralization)
+- **Status:** gap -> `accounts` action `rotate`
+
+## account.recover
+- **Tool id:** `account.recover`, `/api/v1/account.recover`
+- **Source:** `projects/auth/src/accounts/mod.rs:555`
+- **Args:** `id: Id` (required)
+- **Output:** `AccountRotateReport`
+- **Flags:** role super-admin, sensitive, local-only, risk high, core-planned
+- **What it does:** Runs `rotate::recover`. It restores the value held before an interrupted rotation and pushes it to the owner and every holder.
+- **Callers:** `inventory-tests/.../account_gate.rs`
+- **Status:** gap -> `accounts` action `recover`
+
+## account.verify
+- **Tool id:** `account.verify`, `/api/v1/account.verify`
+- **Source:** `projects/auth/src/accounts/mod.rs:577`
+- **Args:** `id: Id` (required)
+- **Output:** `AccountVerifyReport` (`inSync`, a drift entry for each unit)
+- **Flags:** role admin
+- **What it does:** Runs `rotate::verify`. It checks the live credential on the owner and on every holder against the stored value, through the provider.
+- **Callers:** `inventory-tests/.../account_gate.rs`
+- **Status:** gap -> `accounts` action `verify`
+
+## account.rotation.list
+- **Tool id:** `account.rotation.list`, `/api/v1/account.rotation.list`
+- **Source:** `projects/auth/src/accounts/mod.rs:599`
+- **Args:** `accountId: Id` (required)
+- **Output:** `rotations: Rotation[]` (newest first)
+- **Flags:** role admin
+- **What it does:** Reads the account's rotation journal from the local DB.
+- **Callers:** `inventory-tests/.../account_gate.rs`
+- **Status:** gap -> `accounts` sub-resource `rotations`
+
+## account.holder.list
+- **Tool id:** `account.holder.list`, `/api/v1/account.holder.list`
+- **Source:** `projects/auth/src/accounts/mod.rs:615`
+- **Args:** `accountId: Id` (required)
+- **Output:** `holders: AccountHolder[]`
+- **Flags:** role admin
+- **What it does:** Lists the holder bindings recorded for the account.
+- **Callers:** `inventory-tests/.../account_gate.rs`
+- **Status:** gap -> `accounts` sub-resource `holders`
+
+## account.holder.create
+- **Tool id:** `account.holder.create`, `/api/v1/account.holder.create`
+- **Source:** `projects/auth/src/accounts/mod.rs:631`
+- **Args:** `accountId: Id`, `consumerUnitId: Id`, `provider: String`, `setting: String` (non-empty). All are required.
+- **Output:** `AccountHolder`
+- **Flags:** role super-admin, local-only, core-planned
+- **What it does:** Checks that the provider exists and that the holder is not the owning unit, then records the binding.
+- **Callers:** `inventory-tests/.../account_gate.rs`. The error text in `rotate.rs` named it, and that mention has been removed.
+- **Status:** gap -> `accounts` sub-resource `holders` create
+
+## account.holder.delete
+- **Tool id:** `account.holder.delete`, `/api/v1/account.holder.delete`
+- **Source:** `projects/auth/src/accounts/mod.rs:671`
+- **Args:** the same as `account.holder.create`. `provider` is ignored.
+- **Output:** `deleted: bool`
+- **Flags:** role super-admin, local-only, core-planned
+- **What it does:** Deletes the binding record. The unit is not touched.
+- **Callers:** `inventory-tests/.../account_gate.rs`
+- **Status:** gap -> `accounts` sub-resource `holders` delete
+
+## account.credential.reveal
+- **Tool id:** `account.credential.reveal`, `/api/v1/account.credential.reveal`
+- **Source:** `projects/auth/src/accounts/credential.rs:126`
+- **Args:** `accountId: Id` (required)
+- **Output:** `accountId`, `username`, `value` (secret, exposed)
+- **Flags:** role super-admin, owner scope `credential` (the owner must be signed in in person), sensitive, local-only, not core-planned
+- **What it does:** Returns the secret value of an app account to the user who owns it, and audits the reveal.
+- **Callers:** the ownership test in `auth/src/accounts/tests.rs`, which has been removed
+- **Status:** gap -> `users` sub-resource `credentials` (reveal)
+
+## account.credential.rotate
+- **Tool id:** `account.credential.rotate`, `/api/v1/account.credential.rotate`
+- **Source:** `projects/auth/src/accounts/credential.rs:158`
+- **Args:** `accountId: Id` (required)
+- **Output:** `accountId`, `status`, `failedStep?`, `reason?` (locations are scrubbed for a non-admin), `newValue?` (a `RevealedCredential`)
+- **Flags:** role admin, owner scope `credential`, sensitive, local-only, risk medium, core-planned
+- **What it does:** Rotates the account the caller owns and returns the new value once.
+- **Callers:** `views/src/home.rs:168` (the verb link) and the removed ownership test
+- **Status:** gap -> `users` sub-resource `credentials` (rotate)
+
+## pki.create
+- **Tool id:** `pki.create`, `/api/v1/pki.create`
+- **Source:** `projects/auth/src/pki.rs:82`. The whole file was removed, along with the `pki` dependency of auth.
+- **Args:**
+  - `kind: ca|cert` (default `ca`)
+  - `pluginId: String?`: required for `cert`
+  - `capability: String?` (default `general`, or `sensitive`)
+- **Output:** `caPath`, `serverCertPath`, `created`, `pluginId`, `capability`, `certPath`, `keyPath`
+- **Flags:** no role (default), no data mutation
+- **What it does:** `ca` runs `pki::init` on `$ORCA_HOME/pki`, creating the CA and the server certificate, and is idempotent. `cert` issues a plugin certificate with `pki::issue`. Both write files.
+- **Callers:** `mesh/src/wire_compat.rs:9` (the string `pki.create` in the arg-compat table, plus its tests) and `inventory-tests/tests/integration/id_args.rs:52`
+- **Status:** gap -> `system` sub-resource `certs` create
+
+## pki.list
+- **Tool id:** `pki.list`, `/api/v1/pki.list`
+- **Source:** `projects/auth/src/pki.rs:130`
+- **Args:** `limit: u32?`, `cursor: String?`
+- **Output:** `certs: {pluginId, certPath}[]`, `nextCursor?`, `total?`
+- **Flags:** no role (default), read-only
+- **What it does:** Lists the plugin certificates found in the PKI directory.
+- **Callers:** none
+- **Status:** replaced-by `system.certs.list`
+
+## auth.trusted_proxies.detail
+- **Tool id:** `auth.trusted_proxies.detail`, `/api/v1/auth.trusted_proxies.detail`
+- **Source:** `projects/auth/src/client_addr.rs:263`
+- **Args:** none
+- **Output:** `value: String`
+- **Flags:** role admin
+- **What it does:** Reads the `web.trusted_proxies` setting from the DB.
+- **Callers:** none in code. It was documented in `docs/cli-reference.md`, and that row has been removed.
+- **Status:** gap -> a `settings` resource, or a `sessions` config field
+
+## auth.trusted_proxies.update
+- **Tool id:** `auth.trusted_proxies.update`, `/api/v1/auth.trusted_proxies.update`
+- **Source:** `projects/auth/src/client_addr.rs:280`
+- **Args:**
+  - `value: String` (required): "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` is believed. Empty trusts no proxy."
+  - `allowPublic: bool` (default false): "Required when any entry lies outside private, loopback or link-local space."
+- **Output:** `value: String` (normalized)
+- **Flags:** role admin, risk high, core-planned
+- **What it does:** Validates the list with `TrustedProxies::parse` (which is kept), allowing no range wider than /8 for IPv4 or /32 for IPv6. It then writes the setting and audits the old and new values.
+- **Callers:** none
+- **Status:** gap -> a `settings` resource, or a `sessions` config field
+
+## namespace.list
+- **Tool id:** `namespace.list`, `/api/v1/namespace.list`
+- **Source:** `projects/namespace/src/lib.rs:84`. `native.rs` was removed with it.
+- **Args:** `limit: u32?`, `cursor: String?`
+- **Output:** `namespaces: {id, name, ownerUserId, isActive}[]`, `nextCursor?`, `total?`
+- **Flags:** no role (default)
+- **What it does:** Lists the namespaces the local user owns or that are shared with them, and marks the active one.
+- **Callers:** `docs/planned/plugin-seams.md:1069`, which is a plan row only
+- **Status:** replaced-by `users.get` (`profiles`)
+
+## namespace.detail
+- **Tool id:** `namespace.detail`, `/api/v1/namespace.detail`
+- **Source:** `projects/namespace/src/lib.rs:107`
+- **Args:** `spec: String?`: "Namespace id or name. Omit to show the active namespace."
+- **Output:** `id`, `name`, `ownerUserId`, `description?`, `root`, `access` (owner|collaborator|viewer)
+- **Flags:** no role (default)
+- **What it does:** Resolves the namespace through `NamespaceManager` and reports the caller's access to it.
+- **Callers:** none
+- **Status:** gap -> a `profiles` resource get
+
+## namespace.create
+- **Tool id:** `namespace.create`, `/api/v1/namespace.create`
+- **Source:** `projects/namespace/src/lib.rs:121`
+- **Args:** `name: String` (required), `description: String?`
+- **Output:** the same as `namespace.detail`
+- **Flags:** no role (default)
+- **What it does:** Creates a namespace owned by the local user, which makes its root directory.
+- **Callers:** `docs/planned/plugin-seams.md:1070`, which is a plan row only
+- **Status:** gap -> a `profiles` resource create
+
+## namespace.delete
+- **Tool id:** `namespace.delete`, `/api/v1/namespace.delete`
+- **Source:** `projects/namespace/src/lib.rs:135`
+- **Args:** `spec: String` (required): "Namespace id or name."
+- **Output:** `id`, `name`, `changed`
+- **Flags:** no role (default). Only the owner may delete.
+- **What it does:** Deletes a namespace the caller owns.
+- **Callers:** none
+- **Status:** gap -> a `profiles` resource delete
+
+## namespace.use
+- **Tool id:** `namespace.use`, `/api/v1/namespace.use`
+- **Source:** `projects/namespace/src/lib.rs:149`
+- **Args:** `spec: String` (required)
+- **Output:** `id`, `name`, `changed`
+- **Flags:** no role (default)
+- **What it does:** Sets the local user's active namespace with `profiles::set_active`.
+- **Callers:** none
+- **Status:** gap -> `sessions.patch` (an active profile field)
+
+## Out of this slice's crates
+These are kept for the owner of the named crate.
+
+- **`account.credential.overview`:** `views/src/home.rs:376`. Status: gap -> `users` sub-resource `credentials` list. It needs `auth::accounts::credential::owned_for`, which is kept.
+- **`account` overview view:** `views/src/overviews.rs:797`. It calls the deleted `account.list` tool. Status: gap -> `accounts.list`.
+- **`secret` overview view:** `views/src/overviews.rs:849`. Status: gap -> `secrets.list`.
+- **`identity.privilege.*`:** `system-lifecycle/src/privilege_tools.rs:426`. Status: gap -> `users` (privilege grants).
+- **`/api/auth/web/*` and `/api/auth/native/token`:** `server/src/serve/auth_routes.rs`. Status: BLOCKER. Web and native sign-in depend on them, and moving them to `sessions.create`/`users` means editing the server crate.
+- **`AuthErrorResponse`:** `server/src/serve/{auth_routes,discovery_routes,openapi}.rs`. Status: gap -> `OrcaError`. It lives in the server crate.

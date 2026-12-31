@@ -2,9 +2,7 @@ use anyhow::Result;
 use contract::OrcaError;
 use contract::account::AccountKind;
 use utils::id::Id;
-use utils::secret::Secret;
 
-use super::rotate::{self, RotateStatus, RotateStep};
 use super::store::{self, Account};
 
 pub const SCOPE: &str = "credential";
@@ -34,24 +32,6 @@ pub struct OwnedCredential {
 #[orca::object(eq, verbatim)]
 pub struct OwnedCredentialList {
     pub credentials: Vec<OwnedCredential>,
-}
-
-#[orca::object(aliases = snake, no_clone)]
-pub struct RevealedCredential {
-    pub account_id: Id,
-    pub username: String,
-    #[orca(serialize_with = "Secret::serialize_exposed")]
-    #[schemars(with = "String")]
-    pub value: Secret<String>,
-}
-
-#[orca::object(aliases = snake, no_clone)]
-pub struct CredentialRotation {
-    pub account_id: Id,
-    pub status: RotateStatus,
-    pub failed_step: Option<RotateStep>,
-    pub reason: Option<String>,
-    pub new_value: Option<RevealedCredential>,
 }
 
 fn owner_of(target: &str) -> Result<Option<String>> {
@@ -103,17 +83,6 @@ pub fn owned_by(accounts: Vec<Account>, user_id: &str) -> Vec<OwnedCredential> {
         .collect()
 }
 
-fn for_caller(reason: &str, ctx: &contract::ToolCtx) -> String {
-    let scrubbed = scrub::redact_values(reason, &[]);
-    if ctx.relay_caller().is_some_and(|c| {
-        contract::roles::satisfies(&c.role, contract::roles::RoleName::Admin.as_str())
-    }) {
-        scrubbed
-    } else {
-        scrub::without_locations(&scrubbed)
-    }
-}
-
 pub fn owned_for(ctx: &contract::ToolCtx) -> Result<OwnedCredentialList> {
     let user_id = caller_id(ctx)?;
     let accounts =
@@ -121,90 +90,6 @@ pub fn owned_for(ctx: &contract::ToolCtx) -> Result<OwnedCredentialList> {
     Ok(OwnedCredentialList {
         credentials: owned_by(accounts, &user_id),
     })
-}
-
-#[orca::tool(
-    id = "019b57b0-1432-71e0-a463-451e52d1bd7a",
-    domain = "account.credential",
-    verb = "reveal",
-    role = "super-admin",
-    owner = "credential",
-    sensitive = true,
-    local_only = true,
-    core_planned = false,
-    data_mutation = false,
-    description = "Shows a person their own credential for one app account, signed in themselves. Owning the account is the authority; a delegated token is not the owner acting. Every reveal is audited."
-)]
-async fn account_credential_reveal(
-    args: AccountCredentialArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<RevealedCredential> {
-    let account = super::audit_failure(
-        ctx,
-        "account credential reveal",
-        args.account_id.as_str(),
-        super::load(&args.account_id),
-    )?;
-    super::ensure_secret_exists(&account.secret_ref)?;
-    let (_, value) = crate::secrets::get_secret(&account.secret_ref).await?;
-    tracing::info!(target: "audit", caller = %super::caller_name(ctx), account_id = %account.id, "account credential reveal");
-    Ok(RevealedCredential {
-        account_id: account.id,
-        username: account.name,
-        value,
-    })
-}
-
-#[orca::tool(
-    id = "019b57ab-a1a2-710b-b630-234c54b0964a",
-    domain = "account.credential",
-    verb = "rotate",
-    role = "admin",
-    owner = "credential",
-    sensitive = true,
-    local_only = true,
-    risk = "medium",
-    core_planned = true,
-    data_mutation = false,
-    description = "Rotate one app account's credential: a new value is stored, applied in the app, and verified. Its owner, signed in themselves, or an admin may rotate it. The new value is returned once, in this answer, and is never kept in a plan. dryRun returns the plan to pass to activities.patch."
-)]
-async fn account_credential_rotate(
-    args: AccountCredentialArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<CredentialRotation> {
-    let rotated = async {
-        let account = super::load(&args.account_id)?;
-        super::ensure_secret_exists(&account.secret_ref)?;
-        let secret_ref = account.secret_ref.clone();
-        let username = account.name.clone();
-        let report = rotate::rotate(account, false).await?;
-        let new_value = if report.status == RotateStatus::Rotated {
-            let (_, value) = crate::secrets::get_secret(&secret_ref).await?;
-            Some(RevealedCredential {
-                account_id: report.account_id.clone(),
-                username,
-                value,
-            })
-        } else {
-            None
-        };
-        Ok(CredentialRotation {
-            account_id: report.account_id,
-            status: report.status,
-            failed_step: report.failure.as_ref().map(|f| f.step),
-            reason: report.failure.map(|f| for_caller(&f.error, ctx)),
-            new_value,
-        })
-    }
-    .await;
-    let rotation = super::audit_failure(
-        ctx,
-        "account credential rotate",
-        args.account_id.as_str(),
-        rotated,
-    )?;
-    tracing::info!(target: "audit", caller = %super::caller_name(ctx), account_id = %args.account_id, status = ?rotation.status, "account credential rotate");
-    Ok(rotation)
 }
 
 #[cfg(test)]
@@ -251,16 +136,5 @@ mod tests {
         let mine = account(AccountKind::AppUser, Some(&maria));
         assert!(!super::owned(&mine, &utils::id::new()));
         assert!(super::owned(&mine, maria.as_str()));
-    }
-
-    #[test]
-    fn a_non_admin_sees_no_addresses_in_a_reason() {
-        let ctx = tool_registry::test_ctx();
-        let reason = super::for_caller(
-            "jellyfin at http://10.0.0.5:8096 refused: jellyfin.lab.example.net timed out",
-            &ctx,
-        );
-        assert!(!reason.contains("10.0.0.5"));
-        assert!(!reason.contains("example.net"));
     }
 }
