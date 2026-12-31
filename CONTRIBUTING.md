@@ -31,18 +31,34 @@ make dev       # hot-reload dev mode (Rust :12000)
 
 ## Before you open a PR
 
-The git hooks (installed by `make install`) run static checks only. Nothing
-compiles on a developer machine: push, then read CI. CI on the PR does all
-building, clippy and tests, on the runners with controlled concurrency, and
-reuses results for identical inputs.
+The pre-push hook is a fast, scoped gate. Its scope is the branch's own diff,
+`git diff $(git merge-base origin/main <sha>) <sha>`, so changes that arrive by
+merging main never count. For each pushed commit it runs:
 
-The pre-push hook gates each pushed commit with:
-
-- `cargo fmt --check`, the duplicate-code and shared-types checks, the
-  test-scope guard and the duplicate-crate ratchet.
+- rustfmt and the duplicate-code check on the changed files only.
+- The shared-types and data-derive checks when Rust or lint files changed; the
+  test-scope guard, the duplicate-crate ratchet and the workspace-hack check
+  when a `Cargo.toml` or `Cargo.lock` changed.
+- The clippy lint ratchet for the changed crates and every crate that depends
+  on them, or the whole workspace when `clippy.toml`, the lint baseline, the
+  workspace lints or the toolchain changed.
+- nextest for the changed crates and their direct dependents only. The whole
+  workspace is tested only when the branch changes dependencies (root
+  `[workspace.dependencies]` or a crate's own dependency tables); a lockfile
+  change alone does not widen the scope.
 - shellcheck and actionlint on the changed scripts and workflows.
-- It reports which crates the push touches (or the whole workspace for a root
-  manifest change), so you know what CI will rebuild.
+
+Each worktree gets its own snapshot and target dir,
+`target/prepush-gate-<worktree>` under the main checkout, sharing sccache. Rust
+runs go through `cargo-slot`, which caps the machine at three. The gate removes
+dirs whose worktree is gone and, past `ORCA_PREPUSH_GATE_MAX_GB` (default 40),
+the least recently used ones. After a passing gate it runs
+`scripts/worktree-gc.sh` in the background at low priority; that removes
+worktrees under `.worktrees/` and `.claude/worktrees/` that are merged into
+`origin/main`, or are clean, fully pushed and idle for 24 hours
+(`WORKTREE_GC_IDLE_HOURS`), with their local branch and gate dir. It never
+touches a locked worktree or one with uncommitted or unpushed work;
+`scripts/worktree-gc.sh --dry-run` lists what it would do.
 
 CI on the PR runs the full workspace build and test suite, the workspace-wide
 lint ratchet, the drift tests, hakari, cargo-deny and the repo scripts. CI runs
