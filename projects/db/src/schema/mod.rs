@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub use inventory;
-pub use lock::{Lock, LockedColumn, LockedTable};
+pub use lock::{Lock, LockedColumn, LockedIndex, LockedTable, LockedTrigger};
 pub use plan::{Declaration, Plan, plan};
 
 pub const NOW: &str = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))";
@@ -68,10 +68,26 @@ pub struct ColumnSchema {
 }
 
 #[derive(Debug)]
+pub struct IndexSchema {
+    pub name: &'static str,
+    pub columns: &'static [&'static str],
+    pub unique: bool,
+    pub filter: Option<&'static str>,
+}
+
+#[derive(Debug)]
+pub struct TriggerSchema {
+    pub name: &'static str,
+    pub sql: &'static str,
+}
+
+#[derive(Debug)]
 pub struct TableSchema {
     pub name: &'static str,
     pub columns: &'static [ColumnSchema],
     pub dropped: &'static [&'static str],
+    pub indexes: &'static [IndexSchema],
+    pub triggers: &'static [TriggerSchema],
 }
 
 pub trait Declared {

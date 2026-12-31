@@ -27,6 +27,12 @@ pub trait TableRow: Sized + Send + 'static {
     fn read(row: &SqlRow<'_>) -> rusqlite::Result<Self>;
 }
 
+pub trait Changeable: TableRow {
+    type Changes: Default;
+
+    fn changed(changes: &Self::Changes) -> rusqlite::Result<Vec<(&'static str, Value)>>;
+}
+
 pub fn value<T: ToSql + ?Sized>(field: &T) -> rusqlite::Result<Value> {
     Ok(match field.to_sql()? {
         ToSqlOutput::Owned(v) => v,
@@ -121,22 +127,7 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn matching(columns: &[(&str, Value)]) -> Result<Vec<R>> {
-        let clause = columns
-            .iter()
-            .enumerate()
-            .map(|(i, (col, _))| Ok(format!("{} = ?{}", checked::<R>(col)?, i + 1)))
-            .collect::<Result<Vec<_>>>()?;
-        let sql = if clause.is_empty() {
-            select::<R>()
-        } else {
-            format!("{} WHERE {}", select::<R>(), clause.join(" AND "))
-        };
-        let values: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
-        Db::process().read(|conn| {
-            let mut stmt = conn.prepare(&sql)?;
-            let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
-            Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-        })
+        reading(|tx| tx.matching(columns))
     }
 
     pub fn get<K: ToSql>(key: &K) -> Result<Option<R>> {
@@ -151,12 +142,11 @@ impl<R: TableRow> Table<R> {
         in_transaction(|tx| tx.upsert(row))
     }
 
-    pub fn update(row: &R) -> Result<bool> {
-        in_transaction(|tx| tx.update(row))
-    }
-
-    pub fn set(columns: &[(&str, Value)], wherever: &[(&str, Value)]) -> Result<usize> {
-        in_transaction(|tx| tx.set::<R>(columns, wherever))
+    pub fn update<K: ToSql>(key: &K, changes: &R::Changes) -> Result<bool>
+    where
+        R: Changeable,
+    {
+        in_transaction(|tx| tx.update::<R, K>(key, changes))
     }
 
     pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
@@ -176,6 +166,23 @@ pub fn reading<T>(f: impl FnOnce(&Tx<'_>) -> Result<T>) -> Result<T> {
 }
 
 impl Tx<'_> {
+    pub fn matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Vec<R>> {
+        let clause = columns
+            .iter()
+            .enumerate()
+            .map(|(i, (col, _))| Ok(format!("{} = ?{}", checked::<R>(col)?, i + 1)))
+            .collect::<Result<Vec<_>>>()?;
+        let sql = if clause.is_empty() {
+            select::<R>()
+        } else {
+            format!("{} WHERE {}", select::<R>(), clause.join(" AND "))
+        };
+        let values: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
     pub fn get<R: TableRow, K: ToSql>(&self, key: &K) -> Result<Option<R>> {
         let sql = format!("{} WHERE {} = ?1", select::<R>(), R::KEY);
         Ok(self
@@ -213,50 +220,26 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub fn update<R: TableRow>(&self, row: &R) -> Result<bool> {
-        let sets = R::WRITTEN
+    pub fn update<R: Changeable, K: ToSql>(&self, key: &K, changes: &R::Changes) -> Result<bool> {
+        let changed = R::changed(changes)?;
+        if changed.is_empty() {
+            return Ok(self.get::<R, K>(key)?.is_some());
+        }
+        let sets = changed
             .iter()
             .enumerate()
-            .map(|(i, c)| format!("{c} = ?{}", i + 1))
+            .map(|(i, (c, _))| format!("{c} = ?{}", i + 1))
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
             "UPDATE {} SET {sets} WHERE {} = ?{}",
             R::TABLE,
             R::KEY,
-            R::WRITTEN.len() + 1
+            changed.len() + 1
         );
-        let mut values = row.written()?;
-        values.push(row.key()?);
+        let mut values: Vec<Value> = changed.into_iter().map(|(_, v)| v).collect();
+        values.push(value(key)?);
         Ok(self.0.execute(&sql, params_from_iter(values))? > 0)
-    }
-
-    pub fn set<R: TableRow>(
-        &self,
-        columns: &[(&str, Value)],
-        wherever: &[(&str, Value)],
-    ) -> Result<usize> {
-        let sets = columns
-            .iter()
-            .enumerate()
-            .map(|(i, (c, _))| Ok(format!("{} = ?{}", checked::<R>(c)?, i + 1)))
-            .collect::<Result<Vec<_>>>()?;
-        let clause = wherever
-            .iter()
-            .enumerate()
-            .map(|(i, (c, _))| Ok(format!("{} = ?{}", checked::<R>(c)?, columns.len() + i + 1)))
-            .collect::<Result<Vec<_>>>()?;
-        let mut sql = format!("UPDATE {} SET {}", R::TABLE, sets.join(", "));
-        if !clause.is_empty() {
-            sql.push_str(" WHERE ");
-            sql.push_str(&clause.join(" AND "));
-        }
-        let values: Vec<Value> = columns
-            .iter()
-            .chain(wherever)
-            .map(|(_, v)| v.clone())
-            .collect();
-        Ok(self.0.execute(&sql, params_from_iter(values))?)
     }
 
     pub fn delete<R: TableRow, K: ToSql>(&self, key: &K) -> Result<bool> {

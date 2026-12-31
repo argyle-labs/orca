@@ -113,3 +113,52 @@ fn a_column_removed_without_drop_is_refused() {
     assert!(err.contains("`widgets.count`"), "{err}");
     assert!(err.contains("drop"), "{err}");
 }
+
+#[orca::object(
+    table = "gadgets",
+    index(name = "gadgets_one_main", columns = ["main"], unique, where = "main = 1"),
+    trigger(
+        name = "gadgets_stamp",
+        sql = "CREATE TRIGGER gadgets_stamp AFTER INSERT ON gadgets BEGIN SELECT 1; END"
+    )
+)]
+struct GadgetV1 {
+    #[orca(key)]
+    id: String,
+    #[orca(default = 0)]
+    main: i64,
+}
+
+#[orca::object(
+    table = "gadgets",
+    index(name = "gadgets_one_main", columns = ["main"], unique, where = "main = 1"),
+    trigger(
+        name = "gadgets_stamp",
+        sql = "CREATE TRIGGER gadgets_stamp AFTER INSERT ON gadgets BEGIN SELECT 1; END"
+    )
+)]
+struct GadgetV2 {
+    #[orca(key)]
+    id: String,
+    #[orca(default = 0)]
+    main: Option<i64>,
+}
+
+#[test]
+fn a_rebuild_recreates_named_indexes_and_triggers_after_the_copy() {
+    let v1 = plan(&declared::<GadgetV1>(), &Lock::default()).unwrap();
+    assert!(v1.up.ends_with(
+        "CREATE UNIQUE INDEX gadgets_one_main ON gadgets(main) WHERE main = 1;\n\
+         CREATE TRIGGER gadgets_stamp AFTER INSERT ON gadgets BEGIN SELECT 1; END;\n"
+    ));
+    let v2 = plan(&declared::<GadgetV2>(), &v1.lock).unwrap();
+    assert!(
+        v2.up.ends_with(
+            "ALTER TABLE gadgets__rebuild RENAME TO gadgets;\n\
+             CREATE UNIQUE INDEX gadgets_one_main ON gadgets(main) WHERE main = 1;\n\
+             CREATE TRIGGER gadgets_stamp AFTER INSERT ON gadgets BEGIN SELECT 1; END;\n"
+        ),
+        "{}",
+        v2.up
+    );
+}

@@ -3,7 +3,10 @@ use std::fmt::Write as _;
 
 use anyhow::{Result, bail};
 
-use super::{ColumnSchema, Lock, LockedColumn, LockedTable, TableSchema};
+use super::{
+    ColumnSchema, IndexSchema, Lock, LockedColumn, LockedIndex, LockedTable, LockedTrigger,
+    TableSchema, TriggerSchema,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Declaration {
@@ -50,12 +53,30 @@ fn locked(column: &ColumnSchema) -> LockedColumn {
     }
 }
 
+fn locked_index(index: &IndexSchema) -> LockedIndex {
+    LockedIndex {
+        name: index.name.to_owned(),
+        columns: index.columns.iter().map(|c| (*c).to_owned()).collect(),
+        unique: index.unique,
+        filter: index.filter.map(str::to_owned),
+    }
+}
+
+fn locked_trigger(trigger: &TriggerSchema) -> LockedTrigger {
+    LockedTrigger {
+        name: trigger.name.to_owned(),
+        sql: trigger.sql.to_owned(),
+    }
+}
+
 impl From<&TableSchema> for Declaration {
     fn from(schema: &TableSchema) -> Self {
         Self {
             name: schema.name.to_owned(),
             table: LockedTable {
                 columns: schema.columns.iter().map(locked).collect(),
+                indexes: schema.indexes.iter().map(locked_index).collect(),
+                triggers: schema.triggers.iter().map(locked_trigger).collect(),
             },
             renamed: schema
                 .columns
@@ -89,7 +110,7 @@ pub fn plan(declared: &[Declaration], lock: &Lock) -> Result<Plan> {
     for (name, old) in &lock.table {
         if !next.contains_key(name) {
             up.push(format!("DROP TABLE {name};\n"));
-            down.push(create_table(name, &old.columns));
+            down.push(create_table(name, old));
         }
     }
     down.reverse();
@@ -154,7 +175,7 @@ impl Pair<'_> {
 impl Step {
     fn created(name: &str, table: &LockedTable) -> Self {
         Self {
-            up: create_table(name, &table.columns),
+            up: create_table(name, table),
             down: format!("DROP TABLE {name};\n"),
             rebuilt: false,
         }
@@ -178,15 +199,15 @@ impl Step {
                 rebuilt: true,
             });
         }
-        let old_indexes = indexes(name, &old.columns);
-        let new_indexes = indexes(name, &declaration.table.columns);
+        let old_extras = extras(name, old);
+        let new_extras = extras(name, &declaration.table);
         let mut up = String::new();
         let mut down = String::new();
-        for (index, _) in old_indexes.iter().filter(|i| !new_indexes.contains(i)) {
-            writeln!(up, "DROP INDEX {index};")?;
+        for extra in old_extras.iter().filter(|e| !new_extras.contains(e)) {
+            writeln!(up, "{}", extra.drop)?;
         }
-        for (index, _) in new_indexes.iter().filter(|i| !old_indexes.contains(i)) {
-            writeln!(down, "DROP INDEX {index};")?;
+        for extra in new_extras.iter().filter(|e| !old_extras.contains(e)) {
+            writeln!(down, "{}", extra.drop)?;
         }
         for p in &pairs {
             if let Some(was) = p.renamed() {
@@ -214,11 +235,11 @@ impl Step {
             writeln!(up, "ALTER TABLE {name} ADD COLUMN {};", column_sql(p.new))?;
             writeln!(down, "ALTER TABLE {name} DROP COLUMN {};", p.new.name)?;
         }
-        for (_, sql) in new_indexes.iter().filter(|i| !old_indexes.contains(i)) {
-            writeln!(up, "{sql}")?;
+        for extra in new_extras.iter().filter(|e| !old_extras.contains(e)) {
+            writeln!(up, "{}", extra.create)?;
         }
-        for (_, sql) in old_indexes.iter().filter(|i| !new_indexes.contains(i)) {
-            writeln!(down, "{sql}")?;
+        for extra in old_extras.iter().filter(|e| !new_extras.contains(e)) {
+            writeln!(down, "{}", extra.create)?;
         }
         Ok(Self {
             up,
@@ -290,17 +311,41 @@ fn column_def(column: &LockedColumn, inline_key: bool) -> String {
     sql
 }
 
-fn indexes(table: &str, columns: &[LockedColumn]) -> Vec<(String, String)> {
-    columns
+#[derive(PartialEq, Eq)]
+struct Extra {
+    create: String,
+    drop: String,
+}
+
+fn index(table: &str, name: &str, columns: &str, unique: bool, filter: Option<&str>) -> Extra {
+    let unique = if unique { "UNIQUE " } else { "" };
+    let filter = filter.map(|f| format!(" WHERE {f}")).unwrap_or_default();
+    Extra {
+        create: format!("CREATE {unique}INDEX {name} ON {table}({columns}){filter};"),
+        drop: format!("DROP INDEX {name};"),
+    }
+}
+
+fn extras(name: &str, table: &LockedTable) -> Vec<Extra> {
+    let columns = table
+        .columns
         .iter()
         .filter(|c| (c.unique || c.index) && !c.key)
-        .map(|c| {
-            let index = format!("{table}_{}", c.name);
-            let unique = if c.unique { "UNIQUE " } else { "" };
-            let sql = format!("CREATE {unique}INDEX {index} ON {table}({});", c.name);
-            (index, sql)
-        })
-        .collect()
+        .map(|c| index(name, &format!("{name}_{}", c.name), &c.name, c.unique, None));
+    let named = table.indexes.iter().map(|i| {
+        index(
+            name,
+            &i.name,
+            &i.columns.join(", "),
+            i.unique,
+            i.filter.as_deref(),
+        )
+    });
+    let triggers = table.triggers.iter().map(|t| Extra {
+        create: format!("{};", t.sql),
+        drop: format!("DROP TRIGGER {};", t.name),
+    });
+    columns.chain(named).chain(triggers).collect()
 }
 
 fn create_table_only(name: &str, columns: &[LockedColumn]) -> String {
@@ -319,13 +364,13 @@ fn create_table_only(name: &str, columns: &[LockedColumn]) -> String {
     format!("CREATE TABLE {name} (\n    {}\n);\n", lines.join(",\n    "))
 }
 
-fn create_table(name: &str, columns: &[LockedColumn]) -> String {
-    with_indexes(create_table_only(name, columns), name, columns)
+fn create_table(name: &str, table: &LockedTable) -> String {
+    with_extras(create_table_only(name, &table.columns), name, table)
 }
 
-fn with_indexes(mut sql: String, name: &str, columns: &[LockedColumn]) -> String {
-    for (_, index) in indexes(name, columns) {
-        sql.push_str(&index);
+fn with_extras(mut sql: String, name: &str, table: &LockedTable) -> String {
+    for extra in extras(name, table) {
+        sql.push_str(&extra.create);
         sql.push('\n');
     }
     sql
@@ -344,5 +389,5 @@ fn rebuild_table(name: &str, table: &LockedTable, pairs: &[Pair<'_>]) -> String 
         into.join(", "),
         from.join(", ")
     );
-    with_indexes(sql, name, &table.columns)
+    with_extras(sql, name, table)
 }

@@ -93,6 +93,7 @@ inputs_shared_types() { printf '%s\n' '*.rs' lint/shared-types.ts .config/lint; 
 inputs_data_derives() { printf '%s\n' '*.rs' lint/data-derives.ts .config/lint; }
 inputs_test_scope() { printf '%s\n' '*Cargo.toml' scripts/check-no-test-scope.sh; }
 inputs_dup_crates() { printf '%s\n' Cargo.lock '*Cargo.toml' scripts/check-dup-crates.sh docs/dup-baseline.txt; }
+inputs_migration_order() { printf '%s\n' projects/db/migrations scripts/check-migration-order.sh; }
 inputs_workspace_hack() { printf '%s\n' Cargo.lock '*Cargo.toml' .config/hakari.toml; }
 
 input_key() {
@@ -142,6 +143,7 @@ check_shared_types() { snapshot_git node --experimental-strip-types --no-warning
 check_data_derives() { snapshot_git node --experimental-strip-types --no-warnings lint/data-derives.ts; }
 check_test_scope() { snapshot_git ./scripts/check-no-test-scope.sh; }
 check_dup_crates() { snapshot_git ./scripts/check-dup-crates.sh; }
+check_migration_order() { snapshot_git ./scripts/check-migration-order.sh origin/main "$gate_sha"; }
 check_workspace_hack() {
   cargo hakari generate --diff >/dev/null || { echo "workspace-hack is stale: run cargo hakari generate && cargo hakari manage-deps" >&2; return 1; }
   cargo hakari manage-deps --dry-run >/dev/null || { echo "workspace-hack deps are stale: run cargo hakari manage-deps" >&2; return 1; }
@@ -189,6 +191,9 @@ gate() {
   fi
   if grep -qE '(^|/)Cargo\.(toml|lock)$|^scripts/check-(no-test-scope|dup-crates)\.sh$|^docs/dup-baseline\.txt$' <<<"$changed"; then
     checks+=(test_scope dup_crates workspace_hack)
+  fi
+  if grep -qE '^projects/db/migrations/|^scripts/check-migration-order\.sh$' <<<"$changed"; then
+    checks+=(migration_order)
   fi
   cd "$SRC"
   gate_sha="$sha"
