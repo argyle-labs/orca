@@ -112,6 +112,18 @@ their resolved `effective*` values, `areaId`, `routes`, `mounts`, `disks`,
 `hardware`, `passthrough` and `updatedAt`. Filters: `parent`, `kind`,
 `member`, `plugin`, `state`, `health`, `areaId`.
 
+`GET /v1/workloads/{id}/logs` (`workloads_logs_list`, `orca workloads logs
+list --id <id>`) pages a member's logs newest first: the orca daemon log, then
+the system journal, each line with its `source`, `level`, `unit` and `at`.
+Another member's logs are read on that member. Reading logs needs `admin`.
+
+### Sub-resource lists
+
+`tool_registry::orca_sublist!(T = "<r>" / "<sub>")` with a
+`contract::resource::SubList` impl gives `GET /v1/<r>/{id}/<sub>`, the MCP tool
+`<r>_<sub>_list` and `orca <r> <sub> list --id <id>`, taking `cursor` and
+`limit` and returning a `Page`.
+
 ## Route
 
 Collection `route`, keyed by the workload id: `/v1/route`, `route_<verb>`,

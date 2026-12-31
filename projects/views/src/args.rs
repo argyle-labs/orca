@@ -15,13 +15,6 @@ pub struct FilterArgs {
 }
 
 #[derive::orca_struct(args, copy, eq)]
-pub struct LogArgs {
-    #[arg(long = "subject-id")]
-    #[orca(description = "The system whose log to show.")]
-    pub subject_id: Uuid,
-}
-
-#[derive::orca_struct(args, copy, eq)]
 pub struct MountIdArgs {
     #[arg(long = "mount-id")]
     #[orca(description = "The mount.")]

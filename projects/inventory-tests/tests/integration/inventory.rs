@@ -34,7 +34,6 @@ fn system_surface_is_collapsed() {
         "system.uninstall",
         "system.build",
         "system.serve_release",
-        "system.logs",
         "system.history",
     ] {
         assert!(names.contains(&present), "missing `{present}`: {names:?}");
@@ -50,6 +49,7 @@ fn system_surface_is_collapsed() {
         "system.create",
         "system.delete",
         "system.kill",
+        "system.logs",
         "setting.plan",
     ] {
         assert!(!names.contains(&gone), "`{gone}` should be gone: {names:?}");

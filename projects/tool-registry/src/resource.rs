@@ -10,8 +10,8 @@ use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Muta
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubResource,
-    SubResourceAudit, WatchSnapshots, Watchable,
+    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubList,
+    SubResource, SubResourceAudit, WatchSnapshots, Watchable,
 };
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
@@ -49,6 +49,26 @@ pub struct PostArgs<K: clap::Args, B: clap::Args> {
     #[command(flatten)]
     #[orca(flatten)]
     pub body: B,
+}
+
+#[derive::orca_struct(
+    args,
+    description = "The arguments of a sub-resource list: which row, and the page of its sub-items."
+)]
+#[schemars(rename = "SubListArgs_for_{K}")]
+pub struct SubListArgs<K: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub key: K,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Cursor from the previous page's `nextCursor`; omit for the first page."
+    )]
+    pub cursor: Option<String>,
+    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(contract::paging::MAX_LIMIT)))]
+    #[orca(optional, description = "Rows per page, 1 to 200; 50 when omitted.")]
+    pub limit: Option<u32>,
 }
 
 #[derive::orca_struct(
@@ -474,6 +494,37 @@ fn keyed_id<K: serde::Serialize>(key: &K) -> String {
 impl<S: SubResource> ResourceTool for SubPostTool<S> {
     type Of = S::Of;
     const METHOD: Method = Method::Create;
+    const DOMAIN: &'static str = S::DOMAIN;
+}
+
+#[derive(Debug)]
+pub struct SubListTool<S>(PhantomData<fn() -> S>);
+
+impl<S: SubList> OrcaToolDef for SubListTool<S> {
+    const ID: &'static str = S::TOOL.name;
+    const NAME: &'static str = S::TOOL.name;
+    const DESCRIPTION: &'static str = S::TOOL.summary;
+    const REQUIRED_ROLE: &'static str = <S as SubList>::READ_ROLE;
+    const DRY_RUN_AWARE: bool = false;
+    const RISK: contract::Risk = contract::Risk::Low;
+    type Args = SubListArgs<<<S as SubList>::Of as Resource>::Key>;
+    type Output = Page<S::Item>;
+}
+
+#[async_trait]
+impl<S: SubList> OrcaTool for SubListTool<S> {
+    async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
+        let page = contract::paging::PageParams {
+            limit: args.limit,
+            cursor: args.cursor,
+        };
+        S::list(args.key, page, ctx).await
+    }
+}
+
+impl<S: SubList> ResourceTool for SubListTool<S> {
+    type Of = <S as SubList>::Of;
+    const METHOD: Method = Method::List;
     const DOMAIN: &'static str = S::DOMAIN;
 }
 
@@ -1236,6 +1287,21 @@ macro_rules! orca_subresource {
     };
 }
 
+#[macro_export]
+macro_rules! orca_sublist {
+    ($ty:ty = $parent:literal / $sub:literal) => {
+        impl $crate::contract::resource::SubResourceDecl for $ty {
+            const DOMAIN: &'static str = concat!($parent, ".", $sub);
+            const TOOL: $crate::contract::resource::ResourceToolName =
+                $crate::contract::resource::ResourceToolName {
+                    name: concat!($parent, ".", $sub, ".list"),
+                    summary: concat!("List the ", $sub, " of one of ", $parent, " by `id`, paged."),
+                };
+        }
+        $crate::orca_resource!(@submit $ty, SubListTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -1939,6 +2005,48 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct LampGlows;
+
+    crate::orca_sublist!(LampGlows = "lamp" / "glows");
+
+    impl SubList for LampGlows {
+        type Of = Lamp;
+        type Item = u32;
+
+        fn list(
+            key: LampKey,
+            page: contract::paging::PageParams,
+            _ctx: &ToolCtx,
+        ) -> BoxFuture<'_, Result<Page<u32>>> {
+            Box::pin(async move {
+                let base = u32::try_from(key.id.len())?;
+                Ok(Page::from_slice((base..base + 5).collect(), &page))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sub_list_pages_under_its_parent_item() {
+        let route = rest_routes().find(|r| r.path == "/v1/lamp/{id}/glows");
+        assert_eq!(route.map(|r| r.tool), Some("lamp.glows.list"));
+        assert!(route.is_some_and(|r| r.item && r.method == Method::List && !r.sensitive));
+        assert_eq!(from_mcp_name("lamp_glows_list"), Some("lamp.glows.list"));
+        assert!(
+            inventory::iter::<CliOp>
+                .into_iter()
+                .any(|op| op.domain == "lamp.glows" && op.verb == "list")
+        );
+        let args = SubListArgs {
+            key: LampKey { id: "ab".into() },
+            cursor: None,
+            limit: Some(2),
+        };
+        let page = SubListTool::<LampGlows>::run(args, &owner()).await.unwrap();
+        assert_eq!(page.items, [2, 3]);
+        assert!(page.next_cursor.is_some());
     }
 
     fn flashes_route() -> Option<&'static RestRoute> {

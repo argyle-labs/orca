@@ -92,7 +92,6 @@ home.view
 host.inventory
 host.usage
 identity.privilege.repair
-log.view
 lxc.dev_passthrough
 media.detail
 media.library.dedupe
@@ -262,9 +261,7 @@ system.info.claims.list
 system.info.detail
 system.install
 system.join
-system.journal.read
 system.list
-system.logs
 system.mesh.delete
 system.mesh.neighbour.list
 system.mesh.tier.update
@@ -305,3 +302,4 @@ workload.overview
 workload.view
 workloads.get
 workloads.list
+workloads.logs.list

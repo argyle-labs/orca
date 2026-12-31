@@ -528,6 +528,18 @@ pub trait SubResource: SubResourceDecl {
     ) -> BoxFuture<'_, Result<Mutation<Self::Output>>>;
 }
 
+pub trait SubList: SubResourceDecl {
+    type Of: Resource;
+    type Item: ResourceData;
+    const READ_ROLE: &'static str = "admin";
+
+    fn list(
+        key: <Self::Of as Resource>::Key,
+        page: crate::paging::PageParams,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Page<Self::Item>>>;
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
     pub parent: Option<utils::id::StoredId>,
