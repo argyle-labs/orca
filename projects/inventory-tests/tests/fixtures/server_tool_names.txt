@@ -23,6 +23,12 @@ agent.detail
 agent.list
 agent_hook.approve
 agent_hook.list
+areas.bulk_patch
+areas.create
+areas.delete
+areas.get
+areas.list
+areas.patch
 auth.trusted_proxies.detail
 auth.trusted_proxies.update
 automations.bulk_patch

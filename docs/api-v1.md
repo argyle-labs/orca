@@ -333,6 +333,24 @@ every minute into a cache, so a list does no provider I/O. A write is kept as
 desired state and applied through every provider; one no provider holds carries
 `automations.unrealized`. Filters: `name`, `enabled`, `health`.
 
+## Area
+
+Collection `areas`: `/v1/areas`, `areas_<verb>`, `orca areas <verb>`; list,
+get, create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id` | the area's UUID |
+| `name` | its unique name |
+| `kind` | `home`, `floor` or `room` |
+| `parent` | the name of the area it is in; unset for a home |
+| `parentId` | the id of that area |
+
+Areas are read from every area provider (such as Home Assistant's floors and
+areas) every minute into a cache, so a list does no provider I/O. A write is
+kept as desired state and applied through every provider. An area holding
+others is not deleted. Filters: `name`, `kind`, `parentId`, `health`.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as
@@ -346,6 +364,7 @@ as `<domain>.__backend.<provider>.<verb>`.
 | `contract::network::RuleProvider` | `rule_provider` | `rule` | `list`, `upsert <ResolvedTrafficRule>`, `remove {name}` | Rule |
 | `ProviderSeam<Item = DeviceReport>` | `device_provider` | `device` | `list` | Device |
 | `ProviderSeam<Item = Automation>` | `automation_provider` | `automation` | `list`, `upsert <Automation>`, `remove {name}` | Automation |
+| `ProviderSeam<Item = Area>` | `area_provider` | `area` | `list`, `upsert <Area>`, `remove {name}` | Area |
 
 A route realizer declares the route kinds it handles (`fqdn`, `lan_v4`, ...) as
 its capabilities. A network or rule provider lists what it holds and applies
@@ -356,7 +375,7 @@ means any address.
 ### ProviderRegistry
 
 Each seam has one `contract::provider_registry::ProviderRegistry`
-(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`, `device::DEVICES`, `automation::AUTOMATIONS`):
+(`route::REALIZERS`, `network::NETWORKS`, `network::RULES`, `device::DEVICES`, `automation::AUTOMATIONS`, `area::AREAS`):
 
 - A provider name may not contain `.`.
 - A name belongs to the plugin that first registered it. The same plugin

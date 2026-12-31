@@ -72,6 +72,7 @@ Core domains (always present). Verbs shown are representative — use
 | Noun | Verbs | What |
 |---|---|---|
 | `system` | list, join, mesh.update, mesh.delete, topology, certs.list, telemetry.list | the systems in the mesh, and membership |
+| `areas` | list, get, create, patch, bulk-patch, delete | homes, floors and rooms, filled from area providers such as Home Assistant |
 | `automations` | list, get, create, patch, bulk-patch, delete | automations kept by automation providers such as Home Assistant |
 | `devices` | list, get, patch, bulk-patch | every device the providers and workloads report, merged by identity |
 | `namespace` | list, detail, create, use, delete | per-user shareable workspaces (access is granted through a user's `profiles`) |

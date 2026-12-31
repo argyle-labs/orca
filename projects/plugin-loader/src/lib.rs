@@ -173,6 +173,7 @@ pub const SEAM_DOMAINS: &[&str] = &[
     contract::network::RULE_DOMAIN,
     contract::device::DEVICE_DOMAIN,
     contract::automation::AUTOMATION_DOMAIN,
+    contract::area::AREA_DOMAIN,
     "security",
     "release_host",
     "runner_host",
