@@ -41,7 +41,7 @@ pub struct WorkloadLogs;
 
 tool_registry::orca_sublist!(WorkloadLogs = "workloads" / "logs");
 
-enum LogCursor {
+enum PageCursor {
     Orca(Option<String>),
     Journal(Option<i64>),
 }
@@ -49,7 +49,7 @@ enum LogCursor {
 const ORCA: &str = "orca:";
 const JOURNAL: &str = "journal:";
 
-impl LogCursor {
+impl PageCursor {
     fn parse(cursor: Option<&str>) -> Result<Self> {
         let Some(cursor) = cursor else {
             return Ok(Self::Orca(None));
@@ -190,9 +190,9 @@ impl SubList for WorkloadLogs {
                 return relayed(&id, &key, &page, ctx).await;
             }
             let limit = page.effective_limit();
-            match LogCursor::parse(page.cursor.as_deref())? {
-                LogCursor::Orca(cursor) => orca_page(cursor, limit, ctx),
-                LogCursor::Journal(until) => journal_page(until, limit).await,
+            match PageCursor::parse(page.cursor.as_deref())? {
+                PageCursor::Orca(cursor) => orca_page(cursor, limit, ctx),
+                PageCursor::Journal(until) => journal_page(until, limit).await,
             }
         })
     }
@@ -213,22 +213,22 @@ mod tests {
     #[test]
     fn a_cursor_walks_the_orca_log_then_the_journal() {
         assert!(matches!(
-            LogCursor::parse(None).unwrap(),
-            LogCursor::Orca(None)
+            PageCursor::parse(None).unwrap(),
+            PageCursor::Orca(None)
         ));
         assert!(matches!(
-            LogCursor::parse(Some("orca:1:5")).unwrap(),
-            LogCursor::Orca(Some(c)) if c == "1:5"
+            PageCursor::parse(Some("orca:1:5")).unwrap(),
+            PageCursor::Orca(Some(c)) if c == "1:5"
         ));
         assert!(matches!(
-            LogCursor::parse(Some("journal:")).unwrap(),
-            LogCursor::Journal(None)
+            PageCursor::parse(Some("journal:")).unwrap(),
+            PageCursor::Journal(None)
         ));
         assert!(matches!(
-            LogCursor::parse(Some("journal:60")).unwrap(),
-            LogCursor::Journal(Some(60))
+            PageCursor::parse(Some("journal:60")).unwrap(),
+            PageCursor::Journal(Some(60))
         ));
-        assert!(LogCursor::parse(Some("other")).is_err());
+        assert!(PageCursor::parse(Some("other")).is_err());
         assert_eq!(journal_time(60).as_deref(), Some("1970-01-01 00:01:00 UTC"));
     }
 }
