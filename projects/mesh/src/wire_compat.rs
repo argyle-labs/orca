@@ -7,7 +7,6 @@ use anyhow::{Context, Result, bail};
 
 pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
     ("auth.token.create", &["canMutate", "expiresInDays"]),
-    ("model.list", &["enabledOnly"]),
     ("pki.create", &["pluginId"]),
     ("plugin.data.detail", &["dataKey"]),
     (

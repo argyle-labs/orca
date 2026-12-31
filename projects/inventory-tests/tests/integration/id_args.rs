@@ -42,10 +42,6 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
         "id",
         "external `<source>:<id>` (tvdb, …)",
     ),
-    ("model.create", "id", "operator-chosen model name"),
-    ("model.delete", "id", "operator-chosen model name"),
-    ("model.detail", "id", "operator-chosen model name"),
-    ("model.update", "id", "operator-chosen model name"),
     (
         "diagnostics.repair",
         "repair_id",

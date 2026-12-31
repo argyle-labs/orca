@@ -217,6 +217,28 @@ reveals create --id <id> --reason <why>`) returns the value. It needs
 reveal, allowed or refused, is audited with the actor, the reason and the
 outcome. A dry run returns a plan that carries no inputs.
 
+## Model
+
+Collection `models`: `/v1/models`, `models_<verb>`, `orca models <verb>`;
+list, get, create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id` | the model's UUID |
+| `name` | the model's unique name; agents are pinned to it by this name, so it never changes |
+| `provider` | `anthropic`, `lmstudio`, `ollama` or `claude-code` |
+| `endpoint` | the server of a `lmstudio` or `ollama` model: a URL, or `member://<system-id>:<port>[/<path>]` |
+| `modelName` | the provider's name for the model |
+| `isDefault` | the model agents use unless pinned; setting it clears the previous default |
+| `enabled` | a disabled model is never used |
+| `apiKeyMasked` | the stored API key, masked |
+| `createdAt` | when it was created |
+
+`apiKey` is write-only: create and a patch of one model accept it, and a patch
+with an empty `apiKey` removes the stored key. An `anthropic` model without a
+key carries the finding `models.no_api_key`. Filters: `name`, `provider`,
+`isDefault`, `enabled`, `health`.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as
