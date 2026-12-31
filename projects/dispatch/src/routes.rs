@@ -30,8 +30,8 @@ impl RouteMount {
     #[must_use]
     pub const fn documented(self) -> bool {
         match self {
-            Self::Api | Self::Tools | Self::Rest => true,
-            Self::Dev | Self::DevServe => false,
+            Self::Api | Self::Rest => true,
+            Self::Tools | Self::Dev | Self::DevServe => false,
         }
     }
 

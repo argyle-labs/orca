@@ -165,21 +165,6 @@ async fn prefix_confusion_paths_are_not_public() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn catalog_returns_json_document() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = common::mint_admin_token(&env)?;
-    let (status, body) =
-        oneshot_json(env.router()?, "GET", "/api/catalog", Some(&token), None).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert!(
-        body.is_object() || body.is_array(),
-        "catalog should be a JSON object or array, got: {body}"
-    );
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
 async fn docs_serves_html_reference_unauthenticated() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let _tok = common::mint_admin_token(&env)?;

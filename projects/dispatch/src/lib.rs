@@ -2,9 +2,7 @@
 pub(crate) static UNIT_REGISTRY_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 pub mod action_sink;
-pub mod catalog_cache;
 pub mod cli;
-pub mod diagnostics_surface;
 pub mod peer_tools;
 pub mod plan_store;
 mod registry;
@@ -12,13 +10,9 @@ pub mod remote_ok;
 #[cfg(feature = "server")]
 pub mod routes;
 pub mod tool_roles;
-pub mod tunnel_surface;
-pub mod unit_surface;
-pub mod ups_surface;
 #[cfg(feature = "server")]
 pub mod v1;
 pub mod verb_meta;
-pub mod vpn_surface;
 
 pub use action_sink::{ActionSink, set_action_sink};
 pub use tool_registry::{

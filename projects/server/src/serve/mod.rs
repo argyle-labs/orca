@@ -1777,109 +1777,6 @@ async fn proxy_ws(mut browser: ws::WebSocket, path: String, ws_origin: String) {
     drop(browser.close(None).await);
 }
 
-#[orca::route("/api/subscribe/fleet-update", auth = Role(Admin))]
-async fn fleet_update_ws_handler(ws: ws::WebSocketUpgrade) -> axum::response::Response {
-    ws.on_upgrade(fleet_update_ws)
-}
-
-async fn fleet_update_ws(mut socket: ws::WebSocket) {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio::sync::broadcast::error::RecvError;
-    use tokio_tungstenite::tungstenite::Message;
-
-    let mut rx = mesh::subscribe::subscribe_fleet_update();
-    loop {
-        let event = tokio::select! {
-            ev = rx.recv() => ev,
-            incoming = socket.next() => match incoming {
-                None | Some(Err(_) | Ok(Message::Close(_))) => break,
-                _ => continue,
-            },
-        };
-        match event {
-            Ok(ev) => {
-                if socket.send(Message::Text(ev.payload.into())).await.is_err() {
-                    break;
-                }
-            }
-            Err(RecvError::Lagged(dropped)) => {
-                let gap = mesh::subscribe::FleetUpdateEvent::of(
-                    &mesh::subscribe::FleetUpdateFrame::Gap { dropped },
-                );
-                if socket
-                    .send(Message::Text(gap.payload.into()))
-                    .await
-                    .is_err()
-                {
-                    break;
-                }
-            }
-            Err(RecvError::Closed) => break,
-        }
-    }
-    drop(socket.close(None).await);
-}
-
-const ROSTER_PUSH_TICK: Duration = Duration::from_secs(2);
-
-#[orca::route("/api/subscribe/systems", auth = Session)]
-async fn systems_ws_handler(
-    ws: ws::WebSocketUpgrade,
-    caller: Option<axum::Extension<contract::CallerIdentity>>,
-    unbound: Option<axum::Extension<dispatch::UnboundCaller>>,
-    config: Option<axum::Extension<Arc<contract::config::Config>>>,
-) -> axum::response::Response {
-    let Some(axum::Extension(cfg)) = config else {
-        return (StatusCode::INTERNAL_SERVER_ERROR, "config is not loaded").into_response();
-    };
-    let mut ctx = crate::mcp::build_tool_ctx(cfg);
-    ctx.set_local_transport(false);
-    ctx.set_second_factor(false);
-    if unbound.is_some() {
-        ctx.set_caller(None);
-        ctx.set_unbound(true);
-    }
-    if let Some(axum::Extension(c)) = caller {
-        ctx.set_verified_caller(Some(c.clone()));
-        ctx = ctx.with_auth(c);
-    }
-    ws.on_upgrade(move |socket| systems_ws(socket, ctx))
-}
-
-async fn systems_ws(mut socket: ws::WebSocket, ctx: contract::ToolCtx) {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message;
-
-    let mut tick = tokio::time::interval(ROSTER_PUSH_TICK);
-    let mut last = String::new();
-    loop {
-        tokio::select! {
-            _ = tick.tick() => {}
-            incoming = socket.next() => match incoming {
-                None | Some(Err(_) | Ok(Message::Close(_))) => break,
-                _ => continue,
-            },
-        }
-        let frame = match mesh::systems_roster(&ctx).await {
-            Ok(roster) => mesh::subscribe::SystemsFrame::Roster(roster),
-            Err(e) => mesh::subscribe::SystemsFrame::failed(&e),
-        };
-        let frame = serde_json::to_string(&frame).unwrap_or_default();
-        if frame.is_empty() || frame == last {
-            continue;
-        }
-        if socket
-            .send(Message::Text(frame.clone().into()))
-            .await
-            .is_err()
-        {
-            break;
-        }
-        last = frame;
-    }
-    drop(socket.close(None).await);
-}
-
 struct SocketFrames(
     futures_util::stream::SplitSink<ws::WebSocket, tokio_tungstenite::tungstenite::Message>,
 );
@@ -1939,12 +1836,8 @@ async fn watch_socket(socket: ws::WebSocket, call: dispatch::v1::WatchCall) {
 const EXPECTED_ROUTES: &[(&str, HttpMethod)] = &[
     ("/api/health", HttpMethod::Get),
     ("/docs.json", HttpMethod::Get),
-    ("/api/catalog", HttpMethod::Get),
     ("/api/mcp/catalog", HttpMethod::Get),
-    ("/api/catalog/version", HttpMethod::Get),
     ("/api/mcp", HttpMethod::Post),
-    ("/api/subscribe/fleet-update", HttpMethod::Get),
-    ("/api/subscribe/systems", HttpMethod::Get),
     ("/docs", HttpMethod::Get),
     ("/docs/auth.js", HttpMethod::Get),
     ("/api/auth/bootstrap", HttpMethod::Get),

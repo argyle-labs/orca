@@ -146,34 +146,6 @@ pub(super) fn json_body(body: String) -> axum::response::Response {
         .into_response()
 }
 
-static UNIT_CATALOG: contract::catalog_generation::GenerationCache<RenderedCatalog> =
-    contract::catalog_generation::GenerationCache::new();
-
-#[orca::route("/api/catalog", auth = Session)]
-pub async fn unit_catalog_handler(
-    auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
-) -> axum::response::Response {
-    let catalog = UNIT_CATALOG.get_or_build(|| {
-        let ops = dispatch::unit_surface::unit_catalog_json();
-        RenderedCatalog::render(ops.as_array().map_or(&[], Vec::as_slice))
-    });
-    json_body(catalog.allowed_json_array(auth.as_deref()))
-}
-
-#[orca::route("/api/catalog/version", auth = Session)]
-pub async fn catalog_version_handler(
-    auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
-) -> axum::Json<dispatch::catalog_cache::CatalogVersion> {
-    let (role, can_mutate) = caller_of(auth.as_deref());
-    axum::Json(dispatch::catalog_cache::CatalogVersion {
-        epoch: contract::catalog_generation::epoch(),
-        generation: contract::catalog_generation::current(),
-        version: utils::build_info::version().to_owned(),
-        role: role.map(contract::roles::CallerRole::of),
-        can_mutate,
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

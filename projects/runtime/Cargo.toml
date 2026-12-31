@@ -10,12 +10,6 @@ name = "plugins"
 path = "src/lib.rs"
 
 [dependencies]
-clap = { workspace = true }
-orca = { workspace = true }
-contract = { workspace = true }
-serde_json = { workspace = true }
-utils = { workspace = true }
-
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 anyhow = { workspace = true }
@@ -30,4 +24,4 @@ tempfile = { workspace = true }
 workspace = true
 
 [package.metadata.cargo-machete]
-ignored = ["clap", "macro-runtime"]
+ignored = ["macro-runtime"]

@@ -225,7 +225,6 @@ pub fn install_mutations(names: impl IntoIterator<Item = &'static str>) {
 pub fn is_data_mutation(tool: &str) -> bool {
     MUTATIONS.get().is_some_and(|s| s.contains(tool))
         || plugin_policy(tool).is_some_and(PluginToolPolicy::is_data_mutation)
-        || crate::unit_surface::unit_policy(tool).is_some_and(|(_, m)| m)
 }
 
 pub fn install_second_factor(names: impl IntoIterator<Item = &'static str>) {
@@ -263,32 +262,9 @@ fn known_role_with(tool: &str, plugin_owns: impl Fn(&str) -> bool) -> Option<&'s
         .get()
         .and_then(|m| m.get(tool).copied())
         .or_else(|| plugin_policy(tool).map(|p| p.role))
-        .or_else(|| crate::unit_surface::unit_policy(tool).map(|(role, _)| role))
         .or_else(|| crate::registry::required_role(tool))
-        .or_else(|| fixed_surface_role(tool))
         .or_else(|| plugin_owns(tool).then_some(ToolRole::Admin.as_str()))
         .or_else(|| crate::peer_tools::role(tool))
-}
-
-fn fixed_surface_role(tool: &str) -> Option<&'static str> {
-    use crate::{diagnostics_surface as diag, ups_surface as ups};
-    let pairs = if diag::diagnostics_owns(tool) {
-        diag::diagnostics_role_pairs()
-    } else if ups::ups_owns(tool) {
-        ups::ups_role_pairs()
-    } else if crate::tunnel_surface::tunnel_owns(tool) {
-        crate::tunnel_surface::tunnel_role_pairs()
-    } else if crate::vpn_surface::vpn_owns(tool) {
-        crate::vpn_surface::vpn_role_pairs()
-    } else {
-        return None;
-    };
-    Some(
-        pairs
-            .into_iter()
-            .find_map(|(n, r)| (n == tool).then_some(r))
-            .unwrap_or("any"),
-    )
 }
 
 #[must_use]
@@ -317,7 +293,6 @@ mod tests {
             std::hint::black_box(known_role(probe));
         }
         let dynamic = crate::registry::dynamic_tool_builds();
-        let units = crate::unit_surface::op_index_builds();
         for _ in 0..1000 {
             for probe in probes {
                 std::hint::black_box(known_role(probe));
@@ -325,7 +300,6 @@ mod tests {
             }
         }
         assert_eq!(crate::registry::dynamic_tool_builds(), dynamic);
-        assert_eq!(crate::unit_surface::op_index_builds(), units);
     }
 
     #[test]
@@ -510,20 +484,6 @@ mod tests {
             let name = def["name"].as_str().expect("tool def has a name");
             assert!(known_role(name).is_some(), "{name} routes but is unknown");
         }
-        assert_eq!(
-            known_role(crate::diagnostics_surface::DIAGNOSE_TOOL),
-            Some("any")
-        );
-        assert_eq!(known_role(crate::ups_surface::STATE_TOOL), Some("any"));
-        assert_eq!(known_role(crate::ups_surface::CONFIG_TOOL), Some("any"));
-        assert_eq!(
-            known_role(crate::diagnostics_surface::REPAIR_TOOL),
-            Some(ToolRole::Admin.as_str())
-        );
-        assert_eq!(
-            known_role(crate::ups_surface::CONFIGURE_TOOL),
-            Some(ToolRole::Admin.as_str())
-        );
         assert_eq!(known_role("__no_such_tool__"), None);
     }
 

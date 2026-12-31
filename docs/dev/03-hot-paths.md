@@ -62,7 +62,7 @@ axum.
 
 ### Step 1: axum router
 
-`build_router(dev, db_path)` assembles the route tree: a handful of fixed routes (`/api/health`, `/docs`, `/docs.json`, `/api/catalog`, auth, …) plus — the important part — the **entire tool surface** mounted under `/api/v1` via `dispatch::axum_router(ctx)`. That call emits one POST route per `#[orca::tool]`, so the same inventory that backs the MCP and CLI surfaces backs HTTP too. The router carries shared state (the `McpPool`) and CORS + correlation-id layers.
+`build_router(dev, db_path)` assembles the route tree: a handful of fixed routes (`/api/health`, `/docs`, `/docs.json`, `/api/mcp`, auth, …), the `/v1` resources from `dispatch::v1::router`, and `/api/v1/{tool}` from `dispatch::axum_router(ctx)`. `/api/v1/{tool}` is the CLI-to-daemon transport: it serves core tools only, is left out of OpenAPI, and answers 404 for plugin tools. The router carries shared state (the `McpPool`) and CORS + correlation-id layers.
 
 ### Step 2: Middleware runs
 

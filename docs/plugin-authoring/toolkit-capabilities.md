@@ -36,12 +36,6 @@ is currently *warn-first*: a cross-namespace access is logged and allowed for on
 release, then rejected — keep your `provider`/`namespace` equal to your plugin id
 to stay compatible.)
 
-> **Operator boundary.** The `plugin.data.*` MCP verbs are a separate,
-> **operator/admin-scoped** surface: an operator manages *any* plugin's stored
-> data by passing its `id`. That path is intentionally *not* confined to a
-> calling domain — it is gated by operator auth, not by plugin identity. The
-> confinement above applies only to the plugin-initiated capability channel.
-
 ### Calling core tools (`tool.call`)
 
 A plugin calls another tool through `tool.call` **as the user who invoked it** —

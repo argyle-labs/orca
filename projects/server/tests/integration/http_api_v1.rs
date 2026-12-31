@@ -521,62 +521,12 @@ fn install_fake_plugin() {
 }
 
 #[tokio::test]
-async fn read_token_routes_to_an_any_role_plugin_tool_but_not_an_admin_one() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    install_fake_plugin();
-    let token = mint_token(&env, "read")?;
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        &format!("/api/v1/{PLUGIN_ANY_TOOL}"),
-        Some(&token),
-        Some(serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["ran"], PLUGIN_ANY_TOOL, "body: {body}");
-
-    let (status, _) = oneshot_raw(
-        env.router().unwrap(),
-        "POST",
-        "/api/v1/http_api_v1_plugin%2Ereset",
-        Some(&token),
-        Some(serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::FORBIDDEN);
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn admin_token_routes_to_an_admin_plugin_tool() -> anyhow::Result<()> {
+async fn a_plugin_tool_has_no_rest_route() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     install_fake_plugin();
     let token = mint_admin_token(&env)?;
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "POST",
-        &format!("/api/v1/{PLUGIN_ADMIN_TOOL}"),
-        Some(&token),
-        Some(serde_json::json!({})),
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::OK, "body: {body}");
-    assert_eq!(body["ran"], PLUGIN_ADMIN_TOOL, "body: {body}");
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn read_token_reaches_fixed_surface_reads() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_token(&env, "read")?;
-    for tool in ["diagnostics.diagnose", "ups.state", "ups.config"] {
-        let (status, bytes) = oneshot_raw(
+    for tool in [PLUGIN_ANY_TOOL, PLUGIN_ADMIN_TOOL] {
+        let (status, body) = oneshot_json(
             env.router().unwrap(),
             "POST",
             &format!("/api/v1/{tool}"),
@@ -585,48 +535,7 @@ async fn read_token_reaches_fixed_surface_reads() -> anyhow::Result<()> {
         )
         .await
         .unwrap();
-        let text = String::from_utf8_lossy(&bytes);
-        assert_ne!(status, StatusCode::NOT_FOUND, "{tool}: {text}");
-        assert_ne!(status, StatusCode::FORBIDDEN, "{tool}: {text}");
-    }
-    drop(env);
-    Ok(())
-}
-
-#[tokio::test]
-async fn body_peer_forwards_a_locally_unknown_tool() -> anyhow::Result<()> {
-    let env = with_isolated_env()?;
-    let token = mint_admin_token(&env)?;
-    let path = "/api/v1/peer_only_plugin.tool";
-    let (status, bytes) = oneshot_raw(
-        env.router().unwrap(),
-        "POST",
-        path,
-        Some(&token),
-        Some(serde_json::json!({ "peer": "host-a" })),
-    )
-    .await
-    .unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(!text.contains("tool.unknown"), "{status}: {text}");
-
-    for body in [
-        serde_json::json!({}),
-        serde_json::json!({ "peer": "  " }),
-        serde_json::json!({ "args": { "peer": "host-a" } }),
-    ] {
-        let (status, bytes) = oneshot_raw(
-            env.router().unwrap(),
-            "POST",
-            path,
-            Some(&token),
-            Some(body.clone()),
-        )
-        .await
-        .unwrap();
-        let text = String::from_utf8_lossy(&bytes);
-        assert_eq!(status, StatusCode::NOT_FOUND, "{body}: {text}");
-        assert!(text.contains("tool.unknown"), "{body}: {text}");
+        assert_eq!(status, StatusCode::NOT_FOUND, "{tool}: {body}");
     }
     drop(env);
     Ok(())

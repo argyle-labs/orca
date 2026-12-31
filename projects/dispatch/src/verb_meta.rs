@@ -100,10 +100,6 @@ impl VerbMeta {
             .get(name)
             .and_then(|d| PluginVerbDecl::parse(d).ok())
             .map(|decl| decl.meta())
-            .or_else(|| {
-                crate::unit_surface::unit_policy(name)
-                    .map(|(_, mutates)| Self::of_surface(name, mutates))
-            })
     }
 
     #[must_use]
@@ -150,18 +146,6 @@ impl VerbMeta {
                     .is_some_and(tool_registry::carries_secret),
             effect: VerbEffect::of(mutates),
             scope: TargetScope::of(policy.is_local_only()),
-        }
-    }
-
-    #[must_use]
-    pub fn of_surface(name: &str, mutates: bool) -> Self {
-        Self {
-            role: role_of(crate::tool_roles::required_role(name)),
-            risk: Risk::derived(!mutates),
-            second_factor: crate::tool_roles::requires_fresh_second_factor(name),
-            sensitive: false,
-            effect: VerbEffect::of(mutates),
-            scope: TargetScope::AnySystem,
         }
     }
 

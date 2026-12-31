@@ -860,15 +860,40 @@ pub struct OpenApiInfo {
 }
 
 #[orca_macros::object(serialize_only, no_schema)]
+pub struct OpenApiServer {
+    pub url: String,
+    pub description: String,
+}
+
+#[orca_macros::object(serialize_only, no_schema)]
+pub struct OpenApiTag {
+    pub name: String,
+    #[orca(optional)]
+    pub description: Option<String>,
+}
+
+#[orca_macros::object(serialize_only, no_schema)]
+pub struct OpenApiSecurityScheme {
+    #[orca(rename = "type")]
+    pub kind: String,
+    #[orca(optional)]
+    pub scheme: Option<String>,
+    #[orca(rename = "in", optional)]
+    pub location: Option<String>,
+    #[orca(optional)]
+    pub name: Option<String>,
+}
+
+pub type OpenApiSecurity = Vec<BTreeMap<String, Vec<String>>>;
+
+#[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiParameter {
     pub name: String,
     #[orca(rename = "in")]
     pub location: String,
     pub required: bool,
     #[orca(optional)]
-    pub style: Option<String>,
-    #[orca(optional)]
-    pub explode: Option<bool>,
+    pub description: Option<String>,
     pub schema: Schema,
 }
 
@@ -893,7 +918,9 @@ pub struct OpenApiResponse {
 pub struct OpenApiOperation {
     pub operation_id: String,
     pub summary: String,
+    pub description: String,
     pub tags: Vec<String>,
+    pub security: OpenApiSecurity,
     #[orca(default, skip_if = "Vec::is_empty")]
     pub parameters: Vec<OpenApiParameter>,
     #[orca(optional)]
@@ -901,17 +928,23 @@ pub struct OpenApiOperation {
     pub responses: BTreeMap<String, OpenApiResponse>,
     #[orca(rename = "x-orca-sensitive", default, skip_if = "std::ops::Not::not")]
     pub sensitive: bool,
+    #[orca(rename = "x-orca-watch", default, skip_if = "std::ops::Not::not")]
+    pub watch: bool,
 }
 
 #[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiComponents {
     pub schemas: BTreeMap<String, Schema>,
+    pub security_schemes: BTreeMap<String, OpenApiSecurityScheme>,
 }
 
 #[orca_macros::object(serialize_only, no_schema)]
 pub struct OpenApiDocument {
     pub openapi: String,
     pub info: OpenApiInfo,
+    pub servers: Vec<OpenApiServer>,
+    pub security: OpenApiSecurity,
+    pub tags: Vec<OpenApiTag>,
     pub paths: BTreeMap<String, BTreeMap<String, OpenApiOperation>>,
     pub components: OpenApiComponents,
 }
@@ -940,10 +973,64 @@ fn parameter(name: &str, location: &str, required: bool, schema: Schema) -> Open
         name: name.to_owned(),
         location: location.to_owned(),
         required,
-        style: None,
-        explode: None,
+        description: None,
         schema,
     }
+}
+
+pub const BEARER_SCHEME: &str = "bearerToken";
+pub const SESSION_SCHEME: &str = "sessionCookie";
+const SESSION_COOKIE: &str = "orca_session";
+const QUERY_ARGS: &str = "query";
+pub const ERROR_COMPONENT: &str = "Error";
+
+#[must_use]
+pub fn security() -> OpenApiSecurity {
+    [BEARER_SCHEME, SESSION_SCHEME]
+        .into_iter()
+        .map(|scheme| BTreeMap::from([(scheme.to_owned(), Vec::new())]))
+        .collect()
+}
+
+fn security_schemes() -> BTreeMap<String, OpenApiSecurityScheme> {
+    BTreeMap::from([
+        (
+            BEARER_SCHEME.to_owned(),
+            OpenApiSecurityScheme {
+                kind: "http".to_owned(),
+                scheme: Some("bearer".to_owned()),
+                location: None,
+                name: None,
+            },
+        ),
+        (
+            SESSION_SCHEME.to_owned(),
+            OpenApiSecurityScheme {
+                kind: "apiKey".to_owned(),
+                scheme: None,
+                location: Some("cookie".to_owned()),
+                name: Some(SESSION_COOKIE.to_owned()),
+            },
+        ),
+    ])
+}
+
+#[must_use]
+pub fn error_responses(error: &Schema) -> BTreeMap<String, OpenApiResponse> {
+    ["4XX", "5XX"]
+        .into_iter()
+        .map(|status| {
+            (
+                status.to_owned(),
+                OpenApiResponse {
+                    description:
+                        "OrcaError: a stable code, a message, and the actions that resolve it."
+                            .to_owned(),
+                    content: json_content(error.clone()),
+                },
+            )
+        })
+        .collect()
 }
 
 fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOperation {
@@ -967,14 +1054,11 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
             content: json_content(args),
         })
     } else {
-        parameters.push(OpenApiParameter {
-            style: Some("form".to_owned()),
-            explode: Some(true),
-            ..parameter("query", "query", false, args)
-        });
+        parameters.push(parameter(QUERY_ARGS, "query", false, args));
         None
     };
-    if matches!(route.method, Method::List) && watch_route(route.path).is_some() {
+    let watch = matches!(route.method, Method::List) && watch_route(route.path).is_some();
+    if watch {
         parameters.push(parameter(
             WATCH_FIELD,
             "query",
@@ -990,30 +1074,137 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
             schema_of::<bool>(generator),
         ));
     }
+    let mut responses = error_responses(&error);
+    responses.insert(
+        "200".to_owned(),
+        OpenApiResponse {
+            description: route.summary.to_owned(),
+            content: json_content(output),
+        },
+    );
     OpenApiOperation {
-        operation_id: route.tool.to_owned(),
+        operation_id: mcp_name(route.tool),
         summary: route.summary.to_owned(),
+        description: route.summary.to_owned(),
         tags: vec![route.resource.to_owned()],
+        security: security(),
         parameters,
         request_body,
         sensitive: route.sensitive,
-        responses: BTreeMap::from([
-            (
-                "200".to_owned(),
-                OpenApiResponse {
-                    description: route.summary.to_owned(),
-                    content: json_content(output),
-                },
-            ),
-            (
-                "default".to_owned(),
-                OpenApiResponse {
-                    description: "The request failed.".to_owned(),
-                    content: json_content(error),
-                },
-            ),
-        ]),
+        watch,
+        responses,
     }
+}
+
+#[must_use]
+pub fn reference(component: &str) -> Schema {
+    Schema::try_from(serde_json::json!({ "$ref": format!("{COMPONENTS}{component}") }))
+        .unwrap_or_else(|_| Schema::from(true))
+}
+
+fn component_name(schema: &JsonSchemaDoc) -> Option<&str> {
+    schema.get("$ref")?.as_str()?.strip_prefix(COMPONENTS)
+}
+
+fn resolved<'s>(schemas: &'s BTreeMap<String, Schema>, schema: &'s Schema) -> &'s Schema {
+    component_name(schema.as_value())
+        .and_then(|name| schemas.get(name))
+        .unwrap_or(schema)
+}
+
+fn query_parameters(schemas: &BTreeMap<String, Schema>, args: &Schema) -> Vec<OpenApiParameter> {
+    let object = resolved(schemas, args);
+    let required: Vec<&str> = object
+        .get("required")
+        .and_then(JsonSchemaDoc::as_array)
+        .map(|names| names.iter().filter_map(JsonSchemaDoc::as_str).collect())
+        .unwrap_or_default();
+    object
+        .get("properties")
+        .and_then(JsonSchemaDoc::as_object)
+        .into_iter()
+        .flatten()
+        .map(|(name, field)| {
+            let field = Schema::try_from(field.clone()).unwrap_or_else(|_| Schema::from(true));
+            let field = resolved(schemas, &field).clone();
+            OpenApiParameter {
+                description: field
+                    .get("description")
+                    .and_then(JsonSchemaDoc::as_str)
+                    .map(str::to_owned),
+                ..parameter(name, "query", required.contains(&name.as_str()), field)
+            }
+        })
+        .collect()
+}
+
+fn patch_body(schemas: &mut BTreeMap<String, Schema>, body: &mut OpenApiBody) {
+    let Some(media) = body.content.get_mut(JSON) else {
+        return;
+    };
+    let Some(name) = component_name(media.schema.as_value()).map(str::to_owned) else {
+        return;
+    };
+    let Some(mut changes) = schemas.get(&name).cloned() else {
+        return;
+    };
+    changes.remove("required");
+    if let Some(properties) = changes
+        .get_mut("properties")
+        .and_then(JsonSchemaDoc::as_object_mut)
+    {
+        properties.remove(ID_FIELD);
+    }
+    let component = format!("{name}_changes");
+    media.schema = reference(&component);
+    schemas.insert(component, changes);
+}
+
+fn item_description(schemas: &BTreeMap<String, Schema>, op: &OpenApiOperation) -> Option<String> {
+    let output = &op.responses.get("200")?.content.get(JSON)?.schema;
+    let output = resolved(schemas, output);
+    let item = output
+        .get("properties")
+        .and_then(|p| p.get("items"))
+        .and_then(|items| items.get("items"))
+        .and_then(component_name)
+        .and_then(|name| schemas.get(name))
+        .unwrap_or(output);
+    item.get("description")
+        .and_then(JsonSchemaDoc::as_str)
+        .map(str::to_owned)
+}
+
+fn complete(
+    schemas: &mut BTreeMap<String, Schema>,
+    paths: &mut BTreeMap<String, BTreeMap<String, OpenApiOperation>>,
+) -> Vec<OpenApiTag> {
+    let mut tags: BTreeMap<String, Option<String>> = BTreeMap::new();
+    for op in paths.values_mut().flat_map(BTreeMap::values_mut) {
+        if let Some(at) = op.parameters.iter().position(|p| p.name == QUERY_ARGS) {
+            let args = op.parameters.remove(at);
+            let expanded = query_parameters(schemas, &args.schema);
+            op.parameters.splice(at..at, expanded);
+        }
+        if op.operation_id.ends_with("_patch")
+            && let Some(body) = op.request_body.as_mut()
+        {
+            patch_body(schemas, body);
+        }
+        let described = item_description(schemas, op);
+        if let Some(description) = described.clone() {
+            op.description = description;
+        }
+        for tag in &op.tags {
+            let entry = tags.entry(tag.clone()).or_default();
+            if entry.is_none() {
+                entry.clone_from(&described);
+            }
+        }
+    }
+    tags.into_iter()
+        .map(|(name, description)| OpenApiTag { name, description })
+        .collect()
 }
 
 pub use utils::extension::{SENSITIVE_EXTENSION, SINCE_EXTENSION};
@@ -1172,14 +1363,24 @@ pub fn openapi() -> OpenApiDocument {
     for (name, schema) in &mut schemas {
         hint_fields(name, schema, &since);
     }
+    let tags = complete(&mut schemas, &mut paths);
     OpenApiDocument {
         openapi: "3.1.0".to_owned(),
         info: OpenApiInfo {
             title: "orca".to_owned(),
             version: contract::API_VERSION.to_owned(),
         },
+        servers: vec![OpenApiServer {
+            url: "/".to_owned(),
+            description: "The orca member that served this document.".to_owned(),
+        }],
+        security: security(),
+        tags,
         paths,
-        components: OpenApiComponents { schemas },
+        components: OpenApiComponents {
+            schemas,
+            security_schemes: security_schemes(),
+        },
     }
 }
 
@@ -1986,6 +2187,111 @@ mod tests {
             err.as_ref().and_then(code).as_deref(),
             Some("args.conflict")
         );
+    }
+
+    fn component<'s>(spec: &'s JsonSchemaDoc, schema: &JsonSchemaDoc) -> &'s JsonSchemaDoc {
+        let name = component_name(schema).unwrap_or_else(|| panic!("not a $ref: {schema}"));
+        let found = &spec["components"]["schemas"][name];
+        assert!(found.is_object(), "{name} is not a component");
+        found
+    }
+
+    fn media(op: &JsonSchemaDoc, at: &str) -> JsonSchemaDoc {
+        op[at]["content"][JSON]["schema"].clone()
+    }
+
+    #[test]
+    fn every_v1_operation_is_complete() {
+        let spec = serde_json::to_value(openapi()).unwrap_or_default();
+        assert_eq!(spec["info"]["version"], contract::API_VERSION);
+        assert!(spec["servers"].as_array().is_some_and(|s| !s.is_empty()));
+        for scheme in [BEARER_SCHEME, SESSION_SCHEME] {
+            assert!(
+                spec["components"]["securitySchemes"][scheme].is_object(),
+                "{scheme}"
+            );
+        }
+        let tags: Vec<&str> = spec["tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|tag| tag["name"].as_str())
+            .collect();
+        let mut ids = std::collections::BTreeSet::new();
+        let paths = spec["paths"].as_object().expect("paths");
+        assert!(!paths.is_empty());
+        for (path, ops) in paths {
+            for (method, op) in ops.as_object().expect("operations") {
+                let at = format!("{method} {path}");
+                let tag = op["tags"][0]
+                    .as_str()
+                    .unwrap_or_else(|| panic!("{at}: no tag"));
+                assert!(tags.contains(&tag), "{at}: tag {tag} is not declared");
+                let id = op["operationId"].as_str().unwrap_or_default();
+                assert!(id.starts_with(&format!("{tag}_")), "{at}: operationId {id}");
+                assert!(
+                    ids.insert(id.to_owned()),
+                    "{at}: duplicate operationId {id}"
+                );
+                for field in ["summary", "description"] {
+                    assert!(
+                        op[field].as_str().is_some_and(|text| !text.is_empty()),
+                        "{at}: no {field}"
+                    );
+                }
+                assert!(
+                    op["security"].as_array().is_some_and(|s| !s.is_empty()),
+                    "{at}: no security"
+                );
+                for status in ["4XX", "5XX"] {
+                    let error = media(&op["responses"], status);
+                    assert_eq!(
+                        component_name(&error),
+                        Some(ERROR_COMPONENT),
+                        "{at}: {status} is not the error component"
+                    );
+                }
+                component(&spec, &media(&op["responses"], "200"));
+                if op["requestBody"].is_object() {
+                    let body = component(&spec, &media(op, "requestBody"));
+                    if method == "patch" {
+                        assert!(
+                            body.get("required").is_none(),
+                            "{at}: patch body has required fields"
+                        );
+                    }
+                }
+                let route =
+                    rest_routes().find(|r| r.path == path && r.method.http().as_str() == method);
+                let route = route.unwrap_or_else(|| panic!("{at}: no route"));
+                if matches!(route.method, Method::List) && !route.item {
+                    let params: Vec<&str> = op["parameters"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|p| p["name"].as_str())
+                        .collect();
+                    for name in ["q", "limit", "cursor"] {
+                        assert!(params.contains(&name), "{at}: no {name} parameter");
+                    }
+                    for param in op["parameters"].as_array().into_iter().flatten() {
+                        let schema = &param["schema"];
+                        assert!(
+                            ["type", "enum", "anyOf", "oneOf", "const"]
+                                .iter()
+                                .any(|key| schema.get(key).is_some()),
+                            "{at}: parameter {} has no type",
+                            param["name"]
+                        );
+                    }
+                    assert_eq!(
+                        op["x-orca-watch"].as_bool().unwrap_or(false),
+                        watch_route(route.path).is_some(),
+                        "{at}: x-orca-watch"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

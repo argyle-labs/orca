@@ -21,18 +21,12 @@ const SKIP_BODY_PREFIXES: &[&str] = &["/docs.json", "/api/specs"];
 
 const SKIP_LOG_PREFIXES: &[&str] = &["/api/health", "/assets/", "/favicon"];
 
-const SKIP_LATENCY_PREFIXES: &[&str] = &["/api/subscribe/"];
-
 fn skip_body(path: &str) -> bool {
     SKIP_BODY_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
 fn skip_log(path: &str) -> bool {
     SKIP_LOG_PREFIXES.iter().any(|p| path.starts_with(p))
-}
-
-fn skip_latency(path: &str) -> bool {
-    SKIP_LATENCY_PREFIXES.iter().any(|p| path.starts_with(p))
 }
 
 fn new_correlation_id() -> String {
@@ -84,9 +78,7 @@ pub async fn log_requests(req: Request, next: Next) -> Response {
     let span = tracing::info_span!("request", correlation_id = %cid);
     let started = std::time::Instant::now();
     let response = next.run(req).instrument(span).await;
-    if !skip_latency(&path) {
-        utils::latency::record(utils::latency::Probe::Request, started.elapsed());
-    }
+    utils::latency::record(utils::latency::Probe::Request, started.elapsed());
     let status = response.status().as_u16();
 
     let (mut parts, body) = response.into_parts();
@@ -1020,6 +1012,23 @@ pub(crate) fn tool_role_allows(
 mod tests {
     use super::*;
 
+    const GATED_TOOL: &str = "middleware_test_plugin.repair";
+    const OPEN_TOOL: &str = "middleware_test_plugin.state";
+
+    fn install_test_tools() {
+        use dispatch::tool_roles::{PluginToolPolicy, ToolRole};
+        dispatch::tool_roles::install_plugin_tools([
+            (
+                GATED_TOOL.to_owned(),
+                PluginToolPolicy::from_manifest(ToolRole::Admin),
+            ),
+            (
+                OPEN_TOOL.to_owned(),
+                PluginToolPolicy::from_manifest(ToolRole::Any),
+            ),
+        ]);
+    }
+
     #[test]
     fn skip_body_matches_prefix() {
         assert!(skip_body("/docs.json"));
@@ -1032,8 +1041,6 @@ mod tests {
     fn skip_body_exact_prefix_not_matches_shorter() {
         assert!(!skip_body("/api/open"));
         assert!(!skip_body("/api"));
-        assert!(skip_latency("/api/subscribe/systems"));
-        assert!(!skip_latency("/api/systems"));
     }
 
     #[test]
@@ -1155,8 +1162,9 @@ mod tests {
 
     #[test]
     fn unbound_token_is_refused_role_gated_tools_even_as_admin() {
-        let gated = format!("/api/v1/{}", dispatch::diagnostics_surface::REPAIR_TOOL);
-        let open = format!("/api/v1/{}", dispatch::ups_surface::STATE_TOOL);
+        install_test_tools();
+        let gated = format!("/api/v1/{GATED_TOOL}");
+        let open = format!("/api/v1/{OPEN_TOOL}");
         assert!(matches!(
             refuse_unbound(&gated, ToolRoleCheck::Pass),
             ToolRoleCheck::Forbidden { .. }
@@ -1759,7 +1767,8 @@ mod tests {
         let ident = token_ident(&c, token, utils::time::now()).unwrap();
         assert_eq!(ident.role, UNBOUND_TOKEN_ROLE);
         assert_eq!(contract::roles::role_rank(&ident.role), 0);
-        let gated = dispatch::diagnostics_surface::REPAIR_TOOL;
+        install_test_tools();
+        let gated = GATED_TOOL;
         assert!(!mcp_tool_role_allows(
             gated,
             Some(&ident.role),
@@ -2211,7 +2220,8 @@ mod tests {
         let uid = insert_user(&conn, "admin");
         let token = "admin_token_of_a_demoted_user";
         insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
-        let gated = format!("/api/v1/{}", dispatch::diagnostics_surface::REPAIR_TOOL);
+        install_test_tools();
+        let gated = format!("/api/v1/{GATED_TOOL}");
         let router = axum::Router::new()
             .route(&gated, axum::routing::post(|| async { StatusCode::OK }))
             .layer(axum::middleware::from_fn(require_tool_role))

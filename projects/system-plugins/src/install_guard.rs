@@ -82,11 +82,11 @@ impl ReinstallLoop {
             .step(
                 "Confirm the installed release",
                 format!(
-                    "plugin.detail reports the version of {} on this system.",
+                    "plugin.list reports the version of {} on this system.",
                     self.software
                 ),
             )
-            .command(format!("orca plugin detail {}", self.software))
+            .command("orca plugin list")
             .unblocks(format!("installs of {} on this system", self.software))
     }
 }

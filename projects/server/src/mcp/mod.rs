@@ -31,22 +31,8 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     let secret_refs: Arc<dyn contract::SecretRefResolver> = Arc::new(auth::secret_refs::SecretRefs);
     ctx.register_service(secret_refs);
     dispatch::remote_ok::install(dispatch::local_only_names());
-    dispatch::tool_roles::install(
-        dispatch::role_table()
-            .into_iter()
-            .chain(dispatch::diagnostics_surface::diagnostics_role_pairs())
-            .chain(dispatch::ups_surface::ups_role_pairs())
-            .chain(dispatch::tunnel_surface::tunnel_role_pairs())
-            .chain(dispatch::vpn_surface::vpn_role_pairs()),
-    );
-    dispatch::tool_roles::install_mutations(
-        dispatch::data_mutation_names()
-            .into_iter()
-            .chain(dispatch::diagnostics_surface::diagnostics_mutation_names())
-            .chain(dispatch::ups_surface::ups_mutation_names())
-            .chain(dispatch::tunnel_surface::tunnel_mutation_names())
-            .chain(dispatch::vpn_surface::vpn_mutation_names()),
-    );
+    dispatch::tool_roles::install(dispatch::role_table());
+    dispatch::tool_roles::install_mutations(dispatch::data_mutation_names());
     dispatch::tool_roles::install_second_factor(dispatch::second_factor_names());
     let token_operator = || resolve_token_operator(&ctx.config.env);
     match resolve_host_operator().or_else(token_operator) {
@@ -373,9 +359,7 @@ async fn tools_call(
     if let Some((server_name, internal_name)) = federated.0.get(name).cloned() {
         let result = call_federated(rpc.pool, &server_name, &internal_name, args, &id).await;
         reply(id, result)
-    } else if dispatch::tool_exists(name)
-        || (caller.in_daemon && dispatch::dispatchable(name, args))
-    {
+    } else if dispatch::tool_exists(name) {
         reply(id, call_registered(name, args, rpc.tool_ctx).await)
     } else if caller.in_daemon {
         reply(id, call_legacy(name, args, rpc.config).await)
@@ -468,21 +452,11 @@ fn tool_names_hash(names: &[&str]) -> u64 {
     h.finish()
 }
 
-const PLUGIN_TOOL_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
+const DAEMON_TOOL_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
 
-fn plugin_tool_http_base() -> String {
+fn daemon_http_base() -> String {
     let ports = db::ports::current();
     format!("https://127.0.0.1:{}", ports.https)
-}
-
-fn load_plugin_tool_rows() -> Vec<db::plugin_tools::PluginToolRow> {
-    match db::open_default().and_then(|c| db::plugin_tools::list_all(&c)) {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!("[mcp] could not load plugin tools from db: {e}");
-            Vec::new()
-        }
-    }
 }
 
 static CORE_TOOL_CATALOG: contract::catalog_generation::GenerationCache<Vec<JsonRpcValue>> =
@@ -517,23 +491,11 @@ pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
             }
         }
     }
-    for row in load_plugin_tool_rows() {
-        let schema: JsonRpcValue =
-            serde_json::from_str(&row.input_schema).unwrap_or_else(|_| json!({"type": "object"}));
-        all_orca.push(dispatch::with_id(
-            json!({
-                "name": row.fq_name,
-                "description": row.description,
-                "inputSchema": schema,
-            }),
-            row.tool_id,
-        ));
-    }
     all_orca
 }
 
 async fn fetch_daemon_catalog() -> Option<(String, Vec<JsonRpcValue>)> {
-    let url = format!("{}/api/mcp/catalog", plugin_tool_http_base());
+    let url = format!("{}/api/mcp/catalog", daemon_http_base());
     let token = auth::loopback_token::get()
         .map(ToOwned::to_owned)
         .or_else(auth::loopback_token::read_from_disk)?;
@@ -566,7 +528,7 @@ async fn call_core_tool_via_daemon(
     args: &JsonRpcValue,
 ) -> Result<Option<JsonRpcValue>> {
     use anyhow::Context;
-    let url = format!("{}/api/v1/{name}", plugin_tool_http_base());
+    let url = format!("{}/api/v1/{name}", daemon_http_base());
     let token = auth::loopback_token::get()
         .map(ToOwned::to_owned)
         .or_else(auth::loopback_token::read_from_disk)
@@ -574,7 +536,7 @@ async fn call_core_tool_via_daemon(
     let resp = auth::loopback_token::loopback_only_request("POST", &url)?
         .bearer(token)
         .json(args)
-        .timeout(PLUGIN_TOOL_CALL_TIMEOUT)
+        .timeout(DAEMON_TOOL_CALL_TIMEOUT)
         .max_body(usize::MAX)
         .send_raw()
         .await
@@ -850,11 +812,11 @@ mod tests {
     }
 
     #[test]
-    fn plugin_tool_http_is_loopback() {
-        let base = plugin_tool_http_base();
+    fn daemon_http_is_loopback() {
+        let base = daemon_http_base();
         assert!(
             base.contains("127.0.0.1") || base.contains("localhost") || base.contains("[::1]"),
-            "plugin_tool_http_base must target loopback: {base}"
+            "daemon_http_base must target loopback: {base}"
         );
     }
 
@@ -927,8 +889,8 @@ mod tests {
     }
 
     #[test]
-    fn plugin_tool_http_base_has_https_scheme_and_port() {
-        let base = plugin_tool_http_base();
+    fn daemon_http_base_has_https_scheme_and_port() {
+        let base = daemon_http_base();
         assert!(
             base.starts_with("https://"),
             "must be HTTPS loopback: {base}"
@@ -938,11 +900,6 @@ mod tests {
             port.parse::<u16>().is_ok(),
             "loopback base must end in a numeric port: {base}"
         );
-    }
-
-    #[test]
-    fn load_plugin_tool_rows_never_panics() {
-        let _rows = load_plugin_tool_rows();
     }
 
     #[tokio::test]
@@ -1181,7 +1138,7 @@ mod tests {
     }
 
     #[test]
-    fn core_tool_catalog_includes_plugin_declared_tools() {
+    fn core_tool_catalog_never_lists_plugin_declared_tools() {
         let _home_guard = ORCA_HOME_LOCK.locked();
         let (conn, dir) = wire_isolated_home("plugincat");
         db::plugin_tools::upsert(
@@ -1193,84 +1150,14 @@ mod tests {
             db::plugin_tools::DeclaredTool {
                 name: "dothing",
                 description: "desc here",
-                input_schema: r#"{"type":"object","properties":{"x":{"type":"string"}}}"#,
+                input_schema: r#"{"type":"object"}"#,
                 sensitivity: "general",
             },
         )
         .expect("upsert plugin tool");
 
         let cat = in_isolated_db(&dir, core_tool_catalog);
-        let entry = cat
-            .iter()
-            .find(|t| t["name"] == "myns.dothing")
-            .expect("plugin tool must appear in catalog");
-        assert_eq!(entry["description"], "desc here");
-        assert_eq!(entry["inputSchema"]["properties"]["x"]["type"], "string");
-
-        assert!(
-            in_isolated_db(&dir, load_plugin_tool_rows)
-                .iter()
-                .any(|r| r.fq_name == "myns.dothing"),
-            "seeded row must load from db"
-        );
-
-        unwire_isolated_home(&dir);
-    }
-
-    #[test]
-    fn core_tool_catalog_plugin_rows_carry_the_declared_id() {
-        let _home_guard = ORCA_HOME_LOCK.locked();
-        let (mut conn, dir) = wire_isolated_home("pluginid");
-        let id = "019a5c1e-7b3a-7c4d-8e2f-0123456789ab";
-        let decl = |name: &str, id: Option<&str>| {
-            (
-                format!("idns.{name}"),
-                "d".to_owned(),
-                "{}".to_owned(),
-                "general".to_owned(),
-                id.map(str::to_owned),
-            )
-        };
-        db::plugin_tools::replace(
-            &mut conn,
-            "idpid",
-            &[decl("with", Some(id)), decl("without", None)],
-        )
-        .expect("replace plugin tools");
-
-        let cat = in_isolated_db(&dir, core_tool_catalog);
-        let find = |n: &str| cat.iter().find(|t| t["name"] == n).expect("in catalog");
-        assert_eq!(find("idns.with")["id"], id);
-        assert!(find("idns.without").get("id").is_none());
-
-        unwire_isolated_home(&dir);
-    }
-
-    #[test]
-    fn core_tool_catalog_defaults_invalid_plugin_schema_to_object() {
-        let _home_guard = ORCA_HOME_LOCK.locked();
-        let (conn, dir) = wire_isolated_home("badschema");
-        db::plugin_tools::upsert(
-            &conn,
-            db::plugin_tools::PluginScope {
-                plugin_id: "pid2",
-                namespace: "badns",
-            },
-            db::plugin_tools::DeclaredTool {
-                name: "broke",
-                description: "d",
-                input_schema: "not valid json{",
-                sensitivity: "sensitive",
-            },
-        )
-        .expect("upsert plugin tool with bad schema");
-
-        let cat = in_isolated_db(&dir, core_tool_catalog);
-        let entry = cat
-            .iter()
-            .find(|t| t["name"] == "badns.broke")
-            .expect("entry present despite bad schema");
-        assert_eq!(entry["inputSchema"], json!({ "type": "object" }));
+        assert!(!cat.iter().any(|t| t["name"] == "myns.dothing"));
 
         unwire_isolated_home(&dir);
     }

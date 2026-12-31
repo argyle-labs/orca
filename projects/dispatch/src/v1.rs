@@ -10,9 +10,11 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, on};
 use contract::ToolCtx;
 use contract::resource::Method;
+use schemars::Schema;
 use tool_registry::resource::{
-    FrameSink, OpenApiDocument, OpenApiOperation, OpenApiResponse, RestRequest, RestRoute,
-    RestWatch, WATCH_FIELD, WatchCaller, openapi, rest_routes, watch_route,
+    ERROR_COMPONENT, FrameSink, OpenApiDocument, OpenApiOperation, OpenApiResponse, OpenApiTag,
+    RestRequest, RestRoute, RestWatch, WATCH_FIELD, WatchCaller, error_responses, openapi,
+    reference, rest_routes, security, watch_route,
 };
 
 use crate::registry::{HttpCaller, UnboundCaller, http_caller_ctx};
@@ -251,31 +253,47 @@ fn method_router(route: &'static RestRoute) -> MethodRouter<V1State> {
 #[must_use]
 pub fn document() -> OpenApiDocument {
     let mut document = openapi();
+    let error = reference(ERROR_COMPONENT);
+    document.tags.push(OpenApiTag {
+        name: DECLARED_TAG.to_owned(),
+        description: None,
+    });
     for entry in crate::routes::entries().filter(|entry| entry.mount.documented()) {
         document
             .paths
             .entry(entry.served_path())
             .or_default()
-            .insert(entry.method.as_str().to_owned(), declared_operation(entry));
+            .insert(
+                entry.method.as_str().to_owned(),
+                declared_operation(entry, &error),
+            );
     }
     document
 }
 
-fn declared_operation(entry: &crate::routes::RouteEntry) -> OpenApiOperation {
+fn declared_operation(entry: &crate::routes::RouteEntry, error: &Schema) -> OpenApiOperation {
+    let mut responses = error_responses(error);
+    responses.insert(
+        "default".to_owned(),
+        OpenApiResponse {
+            description: entry.name.to_owned(),
+            content: std::collections::BTreeMap::new(),
+        },
+    );
     OpenApiOperation {
         operation_id: entry.name.to_owned(),
         summary: entry.name.to_owned(),
+        description: entry.name.to_owned(),
         tags: vec![DECLARED_TAG.to_owned()],
+        security: match entry.auth {
+            crate::routes::RouteAuth::Public => Vec::new(),
+            crate::routes::RouteAuth::Session | crate::routes::RouteAuth::Role(_) => security(),
+        },
         parameters: Vec::new(),
         request_body: None,
-        responses: std::collections::BTreeMap::from([(
-            "default".to_owned(),
-            OpenApiResponse {
-                description: entry.name.to_owned(),
-                content: std::collections::BTreeMap::new(),
-            },
-        )]),
+        responses,
         sensitive: false,
+        watch: false,
     }
 }
 

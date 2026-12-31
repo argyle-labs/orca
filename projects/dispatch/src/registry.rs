@@ -26,7 +26,7 @@ use std::sync::OnceLock;
 use std::time::Duration;
 
 use contract::ToolCtx;
-use tool_registry::{ErasedTool, value_to_text, with_id};
+use tool_registry::{ErasedTool, value_to_text};
 
 struct ToolCache {
     ordered: &'static [Box<dyn ErasedTool>],
@@ -303,24 +303,6 @@ fn advertise_ambient(mut schema: Value, remote_ok: bool) -> Value {
     schema
 }
 
-pub(crate) fn advertise_system(mut schema: Value) -> Value {
-    let Some(obj) = schema.as_object_mut() else {
-        return schema;
-    };
-    let props = obj.entry("properties").or_insert_with(|| json!({}));
-    if let Some(props) = props.as_object_mut() {
-        props.entry(SYSTEM_ID_KEY).or_insert_with(|| {
-            json!({
-                "type": "string",
-                "format": "uuid",
-                "x-orca-ref": "system",
-                "description": "Optional. UUID of the system to run this on. Omit to run on this system."
-            })
-        });
-    }
-    schema
-}
-
 pub(crate) fn declares_system(name: &str) -> bool {
     let has = |schema: Option<&Value>| {
         schema
@@ -334,10 +316,6 @@ pub(crate) fn declares_system(name: &str) -> bool {
     dynamic_tool_defs()
         .get(name)
         .is_some_and(|d| has(d.get("input_schema")))
-        || crate::unit_surface::cached_unit_ops()
-            .iter()
-            .find(|op| op.name == name)
-            .is_some_and(|op| has(Some(&op.input_schema)))
 }
 
 async fn take_system_target(name: &str, args: &mut Value, ctx: &ToolCtx) -> Result<Option<String>> {
@@ -374,16 +352,11 @@ pub fn dispatchable(name: &str, args: &Value) -> bool {
     find(name).is_some()
         || dynamic_owns(name)
         || !crate::peer_tools::owners(name).is_empty()
-        || crate::unit_surface::unit_owns(name)
-        || crate::diagnostics_surface::diagnostics_owns(name)
-        || crate::ups_surface::ups_owns(name)
-        || crate::tunnel_surface::tunnel_owns(name)
-        || crate::vpn_surface::vpn_owns(name)
         || args.get(SYSTEM_ID_KEY).is_some()
 }
 
 pub fn mcp_definitions() -> Vec<Value> {
-    let mut defs: Vec<Value> = cache()
+    cache()
         .ordered
         .iter()
         .map(|t| {
@@ -394,50 +367,6 @@ pub fn mcp_definitions() -> Vec<Value> {
                 "inputSchema": advertise_ambient(t.input_schema(), t.remote_ok()),
                 "annotations": crate::verb_meta::VerbMeta::of_tool(t.as_ref()).mcp_annotations(),
             })
-        })
-        .collect();
-    for d in dynamic_tool_defs().iter() {
-        let name = d.get("name").and_then(Value::as_str);
-        defs.push(with_id(
-            json!({
-                "name": d.get("name").cloned().unwrap_or(Value::Null),
-                "description": d.get("description").cloned().unwrap_or(Value::Null),
-                "inputSchema": advertise_system(d.get("input_schema").cloned().unwrap_or_else(|| json!({ "type": "object" }))),
-                "core_planned": name.is_some_and(crate::tool_roles::plugin_core_planned),
-                "annotations": crate::verb_meta::PluginVerbDecl::parse(d)
-                    .map_or_else(|_| json!({}), |decl| decl.meta().mcp_annotations()),
-            }),
-            d.get("id").and_then(Value::as_str),
-        ));
-    }
-    defs.extend(peer_tool_defs(&defs));
-    defs.extend(crate::unit_surface::unit_mcp_defs());
-    defs.extend(crate::diagnostics_surface::diagnostics_mcp_defs());
-    defs.extend(crate::ups_surface::ups_mcp_defs());
-    defs.extend(crate::tunnel_surface::tunnel_mcp_defs());
-    defs.extend(crate::vpn_surface::vpn_mcp_defs());
-    defs
-}
-
-fn peer_tool_defs(local: &[Value]) -> Vec<Value> {
-    let local: std::collections::HashSet<&str> = local
-        .iter()
-        .filter_map(|d| d.get("name").and_then(Value::as_str))
-        .collect();
-    crate::peer_tools::peer_tools()
-        .into_iter()
-        .filter(|p| !local.contains(p.tool.name.as_str()))
-        .map(|p| {
-            with_id(
-                json!({
-                    "name": p.tool.name,
-                    "description": p.tool.description,
-                    "inputSchema": advertise_system(p.tool.input_schema),
-                    "annotations": {},
-                    "systemIds": p.system_ids,
-                }),
-                p.tool.id.as_deref(),
-            )
         })
         .collect()
 }
@@ -539,13 +468,6 @@ fn core_verb(
     Some(key.chained(verb, ctx.call_chain().to_vec(), ctx.call_budget().cloned()))
 }
 
-fn fixed_surface_dry_run_ok(name: &str) -> bool {
-    (crate::unit_surface::unit_dry_run_ok(name)
-        || crate::tunnel_surface::tunnel_dry_run_ok(name)
-        || crate::vpn_surface::vpn_dry_run_ok(name))
-        && !dynamic_owns(name)
-}
-
 async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Value> {
     if let Some(system) = take_system_target(name, &mut args, ctx).await? {
         refuse_unverifiable_remote_dry_run(name, &system, &args)?;
@@ -564,7 +486,7 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
     }
     authorize_fallback(name, ctx)?;
     let dry_run = tool_registry::dry_run_requested(&args)?;
-    if dry_run && !crate::tool_roles::plugin_dry_run_ok(name) && !fixed_surface_dry_run_ok(name) {
+    if dry_run && !crate::tool_roles::plugin_dry_run_ok(name) {
         return Err(unverifiable_dry_run(name, ctx).into());
     }
     if let Some(result) =
@@ -576,7 +498,7 @@ async fn dispatch_verb(name: &str, mut args: Value, ctx: &ToolCtx) -> Result<Val
             result
         };
     }
-    dispatch_fixed_surfaces(name, args, ctx).await
+    forward_unknown_to_peer(name, args, ctx).await
 }
 
 fn refuse_unverifiable_remote_dry_run(name: &str, system: &str, args: &Value) -> Result<()> {
@@ -609,13 +531,7 @@ fn confirmed_plugin_args(name: &str, args: &Value, dry_run: bool) -> Value {
 }
 
 fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
-    let known_here = dynamic_owns(name)
-        || crate::unit_surface::unit_owns(name)
-        || crate::diagnostics_surface::diagnostics_owns(name)
-        || crate::ups_surface::ups_owns(name)
-        || crate::tunnel_surface::tunnel_owns(name)
-        || crate::vpn_surface::vpn_owns(name);
-    if known_here {
+    if dynamic_owns(name) {
         return contract::OrcaError::invalid(format!("{name} does not support dryRun"))
             .with_code(contract::ErrorCode::ArgsInvalid);
     }
@@ -629,32 +545,6 @@ fn unverifiable_dry_run(name: &str, ctx: &ToolCtx) -> contract::OrcaError {
         },
     );
     contract::OrcaError::invalid(msg).with_code(contract::ErrorCode::ArgsInvalid)
-}
-
-async fn dispatch_fixed_surfaces(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
-    if let Some(result) = crate::unit_surface::unit_dispatch(
-        name,
-        &args,
-        ctx.verified_caller(),
-        ctx.config.env.unit_resolve_timeout,
-    )
-    .await
-    {
-        return result;
-    }
-    if let Some(result) = crate::diagnostics_surface::diagnostics_dispatch(name, &args).await {
-        return result;
-    }
-    if let Some(result) = crate::ups_surface::ups_dispatch(name, &args).await {
-        return result;
-    }
-    if let Some(result) = crate::tunnel_surface::tunnel_dispatch(name, &args).await {
-        return result;
-    }
-    if let Some(result) = crate::vpn_surface::vpn_dispatch(name, &args).await {
-        return result;
-    }
-    forward_unknown_to_peer(name, args, ctx).await
 }
 
 fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
@@ -840,7 +730,7 @@ async fn http_dispatch(
         .filter(|s| !s.is_empty())
         .map(String::from)
         .or(body_correlation_id);
-    if peer.is_none() && !dispatchable(&name, &args) {
+    if find(&name).is_none() {
         let oe = contract::OrcaError::not_found(format!("unknown tool: {name}"))
             .with_code(contract::ErrorCode::ToolUnknown);
         return Err(orca_error_response(&oe));
@@ -1504,7 +1394,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_tool_loaded_only_on_a_peer_is_listed_and_routed_there() {
+    async fn a_tool_loaded_only_on_a_peer_is_unlisted_and_routed_there() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let name = "peeronly.repo_list";
         let tool_id = "0190a1b2-0000-7000-8000-0000000000aa";
@@ -1518,12 +1408,7 @@ mod tests {
                 role: plugin_abi::ToolRole::Read,
             }],
         );
-        let def = mcp_definitions()
-            .into_iter()
-            .find(|d| d["name"] == name)
-            .expect("peer tool listed");
-        assert_eq!(def["systemIds"], serde_json::json!([REMOTE_ID]));
-        assert_eq!(def["id"], tool_id);
+        assert!(!mcp_definitions().iter().any(|d| d["name"] == name));
         assert!(dispatchable(name, &serde_json::json!({})));
         assert_eq!(crate::tool_roles::known_role(name), Some("read"));
 
@@ -1535,7 +1420,6 @@ mod tests {
         assert_eq!(out["args"], serde_json::json!({ "owner": "x" }));
 
         crate::peer_tools::forget(REMOTE_ID);
-        assert!(!mcp_definitions().iter().any(|d| d["name"] == name));
         let err = dispatch(name, serde_json::json!({}), &roster_ctx())
             .await
             .unwrap_err();
@@ -1606,17 +1490,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn advertise_system_adds_system_id_without_overriding() {
-        let out = advertise_system(serde_json::json!({ "type": "object" }));
-        assert_eq!(out["properties"]["systemId"]["type"], "string");
-        let own = serde_json::json!({ "properties": { "systemId": { "type": "integer" } } });
-        assert_eq!(
-            advertise_system(own)["properties"]["systemId"]["type"],
-            "integer"
-        );
-    }
-
     #[tokio::test]
     async fn dry_run_is_refused_on_paths_that_bypass_the_gate() {
         use contract::RemoteExec;
@@ -1663,86 +1536,6 @@ mod tests {
             0,
             "a refused dry run reached a peer"
         );
-    }
-
-    #[tokio::test]
-    async fn dry_run_is_refused_for_a_plugin_tool_shadowing_tunnel_apply() {
-        let _serial = SEEN_TESTS.lock().await;
-        install_fake_plugin();
-        SHADOW_TUNNEL_SEEN.lock().unwrap().clear();
-        let err = dispatch(
-            SHADOW_TUNNEL_TOOL,
-            serde_json::json!({"dryRun": true}),
-            &make_ctx(),
-        )
-        .await
-        .unwrap_err();
-        let oe = err
-            .downcast_ref::<contract::OrcaError>()
-            .expect("OrcaError");
-        assert_eq!(oe.code.as_deref(), Some("args.invalid"), "{err}");
-        assert!(
-            err.to_string()
-                .contains(&format!("{SHADOW_TUNNEL_TOOL} does not support dryRun")),
-            "{err}"
-        );
-        assert!(SHADOW_TUNNEL_SEEN.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn dry_run_is_refused_for_a_plugin_tool_shadowing_vpn_ops() {
-        let _serial = SEEN_TESTS.lock().await;
-        install_fake_plugin();
-        SHADOW_TUNNEL_SEEN.lock().unwrap().clear();
-        for tool in [SHADOW_VPN_SESSION_TOOL, SHADOW_VPN_PORT_FORWARD_TOOL] {
-            let err = dispatch(tool, serde_json::json!({"dryRun": true}), &make_ctx())
-                .await
-                .unwrap_err();
-            let oe = err
-                .downcast_ref::<contract::OrcaError>()
-                .expect("OrcaError");
-            assert_eq!(oe.code.as_deref(), Some("args.invalid"), "{err}");
-            assert!(
-                err.to_string()
-                    .contains(&format!("{tool} does not support dryRun")),
-                "{err}"
-            );
-        }
-        assert!(SHADOW_TUNNEL_SEEN.lock().unwrap().is_empty());
-    }
-
-    #[tokio::test]
-    async fn dry_run_is_refused_for_a_plugin_tool_shadowing_a_unit_delete() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        let _serial = SEEN_TESTS.lock().await;
-        install_fake_plugin();
-        SHADOW_UNIT_SEEN.lock().unwrap().clear();
-        let deleted = crate::unit_surface::tests::owner(
-            "shadow-u",
-            "tower",
-            SHADOW_UNIT_KIND,
-            &[("abc", "plex")],
-        );
-        assert!(crate::unit_surface::unit_dry_run_ok(SHADOW_UNIT_TOOL));
-        let err = dispatch(
-            SHADOW_UNIT_TOOL,
-            serde_json::json!({"id": "plex", "dryRun": true}),
-            &make_ctx(),
-        )
-        .await
-        .unwrap_err();
-        assert!(contract::unit::deregister_provider("shadow-u"));
-        let oe = err
-            .downcast_ref::<contract::OrcaError>()
-            .expect("OrcaError");
-        assert_eq!(oe.code.as_deref(), Some("args.invalid"), "{err}");
-        assert!(
-            err.to_string()
-                .contains(&format!("{SHADOW_UNIT_TOOL} does not support dryRun")),
-            "{err}"
-        );
-        assert!(SHADOW_UNIT_SEEN.lock().unwrap().is_empty());
-        assert!(deleted.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1960,37 +1753,6 @@ mod tests {
     }
 
     #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn rest_body_correlation_id_never_reaches_the_tool() {
-        use axum::body::Body;
-        use axum::http::Request as AxumReq;
-        use tower::ServiceExt;
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-
-        let _serial = SEEN_TESTS.lock().await;
-        install_fake_plugin();
-        SEEN_ARGS.lock().unwrap().clear();
-        let req = AxumReq::builder()
-            .method("POST")
-            .uri(format!("/{FAKE_PLUGIN_TOOL}"))
-            .header(
-                axum::http::header::CONTENT_TYPE,
-                utils::mime::ContentType::Json.as_str(),
-            )
-            .body(Body::from(
-                json!({ "correlation_id": "abc", "x": 1 }).to_string(),
-            ))
-            .unwrap();
-        let resp = axum_router(Arc::new(make_ctx()))
-            .unwrap()
-            .oneshot(req)
-            .await
-            .unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(*SEEN_ARGS.lock().unwrap(), vec![json!({ "x": 1 })]);
-    }
-
-    #[cfg(feature = "server")]
     #[test]
     fn rest_error_body_carries_remediation_intact() {
         let oe = contract::OrcaError::blocked(
@@ -2192,38 +1954,16 @@ mod tests {
     }
 
     #[test]
-    fn mcp_definitions_carry_core_planned_for_plugin_tools() {
+    fn mcp_definitions_never_list_plugin_tools() {
         let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
         install_fake_plugin();
         let defs = mcp_definitions();
-        let gate = |n: &str| {
-            defs.iter()
-                .find(|d| d["name"] == n)
-                .map(|d| d["core_planned"].clone())
-        };
-        assert_eq!(gate(GATED_PLUGIN_TOOL), Some(json!(true)));
-        assert_eq!(gate(FAKE_PLUGIN_TOOL), Some(json!(false)));
+        for name in [FAKE_PLUGIN_TOOL, GATED_PLUGIN_TOOL, ANY_READ_PLUGIN_TOOL] {
+            assert!(!defs.iter().any(|d| d["name"] == name), "{name} is listed");
+        }
     }
 
     const FAKE_PLUGIN_TOOL_ID: &str = "019a5c1e-7b3a-7c4d-8e2f-0123456789ab";
-
-    #[test]
-    fn mcp_definitions_carry_plugin_tool_ids() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
-        install_fake_plugin();
-        let defs = mcp_definitions();
-        let id = |n: &str| {
-            defs.iter()
-                .find(|d| d["name"] == n)
-                .map(|d| d["id"].clone())
-        };
-        assert_eq!(id(FAKE_PLUGIN_TOOL), Some(json!(FAKE_PLUGIN_TOOL_ID)));
-        assert!(
-            defs.iter()
-                .find(|d| d["name"] == GATED_PLUGIN_TOOL)
-                .is_some_and(|d| d.get("id").is_none())
-        );
-    }
 
     #[test]
     fn tool_manifest_json_omits_absent_ids() {
@@ -2244,21 +1984,6 @@ mod tests {
         let (by_id, _) = index_ids(&tools);
         assert_eq!(by_id.len(), 2);
         assert_eq!(tools[by_id[EchoTool::ID]].name(), "echo.local");
-    }
-
-    #[test]
-    fn catalog_core_planned_follows_the_installed_policy() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.blocking_lock();
-        install_fake_plugin();
-        let defs = mcp_definitions();
-        let gate = |n: &str| {
-            defs.iter()
-                .find(|d| d["name"] == n)
-                .map(|d| d["core_planned"].clone())
-        };
-        assert_eq!(gate(ANY_GATED_PLUGIN_TOOL), Some(json!(true)));
-        assert_eq!(gate(ANY_UNGATED_PLUGIN_TOOL), Some(json!(false)));
-        assert_eq!(gate(ANY_READ_PLUGIN_TOOL), Some(json!(false)));
     }
 
     #[test]
@@ -2351,7 +2076,6 @@ mod tests {
     const FAKE_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.adopt";
 
     static SEEN: std::sync::Mutex<Vec<Option<String>>> = std::sync::Mutex::new(Vec::new());
-    static SEEN_LOCAL: std::sync::Mutex<Vec<bool>> = std::sync::Mutex::new(Vec::new());
 
     static SEEN_ARGS: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
@@ -2389,22 +2113,10 @@ mod tests {
                 json!({})
             }));
         }
-        if name == SHADOW_UNIT_TOOL {
-            SHADOW_UNIT_SEEN.lock().unwrap().push(args.clone());
-            return Some(Ok(json!({})));
-        }
-        if name == SHADOW_TUNNEL_TOOL
-            || name == SHADOW_VPN_SESSION_TOOL
-            || name == SHADOW_VPN_PORT_FORWARD_TOOL
-        {
-            SHADOW_TUNNEL_SEEN.lock().unwrap().push(args.clone());
-            return Some(Ok(json!({})));
-        }
         if name == OWN_SYSTEM_TOOL {
             return Some(Ok(args.clone()));
         }
         (name == FAKE_PLUGIN_TOOL).then(|| {
-            SEEN_LOCAL.lock().unwrap().push(ctx.local_transport());
             SEEN.lock()
                 .unwrap()
                 .push(caller.map(|c| c.username.clone()));
@@ -2427,10 +2139,6 @@ mod tests {
             json!({ "name": ANY_GATED_PLUGIN_TOOL, "core_planned": true }),
             json!({ "name": ANY_UNGATED_PLUGIN_TOOL, "core_planned": false }),
             json!({ "name": ANY_READ_PLUGIN_TOOL, "core_planned": false }),
-            json!({ "name": SHADOW_TUNNEL_TOOL, "core_planned": false }),
-            json!({ "name": SHADOW_VPN_SESSION_TOOL, "core_planned": false }),
-            json!({ "name": SHADOW_VPN_PORT_FORWARD_TOOL, "core_planned": false }),
-            json!({ "name": SHADOW_UNIT_TOOL, "core_planned": false }),
             json!({
                 "name": OWN_SYSTEM_TOOL,
                 "core_planned": false,
@@ -2785,16 +2493,9 @@ mod tests {
 
     const GATED_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.gated";
 
+    const REPAIR_PLUGIN_TOOL: &str = "rest_fallback_test_plugin.repair";
+
     static GATED_SEEN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
-
-    const SHADOW_TUNNEL_TOOL: &str = "tunnel.apply";
-    const SHADOW_VPN_SESSION_TOOL: &str = "vpn.session";
-    const SHADOW_VPN_PORT_FORWARD_TOOL: &str = "vpn.port_forward";
-    static SHADOW_TUNNEL_SEEN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
-
-    const SHADOW_UNIT_KIND: &str = "shadow_unit";
-    const SHADOW_UNIT_TOOL: &str = "shadow_unit.delete";
-    static SHADOW_UNIT_SEEN: std::sync::Mutex<Vec<Value>> = std::sync::Mutex::new(Vec::new());
 
     #[cfg(feature = "server")]
     async fn post_json(uri: &str, body: Value) -> (StatusCode, Value) {
@@ -2823,56 +2524,14 @@ mod tests {
 
     #[cfg(feature = "server")]
     #[tokio::test]
-    async fn http_requests_never_carry_local_transport() {
-        use axum::body::Body;
-        use axum::http::Request as AxumReq;
-        use tower::ServiceExt;
-
+    async fn a_plugin_tool_has_no_rest_route() {
         let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
         let _serial = SEEN_TESTS.lock().await;
         install_fake_plugin();
-        SEEN_LOCAL.lock().unwrap().clear();
-        let mut local = make_ctx();
-        local.set_local_transport(true);
-        local.set_second_factor(true);
-        for forwarded in [None, Some("127.0.0.1"), Some("10.0.0.5")] {
-            let mut req = AxumReq::builder()
-                .method("POST")
-                .uri(format!("/{FAKE_PLUGIN_TOOL}"))
-                .header(
-                    axum::http::header::CONTENT_TYPE,
-                    utils::mime::ContentType::Json.as_str(),
-                );
-            if let Some(ip) = forwarded {
-                req = req.header("x-forwarded-for", ip).header("x-real-ip", ip);
-            }
-            let resp = axum_router(Arc::new(local.clone()))
-                .unwrap()
-                .oneshot(req.body(Body::from("{}")).unwrap())
-                .await
-                .unwrap();
-            assert_eq!(resp.status(), StatusCode::OK);
+        for name in [FAKE_PLUGIN_TOOL, GATED_PLUGIN_TOOL] {
+            let (status, body) = post_json(&format!("/{name}"), json!({})).await;
+            assert_eq!(status, StatusCode::NOT_FOUND, "{name}: {body}");
         }
-        assert_eq!(*SEEN_LOCAL.lock().unwrap(), vec![false, false, false]);
-    }
-
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn dry_run_query_on_a_plugin_tool_is_refused_unless_it_is_gated() {
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        let _serial = SEEN_TESTS.lock().await;
-        install_fake_plugin();
-        let (status, body) =
-            post_json(&format!("/{FAKE_PLUGIN_TOOL}?dryRun=true"), json!({})).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
-        assert_eq!(body["code"], json!("args.invalid"), "{body}");
-
-        GATED_SEEN.lock().unwrap().clear();
-        let (status, body) =
-            post_json(&format!("/{GATED_PLUGIN_TOOL}?dryRun=true"), json!({})).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        let seen = GATED_SEEN.lock().unwrap().clone();
-        assert_eq!(seen, vec![json!({ "dryRun": true })]);
     }
 
     #[tokio::test]
@@ -3166,32 +2825,6 @@ mod tests {
         ));
     }
 
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn http_dispatch_forwards_unknown_tool_with_system_id() {
-        use axum::body::{Body, to_bytes};
-        use axum::http::Request as AxumReq;
-        use tower::ServiceExt;
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-
-        let router = axum_router(Arc::new(roster_ctx())).unwrap();
-        let req = AxumReq::builder()
-            .method("POST")
-            .uri("/ghost.tool")
-            .header(
-                axum::http::header::CONTENT_TYPE,
-                utils::mime::ContentType::Json.as_str(),
-            )
-            .body(Body::from(json!({ "systemId": REMOTE_ID }).to_string()))
-            .unwrap();
-        let resp = router.oneshot(req).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let bytes = to_bytes(resp.into_body(), 64 * 1024).await.unwrap();
-        let out: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(out["peer"], REMOTE_ID);
-        assert_eq!(out["tool"], "ghost.tool");
-    }
-
     const NESTED_RUNTIME_TOOL: &str = "rest_fallback_test_plugin.nested_block_on";
 
     #[cfg(feature = "in-process")]
@@ -3318,15 +2951,16 @@ mod tests {
 
     #[test]
     fn unbound_caller_is_refused_role_gated_fallback_names() {
+        install_fake_policies();
         let mut ctx = make_ctx().with_auth(identity("host_admin"));
-        assert!(authorize_fallback(crate::diagnostics_surface::REPAIR_TOOL, &ctx).is_ok());
+        assert!(authorize_fallback(PLAN_PLUGIN_TOOL, &ctx).is_ok());
         ctx.set_caller(None);
         ctx.set_unbound(true);
-        assert!(authorize_fallback(crate::diagnostics_surface::REPAIR_TOOL, &ctx).is_err());
-        assert!(authorize_fallback(crate::ups_surface::STATE_TOOL, &ctx).is_ok());
+        assert!(authorize_fallback(PLAN_PLUGIN_TOOL, &ctx).is_err());
+        assert!(authorize_fallback(ANY_READ_PLUGIN_TOOL, &ctx).is_ok());
         assert!(authorize_fallback("__no_such_tool__", &ctx).is_ok());
         ctx.set_caller(Some(identity("host_admin")));
-        assert!(authorize_fallback(crate::diagnostics_surface::REPAIR_TOOL, &ctx).is_err());
+        assert!(authorize_fallback(PLAN_PLUGIN_TOOL, &ctx).is_err());
     }
 
     fn refusal_shape(tool: &str, refusal: &anyhow::Error) -> String {
@@ -3336,9 +2970,14 @@ mod tests {
 
     #[test]
     fn second_factor_gate_is_invisible_to_a_caller_without_the_role() {
-        crate::tool_roles::install_second_factor([crate::diagnostics_surface::REPAIR_TOOL]);
+        install_fake_policies();
+        crate::tool_roles::install_plugin_tools([(
+            REPAIR_PLUGIN_TOOL.to_owned(),
+            crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin),
+        )]);
+        crate::tool_roles::install_second_factor([REPAIR_PLUGIN_TOOL]);
         assert!(crate::tool_roles::requires_fresh_second_factor(
-            crate::diagnostics_surface::REPAIR_TOOL
+            REPAIR_PLUGIN_TOOL
         ));
         let mut unbound = make_ctx();
         unbound.set_caller(None);
@@ -3356,108 +2995,7 @@ mod tests {
                         .expect_err("a caller without the role must be refused"),
                 )
             };
-            assert_eq!(
-                shape(crate::diagnostics_surface::REPAIR_TOOL),
-                shape(crate::ups_surface::CONFIGURE_TOOL)
-            );
+            assert_eq!(shape(REPAIR_PLUGIN_TOOL), shape(PLAN_PLUGIN_TOOL));
         }
-    }
-
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn rest_fallback_never_forwards_the_daemon_identity() {
-        use axum::body::Body;
-        use axum::http::Request as AxumReq;
-        use tower::ServiceExt;
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        init().unwrap();
-
-        let _serial = SEEN_TESTS.lock().await;
-        install_fake_plugin();
-        let router = axum_router(Arc::new(make_ctx().with_auth(identity("host_admin")))).unwrap();
-        let post = || {
-            AxumReq::builder()
-                .method("POST")
-                .uri(format!("/{FAKE_PLUGIN_TOOL}"))
-                .header(
-                    axum::http::header::CONTENT_TYPE,
-                    utils::mime::ContentType::Json.as_str(),
-                )
-                .body(Body::from("{}"))
-                .unwrap()
-        };
-
-        SEEN.lock().unwrap().clear();
-        let resp = router.clone().oneshot(post()).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        let mut with_user = post();
-        with_user.extensions_mut().insert(identity("alice"));
-        let resp = router.oneshot(with_user).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-
-        let seen = SEEN.lock().unwrap().clone();
-        assert!(seen.contains(&None), "{seen:?}");
-        assert!(seen.contains(&Some("alice".into())), "{seen:?}");
-        assert!(!seen.contains(&Some("host_admin".into())), "{seen:?}");
-    }
-
-    #[cfg(feature = "server")]
-    #[tokio::test]
-    async fn rest_unbound_caller_forwards_to_a_peer_without_the_host_operator() {
-        use axum::body::Body;
-        use axum::http::Request as AxumReq;
-        use contract::RemoteExec;
-        use tower::ServiceExt;
-        struct SpyExec;
-        #[async_trait]
-        impl RemoteExec for SpyExec {
-            async fn exec(
-                &self,
-                _peer: &str,
-                _tool: &str,
-                _args: Value,
-                origin: contract::RemoteCallOrigin,
-            ) -> Result<Value> {
-                let contract::RemoteCallOrigin {
-                    caller,
-                    correlation_id: _cid,
-                } = origin;
-                Ok(json!({ "caller": caller.map(|c| c.username) }))
-            }
-        }
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-
-        let mut ctx = make_ctx().with_auth(identity("host_admin"));
-        let spy: Arc<dyn RemoteExec> = Arc::new(SpyExec);
-        ctx.register_service(spy);
-        let router = axum_router(Arc::new(ctx)).unwrap();
-        let post = |unbound: bool| {
-            let mut req = AxumReq::builder()
-                .method("POST")
-                .uri("/proxmox.cluster_list")
-                .header(
-                    axum::http::header::CONTENT_TYPE,
-                    utils::mime::ContentType::Json.as_str(),
-                )
-                .header(PEER_HEADER, "node-14")
-                .body(Body::from("{}"))
-                .unwrap();
-            if unbound {
-                req.extensions_mut().insert(UnboundCaller);
-            }
-            req
-        };
-        let caller_of = |resp: axum::response::Response| async move {
-            let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
-                .await
-                .unwrap();
-            serde_json::from_slice::<Value>(&bytes).unwrap()["caller"].clone()
-        };
-
-        let resp = router.clone().oneshot(post(true)).await.unwrap();
-        assert_eq!(resp.status(), StatusCode::OK);
-        assert_eq!(caller_of(resp).await, Value::Null);
-        let resp = router.oneshot(post(false)).await.unwrap();
-        assert_eq!(caller_of(resp).await, json!("host_admin"));
     }
 }

@@ -443,23 +443,10 @@ fn names_static_op(rest_args: &[String]) -> bool {
     names_domain || dispatch::cli::alias_target(first).is_some()
 }
 
-async fn names_registered_op(rest_args: &[String], env: &OrcaEnv) -> bool {
-    if names_static_op(rest_args) {
-        return true;
-    }
-    let Some(first) = rest_args.first() else {
-        return false;
-    };
-    !first.starts_with('-')
-        && !BUILTIN_COMMANDS.contains(&first.as_str())
-        && dispatch::cli::is_dynamic_domain(first, &dispatch::cli::DaemonEndpoint::from_env(env))
-            .await
-}
-
 async fn route_registered_op(env: &OrcaEnv, dev_mode: DevMode) -> Option<Result<()>> {
     let argv: Vec<String> = std::env::args().collect();
     let rest_args = argv.get(1..).filter(|rest| !rest.is_empty())?;
-    if !names_registered_op(rest_args, env).await {
+    if !names_static_op(rest_args) {
         return None;
     }
     Some(run_registered_op(rest_args.to_vec(), env.clone(), dev_mode).await)
@@ -848,32 +835,8 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
     result
 }
 
-fn command_tree(
-    unit_ops: Vec<dispatch::unit_surface::UnitOp>,
-    plugin_ops: Vec<dispatch::cli::PluginVerbOp>,
-) -> (clap::Command, Vec<String>, Vec<String>) {
-    use dispatch::cli as op_cli;
-
-    let root = op_cli::build_root(clap::Command::new("orca"));
-    let (mut root, unit_routes) = dispatch::unit_surface::register_unit_commands(root, unit_ops);
-    for cmd in [
-        dispatch::diagnostics_surface::diagnostics_cli_command(),
-        dispatch::ups_surface::ups_cli_command(),
-        dispatch::tunnel_surface::tunnel_cli_command(),
-        dispatch::vpn_surface::vpn_cli_command(),
-    ] {
-        if root.find_subcommand(cmd.get_name()).is_none() {
-            root = root.subcommand(cmd);
-        }
-    }
-    let mut plugin_domains = Vec::new();
-    for cmd in op_cli::plugin_verb_cli_commands_from(plugin_ops) {
-        if root.find_subcommand(cmd.get_name()).is_none() {
-            plugin_domains.push(cmd.get_name().to_owned());
-            root = root.subcommand(cmd);
-        }
-    }
-    (root, unit_routes, plugin_domains)
+fn command_tree() -> clap::Command {
+    dispatch::cli::build_root(clap::Command::new("orca"))
 }
 
 fn parse_op(
@@ -891,64 +854,13 @@ fn parse_op(
 }
 
 async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Result<()> {
-    use dispatch::cli as op_cli;
-    use std::sync::Arc;
-
-    let daemon = op_cli::DaemonEndpoint::from_env(&config.env);
-    let plugin_ops = op_cli::fetch_plugin_verb_ops(&daemon).await;
-    let plugin_input_schemas: std::collections::HashMap<_, _> = plugin_ops
-        .iter()
-        .map(|op| {
-            (
-                format!("{}.{}", op.domain, op.verb),
-                op.input_schema.clone(),
-            )
-        })
-        .collect();
-    let unit_ops = op_cli::fetch_unit_ops(&daemon).await;
-    let unit_input_schemas: std::collections::HashMap<_, _> = unit_ops
-        .iter()
-        .map(|op| (op.name.clone(), op.input_schema.clone()))
-        .collect();
-    let (tree, unit_routes, plugin_domains) = command_tree(unit_ops, plugin_ops);
-    let matches = parse_op(tree, &argv)?.unwrap_or_else(|e| e.exit());
+    let matches = parse_op(command_tree(), &argv)?.unwrap_or_else(|e| e.exit());
 
     contract::swr::set_first_fill_budget(contract::fanout::SYSTEM_DEADLINE);
     let mut ctx = mcp::build_local_tool_ctx(config);
     ctx.set_owner_cli(true);
-    let ctx = Arc::new(ctx);
 
-    if let Some(r) = op_cli::dispatch_unit(
-        &matches,
-        Arc::clone(&ctx),
-        &unit_routes,
-        &unit_input_schemas,
-    )
-    .await
-    {
-        return r;
-    }
-    if let Some(r) = op_cli::dispatch_diagnostics(&matches, Arc::clone(&ctx)).await {
-        return r;
-    }
-    if let Some(r) = op_cli::dispatch_ups(&matches, Arc::clone(&ctx)).await {
-        return r;
-    }
-    if let Some(r) = op_cli::dispatch_tunnel(&matches, Arc::clone(&ctx)).await {
-        return r;
-    }
-    if let Some(r) = op_cli::dispatch_plugin_verb(
-        &matches,
-        Arc::clone(&ctx),
-        &plugin_domains,
-        &plugin_input_schemas,
-    )
-    .await
-    {
-        return r;
-    }
-
-    op_cli::try_dispatch(&matches, ctx)
+    dispatch::cli::try_dispatch(&matches, std::sync::Arc::new(ctx))
         .await
         .unwrap_or_else(|| Err(unknown_command(argv.first().map_or("", String::as_str))))
 }
@@ -1480,46 +1392,19 @@ mod tests {
         );
     }
 
-    fn plugin_op(domain: &str, verb: &str) -> dispatch::cli::PluginVerbOp {
-        dispatch::cli::PluginVerbOp {
-            domain: domain.into(),
-            verb: verb.into(),
-            description: format!("{domain} {verb}"),
-            input_schema: serde_json::json!({}),
-            core_planned: false,
-        }
-    }
-
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(ToString::to_string).collect()
     }
 
     #[test]
-    fn fixed_surfaces_parse_without_the_daemon() {
-        for words in [
-            &["diagnostics", "diagnose"][..],
-            &["ups", "--help"],
-            &["tunnel", "--help"],
-            &["vpn", "--help"],
-        ] {
-            let (tree, _, _) = command_tree(vec![], vec![]);
-            let parsed = parse_op(tree, &args(words)).unwrap();
-            assert!(
-                parsed.is_ok() || parsed.unwrap_err().kind() == clap::error::ErrorKind::DisplayHelp,
-                "{words:?} must reach its domain"
-            );
-        }
-    }
-
-    #[test]
     fn a_static_domain_parses_without_the_daemon() {
-        let (tree, _, _) = command_tree(vec![], vec![]);
+        let tree = command_tree();
         assert!(parse_op(tree, &args(&["system", "--help"])).is_ok());
     }
 
     #[test]
     fn a_bad_verb_is_judged_by_its_domain() {
-        let (tree, _, _) = command_tree(vec![], vec![]);
+        let tree = command_tree();
         let err = parse_op(tree, &args(&["system", "bogus"]))
             .unwrap()
             .unwrap_err();
@@ -1528,22 +1413,12 @@ mod tests {
 
     #[test]
     fn an_unknown_first_word_is_an_unknown_command() {
-        let (tree, _, _) = command_tree(vec![], vec![]);
+        let tree = command_tree();
         let err = parse_op(tree, &args(&["unraid", "list"])).unwrap_err();
         assert!(
             err.to_string().starts_with("unknown command 'unraid'"),
             "{err}"
         );
-    }
-
-    #[test]
-    fn plugin_domains_route_through_the_tree() {
-        let (tree, _, plugin_domains) = command_tree(vec![], vec![plugin_op("fakeplug", "sync")]);
-        assert_eq!(plugin_domains, ["fakeplug"]);
-        let matches = parse_op(tree, &args(&["fakeplug", "sync"]))
-            .unwrap()
-            .unwrap();
-        assert_eq!(matches.subcommand_name(), Some("fakeplug"));
     }
 
     fn test_config(db_path: PathBuf, memory_root: PathBuf) -> Config {

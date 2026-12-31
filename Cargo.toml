@@ -90,10 +90,6 @@ serial_test = "3"
 tower = { version = "0.5", features = ["util"] }
 
 glob = "0.3"
-grep-matcher = "0.1"
-grep-regex = "0.1"
-grep-searcher = "0.1"
-ignore = "0.4"
 pulldown-cmark = "0.13"
 
 sysinfo = { version = "0.39", default-features = false, features = ["system", "disk", "network"] }

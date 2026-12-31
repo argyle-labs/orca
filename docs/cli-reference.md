@@ -22,26 +22,6 @@ Example: `orca config list --peer <system-id>`.
 
 ---
 
-## Managed Unit nouns
-
-A VM, an LXC, and a Docker container are all things you CRUD, so they share
-one verb set — the **Managed Unit** surface (`MANAGED-UNIT.md`). The
-canonical tool name is `<kind>.<verb>` (e.g. `vm.list`), and the CLI exposes
-each kind as a **top-level noun**:
-
-| Noun | Example | Provided by |
-|---|---|---|
-| `container` | `orca container list`, `orca container exec <id> -- <cmd>` | docker plugin |
-| `vm` | `orca vm start <id>`, `orca vm snapshot <id>` | proxmox plugin |
-| `lxc` | `orca lxc list`, `orca lxc reconcile <id>` | proxmox plugin |
-
-Canonical verbs: `list`, `detail`, `create`, `update`, `delete`, `upsert`,
-plus provider-specific actions (`exec`, `start`, `stop`, `snapshot`, …). Each
-kind's noun appears once its providing plugin is loaded — kinds live in plugins,
-and core owns the shared verb surface.
-
----
-
 ## Tool nouns by area
 
 Core domains (always present). Verbs shown are representative — use
@@ -98,7 +78,7 @@ model.
 ### Extend
 | Noun | Verbs | What |
 |---|---|---|
-| `plugin` | list, detail, create, delete | plugin registry (see `plugin-loading.md`); `plugin.data` sub-noun for per-plugin state |
+| `plugin` | list, update | plugin registry (see `plugin-loading.md`) |
 | `agent` | list, detail, create | registered agents (rosters supplied by plugins) |
 
 ---
@@ -119,5 +99,5 @@ Process entrypoints, not tools:
 | `orca openapi emit` | print orca's OpenAPI 3 spec to stdout |
 | `orca admin` | local-only user recovery and privileged appliers (never exposed over REST/MCP) |
 
-An unknown first argument fails with `unknown command '<name>'`. Plugin verbs
-run as `orca <domain> <verb>` once the plugin is loaded on the daemon.
+An unknown first argument fails with `unknown command '<name>'`. Plugins add no
+CLI commands.
