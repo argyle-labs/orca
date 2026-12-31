@@ -1,0 +1,348 @@
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+
+use anyhow::{Result, bail};
+
+use super::{ColumnSchema, Lock, LockedColumn, LockedTable, TableSchema};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Declaration {
+    pub name: String,
+    pub table: LockedTable,
+    pub renamed: Vec<(String, String)>,
+    pub dropped: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub up: String,
+    pub down: String,
+    pub lock: Lock,
+}
+
+impl Plan {
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.up.is_empty()
+    }
+}
+
+fn reference(target: &TableSchema) -> String {
+    let keys: Vec<&str> = target
+        .columns
+        .iter()
+        .filter(|c| c.key)
+        .map(|c| c.name)
+        .collect();
+    format!("{}({})", target.name, keys.join(", "))
+}
+
+fn locked(column: &ColumnSchema) -> LockedColumn {
+    LockedColumn {
+        name: column.name.to_owned(),
+        kind: column.kind,
+        nullable: column.nullable,
+        key: column.key,
+        unique: column.unique,
+        index: column.index,
+        references: column.references.map(reference),
+        default: column.default.map(str::to_owned),
+    }
+}
+
+impl From<&TableSchema> for Declaration {
+    fn from(schema: &TableSchema) -> Self {
+        Self {
+            name: schema.name.to_owned(),
+            table: LockedTable {
+                columns: schema.columns.iter().map(locked).collect(),
+            },
+            renamed: schema
+                .columns
+                .iter()
+                .filter_map(|c| c.was.map(|was| (c.name.to_owned(), was.to_owned())))
+                .collect(),
+            dropped: schema.dropped.iter().map(|d| (*d).to_owned()).collect(),
+        }
+    }
+}
+
+const IRREVERSIBLE: &str = "-- irreversible";
+
+pub fn plan(declared: &[Declaration], lock: &Lock) -> Result<Plan> {
+    let mut up = Vec::new();
+    let mut down = Vec::new();
+    let mut irreversible = Vec::new();
+    let mut next = BTreeMap::new();
+    for declaration in declared {
+        let step = match lock.table.get(&declaration.name) {
+            None => Step::created(&declaration.name, &declaration.table),
+            Some(old) => Step::changed(declaration, old)?,
+        };
+        if step.rebuilt {
+            irreversible.push(declaration.name.clone());
+        }
+        up.push(step.up);
+        down.push(step.down);
+        next.insert(declaration.name.clone(), declaration.table.clone());
+    }
+    for (name, old) in &lock.table {
+        if !next.contains_key(name) {
+            up.push(format!("DROP TABLE {name};\n"));
+            down.push(create_table(name, &old.columns));
+        }
+    }
+    down.reverse();
+    let down = if irreversible.is_empty() {
+        down.concat()
+    } else {
+        format!(
+            "{IRREVERSIBLE} rebuild of {}\nSELECT 1;\n",
+            irreversible.join(", ")
+        )
+    };
+    Ok(Plan {
+        up: up.concat(),
+        down: if up.iter().all(String::is_empty) {
+            String::new()
+        } else {
+            down
+        },
+        lock: Lock { table: next },
+    })
+}
+
+struct Step {
+    up: String,
+    down: String,
+    rebuilt: bool,
+}
+
+struct Pair<'a> {
+    old: Option<&'a LockedColumn>,
+    new: &'a LockedColumn,
+}
+
+impl Pair<'_> {
+    fn renamed(&self) -> Option<&str> {
+        self.old
+            .map(|old| old.name.as_str())
+            .filter(|old| *old != self.new.name)
+    }
+
+    fn reshaped(&self) -> bool {
+        self.old.is_some_and(|old| {
+            old.kind != self.new.kind
+                || old.nullable != self.new.nullable
+                || old.key != self.new.key
+                || old.references != self.new.references
+                || old.default != self.new.default
+        })
+    }
+
+    fn added_in_place(&self) -> bool {
+        self.old.is_none()
+            && !self.new.key
+            && !self
+                .new
+                .default
+                .as_deref()
+                .is_some_and(|d| d.starts_with('('))
+    }
+}
+
+impl Step {
+    fn created(name: &str, table: &LockedTable) -> Self {
+        Self {
+            up: create_table(name, &table.columns),
+            down: format!("DROP TABLE {name};\n"),
+            rebuilt: false,
+        }
+    }
+
+    fn changed(declaration: &Declaration, old: &LockedTable) -> Result<Self> {
+        let name = &declaration.name;
+        let pairs = pair(declaration, old)?;
+        let dropped: Vec<&LockedColumn> = old
+            .columns
+            .iter()
+            .filter(|o| !pairs.iter().any(|p| p.old == Some(*o)))
+            .collect();
+        let rebuild = pairs.iter().any(|p| p.reshaped())
+            || pairs.iter().any(|p| p.old.is_none() && !p.added_in_place())
+            || dropped.iter().any(|d| d.key || d.references.is_some());
+        if rebuild {
+            return Ok(Self {
+                up: rebuild_table(name, &declaration.table, &pairs),
+                down: String::new(),
+                rebuilt: true,
+            });
+        }
+        let old_indexes = indexes(name, &old.columns);
+        let new_indexes = indexes(name, &declaration.table.columns);
+        let mut up = String::new();
+        let mut down = String::new();
+        for (index, _) in old_indexes.iter().filter(|i| !new_indexes.contains(i)) {
+            writeln!(up, "DROP INDEX {index};")?;
+        }
+        for (index, _) in new_indexes.iter().filter(|i| !old_indexes.contains(i)) {
+            writeln!(down, "DROP INDEX {index};")?;
+        }
+        for p in &pairs {
+            if let Some(was) = p.renamed() {
+                writeln!(
+                    up,
+                    "ALTER TABLE {name} RENAME COLUMN {was} TO {};",
+                    p.new.name
+                )?;
+                writeln!(
+                    down,
+                    "ALTER TABLE {name} RENAME COLUMN {} TO {was};",
+                    p.new.name
+                )?;
+            }
+        }
+        for column in &dropped {
+            writeln!(up, "ALTER TABLE {name} DROP COLUMN {};", column.name)?;
+            writeln!(
+                down,
+                "ALTER TABLE {name} ADD COLUMN {};",
+                column_sql(column)
+            )?;
+        }
+        for p in pairs.iter().filter(|p| p.old.is_none()) {
+            writeln!(up, "ALTER TABLE {name} ADD COLUMN {};", column_sql(p.new))?;
+            writeln!(down, "ALTER TABLE {name} DROP COLUMN {};", p.new.name)?;
+        }
+        for (_, sql) in new_indexes.iter().filter(|i| !old_indexes.contains(i)) {
+            writeln!(up, "{sql}")?;
+        }
+        for (_, sql) in old_indexes.iter().filter(|i| !new_indexes.contains(i)) {
+            writeln!(down, "{sql}")?;
+        }
+        Ok(Self {
+            up,
+            down,
+            rebuilt: false,
+        })
+    }
+}
+
+fn pair<'a>(declaration: &'a Declaration, old: &'a LockedTable) -> Result<Vec<Pair<'a>>> {
+    let name = &declaration.name;
+    let find = |column: &str| old.columns.iter().find(|o| o.name == column);
+    let pairs: Vec<Pair<'a>> = declaration
+        .table
+        .columns
+        .iter()
+        .map(|new| {
+            let was = declaration
+                .renamed
+                .iter()
+                .find(|(to, _)| *to == new.name)
+                .and_then(|(_, from)| find(from));
+            Pair {
+                old: find(&new.name).or(was),
+                new,
+            }
+        })
+        .collect();
+    for column in &old.columns {
+        let kept = pairs.iter().any(|p| p.old == Some(column));
+        if !kept && !declaration.dropped.contains(&column.name) {
+            bail!(
+                "column `{name}.{0}` is in schema.lock but no longer declared: mark the field `drop` to remove it, or add `was = \"{0}\"` to the field it was renamed to",
+                column.name
+            );
+        }
+    }
+    for p in pairs.iter().filter(|p| p.old.is_none()) {
+        if !p.new.nullable && !p.new.key && p.new.default.is_none() {
+            bail!(
+                "new column `{name}.{}` is required: give it a `default`, or make it optional",
+                p.new.name
+            );
+        }
+    }
+    Ok(pairs)
+}
+
+fn column_sql(column: &LockedColumn) -> String {
+    column_def(column, false)
+}
+
+fn column_def(column: &LockedColumn, inline_key: bool) -> String {
+    let mut sql = format!("{} {}", column.name, column.kind.sql());
+    if inline_key {
+        sql.push_str(" PRIMARY KEY");
+    }
+    if !column.nullable && !column.key {
+        sql.push_str(" NOT NULL");
+    }
+    if let Some(default) = &column.default {
+        sql.push_str(" DEFAULT ");
+        sql.push_str(default);
+    }
+    if let Some(references) = &column.references {
+        sql.push_str(" REFERENCES ");
+        sql.push_str(references);
+    }
+    sql
+}
+
+fn indexes(table: &str, columns: &[LockedColumn]) -> Vec<(String, String)> {
+    columns
+        .iter()
+        .filter(|c| (c.unique || c.index) && !c.key)
+        .map(|c| {
+            let index = format!("{table}_{}", c.name);
+            let unique = if c.unique { "UNIQUE " } else { "" };
+            let sql = format!("CREATE {unique}INDEX {index} ON {table}({});", c.name);
+            (index, sql)
+        })
+        .collect()
+}
+
+fn create_table_only(name: &str, columns: &[LockedColumn]) -> String {
+    let keys: Vec<&str> = columns
+        .iter()
+        .filter(|c| c.key)
+        .map(|c| c.name.as_str())
+        .collect();
+    let mut lines: Vec<String> = columns
+        .iter()
+        .map(|c| column_def(c, c.key && keys.len() == 1))
+        .collect();
+    if keys.len() > 1 {
+        lines.push(format!("PRIMARY KEY ({})", keys.join(", ")));
+    }
+    format!("CREATE TABLE {name} (\n    {}\n);\n", lines.join(",\n    "))
+}
+
+fn create_table(name: &str, columns: &[LockedColumn]) -> String {
+    with_indexes(create_table_only(name, columns), name, columns)
+}
+
+fn with_indexes(mut sql: String, name: &str, columns: &[LockedColumn]) -> String {
+    for (_, index) in indexes(name, columns) {
+        sql.push_str(&index);
+        sql.push('\n');
+    }
+    sql
+}
+
+fn rebuild_table(name: &str, table: &LockedTable, pairs: &[Pair<'_>]) -> String {
+    let copied: Vec<&Pair<'_>> = pairs.iter().filter(|p| p.old.is_some()).collect();
+    let into: Vec<&str> = copied.iter().map(|p| p.new.name.as_str()).collect();
+    let from: Vec<&str> = copied
+        .iter()
+        .filter_map(|p| p.old.map(|o| o.name.as_str()))
+        .collect();
+    let sql = format!(
+        "{}INSERT INTO {name}__rebuild ({}) SELECT {} FROM {name};\nDROP TABLE {name};\nALTER TABLE {name}__rebuild RENAME TO {name};\n",
+        create_table_only(&format!("{name}__rebuild"), &table.columns),
+        into.join(", "),
+        from.join(", ")
+    );
+    with_indexes(sql, name, &table.columns)
+}

@@ -103,6 +103,12 @@ enum Command {
         action: OpenapiAction,
     },
 
+    #[command(about = "Schema migrations generated from the declared tables")]
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
+    },
+
     #[command(
         about = "Local-only administration: user recovery and the root-only privileged appliers the daemon calls via `sudo -n`. Never exposed over REST/MCP."
     )]
@@ -208,6 +214,26 @@ enum MeshAction {
         wipe_secrets: bool,
         #[arg(long)]
         wipe_all: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum DbAction {
+    #[command(
+        about = "Diff the declared tables against schema.lock, write the up and down migration, and update the lock. Run from the repo root."
+    )]
+    Migrate {
+        #[arg(
+            long,
+            required_unless_present = "check",
+            help = "The migration's snake_case name"
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            help = "Write nothing; fail when the declarations and schema.lock disagree"
+        )]
+        check: bool,
     },
 }
 
@@ -383,6 +409,19 @@ fn prompt(text: &str) -> Result<()> {
     Ok(())
 }
 
+fn cmd_db_migrate(name: Option<&str>, check: bool) -> Result<()> {
+    let root = std::env::current_dir()?;
+    if check {
+        return db::schema::check(&root);
+    }
+    let name = name.ok_or_else(|| anyhow::anyhow!("give the migration a `--name`"))?;
+    match db::schema::migrate(&root, name)? {
+        Some(stem) => println!("wrote {}.{{up,down}}.sql and schema.lock", stem.display()),
+        None => println!("no schema change; schema.lock is current"),
+    }
+    Ok(())
+}
+
 fn main() -> Result<std::process::ExitCode> {
     tls::ensure_crypto_provider();
     utils::capabilities::clear_inherited_ambient();
@@ -520,6 +559,12 @@ async fn run() -> Result<()> {
     if let Some(Command::Hook { action }) = cli.command {
         return hook_cmd::cmd_hook(action, &env);
     }
+    if let Some(Command::Db {
+        action: DbAction::Migrate { name, check },
+    }) = cli.command
+    {
+        return cmd_db_migrate(name.as_deref(), check);
+    }
 
     let config =
         db::startup::install_shared_config(db::startup::load_config(env)?.with_dev_mode(dev_mode));
@@ -553,6 +598,7 @@ async fn run() -> Result<()> {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
         Some(Command::Mesh { action }) => cmd_mesh(action, &config.env).await,
+        Some(Command::Db { .. }) => anyhow::bail!("`orca db` runs before startup"),
         Some(Command::Openapi {
             action: OpenapiAction::Emit { plugin_manifests },
         }) => cmd_openapi_emit(&plugin_manifests),

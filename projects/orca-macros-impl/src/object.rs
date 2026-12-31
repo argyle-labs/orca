@@ -26,6 +26,7 @@ enum ObjectKind {
     Error,
     Plain,
     Table(MetaList),
+    Row(LitStr),
 }
 
 #[derive(Default)]
@@ -69,6 +70,9 @@ impl ObjectAttr {
                     out.resource = Some(crate::lit_str(&nv.value)?);
                 }
                 Meta::List(l) if l.path.is_ident("replicate") => out.replicate = Some(l.clone()),
+                Meta::NameValue(nv) if nv.path.is_ident("table") => {
+                    out.body = ObjectKind::Row(crate::lit_str(&nv.value)?);
+                }
                 Meta::List(l) if l.path.is_ident("table") => {
                     out.body = ObjectKind::Table(l.clone());
                 }
@@ -160,6 +164,7 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
             let item: syn::ItemStruct = syn::parse2(input.to_token_stream())?;
             crate::endpoint_resource_attr::expand(table, &item)?
         }
+        ObjectKind::Row(table) => crate::table_schema::expand(table, input.clone())?,
         ObjectKind::Plain => input.to_token_stream(),
         ObjectKind::Shape => {
             let shape = &attr.shape;

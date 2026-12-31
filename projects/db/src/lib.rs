@@ -11,7 +11,6 @@ pub mod host_addressing;
 pub mod maintenance;
 pub mod mesh;
 pub mod metrics;
-pub mod models;
 pub mod openapi_specs;
 #[cfg(feature = "http")]
 pub mod openapi_specs_registry;
@@ -39,6 +38,7 @@ mod cron_dow;
 pub mod ports;
 pub mod schedule_owners;
 pub mod scheduler_runs;
+pub mod schema;
 pub mod schema_databases;
 pub mod settings;
 pub mod snapshot;

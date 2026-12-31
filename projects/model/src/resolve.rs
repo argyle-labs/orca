@@ -31,14 +31,14 @@ pub fn get_agent_model(agent: &str) -> Result<Option<String>> {
     db::settings::get(&conn, &agent_pin_key(agent))
 }
 
-pub fn lookup_model_for_agent(agent: &str) -> Result<db::models::Model> {
+pub fn lookup_model_for_agent(agent: &str) -> Result<crate::rows::ModelRow> {
     let conn = db::open_default()?;
     if let Some(pin) = db::settings::get(&conn, &agent_pin_key(agent))? {
-        return db::models::get(&pin)?.with_context(|| {
+        return crate::rows::named(&pin)?.with_context(|| {
             format!("agent '{agent}' pinned to model '{pin}' but that model does not exist")
         });
     }
-    db::models::default()?
+    crate::rows::default()?
         .context("no default model installed — run `models create --is-default ...` to install one")
 }
 
@@ -53,7 +53,7 @@ pub fn resolve(agent: &str, _config: &Config) -> Result<Resolution> {
     decide(&row)
 }
 
-pub fn decide(row: &db::models::Model) -> Result<Resolution> {
+pub fn decide(row: &crate::rows::ModelRow) -> Result<Resolution> {
     match row.provider.as_str() {
         "lmstudio" => {
             let url = row
@@ -113,7 +113,7 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
         Model::Backend { .. } | Model::LMStudio { .. } | Model::Ollama { .. } => {}
     }
 
-    if let Ok(Some(row)) = db::models::default()
+    if let Ok(Some(row)) = crate::rows::default()
         && let Ok(res) = decide(&row)
         && let Resolution::Local(m) | Resolution::Server(m) = res
     {
@@ -145,9 +145,10 @@ pub fn estimate_context_window(model: &Model) -> usize {
 mod tests {
     use super::*;
 
-    fn row(provider: &str, endpoint: Option<&str>, name: &str) -> db::models::Model {
-        db::models::Model {
+    fn row(provider: &str, endpoint: Option<&str>, name: &str) -> crate::rows::ModelRow {
+        crate::rows::ModelRow {
             uuid: utils::id::new(),
+            uuidv7: None,
             id: "test".into(),
             provider: provider.into(),
             endpoint: endpoint.map(str::to_owned),

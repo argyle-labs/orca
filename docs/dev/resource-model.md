@@ -27,7 +27,6 @@ use orca::prelude::*;
 
 #[orca::object(
     description = "A model orca can talk to.",
-    table = "models",
     resource = "models",
     verbs(list, get, create, patch, delete, watch),
     nav = "agents",
@@ -59,7 +58,7 @@ impl Validate for Model {
 | Item key | Means |
 | --- | --- |
 | `description` | Help text for the schema, OpenAPI, MCP, CLI and views |
-| `table = "x"` | Stored in SQLite table `x`; migrations generated |
+| `table = "x"` | On a row struct, not an API type: SQLite table `x`, migrations generated (see Database) |
 | `resource = "x"` | Served at `/v1/x` |
 | `verbs(...)` | Which of list, get, create, patch, delete, watch exist. `patch` also gives bulk patch |
 | `replicate(lww = field)` | Synced across members, last writer wins |
@@ -77,11 +76,9 @@ impl Validate for Model {
 | `clear` | An `Option` field a patch may set back to null |
 | `sticky` | An `Option` field that may start empty, but once set can change and never go back to null |
 | `immutable` | Set at create, never changed by a patch |
-| `unique`, `index`, `references = Type` | Database constraints |
 | `secret` | Masked in output, marked secret in the schema, redacted in `Debug` |
 | `computed` | Not stored; filled by `Computed::compute` when read |
 | `primary`, `badge`, `hidden`, `column = N` (priority), `group`, `span`, `min_width` | View hints |
-| `was = "old"`, `drop`, `backfill = "<sql>"` | Migration hints for ambiguous changes |
 
 Field types decide wire format and display: `Bytes`, `Duration`, `Timestamp`, `Url`, enums (chips), `Health` (state with findings and remedies).
 
@@ -93,11 +90,34 @@ You write only:
 
 ## Database
 
-- **Columns follow field types.** `String` becomes `TEXT NOT NULL`, `Option<T>` becomes nullable, `bool` becomes `INTEGER`, enums become `TEXT`, `Timestamp` becomes RFC3339 `TEXT`, and `Id` becomes `TEXT PRIMARY KEY` holding a UUIDv7.
-- **`schema.lock`** is committed and holds every table's declared schema.
-- **`orca db migrate`** diffs the declarations against `schema.lock`, writes `projects/db/migrations/<YYYYMMDDHHMMSS>__<name>.up.sql` and `.down.sql`, and updates the lock. You review and commit them.
-- **The drift gate**: pre-push and CI fail when a declaration and `schema.lock` differ.
-- **Ambiguous changes need a key**: `was` for a rename, `drop` to remove a column, `default` or `backfill` for a new required column. Data reshapes are written by hand as a migration next to the generated ones.
+**DB models and API types are separate.** A table is a row struct; a resource is an API type. One resource may read and write many tables.
+
+```rust
+#[orca::object(table = "models")]
+#[derive(Debug, Clone)]
+pub struct ModelRow {
+    #[orca(key)]
+    pub id: String,
+    #[orca(optional, unique)]
+    pub uuid: String,
+    #[orca(default = true)]
+    pub enabled: bool,
+    #[orca(default = now)]
+    pub created_at: String,
+}
+```
+
+- **The row struct is the only source of truth for the schema.** It lives in the domain crate, next to that domain's store. It may hold internal columns the API never shows.
+- **Column keys**: `key` (exactly one), `unique`, `index`, `references = Row`, `default = <literal>` or `default = now`, `optional` (nullable), `was = "old"` (rename), `drop` (remove; the field reads as its `Default`).
+- **Columns follow field types.** `String`, `Id` and `Timestamp` are `TEXT`; integers and `bool` are `INTEGER`; `f64` is `REAL`; `Option<T>` is nullable. Enums declared with `db::text_column!` are `TEXT` holding their serde string. Any other type is a compile error.
+- **Each table gets a typed store**, `db::table::Table<Row>`: `get`, `list` (filter, sort and keyset cursor in SQL), `insert`, `update`, `upsert`, `delete`. `db::table::in_transaction(|tx| ...)` runs writes to several tables in one transaction; `db::table::reading(|tx| ...)` reads. Callers never see a connection.
+- **The resource composes the tables.** Its `Resource` impl loads and stores through the table stores, with every write in one transaction. Draft, Changes and the response type stay separate from the rows. A plain hand-written `From` is fine where a resource maps from one row.
+- **`schema.lock`**, at the repo root, holds every declared table: TOML, sorted, one entry per table. Tables nobody declares are not in it and are left alone.
+- **`orca db migrate --name <change>`** (run from the repo root) diffs the declarations against `schema.lock`, writes `projects/db/migrations/<YYYYMMDDHHMMSS>__<change>.up.sql` and `.down.sql`, and updates the lock. `--check` writes nothing and fails on drift.
+- **What it generates**: create and drop table, add column, rename column, create and drop index. A change SQLite cannot `ALTER` (type, nullability, key, reference or default) rebuilds the table: create, copy, drop, rename, reindex. Its down file is marked `-- irreversible`.
+- **Refused**: a column removed without `drop`, a rename without `was`, a new required column without `default`.
+- **The drift gate**: each table-declaring crate has a test that fails when its declarations and `schema.lock` disagree, and pre-push fails when a new migration is older than main's newest.
+- **Hand-written migrations** carry data reshapes (backfills), next to the generated ones. Partial indexes and triggers are also hand-written; the lock does not track them.
 - **At startup** each database runs pending migrations once, records them in `schema_migrations`, and rolls back any that fail.
 
 ## Store and caching
@@ -299,15 +319,15 @@ A crate gets clap, serde and schemars through `orca::` and does not depend on th
 
 **Add a resource**
 
-1. Declare `#[orca::object(table, resource, verbs(...))]` on the struct and mark its fields.
-2. Write `impl Validate` (and `Effects` or `Computed` if needed).
+1. Declare the row with `#[orca::object(table = "x")]` and the API type with `#[orca::object(resource = "x", verbs(...))]`.
+2. Implement `Resource` on the API type over the table stores (and `Validate`, `Effects` or `Computed` if needed).
 3. Run `orca db migrate` and commit the migration and `schema.lock`.
 
-**Add a field**: add it with its keys, then run `orca db migrate`.
+**Add a column**: add the field to the row with its keys, then run `orca db migrate --name <change>`.
 
 **Add a filter or sort**: add `filter` or `sort` to the field.
 
-**Rename a field**: rename it, add `was = "old"`, run `orca db migrate`.
+**Rename a column**: rename the row field, add `was = "old"`, run `orca db migrate --name <change>`.
 
 **Add a sub-resource**: add `sub(name = Type)` to the parent and declare `Type`.
 

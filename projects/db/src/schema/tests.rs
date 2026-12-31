@@ -1,0 +1,115 @@
+use super::{Declaration, Declared, Lock, plan};
+
+#[orca::object(table = "widgets")]
+struct WidgetV1 {
+    #[orca(key)]
+    id: String,
+    label: String,
+    #[orca(default = 0)]
+    count: i64,
+}
+
+#[orca::object(table = "widgets")]
+struct WidgetV2 {
+    #[orca(key)]
+    id: String,
+    #[orca(was = "label", index)]
+    title: String,
+    #[orca(default = 0)]
+    count: i64,
+    note: Option<String>,
+}
+
+#[orca::object(table = "widgets")]
+struct WidgetV3 {
+    #[orca(key)]
+    id: String,
+    #[orca(index)]
+    title: String,
+    #[orca(default = 0)]
+    count: Option<i64>,
+    #[orca(drop)]
+    note: Option<String>,
+}
+
+#[orca::object(table = "widgets")]
+struct WidgetForgotten {
+    #[orca(key)]
+    id: String,
+    #[orca(index)]
+    title: String,
+}
+
+fn declared<T: Declared>() -> Vec<Declaration> {
+    vec![Declaration::from(&T::SCHEMA)]
+}
+
+#[test]
+fn a_new_table_is_created_and_dropped_on_the_way_down() {
+    let created = plan(&declared::<WidgetV1>(), &Lock::default()).unwrap();
+    assert_eq!(
+        created.up,
+        "CREATE TABLE widgets (\n    id TEXT PRIMARY KEY,\n    label TEXT NOT NULL,\n    count INTEGER NOT NULL DEFAULT 0\n);\n"
+    );
+    assert_eq!(created.down, "DROP TABLE widgets;\n");
+    assert_eq!(
+        Lock::parse(&created.lock.render().unwrap()).unwrap(),
+        created.lock
+    );
+    assert!(
+        plan(&declared::<WidgetV1>(), &created.lock)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_rename_an_added_column_and_an_index_alter_in_place() {
+    let v1 = plan(&declared::<WidgetV1>(), &Lock::default())
+        .unwrap()
+        .lock;
+    let v2 = plan(&declared::<WidgetV2>(), &v1).unwrap();
+    assert_eq!(
+        v2.up,
+        "ALTER TABLE widgets RENAME COLUMN label TO title;\n\
+         ALTER TABLE widgets ADD COLUMN note TEXT;\n\
+         CREATE INDEX widgets_title ON widgets(title);\n"
+    );
+    assert_eq!(
+        v2.down,
+        "DROP INDEX widgets_title;\n\
+         ALTER TABLE widgets RENAME COLUMN title TO label;\n\
+         ALTER TABLE widgets DROP COLUMN note;\n"
+    );
+}
+
+#[test]
+fn a_nullability_change_rebuilds_the_table_and_cannot_go_down() {
+    let v1 = plan(&declared::<WidgetV1>(), &Lock::default())
+        .unwrap()
+        .lock;
+    let v2 = plan(&declared::<WidgetV2>(), &v1).unwrap().lock;
+    let v3 = plan(&declared::<WidgetV3>(), &v2).unwrap();
+    assert_eq!(
+        v3.up,
+        "CREATE TABLE widgets__rebuild (\n    id TEXT PRIMARY KEY,\n    title TEXT NOT NULL,\n    count INTEGER DEFAULT 0\n);\n\
+         INSERT INTO widgets__rebuild (id, title, count) SELECT id, title, count FROM widgets;\n\
+         DROP TABLE widgets;\n\
+         ALTER TABLE widgets__rebuild RENAME TO widgets;\n\
+         CREATE INDEX widgets_title ON widgets(title);\n"
+    );
+    assert_eq!(v3.down, "-- irreversible rebuild of widgets\nSELECT 1;\n");
+}
+
+#[test]
+fn a_column_removed_without_drop_is_refused() {
+    let v1 = plan(&declared::<WidgetV1>(), &Lock::default())
+        .unwrap()
+        .lock;
+    let v2 = plan(&declared::<WidgetV2>(), &v1).unwrap().lock;
+    let err = plan(&declared::<WidgetForgotten>(), &v2)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("`widgets.count`"), "{err}");
+    assert!(err.contains("drop"), "{err}");
+}

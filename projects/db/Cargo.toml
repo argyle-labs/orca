@@ -12,7 +12,7 @@ path = "src/lib.rs"
 [features]
 default = ["http", "config"]
 http = ["dep:reqwest", "dep:net"]
-config = ["dep:toml", "dep:fleet-config"]
+config = ["dep:fleet-config"]
 test-util = []
 
 [dependencies]
@@ -33,7 +33,7 @@ rusqlite = { workspace = true }
 include_dir = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
-toml = { workspace = true, optional = true }
+toml = { workspace = true }
 url = { workspace = true }
 sha2 = { workspace = true }
 async-trait = { workspace = true }

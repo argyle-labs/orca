@@ -93,7 +93,6 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     }
     let key_field = key_field
         .ok_or_else(|| syn::Error::new_spanned(&key, "the key names no field of the struct"))?;
-    let written_names: Vec<String> = written.iter().map(ToString::to_string).collect();
     let ident = &input.ident;
     let store = resource.then(|| {
         quote! {
@@ -118,26 +117,62 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
             }
         }
     });
+    let row = TableRowParts {
+        table: name.value(),
+        key: key.value(),
+        key_field,
+        columns,
+        reads,
+        written,
+    };
+    let row = table_row(&quote!(::db), ident, &row);
     Ok(quote! {
         #store
+        #row
+    })
+}
 
-        impl ::db::table::TableRow for #ident {
-            const TABLE: &'static str = #name;
+pub(crate) struct TableRowParts {
+    pub table: String,
+    pub key: String,
+    pub key_field: syn::Ident,
+    pub columns: Vec<String>,
+    pub reads: Vec<TokenStream2>,
+    pub written: Vec<syn::Ident>,
+}
+
+pub(crate) fn table_row(
+    db: &TokenStream2,
+    ident: &syn::Ident,
+    row: &TableRowParts,
+) -> TokenStream2 {
+    let TableRowParts {
+        table,
+        key,
+        key_field,
+        columns,
+        reads,
+        written,
+    } = row;
+    let written_names: Vec<String> = written.iter().map(ToString::to_string).collect();
+    quote! {
+        impl #db::table::TableRow for #ident {
+            const TABLE: &'static str = #table;
             const KEY: &'static str = #key;
             const COLUMNS: &'static [&'static str] = &[#(#columns),*];
             const WRITTEN: &'static [&'static str] = &[#(#written_names),*];
 
-            fn key(&self) -> ::db::table::sqlite::Result<::db::table::SqlValue> {
-                ::db::table::value(&self.#key_field)
+            fn key(&self) -> #db::table::sqlite::Result<#db::table::SqlValue> {
+                #db::table::value(&self.#key_field)
             }
 
-            fn written(&self) -> ::db::table::sqlite::Result<::std::vec::Vec<::db::table::SqlValue>> {
-                ::std::result::Result::Ok(::std::vec![#(::db::table::value(&self.#written)?),*])
+            fn written(&self) -> #db::table::sqlite::Result<::std::vec::Vec<#db::table::SqlValue>> {
+                ::std::result::Result::Ok(::std::vec![#(#db::table::value(&self.#written)?),*])
             }
 
-            fn read(row: &::db::table::SqlRow<'_>) -> ::db::table::sqlite::Result<Self> {
+            fn read(row: &#db::table::SqlRow<'_>) -> #db::table::sqlite::Result<Self> {
                 ::std::result::Result::Ok(Self { #(#reads),* })
             }
         }
-    })
+    }
 }

@@ -48,6 +48,10 @@ pub fn value<T: ToSql + ?Sized>(field: &T) -> rusqlite::Result<Value> {
 #[macro_export]
 macro_rules! text_column {
     ($ty:ty) => {
+        impl $crate::schema::Column for $ty {
+            const KIND: $crate::schema::ColumnKind = $crate::schema::ColumnKind::Text;
+        }
+
         impl $crate::table::sqlite::ToSql for $ty {
             fn to_sql(
                 &self,
@@ -79,6 +83,10 @@ macro_rules! text_column {
 #[macro_export]
 macro_rules! json_column {
     ($ty:ty) => {
+        impl $crate::schema::Column for $ty {
+            const KIND: $crate::schema::ColumnKind = $crate::schema::ColumnKind::Text;
+        }
+
         impl $crate::table::sqlite::ToSql for $ty {
             fn to_sql(
                 &self,
@@ -132,26 +140,62 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn get<K: ToSql>(key: &K) -> Result<Option<R>> {
-        let sql = format!("{} WHERE {} = ?1", select::<R>(), R::KEY);
-        let key = value(key)?;
-        Db::process().read(|conn| Ok(conn.query_row(&sql, [key], |r| R::read(r)).optional()?))
+        reading(|tx| tx.get(key))
     }
 
     pub fn insert(row: &R) -> Result<()> {
+        in_transaction(|tx| tx.insert(row))
+    }
+
+    pub fn upsert(row: &R) -> Result<()> {
+        in_transaction(|tx| tx.upsert(row))
+    }
+
+    pub fn update(row: &R) -> Result<bool> {
+        in_transaction(|tx| tx.update(row))
+    }
+
+    pub fn set(columns: &[(&str, Value)], wherever: &[(&str, Value)]) -> Result<usize> {
+        in_transaction(|tx| tx.set::<R>(columns, wherever))
+    }
+
+    pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
+        in_transaction(|tx| tx.delete::<R, K>(key))
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Tx<'a>(&'a rusqlite::Connection);
+
+pub fn in_transaction<T>(f: impl FnOnce(&Tx<'_>) -> Result<T>) -> Result<T> {
+    Db::process().tx(|tx| f(&Tx(tx)))
+}
+
+pub fn reading<T>(f: impl FnOnce(&Tx<'_>) -> Result<T>) -> Result<T> {
+    Db::process().read(|conn| f(&Tx(conn)))
+}
+
+impl Tx<'_> {
+    pub fn get<R: TableRow, K: ToSql>(&self, key: &K) -> Result<Option<R>> {
+        let sql = format!("{} WHERE {} = ?1", select::<R>(), R::KEY);
+        Ok(self
+            .0
+            .query_row(&sql, [value(key)?], |r| R::read(r))
+            .optional()?)
+    }
+
+    pub fn insert<R: TableRow>(&self, row: &R) -> Result<()> {
         let sql = format!(
             "INSERT INTO {} ({}) VALUES ({})",
             R::TABLE,
             R::WRITTEN.join(", "),
             placeholders(R::WRITTEN.len())
         );
-        let values = row.written()?;
-        Db::process().write(|conn| {
-            conn.execute(&sql, params_from_iter(values))?;
-            Ok(())
-        })
+        self.0.execute(&sql, params_from_iter(row.written()?))?;
+        Ok(())
     }
 
-    pub fn upsert(row: &R) -> Result<()> {
+    pub fn upsert<R: TableRow>(&self, row: &R) -> Result<()> {
         let sets = R::WRITTEN
             .iter()
             .filter(|c| **c != R::KEY)
@@ -165,14 +209,11 @@ impl<R: TableRow> Table<R> {
             placeholders(R::WRITTEN.len()),
             R::KEY
         );
-        let values = row.written()?;
-        Db::process().write(|conn| {
-            conn.execute(&sql, params_from_iter(values))?;
-            Ok(())
-        })
+        self.0.execute(&sql, params_from_iter(row.written()?))?;
+        Ok(())
     }
 
-    pub fn update(row: &R) -> Result<bool> {
+    pub fn update<R: TableRow>(&self, row: &R) -> Result<bool> {
         let sets = R::WRITTEN
             .iter()
             .enumerate()
@@ -187,10 +228,14 @@ impl<R: TableRow> Table<R> {
         );
         let mut values = row.written()?;
         values.push(row.key()?);
-        Db::process().write(|conn| Ok(conn.execute(&sql, params_from_iter(values))? > 0))
+        Ok(self.0.execute(&sql, params_from_iter(values))? > 0)
     }
 
-    pub fn set(columns: &[(&str, Value)], wherever: &[(&str, Value)]) -> Result<usize> {
+    pub fn set<R: TableRow>(
+        &self,
+        columns: &[(&str, Value)],
+        wherever: &[(&str, Value)],
+    ) -> Result<usize> {
         let sets = columns
             .iter()
             .enumerate()
@@ -211,13 +256,24 @@ impl<R: TableRow> Table<R> {
             .chain(wherever)
             .map(|(_, v)| v.clone())
             .collect();
-        Db::process().write(|conn| Ok(conn.execute(&sql, params_from_iter(values))?))
+        Ok(self.0.execute(&sql, params_from_iter(values))?)
     }
 
-    pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
+    pub fn delete<R: TableRow, K: ToSql>(&self, key: &K) -> Result<bool> {
         let sql = format!("DELETE FROM {} WHERE {} = ?1", R::TABLE, R::KEY);
-        let key = value(key)?;
-        Db::process().write(|conn| Ok(conn.execute(&sql, [key])? > 0))
+        Ok(self.0.execute(&sql, [value(key)?])? > 0)
+    }
+
+    pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
+        crate::settings::secret_get(self.0, name)
+    }
+
+    pub fn secret_set(&self, name: &str, secret: &str) -> Result<()> {
+        crate::settings::secret_set(self.0, name, secret)
+    }
+
+    pub fn secret_delete(&self, name: &str) -> Result<()> {
+        crate::settings::secret_delete(self.0, name).map(drop)
     }
 }
 
