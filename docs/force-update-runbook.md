@@ -26,7 +26,7 @@ Read-only probes:
 - `system.certs.list`, addressed to the host's id — leaf/CA cert days-remaining
   and the `secure` tier for that host. A leaf at `0` days is the cert-expiry
   deadlock (mesh handshakes fail; see [self-heal](#appendix-cert-expiry-deadlock)).
-- `system.list` / `system.health --id <id>` — reachability,
+- `system.list` / `system.detail --id <id>` — reachability,
   `local_secure`/`peer_secure`.
 - Log scan on the host: `database is locked` (identity convergence failing),
   `certificate expired`, `TLS accept failed`.
@@ -112,7 +112,7 @@ can't reach hosts your key isn't on, and is easy to get wrong (wrong libc).
 
 - `system_update(id=<id>)` → `current_version == target`, `pending_restart == null`.
 - `system.certs.list`, addressed to the host's id → leaf certs healthy.
-- `system.health --id <id>` / `system.list` → reachable, mutual-secure.
+- `system.detail --id <id>` / `system.list` → reachable, mutual-secure.
 - Host log tail is clean (no lock / cert / handshake errors).
 
 ## Appendix: cert-expiry deadlock

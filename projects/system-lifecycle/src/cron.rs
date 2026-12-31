@@ -297,7 +297,7 @@ async fn write_checked(
     if before_sha != expected_sha {
         return CronOpResult::refused(format!(
             "crontab changed since it was planned (expected {expected_sha}, now {before_sha}); \
-             re-run system.cron.diff"
+             re-read the crontab"
         ));
     }
     if let Err(e) = crontab_install(target, text, deadline).await {
@@ -403,7 +403,7 @@ async fn crontab_install(
     }
 }
 
-async fn read_crontab(user: &str) -> anyhow::Result<String> {
+pub async fn read_crontab(user: &str) -> anyhow::Result<String> {
     let r = run_cron(&CronOp::Read {
         user: user.to_owned(),
     })
@@ -700,226 +700,6 @@ pub fn line_diff(before: &str, after: &str) -> Vec<String> {
     out
 }
 
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct SystemCronListArgs {
-    #[arg(long)]
-    #[orca(description = "Login name whose crontab to read.")]
-    pub user: String,
-}
-
-#[orca::object(no_clone)]
-pub struct SystemCronListOutput {
-    pub user: String,
-    #[orca(
-        description = "Job lines, enabled and commented out. Env, comment and blank lines are only in `raw`."
-    )]
-    pub entries: Vec<CronEntry>,
-    pub raw: String,
-    #[orca(description = "sha256 of `raw`; pass as `expectedCurrent` to `system.cron.update`.")]
-    pub hash: String,
-}
-
-#[orca::tool(
-    id = "9caee5df-4340-788c-8f27-31ad6d091f87",
-    domain = "system.cron",
-    verb = "list",
-    role = "admin",
-    remote_admin = true,
-    description = "Read a user's crontab on this host."
-)]
-async fn system_cron_list(
-    args: SystemCronListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<SystemCronListOutput> {
-    validate_user(&args.user).map_err(anyhow::Error::msg)?;
-    let raw = read_crontab(&args.user).await?;
-    Ok(SystemCronListOutput {
-        user: args.user,
-        entries: parse_entries(&raw),
-        hash: content_hash(&raw),
-        raw,
-    })
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct CronEditArgs {
-    #[arg(long)]
-    #[orca(description = "Login name whose crontab to edit.")]
-    pub user: String,
-    #[arg(long, value_enum)]
-    #[orca(description = "Edit to make: `enable`, `disable`, `add` or `remove`.")]
-    pub action: Option<CronAction>,
-    #[arg(long)]
-    #[orca(description = "`enable`/`disable`/`remove`: select the job on this 1-based line.")]
-    pub line: Option<usize>,
-    #[arg(long)]
-    #[orca(
-        description = "`enable`/`disable`/`remove`: select the job whose command is exactly this. `add`: the command to run."
-    )]
-    pub command: Option<String>,
-    #[arg(long)]
-    #[orca(description = "`add`: five time fields or an `@keyword`.")]
-    pub schedule: Option<String>,
-    #[arg(long)]
-    #[orca(description = "`disable`: comment line written above the disabled job.")]
-    pub marker: Option<String>,
-    #[arg(long)]
-    #[orca(
-        description = "`update`: hash from `system.cron.list`/`diff`; the edit is refused if the live crontab no longer matches it."
-    )]
-    pub expected_current: Option<String>,
-}
-
-impl CronEditArgs {
-    fn edit(&self) -> anyhow::Result<CronEdit> {
-        let action = self
-            .action
-            .ok_or_else(|| anyhow::anyhow!("`action` is required (enable|disable|add|remove)"))?;
-        for (label, v) in [
-            ("command", &self.command),
-            ("schedule", &self.schedule),
-            ("marker", &self.marker),
-            ("expectedCurrent", &self.expected_current),
-        ] {
-            if let Some(v) = v {
-                reject_newlines(label, v)?;
-            }
-        }
-        let selector = || -> anyhow::Result<Selector> {
-            match (self.line, self.command.as_deref()) {
-                (Some(n), None) => Ok(Selector::Line(n)),
-                (None, Some(c)) if !c.is_empty() => Ok(Selector::Command(c.to_owned())),
-                _ => anyhow::bail!("select the job with exactly one of `line` or `command`"),
-            }
-        };
-        Ok(match action {
-            CronAction::Enable => CronEdit::Enable(selector()?),
-            CronAction::Disable => CronEdit::Disable {
-                selector: selector()?,
-                marker: self.marker.clone(),
-            },
-            CronAction::Remove => CronEdit::Remove(selector()?),
-            CronAction::Add => CronEdit::Add {
-                schedule: self
-                    .schedule
-                    .clone()
-                    .ok_or_else(|| anyhow::anyhow!("`add` requires `schedule`"))?,
-                command: self
-                    .command
-                    .clone()
-                    .ok_or_else(|| anyhow::anyhow!("`add` requires `command`"))?,
-            },
-        })
-    }
-}
-
-#[orca::object(no_clone)]
-pub struct CronChangeOutput {
-    pub user: String,
-    #[orca(description = "False when the edit was a no-op.")]
-    pub changed: bool,
-    #[orca(description = "True only when the new crontab was installed and read back identical.")]
-    pub applied: bool,
-    pub before: String,
-    pub after: String,
-    #[orca(description = "Changed lines, `-` removed / `+` added.")]
-    pub diff: Vec<String>,
-    #[orca(description = "sha256 of `before`.")]
-    pub expected_current: String,
-}
-
-fn plan(user: &str, before: String, edit: &CronEdit) -> anyhow::Result<CronChangeOutput> {
-    let after = apply_edit(&before, edit)?;
-    Ok(CronChangeOutput {
-        user: user.to_owned(),
-        changed: after != before,
-        applied: false,
-        diff: line_diff(&before, &after),
-        expected_current: content_hash(&before),
-        before,
-        after,
-    })
-}
-
-fn required_expected(args: &CronEditArgs) -> anyhow::Result<&str> {
-    args.expected_current
-        .as_deref()
-        .filter(|h| !h.is_empty())
-        .ok_or_else(|| {
-            anyhow::anyhow!("`expectedCurrent` is required; get it from system.cron.diff")
-        })
-}
-
-fn plan_against(
-    user: &str,
-    before: String,
-    edit: &CronEdit,
-    expected: &str,
-) -> anyhow::Result<CronChangeOutput> {
-    let out = plan(user, before, edit)?;
-    if out.expected_current != expected {
-        anyhow::bail!(
-            "crontab for '{user}' changed since it was planned (expected {expected}, now {}); \
-             re-run system.cron.diff",
-            out.expected_current
-        );
-    }
-    Ok(out)
-}
-
-#[orca::tool(
-    id = "2824d99c-e0ab-76e3-ae2f-41ef3257f894",
-    domain = "system.cron",
-    verb = "diff",
-    role = "admin",
-    remote_admin = true,
-    description = "Preview a crontab edit: the before/after text and diff, plus the `expectedCurrent` hash to hand to `system.cron.update`. Changes nothing."
-)]
-async fn system_cron_diff(
-    args: CronEditArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<CronChangeOutput> {
-    validate_user(&args.user).map_err(anyhow::Error::msg)?;
-    let edit = args.edit()?;
-    let before = read_crontab(&args.user).await?;
-    plan(&args.user, before, &edit)
-}
-
-#[orca::tool(
-    id = "69416f00-5531-7c45-b138-b98e0a83da0e",
-    domain = "system.cron",
-    verb = "update",
-    role = "admin",
-    data_mutation = false,
-    description = "Edit a user's crontab: enable, disable, add or remove a job. Requires `expectedCurrent` (from `system.cron.list`/`diff`) and refuses if the crontab changed since. Installs via `crontab -`, reads it back, and reinstalls the previous crontab if the read-back differs. Users other than the daemon's own must be listed in `/etc/orca/cron-users`; root never is."
-)]
-async fn system_cron_update(
-    args: CronEditArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<CronChangeOutput> {
-    validate_user(&args.user).map_err(anyhow::Error::msg)?;
-    let edit = args.edit()?;
-    let expected = required_expected(&args)?;
-    let before = read_crontab(&args.user).await?;
-    let mut out = plan_against(&args.user, before, &edit, expected)?;
-    if !out.changed {
-        return Ok(out);
-    }
-    let w = run_cron(&CronOp::Write {
-        user: args.user.clone(),
-        text: out.after.clone(),
-        expected_sha: expected.to_owned(),
-    })
-    .await;
-    if !w.success {
-        anyhow::bail!("install crontab for '{}': {}", args.user, w.error);
-    }
-    out.applied = true;
-    Ok(out)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1046,20 +826,6 @@ MAILTO=\"\"
     }
 
     #[test]
-    fn plan_reports_hash_of_before_and_writes_nothing() {
-        let out = plan(
-            "orca",
-            SAMPLE.to_owned(),
-            &CronEdit::Remove(Selector::Line(5)),
-        )
-        .unwrap();
-        assert!(out.changed);
-        assert!(!out.applied);
-        assert_eq!(out.expected_current, content_hash(SAMPLE));
-        assert_ne!(content_hash(&out.after), out.expected_current);
-    }
-
-    #[test]
     fn user_validation_rejects_injection() {
         for ok in ["orca", "_svc", "www-data", "a.b", "user1"] {
             assert!(validate_user(ok).is_ok(), "{ok}");
@@ -1090,46 +856,6 @@ MAILTO=\"\"
         .await;
         assert!(!r.success);
         assert!(r.error.contains("invalid user"));
-    }
-
-    #[test]
-    fn edit_args_require_exactly_one_selector() {
-        let mut a = CronEditArgs {
-            user: "orca".into(),
-            action: Some(CronAction::Remove),
-            ..Default::default()
-        };
-        assert!(a.edit().is_err());
-        a.line = Some(3);
-        a.command = Some("/x".into());
-        assert!(a.edit().is_err());
-        a.command = None;
-        assert_eq!(a.edit().unwrap(), CronEdit::Remove(Selector::Line(3)));
-    }
-
-    #[test]
-    fn update_requires_expected_current() {
-        let mut a = CronEditArgs {
-            user: "orca".into(),
-            action: Some(CronAction::Remove),
-            line: Some(1),
-            ..Default::default()
-        };
-        assert!(required_expected(&a).is_err());
-        a.expected_current = Some(String::new());
-        assert!(required_expected(&a).is_err());
-    }
-
-    #[test]
-    fn stale_plan_is_refused() {
-        let edit = CronEdit::Remove(Selector::Line(5));
-        let planned = content_hash(SAMPLE);
-        let drifted = format!("{SAMPLE}@hourly /bin/new\n");
-        let err = plan_against("orca", drifted, &edit, &planned)
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("changed since it was planned"), "{err}");
-        assert!(plan_against("orca", SAMPLE.to_owned(), &edit, &planned).is_ok());
     }
 
     #[test]
@@ -1211,37 +937,6 @@ MAILTO=\"\"
         assert!(apply_edit("", &add("date +%F")).is_err());
         assert!(apply_edit("", &add("date +\\%F")).is_ok());
         assert!(apply_edit("", &add("/bin/true")).is_ok());
-    }
-
-    #[test]
-    fn nul_is_rejected_in_every_field() {
-        let base = CronEditArgs {
-            user: "orca".into(),
-            action: Some(CronAction::Add),
-            schedule: Some("@daily".into()),
-            command: Some("/bin/true".into()),
-            ..Default::default()
-        };
-        assert!(base.edit().is_ok());
-        for field in ["command", "schedule", "marker", "expected"] {
-            let mut a = CronEditArgs {
-                user: base.user.clone(),
-                action: base.action,
-                schedule: base.schedule.clone(),
-                command: base.command.clone(),
-                ..Default::default()
-            };
-            let bad = Some("x\0y".to_owned());
-            match field {
-                "command" => a.command = bad,
-                "schedule" => a.schedule = bad,
-                "marker" => a.marker = bad,
-                _ => a.expected_current = bad,
-            }
-            assert!(a.edit().is_err(), "{field}");
-        }
-        assert!(validate_user("or\0ca").is_err());
-        assert!(reject_bad_text("a\0b").is_err());
     }
 
     #[test]

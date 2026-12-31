@@ -919,30 +919,6 @@ pub fn neighbours(
     })
 }
 
-#[orca::object(args, copy, verbatim)]
-pub struct NeighbourListArgs {}
-
-#[orca::tool(
-    id = "019f5a3c-7e21-7c4a-9d1e-6b3f0a2c8e51",
-    domain = "system.mesh.neighbour",
-    verb = "list",
-    role = "admin",
-    description = "orca instances this host sees over mDNS that are not in its mesh: unjoined instances (offer an invite) and members of foreign meshes (shown only, never joined). Foreign meshes are keyed by mesh_id + mesh_fp, never by name."
-)]
-async fn neighbour_list(
-    _args: NeighbourListArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<NeighboursOutput> {
-    let view = read_view();
-    let own = view
-        .as_ref()
-        .and_then(|v| v.signed.statement.facts.mesh.clone());
-    let can_invite = view.is_some_and(|v| v.can_invite);
-    db::pool::Db::process()
-        .read_async(move |conn| neighbours(conn, own.as_ref(), can_invite))
-        .await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

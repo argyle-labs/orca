@@ -28,7 +28,7 @@ pub struct FleetSystemResult {
     #[orca(description = "Display hostname of the host.")]
     pub host: String,
     #[orca(
-        description = "The system's id; empty for the local host.\n\nSystems are addressed by this id, and orca resolves routes to reach them. It is the same value `system.health` reports as `machineId`, and it is stored in `mesh_peers.peer_id` pending that table's rename to `systems`."
+        description = "The system's id; empty for the local host.\n\nSystems are addressed by this id, and orca resolves routes to reach them. It is stored in `mesh_peers.peer_id` pending that table's rename to `systems`."
     )]
     pub id: String,
     #[orca(description = "Current daemon version probed on the host.")]

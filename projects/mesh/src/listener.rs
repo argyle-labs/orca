@@ -618,12 +618,11 @@ fn remote_role_gate(
 fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
     let action = args.get("action").and_then(|v| v.as_str());
     let demote = args.get("secure") == Some(&Value::Bool(false));
-    let forbidden = matches!(
-        (tool, action),
-        ("system.mesh.update", Some("recover" | "rejoin")) | ("system.mesh.delete", Some("leave"))
-    ) || (tool == "system.mesh.update"
-        && matches!(action, None | Some("settings"))
-        && demote);
+    let forbidden =
+        matches!(
+            (tool, action),
+            ("system.mesh.update", Some("recover" | "rejoin"))
+        ) || (tool == "system.mesh.update" && matches!(action, None | Some("settings")) && demote);
     deny_unless!(
         !forbidden,
         tool,
@@ -1376,13 +1375,6 @@ mod tests {
         assert!(msg.contains(DENIED), "got: {msg}");
     }
 
-    #[test]
-    fn reject_remote_local_only_action_blocks_mesh_delete_leave() {
-        let args = serde_json::json!({ "action": "leave" });
-        let err = reject_remote_local_only_action("system.mesh.delete", &args).unwrap_err();
-        assert!(err.to_string().contains(DENIED), "got: {err}");
-    }
-
     #[tokio::test]
     async fn two_tier_remote_demote_is_local_only() {
         for args in [
@@ -1411,8 +1403,6 @@ mod tests {
         assert!(reject_remote_local_only_action("system.mesh.update", &args).is_ok());
         let recover = serde_json::json!({ "action": "recover" });
         assert!(reject_remote_local_only_action("other.tool", &recover).is_ok());
-        let empty = serde_json::json!({});
-        assert!(reject_remote_local_only_action("system.mesh.delete", &empty).is_ok());
     }
 
     #[test]

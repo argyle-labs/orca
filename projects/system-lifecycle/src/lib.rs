@@ -1,7 +1,6 @@
 pub mod agent_hosts;
 pub mod capability_index;
 pub mod commands;
-pub mod config_tools;
 mod console;
 pub mod cron;
 pub mod csp;
@@ -20,7 +19,6 @@ pub mod maintenance;
 pub mod package;
 pub mod plugin_pin;
 pub mod privilege_tools;
-pub mod schedule_tools;
 pub mod scheduler;
 pub mod sysadmin;
 pub mod system;

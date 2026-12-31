@@ -58,9 +58,8 @@ An offer is an `AllowedAction`. Its `opens.kind` is one of:
    plan/apply.
 3. **Systems** (admins): every mesh member with its health and best address
    (a name before a LAN address before a tailnet address). Offers: open its UI,
-   copy the address, copy an `ssh` command, wake a sleeping or unreachable
-   member (`system.power.wake`, through plan/apply), and sleep this host
-   (`system.power.sleep`).
+   copy the address, and copy an `ssh` command. Wake and sleep have no
+   resource yet.
 4. **Apps**: services with a web route, with their best URL. Admins see every
    service; others see the services they hold an account on.
 5. **Mesh**: this mesh's name and the endpoint in use, with offers to open the

@@ -23,7 +23,7 @@ number, so orca uses `statvfs`. Guest volumes use the same thresholds from
 
 ## The `disk.low` problem
 
-A volume below the warn floor raises a `disk.low` remedy on `system.health`,
+A volume below the warn floor raises a `disk.low` remedy on `system.detail`,
 titled `Disk low on <host>: <N> GB free`. Its cause names the volume, its free
 space and the thresholds. Its actions, best first:
 
@@ -58,7 +58,7 @@ it reaches the warn floor. Its actions are `disk.logs.repair` and
 
 On Linux, `system.maintenance.logs` surveys runaway logs every 10 minutes, and the `disk-logs` audit raises each finding as an alert.
 The survey runs as root through `orca admin storage-apply` and changes nothing.
-Each finding is a `disk.logs.<kind>` remedy on `system.health` with its cause
+Each finding is a `disk.logs.<kind>` remedy on `system.detail` with its cause
 and the repairs that fix it, and the actionable notification
 `disk.logs.<kind>:<subject>` (`fix.action = disk.logs.repair`). A new finding
 pushes one event; a finding that clears dismisses its notification.

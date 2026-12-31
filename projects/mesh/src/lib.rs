@@ -119,7 +119,7 @@ pub struct MeshPeerDto {
     pub update_checked_secs: Option<u64>,
     #[orca(
         optional,
-        description = "Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering without the fat host snapshot (which lives on `system.info.detail`). `None` when the probe failed."
+        description = "Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering. `None` when the probe failed."
     )]
     pub system: Option<system::system_info_types::TopologyFacts>,
     #[orca(
@@ -1181,55 +1181,6 @@ impl std::fmt::Debug for MeshJoinTokenOutput {
     }
 }
 
-#[orca::object(
-    args,
-    copy,
-    eq,
-    default,
-    rename_all = "snake_case",
-    description = "Target selector for `system.mesh.delete`."
-)]
-pub enum MeshDeleteAction {
-    #[default]
-    #[orca(description = "Evict a paired peer (needs `id`).")]
-    Kick,
-    #[orca(description = "Voluntary self exit. LOCAL-ONLY.")]
-    Leave,
-    #[orca(description = "Hard-delete a stale/orphan peer mesh-wide (needs `id`).")]
-    Forget,
-}
-
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct MeshDeleteArgs {
-    #[arg(long, default_value = "kick")]
-    #[orca(description = "`kick` (default), `leave`, or `forget`.")]
-    pub action: MeshDeleteAction,
-    #[arg(long)]
-    #[orca(alias = "peerId", alias = "peer_id")]
-    #[orca(
-        description = "(kick/forget) System to remove. Accepts an id of any UUID version so rows from before UUIDv7 can still be removed."
-    )]
-    pub id: Option<utils::id::Id<system::system_id::LegacySystem>>,
-    #[arg(long)]
-    #[orca(
-        description = "(forget) A stored id spelled exactly as its row holds it — uppercase, braced, or URN — for a row whose id is not canonical. Use instead of `id`."
-    )]
-    pub stored_id: Option<utils::id::Id<system::system_id::StoredSystem>>,
-}
-
-#[orca::object(
-    verbatim,
-    no_clone,
-    description = "Tagged result of `system.mesh.delete`."
-)]
-#[orca(untagged)]
-pub enum MeshDeleteOutput {
-    Kick(MeshLeaveOutput),
-    Leave(MeshLeaveSelfOutput),
-    Forget(MeshForgetOutput),
-}
-
 #[orca::object(aliases = snake, no_clone)]
 pub struct MeshLeaveOutput {
     pub peer_id: String,
@@ -2113,38 +2064,6 @@ async fn mesh_tier_update(args: MeshTierArgs, ctx: &contract::ToolCtx) -> Result
                 None => exec::set_secure(false).await?,
             },
         })),
-    }
-}
-
-#[orca::tool(
-    id = "eb12e1fe-40f5-70a0-9af8-f6041bcaae3f",
-    domain = "system.mesh",
-    verb = "delete",
-    role = "admin",
-    description = "Remove mesh membership. `action` selects the target:\n  - `kick`   — evict a paired peer: best-effort notify, then drop its\n    `mesh_peers` rows (needs `id`). Default.\n  - `leave`  — voluntary self exit: notify every paired peer, then drop all\n    `mesh_peers` rows on this host. LOCAL-ONLY: rejected for\n    remote callers by the mesh listener.\n  - `forget` — hard-delete a stale/orphan `peer_id` here AND fan a one-way\n    forget notice to every live member (needs `id`)."
-)]
-async fn mesh_delete(args: MeshDeleteArgs, _ctx: &contract::ToolCtx) -> Result<MeshDeleteOutput> {
-    match args.action {
-        MeshDeleteAction::Kick => {
-            let peer_id = args
-                .id
-                .ok_or_else(|| anyhow::anyhow!("system.mesh.delete action=kick requires `id`"))?;
-            Ok(MeshDeleteOutput::Kick(exec::leave_peer(&peer_id).await?))
-        }
-        MeshDeleteAction::Leave => Ok(MeshDeleteOutput::Leave(exec::leave_self().await?)),
-        MeshDeleteAction::Forget => {
-            let peer_id = match (args.id, args.stored_id) {
-                (Some(id), None) => id.to_string(),
-                (None, Some(stored)) => stored.to_string(),
-                (Some(_), Some(_)) => anyhow::bail!(
-                    "system.mesh.delete action=forget takes `id` or `storedId`, not both"
-                ),
-                (None, None) => {
-                    anyhow::bail!("system.mesh.delete action=forget requires `id`")
-                }
-            };
-            Ok(MeshDeleteOutput::Forget(exec::forget(&peer_id).await?))
-        }
     }
 }
 
@@ -4284,6 +4203,38 @@ mod mesh_snapshot_tests {
 mod added_coverage {
     use super::*;
 
+    #[test]
+    fn action_enums_serialize_snake_case() {
+        assert_eq!(
+            serde_json::to_string(&MeshCreateAction::Join).unwrap(),
+            "\"join\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MeshCreateAction::Offer).unwrap(),
+            "\"offer\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MeshCreateAction::Accept).unwrap(),
+            "\"accept\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MeshUpdateAction::Settings).unwrap(),
+            "\"settings\""
+        );
+        assert_eq!(
+            serde_json::to_string(&MeshUpdateAction::CancelOffer).unwrap(),
+            "\"cancel_offer\""
+        );
+    }
+
+    #[test]
+    fn action_enums_default_and_roundtrip() {
+        assert_eq!(MeshCreateAction::default(), MeshCreateAction::Join);
+        assert_eq!(MeshUpdateAction::default(), MeshUpdateAction::Settings);
+        let a: MeshUpdateAction = serde_json::from_str("\"cancel_offer\"").unwrap();
+        assert_eq!(a, MeshUpdateAction::CancelOffer);
+    }
+
     fn peer(peer_id: &str, hostname: &str, status: &str, local: bool) -> MeshPeerDto {
         mesh_snapshot_tests::make_peer(peer_id, hostname, status, local)
     }
@@ -4667,51 +4618,6 @@ mod added_coverage {
     }
 
     #[test]
-    fn action_enums_serialize_snake_case() {
-        assert_eq!(
-            serde_json::to_string(&MeshCreateAction::Join).unwrap(),
-            "\"join\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshCreateAction::Offer).unwrap(),
-            "\"offer\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshCreateAction::Accept).unwrap(),
-            "\"accept\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshDeleteAction::Kick).unwrap(),
-            "\"kick\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshDeleteAction::Leave).unwrap(),
-            "\"leave\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshDeleteAction::Forget).unwrap(),
-            "\"forget\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshUpdateAction::Settings).unwrap(),
-            "\"settings\""
-        );
-        assert_eq!(
-            serde_json::to_string(&MeshUpdateAction::CancelOffer).unwrap(),
-            "\"cancel_offer\""
-        );
-    }
-
-    #[test]
-    fn action_enums_default_and_roundtrip() {
-        assert_eq!(MeshCreateAction::default(), MeshCreateAction::Join);
-        assert_eq!(MeshDeleteAction::default(), MeshDeleteAction::Kick);
-        assert_eq!(MeshUpdateAction::default(), MeshUpdateAction::Settings);
-        let a: MeshUpdateAction = serde_json::from_str("\"cancel_offer\"").unwrap();
-        assert_eq!(a, MeshUpdateAction::CancelOffer);
-    }
-
-    #[test]
     fn mesh_list_args_default_and_camel_case() {
         let d = MeshListArgs::default();
         assert!(d.limit.is_none() && d.cursor.is_none() && !d.snapshot && !d.instances);
@@ -4732,41 +4638,6 @@ mod added_coverage {
         assert_eq!(
             a.id.as_deref(),
             Some("019f0000-0000-7000-8000-000000000000")
-        );
-    }
-
-    #[test]
-    fn mesh_target_args_take_id_and_accept_legacy_peer_id() {
-        let id = "019f0000-0000-7000-8000-000000000000";
-        for key in ["id", "peerId", "peer_id"] {
-            let u: MeshUpdateArgs =
-                serde_json::from_value(serde_json::json!({ "action": "unpin", key: id })).unwrap();
-            assert_eq!(u.id.as_deref(), Some(id), "update via {key}");
-            let d: MeshDeleteArgs =
-                serde_json::from_value(serde_json::json!({ "action": "forget", key: id })).unwrap();
-            assert_eq!(d.id.as_deref(), Some(id), "delete via {key}");
-        }
-        let legacy = "f47ac10b-58cc-4372-a567-0e02b2c3d479";
-        let d: MeshDeleteArgs =
-            serde_json::from_value(serde_json::json!({ "action": "forget", "id": legacy }))
-                .unwrap();
-        assert_eq!(d.id.as_deref(), Some(legacy));
-        let braced = format!("{{{legacy}}}");
-        let d: MeshDeleteArgs =
-            serde_json::from_value(serde_json::json!({ "action": "forget", "storedId": braced }))
-                .unwrap();
-        assert_eq!(d.stored_id.as_deref(), Some(braced.as_str()));
-        assert!(
-            serde_json::from_value::<MeshDeleteArgs>(
-                serde_json::json!({ "action": "forget", "id": braced })
-            )
-            .is_err()
-        );
-        assert!(
-            serde_json::from_value::<MeshUpdateArgs>(
-                serde_json::json!({ "action": "unpin", "id": legacy })
-            )
-            .is_err()
         );
     }
 
@@ -4890,19 +4761,6 @@ mod added_coverage {
             !s.contains("Offer"),
             "untagged must not emit variant name: {s}"
         );
-    }
-
-    #[test]
-    fn mesh_delete_output_untagged_leave() {
-        let out = MeshDeleteOutput::Leave(MeshLeaveSelfOutput {
-            rows_removed: 3,
-            peers: vec![MeshLeaveSelfResult {
-                peer_id: "p".into(),
-                notify_result: "notified".into(),
-            }],
-        });
-        let s = serde_json::to_string(&out).unwrap();
-        assert!(s.contains("\"rowsRemoved\":3"), "got: {s}");
     }
 
     #[test]
@@ -5862,126 +5720,6 @@ mod handler_dispatch_tests {
     }
 
     #[tokio::test]
-    async fn mesh_delete_kick_requires_peer_id() {
-        let ctx = empty_ctx();
-        let err = expect_err(
-            mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Kick,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .await,
-        );
-        assert!(
-            format!("{err:#}").contains("action=kick requires `id`"),
-            "got: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_forget_requires_peer_id() {
-        let ctx = empty_ctx();
-        let err = expect_err(
-            mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Forget,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .await,
-        );
-        assert!(
-            format!("{err:#}").contains("action=forget requires `id`"),
-            "got: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_forget_unknown_peer_removes_zero_rows() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let out = mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Forget,
-                    id: Some(GHOST.parse().unwrap()),
-                    stored_id: None,
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            let MeshDeleteOutput::Forget(f) = out else {
-                panic!("expected Forget variant");
-            };
-            assert_eq!(f.peer_id, GHOST);
-            assert_eq!(f.rows_removed, 0);
-            assert!(f.notified.is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_forget_removes_a_malformed_row_by_its_stored_spelling() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        let braced = format!("{{{GHOST}}}");
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            ::db::pool::with_pooled_or_open(|conn| {
-                conn.execute(
-                    "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
-                     VALUES (?1, 'braced', '', 0, 0)",
-                    [&braced],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-            let out = mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Forget,
-                    id: None,
-                    stored_id: Some(braced.parse().unwrap()),
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            let MeshDeleteOutput::Forget(f) = out else {
-                panic!("expected Forget variant");
-            };
-            assert_eq!(f.peer_id, braced);
-            assert_eq!(f.rows_removed, 1);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_leave_on_empty_db_removes_nothing() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let out = mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Leave,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            let MeshDeleteOutput::Leave(l) = out else {
-                panic!("expected Leave variant");
-            };
-            assert_eq!(l.rows_removed, 0);
-            assert!(l.peers.is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test]
     async fn reset_if_stale_returns_false_for_unenrolled_host() {
         let app = tempfile::tempdir().unwrap();
         system::host_identity::init(app.path()).unwrap();
@@ -6028,72 +5766,6 @@ mod handler_dispatch_tests {
             format!("{err:#}").contains("no replication transport registered"),
             "got: {err:#}"
         );
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_kick_removes_seeded_peer_rows() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let pid = utils::id::new();
-            let conn = db::open_default().unwrap();
-            db::mesh::upsert_peer(
-                &conn,
-                db::mesh::PeerEndpoint {
-                    peer_id: &pid,
-                    hostname: "host-k",
-                    addr: "127.0.0.1",
-                    port: 1,
-                },
-                Some("fp"),
-                "ca",
-            )
-            .unwrap();
-            assert_eq!(db::mesh::list_peers(&conn).unwrap().len(), 1);
-            drop(conn);
-            let out = mesh_delete(
-                MeshDeleteArgs {
-                    action: MeshDeleteAction::Kick,
-                    id: Some(pid.parse().unwrap()),
-                    stored_id: None,
-                },
-                &ctx,
-            )
-            .await
-            .unwrap();
-            let MeshDeleteOutput::Kick(l) = out else {
-                panic!("expected Kick variant");
-            };
-            assert_eq!(l.peer_id, pid);
-            assert_eq!(l.rows_removed, 1, "kick drops the mesh_peers row");
-            let conn = db::open_default().unwrap();
-            assert!(db::mesh::list_peers(&conn).unwrap().is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn mesh_delete_kick_unknown_peer_errors() {
-        let tmp = tmp_db();
-        let ctx = empty_ctx();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let err = expect_err(
-                mesh_delete(
-                    MeshDeleteArgs {
-                        action: MeshDeleteAction::Kick,
-                        id: Some(GHOST.parse().unwrap()),
-                        stored_id: None,
-                    },
-                    &ctx,
-                )
-                .await,
-            );
-            assert!(
-                format!("{err:#}").contains(&format!("no such peer: {GHOST}")),
-                "got: {err:#}"
-            );
-        })
-        .await;
     }
 
     #[serial_test::serial(env)]

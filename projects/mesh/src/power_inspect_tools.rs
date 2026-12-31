@@ -82,11 +82,6 @@ pub struct PowerInspectOutput {
     pub errors: Vec<String>,
 }
 
-#[orca::object(args, copy)]
-#[orca(default)]
-pub struct PowerInspectArgs {}
-
-#[must_use]
 pub fn parse_mem_sleep(text: &str) -> MemSleep {
     let mut out = MemSleep::default();
     for word in text.split_whitespace() {
@@ -267,7 +262,7 @@ async fn read_wol(
     }
 }
 
-async fn inspect() -> PowerInspectOutput {
+pub async fn inspect() -> PowerInspectOutput {
     let root = Path::new("/");
     let mut out = PowerInspectOutput::default();
     read_sysfs(root, &mut out);
@@ -291,20 +286,6 @@ async fn inspect() -> PowerInspectOutput {
     out
 }
 
-#[orca::tool(
-    id = "7e7d1596-ee3f-7d45-a3b0-d9cd0458d13e",
-    domain = "system.power",
-    verb = "inspect",
-    role = "read",
-    description = "Why this host (or a peer via `--peer`) will or will not sleep: kernel sleep modes, ACPI and per-device wake sources, wired NIC Wake-on, logind inhibitors and idle settings, and recent suspend/resume events."
-)]
-async fn system_power_inspect(
-    _args: PowerInspectArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<PowerInspectOutput> {
-    Ok(inspect().await)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -321,14 +302,6 @@ mod tests {
         let path = root.join(rel);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::os::unix::fs::symlink(target, path).unwrap();
-    }
-
-    #[test]
-    fn power_inspect_requires_the_read_role() {
-        assert_eq!(
-            dispatch::required_role("system.power.inspect"),
-            Some("read")
-        );
     }
 
     #[test]

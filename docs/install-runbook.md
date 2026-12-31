@@ -177,7 +177,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   member, `repair` removes the polkit rule, the helper and the sudoers line.
   - `/etc/polkit-1/rules.d/50-orca-power.rules` answers `yes` for the service
     user only, for these logind actions only: `org.freedesktop.login1.suspend`
-    and `suspend-multiple-sessions` (`system.power.sleep` and idle sleep), and
+    and `suspend-multiple-sessions` (idle sleep), and
     `org.freedesktop.login1.inhibit-block-sleep` and `inhibit-delay-sleep`
     (hold sleep off while orca works; announce sleep to the mesh). orca gets no
     NetworkManager permission.
@@ -200,7 +200,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
 
     `repair` then sets the group to the service user's, mode `0750`, and the
     file capability `cap_net_admin+ep` and nothing else. Without the helper,
-    `repair` and `system.power.arm` say `orca-wol not installed: wake-on-LAN
+    `repair` says `orca-wol not installed: wake-on-LAN
     must be armed manually (ethtool -s <iface> wol g)`. The helper takes
     exactly `arm <iface>`, where the interface must be a wired NIC in
     `/sys/class/net`, and sets magic-packet wake-on-LAN. The daemon runs it

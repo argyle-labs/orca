@@ -441,7 +441,7 @@ fn low_disk_remedy(host: &str, s: &VolumeSample) -> contract::Remedy {
                     format!("Free space on {}", s.mount),
                     "Remove what the disk usage report shows is no longer needed. The problem clears once the volume is above the warn threshold.",
                 )
-                .verify("orca system health"),
+                .verify("orca system detail"),
         )
 }
 

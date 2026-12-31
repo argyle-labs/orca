@@ -412,34 +412,6 @@ pub fn register_audit() {
     contract::diagnostics::register_audit(AUDIT, audit_findings);
 }
 
-#[orca::object(args, no_clone)]
-#[orca(default)]
-pub struct IdentityPrivilegeRepairArgs {
-    #[arg(long)]
-    pub service_user: Option<String>,
-}
-
-const fn neutralize_privilege_repair(_args: &mut IdentityPrivilegeRepairArgs) {}
-
-#[orca::tool(
-    id = "cd0ddf68-e6da-7ccd-b0f1-0ae5e3332788",
-    domain = "identity.privilege",
-    verb = "repair",
-    role = "admin",
-    local_only = true,
-    data_mutation = false,
-    core_planned = false,
-    dry_run_aware = true,
-    dry_run_neutralize = neutralize_privilege_repair,
-    description = "Rewrite only `/etc/sudoers.d/orca` (and its Unraid flash copy and boot block) for the service user. `dryRun` returns the current and rendered bodies and their line diff without writing.",
-)]
-fn identity_privilege_repair(
-    args: IdentityPrivilegeRepairArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<crate::sysadmin::SudoersRepairPlan> {
-    crate::sysadmin::sudoers_repair(args.service_user, !ctx.dry_run())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
