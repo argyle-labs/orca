@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use wire::json_schema::{InstanceType, JsonLiteral};
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecDocument {
     pub paths: BTreeMap<String, SpecPathItem>,
@@ -10,20 +10,20 @@ pub struct SpecDocument {
     pub tags: Vec<SpecTag>,
 }
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecComponents {
     pub schemas: BTreeMap<String, SpecNode>,
 }
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecTag {
     pub name: String,
     pub description: String,
 }
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecPathItem {
     pub get: Option<SpecOperation>,
@@ -47,7 +47,7 @@ impl SpecPathItem {
     }
 }
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecOperation {
     pub operation_id: String,
@@ -59,7 +59,7 @@ pub struct SpecOperation {
     pub responses: BTreeMap<String, SpecResponse>,
 }
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecParameter {
     pub name: String,
@@ -71,20 +71,20 @@ pub struct SpecParameter {
     pub schema: SpecNode,
 }
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecBody {
     pub content: BTreeMap<String, SpecMedia>,
 }
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecResponse {
     pub description: String,
     pub content: BTreeMap<String, SpecMedia>,
 }
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecMedia {
     pub schema: SpecNode,
@@ -106,7 +106,7 @@ impl SpecResponse {
     }
 }
 
-#[orca_macros::object(deserialize_only, no_schema, no_clone)]
+#[orca::object(deserialize_only, no_schema, no_clone)]
 #[orca(untagged)]
 pub enum SpecNode {
     Bool(bool),
@@ -119,14 +119,14 @@ impl Default for SpecNode {
     }
 }
 
-#[orca_macros::object(deserialize_only, no_schema, no_clone)]
+#[orca::object(deserialize_only, no_schema, no_clone)]
 #[orca(untagged)]
 pub enum SpecType {
     Single(InstanceType),
     Multi(Vec<InstanceType>),
 }
 
-#[orca_macros::object(deserialize_only, no_schema, default, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, no_clone)]
 #[orca(default)]
 pub struct SpecSchema {
     #[orca(rename = "$ref")]

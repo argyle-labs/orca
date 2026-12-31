@@ -3764,8 +3764,7 @@ name = "orca-api-docs"
 version = "0.2.27"
 dependencies = [
  "anyhow",
- "orca-macros",
- "orca-utils",
+ "orca",
  "orca-wire",
  "orca-workspace-hack",
  "serde_json",
