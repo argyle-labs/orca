@@ -171,7 +171,7 @@ pub struct Param {
     pub wire: Option<String>,
     #[serde(default)]
     pub required: bool,
-    #[serde(default = "open_schema")]
+    #[orca(default = Value::Object(Map::new()))]
     pub schema: Value,
 }
 
@@ -182,14 +182,10 @@ impl Param {
     }
 }
 
-fn open_schema() -> Value {
-    Value::Object(Map::new())
-}
-
 #[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 #[serde(deny_unknown_fields)]
 pub struct OpBody {
-    #[serde(default = "open_schema")]
+    #[orca(default = Value::Object(Map::new()))]
     pub schema: Value,
     #[orca(default = "application/json")]
     pub content_type: String,

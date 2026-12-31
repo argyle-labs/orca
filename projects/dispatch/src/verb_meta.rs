@@ -220,7 +220,7 @@ pub struct PluginVerbDecl {
     pub id: Option<String>,
     #[serde(default)]
     pub description: String,
-    #[serde(default = "object_schema")]
+    #[orca(default = serde_json::json!({ "type": "object" }))]
     pub input_schema: Value,
     #[serde(default)]
     pub output_schema: Option<Value>,
@@ -249,10 +249,6 @@ impl PluginVerbDecl {
     pub fn has(&self, flag: ToolFlag) -> bool {
         self.flags.contains(&flag)
     }
-}
-
-fn object_schema() -> Value {
-    serde_json::json!({ "type": "object" })
 }
 
 pub(crate) fn schema_value<T: JsonSchema>() -> Value {

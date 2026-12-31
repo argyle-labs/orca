@@ -2,7 +2,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::{ToTokens, quote};
 use syn::{
     Attribute, Data, DeriveInput, Expr, Fields, Ident, Meta, Token, parse::Parse,
-    parse::ParseStream, parse_quote, punctuated::Punctuated,
+    parse::ParseStream, parse::Parser, parse_quote, punctuated::Punctuated,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -200,7 +200,7 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 "content" => quote! { content = #val },
                 "alias" => quote! { alias = #val },
                 "with" => quote! { with = #val },
-                "default" | "default_fn" => quote! { default = #val },
+                "default" => quote! { default = #val },
                 "skip_if" => quote! { skip_serializing_if = #val },
                 other => {
                     return Err(syn::Error::new_spanned(
@@ -287,6 +287,7 @@ fn translate_attrs(attrs: &mut Vec<Attribute>, clap_help: ClapHelp) -> syn::Resu
             }
         }
     }
+    reject_repeated_keys(attrs, &serde_parts)?;
     attrs.retain(|a| !is_orca_field_attr(a));
     if let Some(d) = description {
         attrs.push(parse_quote! { #[schemars(description = #d)] });
@@ -302,6 +303,33 @@ fn translate_attrs(attrs: &mut Vec<Attribute>, clap_help: ClapHelp) -> syn::Resu
     }
     if !serde_parts.is_empty() {
         attrs.push(parse_quote! { #[serde( #( #serde_parts ),* )] });
+    }
+    Ok(())
+}
+
+fn reject_repeated_keys(attrs: &[Attribute], translated: &[TokenStream2]) -> syn::Result<()> {
+    let mut metas: Vec<Meta> = Vec::new();
+    for attr in attrs.iter().filter(|a| a.path().is_ident("serde")) {
+        metas.extend(attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?);
+    }
+    for part in translated {
+        metas.extend(Punctuated::<Meta, Token![,]>::parse_terminated.parse2(part.clone())?);
+    }
+    let mut seen: Vec<String> = Vec::new();
+    for meta in &metas {
+        let Some(key) = meta.path().get_ident().map(ToString::to_string) else {
+            continue;
+        };
+        if key == "alias" {
+            continue;
+        }
+        if seen.contains(&key) {
+            return Err(syn::Error::new_spanned(
+                meta,
+                format!("duplicate `{key}`; give it once"),
+            ));
+        }
+        seen.push(key);
     }
     Ok(())
 }
@@ -619,6 +647,12 @@ fn literal_defaults(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Res
         let mut value: Option<Expr> = None;
         split_orca_metas(&mut field.attrs, |meta| match meta {
             Meta::NameValue(nv) if nv.path.is_ident("default") => {
+                if value.is_some() {
+                    return Err(syn::Error::new_spanned(
+                        &nv.path,
+                        "duplicate `default`; give it once",
+                    ));
+                }
                 value = Some(nv.value);
                 Ok(None)
             }
@@ -628,7 +662,7 @@ fn literal_defaults(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Res
         if generic {
             return Err(syn::Error::new_spanned(
                 &value,
-                "`default = <literal>` is not supported on generic types; use `default_fn`",
+                "`default = <literal>` is not supported on generic types; give the field a `Default`",
             ));
         }
         let Some(name) = field.ident.clone() else {
@@ -1340,5 +1374,40 @@ mod tests {
         assert!(out.contains("arg (default_value_t = 14)"), "{out}");
         assert!(out.contains("arg (default_value = \"wolf\")"), "{out}");
         assert!(!out.contains("default_value_t = true"), "{out}");
+    }
+
+    #[test]
+    fn repeated_keys_are_rejected() {
+        for item in [
+            quote! {
+                pub struct A {
+                    #[orca(default, default)]
+                    pub a: u32,
+                }
+            },
+            quote! {
+                pub struct A {
+                    #[orca(default = 1)]
+                    #[orca(default = 2)]
+                    pub a: u32,
+                }
+            },
+            quote! {
+                pub struct A {
+                    #[orca(default = 1)]
+                    #[serde(default)]
+                    pub a: u32,
+                }
+            },
+            quote! {
+                pub struct A {
+                    #[orca(optional)]
+                    #[serde(default)]
+                    pub a: Option<u32>,
+                }
+            },
+        ] {
+            assert_rejected(&PluginStructAttr::default(), item, "duplicate `default`");
+        }
     }
 }

@@ -184,9 +184,11 @@ pub struct Resources {
 pub const DEFAULT_ROUTE: &str = "lan";
 pub const TAILNET: &str = "tailnet";
 
-#[must_use]
-pub fn default_routes() -> Vec<RouteDecl> {
-    vec![RouteDecl::FleetNetwork(DEFAULT_ROUTE.to_owned())]
+impl RouteDecl {
+    #[must_use]
+    pub fn lan_only() -> Vec<Self> {
+        vec![Self::FleetNetwork(DEFAULT_ROUTE.to_owned())]
+    }
 }
 
 fn with_tailnet(routes: &[RouteDecl], tailnet: bool) -> Vec<RouteDecl> {
@@ -224,7 +226,7 @@ pub struct System {
     pub roles: Vec<SystemRole>,
     #[orca(optional)]
     pub vmid: Option<u32>,
-    #[orca(default_fn = "default_routes")]
+    #[orca(default = RouteDecl::lan_only())]
     pub routes: Vec<RouteDecl>,
     #[orca(default = true)]
     pub tailnet: bool,
@@ -305,7 +307,7 @@ pub struct WorkloadDecl {
     pub roles: Vec<SystemRole>,
     #[orca(optional)]
     pub vmid: Option<u32>,
-    #[orca(default_fn = "default_routes")]
+    #[orca(default = RouteDecl::lan_only())]
     pub routes: Vec<RouteDecl>,
     #[orca(default = true)]
     pub tailnet: bool,
