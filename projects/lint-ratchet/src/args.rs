@@ -10,7 +10,7 @@ pub(crate) enum Subcommand {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Reach {
+pub(crate) enum CrateReach {
     WithDependents,
     Exact,
 }
@@ -19,7 +19,7 @@ pub(crate) enum Reach {
 pub(crate) enum ScopeRequest {
     Workspace,
     Since(String),
-    Crates(BTreeSet<String>, Reach),
+    Crates(BTreeSet<String>, CrateReach),
 }
 
 #[derive(Debug)]
@@ -45,7 +45,7 @@ impl Args {
         let mut since = None;
         let mut crates = BTreeSet::new();
         let mut allow_raise = false;
-        let mut reach = Reach::WithDependents;
+        let mut reach = CrateReach::WithDependents;
         let mut from_json = None;
         let mut os = std::env::consts::OS.to_owned();
         while let Some(flag) = raw.next() {
@@ -54,7 +54,7 @@ impl Args {
                 continue;
             }
             if flag == "--exact" {
-                reach = Reach::Exact;
+                reach = CrateReach::Exact;
                 continue;
             }
             let value = raw

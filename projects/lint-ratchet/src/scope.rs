@@ -4,7 +4,7 @@ use std::process::Command;
 
 use environment::OrcaEnv;
 
-use crate::args::{Reach, ScopeRequest};
+use crate::args::{CrateReach, ScopeRequest};
 use crate::baseline::{LintCounts, lint_counts_of_json};
 use crate::error::RatchetError;
 
@@ -184,8 +184,8 @@ impl Workspace {
                     return Err(RatchetError::UnknownCrate(unknown.clone()));
                 }
                 Ok(CrateSelection::Crates(match reach {
-                    Reach::WithDependents => self.with_dependents(crates.clone()),
-                    Reach::Exact => crates.clone(),
+                    CrateReach::WithDependents => self.with_dependents(crates.clone()),
+                    CrateReach::Exact => crates.clone(),
                 }))
             }
             ScopeRequest::Since(reference) => {
@@ -501,10 +501,10 @@ mod tests {
         let baseline = Path::new(".config/lint-baseline.json");
         let crates = BTreeSet::from(["a".to_owned()]);
         let widened = ws.select(
-            &ScopeRequest::Crates(crates.clone(), Reach::WithDependents),
+            &ScopeRequest::Crates(crates.clone(), CrateReach::WithDependents),
             baseline,
         )?;
-        let exact = ws.select(&ScopeRequest::Crates(crates, Reach::Exact), baseline)?;
+        let exact = ws.select(&ScopeRequest::Crates(crates, CrateReach::Exact), baseline)?;
         assert!(matches!(widened, CrateSelection::Crates(c) if c.len() == 2));
         assert!(matches!(exact, CrateSelection::Crates(c) if c.len() == 1 && c.contains("a")));
         Ok(())
