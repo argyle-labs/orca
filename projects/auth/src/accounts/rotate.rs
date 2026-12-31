@@ -239,7 +239,7 @@ async fn targets_of(account: &Account, owner: &AccountRef) -> Result<Vec<Rotatio
             .await?;
     if let Some((provider, holding)) = found.rejected.first() {
         bail!(
-            "provider '{provider}' declares it holds this account on unit {} ({}), but no holder binding records it; add one with `account holder create`",
+            "provider '{provider}' declares it holds this account on unit {} ({}), but no holder binding records it",
             holding.consumer_unit_id,
             holding.setting
         );

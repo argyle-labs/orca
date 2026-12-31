@@ -3690,7 +3690,6 @@ dependencies = [
  "orca-model",
  "orca-namespace",
  "orca-net",
- "orca-pki",
  "orca-scrub",
  "orca-secrets",
  "orca-tool-registry",

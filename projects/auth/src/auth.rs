@@ -236,12 +236,6 @@ mod tests {
     use utils::time::Timestamp;
 
     #[test]
-    fn pki_writes_are_not_data_mutations() {
-        use contract::OrcaToolDef;
-        const { assert!(!<crate::pki::PkiCreate as OrcaToolDef>::DATA_MUTATION) };
-    }
-
-    #[test]
     fn mint_token_has_orca_prefix_and_32_hex_body() {
         let raw = [0u8; 16];
         let (plaintext, _hash) = mint_token(&raw);
