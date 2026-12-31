@@ -3,13 +3,57 @@ set -euo pipefail
 
 base="$1"
 sha="$2"
-changed="$(git diff --name-only "$base" "$sha")"
+strip_versions() {
+  case "$1" in
+    Cargo.lock | */Cargo.lock)
+      awk '
+        function flush() {
+          if (!src) gsub(/\nversion = "[^"]*"/, "", blk)
+          printf "%s", blk
+          blk = ""; src = 0
+        }
+        /^\[\[package\]\]/ { flush() }
+        { blk = blk $0 "\n" }
+        /^source = / { src = 1 }
+        END { flush() }'
+      ;;
+    *)
+      awk '
+        /^[[:space:]]*\[/ { sec = $0; gsub(/[[:space:]]|#.*/, "", sec) }
+        (sec == "[package]" || sec == "[workspace.package]") && /^[[:space:]]*version[[:space:]]*(\.[[:space:]]*workspace[[:space:]]*)?=/ { next }
+        /(^|[{,[:space:]])path[[:space:]]*=/ { gsub(/,?[[:space:]]*version[[:space:]]*=[[:space:]]*"[^"]*"/, "") }
+        { print }'
+      ;;
+  esac
+}
+
+manifest_at() {
+  git show "$1:$2" 2>/dev/null | strip_versions "$2" || true
+}
+
+beyond_versions() {
+  local path
+  while IFS= read -r path; do
+    [ -n "$path" ] || continue
+    case "$path" in
+      Cargo.toml | */Cargo.toml | Cargo.lock | */Cargo.lock)
+        if git cat-file -e "$base:$path" 2>/dev/null && git cat-file -e "$sha:$path" 2>/dev/null &&
+          [ "$(manifest_at "$base" "$path")" = "$(manifest_at "$sha" "$path")" ]; then
+          continue
+        fi
+        ;;
+    esac
+    printf '%s\n' "$path"
+  done
+}
+
+changed="$(git diff --name-only "$base" "$sha" | beyond_versions)"
 
 dependency_tables() {
-  git show "$1" 2>/dev/null | awk '
+  manifest_at "${1%%:*}" "${1#*:}" | awk '
     /^[[:space:]]*\[/ { keep = ($0 ~ /dependencies/ || $0 ~ /^[[:space:]]*\[(patch|replace)/) }
     keep && !/^[[:space:]]*(#|$)/
-  ' || true
+  '
 }
 
 lint_tables() {

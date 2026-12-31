@@ -17,6 +17,7 @@ sqlite = ["dep:rusqlite"]
 
 [dependencies]
 anyhow = { workspace = true }
+build_env = { workspace = true }
 derive = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }

@@ -55,16 +55,20 @@ use docker as _;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("docker")
+        .version(plugin_toolkit::plugin_version!())
         .tools(["docker."])
         .serve()
 }
 ```
+
+`plugin_toolkit::plugin_version!()` expands in the plugin crate to its own `CARGO_PKG_VERSION`, so the reported version is the one in the plugin's `Cargo.toml`. A build without `ORCA_BUILD_KIND=release` appends `-dev+g<sha>` (`ORCA_BUILD_SHA`) or `-dev+local`, and orca never replaces an installed dev build with a release unless the update names an explicit version. Without `.version(..)` a plugin reports the toolkit's version.
 
 A plugin that also registers a backend adds the typed facet alongside its tools —
 e.g. `.service(..)`, `.secrets(..)`, `.unit(..)`, `.container_runtime(..)`:
 
 ```rust
 Plugin::named("docker")
+    .version(plugin_toolkit::plugin_version!())
     .tools(["docker."])
     .schema_json(docker::registration::schema_json())
     .container_runtime(docker::runtime_adapter::DockerAdapter::new())

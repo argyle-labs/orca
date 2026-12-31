@@ -48,13 +48,25 @@ fn is_namespace_prefix(prefix: &str) -> bool {
     })
 }
 
-pub(crate) const PLUGIN_VERSION: &str = env!("ORCA_PLUGIN_RELEASE_VERSION");
+const VERSION_SUFFIX: &str = env!("ORCA_PLUGIN_VERSION_SUFFIX");
+
+#[macro_export]
+macro_rules! plugin_version {
+    () => {
+        $crate::plugin::stamped_version(env!("CARGO_PKG_VERSION"))
+    };
+}
+
+#[must_use]
+pub fn stamped_version(package_version: &str) -> String {
+    format!("{package_version}{VERSION_SUFFIX}")
+}
 
 impl Plugin {
     pub fn named(name: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            version: PLUGIN_VERSION.to_owned(),
+            version: stamped_version(env!("CARGO_PKG_VERSION")),
             prefixes: Vec::new(),
             defs: Vec::new(),
             dispatchers: Vec::new(),
@@ -87,6 +99,12 @@ impl Plugin {
     #[must_use]
     pub fn schemas(mut self, namespace: &str, tables: Vec<TableDef>) -> Self {
         self.schema_json = crate::backend_def::schemas_json(namespace, tables);
+        self
+    }
+
+    #[must_use]
+    pub fn version(mut self, version: impl Into<String>) -> Self {
+        self.version = version.into();
         self
     }
 
@@ -1075,9 +1093,16 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_is_stamped_with_the_build_release_version() {
-        assert_eq!(Plugin::named("x").version, PLUGIN_VERSION);
-        assert_ne!(PLUGIN_VERSION, "0");
+    fn a_plugin_reports_its_package_version_with_the_build_kind() {
+        assert_eq!(
+            Plugin::named("x").version,
+            format!("{}{VERSION_SUFFIX}", env!("CARGO_PKG_VERSION"))
+        );
+        assert_eq!(
+            Plugin::named("x").version(crate::plugin_version!()).version,
+            stamped_version(env!("CARGO_PKG_VERSION"))
+        );
+        assert!(VERSION_SUFFIX.is_empty() || VERSION_SUFFIX.starts_with("-dev+"));
     }
 
     #[test]

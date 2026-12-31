@@ -16,6 +16,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Draft prerelease
+        id: draft
         uses: argyle-labs/.github/.github/actions/job-release-draft@main
         with:
           release-token: ${{ secrets.ORCA_RELEASE_TOKEN }}
+      - name: Workspace version matches the draft
+        shell: bash
+        env:
+          TAG: ${{ steps.draft.outputs.tag }}
+        run: |
+          set -euo pipefail
+          . scripts/release-lib.sh
+          require_release_version "$TAG"

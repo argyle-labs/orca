@@ -519,6 +519,7 @@ jobs:
           ./scripts/test-codesign-orca.sh
           ./scripts/test-format-staged.sh
           ./scripts/test-orca-lint-lib.sh
+          ./scripts/test-prepush-scope.sh
       - name: Format (cargo fmt)
         id: fmt-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.fmt-pass.outputs.hit != 'true' }}
@@ -655,7 +656,6 @@ jobs:
           features: "--all-features"
           force: ${{ inputs.force == true }}
           drop-cargo-config: 'false'
-          version-env: ORCA_RELEASE_VERSION
           doctests: 'false'
           coverage: 'false'
           size-check: 'false'
@@ -1005,7 +1005,6 @@ jobs:
           features: "--all-features"
           force: ${{ inputs.force == true }}
           drop-cargo-config: 'false'
-          version-env: ORCA_RELEASE_VERSION
           doctests: 'false'
           coverage: 'true'
           size-check: 'false'

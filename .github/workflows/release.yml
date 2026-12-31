@@ -23,7 +23,23 @@ env:
   CARGO_REGISTRIES_GITEA_INDEX: sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/
 
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Workspace version matches the tag
+        run: |
+          set -euo pipefail
+          . scripts/release-lib.sh
+          require_release_version "$TAG"
+
   build-x86_64-linux-gnu:
+    needs: version
     runs-on: ci-large
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
@@ -47,6 +63,7 @@ jobs:
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   build-x86_64-linux-musl:
+    needs: version
     runs-on: ci-large
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
@@ -77,6 +94,7 @@ jobs:
           echo "sha256=$(sha256sum dist-release/orca-x86_64-unknown-linux-musl | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
   build-aarch64-apple-darwin:
+    needs: version
     runs-on: macos
     steps:
       - uses: actions/checkout@v4
@@ -127,6 +145,7 @@ jobs:
           [ -z "$kc" ] || [ ! -f "$kc" ] || security lock-keychain "$kc" || true
 
   no-test-scope:
+    needs: version
     runs-on: ci-large
     container:
       image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
@@ -198,6 +217,58 @@ jobs:
             echo "A failed mirror opens a Gitea issue."
           } >> "$GITHUB_STEP_SUMMARY"
 
+
+  bump-version:
+    needs: publish
+    runs-on: ci-large
+    container:
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+      credentials:
+        username: ${{ secrets.CI_REGISTRY_USER }}
+        password: ${{ secrets.CI_REGISTRY_TOKEN }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.ORCA_RELEASE_TOKEN }}
+      - name: Next patch version
+        id: next
+        run: |
+          set -euo pipefail
+          . scripts/release-lib.sh
+          if [ "$(release_version)" != "${TAG#v}" ]; then
+            echo "main is already past $TAG"
+            exit 0
+          fi
+          echo "version=$(next_patch_version "$TAG")" >> "$GITHUB_OUTPUT"
+      - name: Write next version
+        if: ${{ steps.next.outputs.version != '' }}
+        uses: argyle-labs/.github/.github/actions/write-release-version@main
+        with:
+          version: ${{ steps.next.outputs.version }}
+      - name: Open the version bump PR
+        if: ${{ steps.next.outputs.version != '' }}
+        env:
+          GITEA_TOKEN: ${{ secrets.ORCA_RELEASE_TOKEN }}
+          API: ${{ github.server_url }}/api/v1/repos/${{ github.repository }}
+          NEXT: ${{ steps.next.outputs.version }}
+        run: |
+          set -euo pipefail
+          git config --global --add safe.directory '*'
+          branch="chore/version-$NEXT"
+          git checkout -q -b "$branch"
+          git -c user.name=orca-release -c user.email=orca-release@localhost -c commit.gpgsign=false \
+            commit -q -am "chore: version $NEXT"
+          git push -q origin "$branch"
+          url=$(jq -n --arg head "$branch" --arg title "chore: version $NEXT" \
+              --arg body "Sets the workspace version to $NEXT after $TAG (version-only)." \
+              '{base: "main", head: $head, title: $title, body: $body}' |
+            curl -fsS -X POST -H "Authorization: token $GITEA_TOKEN" -H 'Content-Type: application/json' \
+              --data @- "$API/pulls" | jq -r .html_url)
+          echo "Version bump PR: $url" >> "$GITHUB_STEP_SUMMARY"
 
   crates:
     needs: publish

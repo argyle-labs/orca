@@ -55,21 +55,14 @@ kill-dev:
 	@echo "→ dev processes cleared"
 
 deploy:
-	@# Pin ORCA_RELEASE_VERSION before invoking build so build.rs bypasses
-	@# the dirty/dev fallback (build.rs:32-65). Clean exact-tag deploys get
-	@# the tag string; anything else (extra commits, modified tree) gets
-	@# `git describe --tags --dirty --always` so the binary still reports a
-	@# real identifier instead of a bare CARGO_PKG_VERSION. Either way the
-	@# env var is set, so list/detail/ping versions are stable across the
-	@# deployed binary lifetime.
 	@set -e; \
-	if git diff-index --quiet HEAD -- 2>/dev/null && tag=$$(git describe --tags --exact-match HEAD 2>/dev/null); then \
-	  ver=$${tag#v}; \
+	if git diff-index --quiet HEAD -- 2>/dev/null && git describe --tags --exact-match HEAD >/dev/null 2>&1; then \
+	  kind=release; \
 	else \
-	  ver=$$(git describe --tags --dirty --always); \
+	  kind=dev; \
 	fi; \
-	echo "→ ORCA_RELEASE_VERSION=$$ver"; \
-	ORCA_RELEASE_VERSION=$$ver $(MAKE) build
+	echo "→ ORCA_BUILD_KIND=$$kind"; \
+	ORCA_BUILD_KIND=$$kind $(MAKE) build
 	@$(MAKE) kill-dev
 	bash scripts/install-binary.sh $(CARGO_TARGET)/$(HOST_TARGET)/$(RELEASE_PROFILE)/orca $(INSTALL_PATH)
 	$(INSTALL_PATH) system install

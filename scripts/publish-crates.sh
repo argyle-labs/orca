@@ -10,11 +10,6 @@ index="${index#sparse+}"
 [ -n "$index" ] || { echo "no [registries.gitea] index configured" >&2; exit 1; }
 
 ws_version="$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)"
-if [ -n "${ORCA_RELEASE_VERSION:-}" ]; then
-  [ "$ws_version" = "$ORCA_RELEASE_VERSION" ] || { echo "workspace version $ws_version != release version $ORCA_RELEASE_VERSION" >&2; exit 1; }
-elif ! $dry_run; then
-  echo "ORCA_RELEASE_VERSION not set" >&2; exit 1
-fi
 
 meta="$(cargo metadata --format-version 1 --no-deps --locked)"
 

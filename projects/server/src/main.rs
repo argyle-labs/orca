@@ -487,6 +487,7 @@ fn serves_dev(argv: &[String]) -> bool {
 #[tokio::main]
 async fn run() -> Result<()> {
     utils::build_info::set_version(env!("ORCA_VERSION"));
+    utils::build_info::set_kind(utils::build_info::BuildKind::parse(env!("ORCA_BUILD_KIND")));
     db::allow_live_db();
     let env = load_env()?;
     let argv: Vec<String> = std::env::args().collect();
@@ -632,10 +633,7 @@ fn cmd_openapi_emit(plugin_manifests: &[std::path::PathBuf]) -> Result<()> {
     let mut spec = orca_spec_json();
     inject_plugin_manifests(&mut spec, plugin_manifests)?;
     if let Some(info) = spec.get_mut("info").and_then(|info| info.as_object_mut()) {
-        info.insert(
-            "version".to_owned(),
-            utils::build_info::base_version().into(),
-        );
+        info.insert("version".to_owned(), mesh::discovery::API_VERSION.into());
     }
     spec.sort_all_objects();
     say(serde_json::to_string_pretty(&spec)?)

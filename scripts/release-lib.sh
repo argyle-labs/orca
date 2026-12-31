@@ -82,8 +82,22 @@ release_cargo_jobs() {
 }
 
 release_version() {
-  [ -n "${ORCA_RELEASE_VERSION:-}" ] || die "ORCA_RELEASE_VERSION not set; the release version comes from the tag"
-  echo "${ORCA_RELEASE_VERSION#v}"
+  local version
+  version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO_ROOT/Cargo.toml" | head -1)"
+  [ -n "$version" ] || die "no workspace version in Cargo.toml"
+  echo "$version"
+}
+
+require_release_version() {
+  local want="${1#v}" have
+  have="$(release_version)"
+  [ "$have" = "$want" ] || die "workspace version $have != release $want; merge the version bump PR first"
+}
+
+next_patch_version() {
+  local v="${1#v}"
+  [[ "$v" =~ ^([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || die "not a plain X.Y.Z version: $1"
+  echo "${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
 }
 
 cargo_build_target() {

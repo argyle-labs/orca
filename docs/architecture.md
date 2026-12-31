@@ -38,7 +38,7 @@ projects/
   agents/          core agents domain: agent/hook/skill/command/fragment registry (the base roster is registered by the external argyle-labs/agents plugin)
   auth/            credentials, sessions/tokens, PKI (CA + cert mint/rotate)
   backup/          backup runs, stores, restore and retention tools (orca-backup)
-  build-env/       the one place build scripts read environment: ORCA_RELEASE_VERSION and its normalization (orca-build-env, no dependencies)
+  build-env/       the one place build scripts read environment: the build kind (dev or release) and the dev build's commit sha (orca-build-env, no dependencies)
   config-source/   config rows and their sources
   container-runtime/  container runtime SDK seam
   containers/      runtime-agnostic container model + adapter trait
