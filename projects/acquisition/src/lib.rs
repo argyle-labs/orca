@@ -42,9 +42,7 @@ pub enum AcquisitionError {
 #[derive::orca_struct(eq, verbatim)]
 pub struct ClientConnection {
     pub url: String,
-    #[orca(default)]
     pub username: Option<String>,
-    #[orca(default)]
     pub secret: Option<SecretRef>,
     #[orca(default = true)]
     pub verify_tls: bool,
@@ -57,11 +55,8 @@ pub struct DownloadClient {
     pub protocol: Protocol,
     pub provider: String,
     pub connection: ClientConnection,
-    #[orca(default)]
     pub category: Option<String>,
-    #[orca(default)]
     pub save_path: Option<String>,
-    #[orca(default)]
     pub priority: Option<u32>,
 }
 
@@ -103,14 +98,12 @@ pub struct Indexer {
     pub name: String,
     pub protocol: IndexerProtocol,
     pub url: String,
-    #[orca(default)]
     pub api_key: Option<SecretRef>,
     #[orca(default)]
     pub categories: Vec<u32>,
     pub provider: String,
     #[orca(default = true)]
     pub verify_tls: bool,
-    #[orca(default)]
     pub priority: Option<u32>,
 }
 

@@ -28,7 +28,7 @@ pub enum ToolRole {
 
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct ToolDef {
-    #[serde(deserialize_with = "non_empty")]
+    #[orca(deserialize_with = "non_empty")]
     pub id: String,
     pub name: String,
     pub description: String,
@@ -69,10 +69,10 @@ pub struct BackendDef {
     pub capabilities: Vec<String>,
     pub mount_style: String,
     pub net_fstypes: Vec<String>,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub default_source_port: Option<u16>,
     pub invoke_prefix: String,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub provisioning: Option<ProvisioningConfig>,
     pub data_roots: Vec<String>,
     pub reaches: Vec<String>,
@@ -114,9 +114,9 @@ pub struct ProxmoxProvisioning {
 pub struct ColumnDef {
     pub name: String,
     pub sql_type: String,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub constraints: ColumnConstraints,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub default: Option<String>,
     pub secret: bool,
 }
@@ -143,13 +143,13 @@ pub struct TableDef {
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct SchemaDecl {
-    #[serde(deserialize_with = "non_empty")]
+    #[orca(deserialize_with = "non_empty")]
     pub namespace: String,
     pub tables: Vec<TableDef>,
 }
 
 #[derive::orca_struct(no_schema, partial_eq, rename_all = "snake_case")]
-#[serde(tag = "t", content = "v")]
+#[orca(tag = "t", content = "v")]
 pub enum DbValue {
     Null,
     Int(i64),
@@ -162,7 +162,7 @@ pub enum DbValue {
 pub type DbRow = std::collections::BTreeMap<String, DbValue>;
 
 #[derive::orca_struct(no_schema, rename_all = "snake_case")]
-#[serde(tag = "op")]
+#[orca(tag = "op")]
 pub enum DbOp {
     List {
         namespace: String,
@@ -231,7 +231,7 @@ pub struct DbReply {
 }
 
 #[derive::orca_struct(no_schema, rename_all = "snake_case")]
-#[serde(tag = "op")]
+#[orca(tag = "op")]
 pub enum SecretOp {
     Get {
         name: String,
@@ -273,7 +273,7 @@ impl SecretOp {
 
 #[derive::orca_struct(no_schema, default, verbatim)]
 pub struct SecretReply {
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub value: Option<String>,
     pub found: bool,
 }
@@ -283,19 +283,19 @@ pub struct HttpRequest {
     pub method: String,
     pub url: String,
     pub headers: Vec<(String, String)>,
-    #[serde(with = "b64")]
+    #[orca(with = "b64")]
     pub body: Vec<u8>,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
     pub insecure: bool,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub max_body_bytes: Option<u64>,
     pub follow_redirects: bool,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub connect_timeout_ms: Option<u64>,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub retry: Option<bool>,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub pin_sha256: Option<String>,
 }
 
@@ -321,7 +321,7 @@ pub struct HelperOutput {
 pub struct HttpResponse {
     pub status: u16,
     pub headers: Vec<(String, String)>,
-    #[serde(with = "b64")]
+    #[orca(with = "b64")]
     pub body: Vec<u8>,
 }
 
@@ -331,14 +331,14 @@ pub struct HttpStreamRequest {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
     pub insecure: bool,
     pub follow_redirects: bool,
 }
 
 #[derive::orca_struct(no_schema, rename_all = "snake_case")]
-#[serde(tag = "t")]
+#[orca(tag = "t")]
 pub enum HttpStreamChunk {
     Head {
         status: u16,
@@ -364,14 +364,14 @@ pub struct WsOpen {
     pub url: String,
     pub headers: Vec<(String, String)>,
     pub insecure: bool,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub max_message_bytes: Option<u64>,
 }
 
 #[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
-#[serde(tag = "t")]
+#[orca(tag = "t")]
 pub enum WsChunk {
     Open {
         session: u64,
@@ -380,7 +380,7 @@ pub enum WsChunk {
         text: String,
     },
     Binary {
-        #[serde(with = "b64")]
+        #[orca(with = "b64")]
         bytes: Vec<u8>,
     },
 }
@@ -388,27 +388,27 @@ pub enum WsChunk {
 #[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub struct WsRecv {
     pub session: u64,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub timeout_ms: Option<u64>,
 }
 
 #[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
 pub enum WsPayload {
     Text(String),
-    Binary(#[serde(with = "b64")] Vec<u8>),
+    Binary(#[orca(with = "b64")] Vec<u8>),
 }
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct WsSend {
     pub session: u64,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub payload: WsPayload,
 }
 
 #[derive::orca_struct(no_schema, copy, eq, verbatim)]
 pub struct WsClose {
     pub session: u64,
-    #[serde(deserialize_with = "present")]
+    #[orca(deserialize_with = "present")]
     pub code: Option<u16>,
 }
 

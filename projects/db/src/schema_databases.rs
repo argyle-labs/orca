@@ -19,7 +19,7 @@ pub enum DbTlsCa {
 }
 
 #[derive::orca_struct(serialize_only, eq, verbatim)]
-#[serde(transparent)]
+#[orca(transparent)]
 pub struct CaPemFile(String);
 
 impl CaPemFile {

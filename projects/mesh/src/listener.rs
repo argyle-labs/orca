@@ -47,7 +47,7 @@ fn valid_ca_holder_nonce(nonce: &str) -> bool {
 pub(crate) struct CaKeyPayload {
     pub(crate) cert_pem: String,
     pub(crate) key_pem: Zeroizing<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub(crate) grant_nonce: String,
 }
 
@@ -62,9 +62,9 @@ impl std::fmt::Debug for CaKeyPayload {
 }
 
 #[derive::orca_struct(no_schema, verbatim, no_clone)]
-#[serde(from = "PushCaKeyWire")]
+#[orca(from = "PushCaKeyWire")]
 pub(crate) struct PushCaKeyParams {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub(crate) payload: CaKeyPayload,
     pub(crate) auth: Option<crate::exec::CaPushAuth>,
 }
@@ -73,9 +73,8 @@ pub(crate) struct PushCaKeyParams {
 struct PushCaKeyWire {
     cert_pem: String,
     key_pem: Zeroizing<String>,
-    #[serde(default)]
+    #[orca(default)]
     grant_nonce: String,
-    #[serde(default)]
     auth: Option<crate::exec::CaPushAuth>,
 }
 
@@ -95,11 +94,8 @@ impl From<PushCaKeyWire> for PushCaKeyParams {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct RefreshCertParams {
     joiner_hostname: String,
-    #[serde(default)]
     envelope: Option<pki::SignedEnvelope>,
-    #[serde(default)]
     csr_client_pem: Option<String>,
-    #[serde(default)]
     csr_server_pem: Option<String>,
 }
 
@@ -112,11 +108,11 @@ pub(crate) struct RefreshCsrs {
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
 struct RefreshCertResult {
-    #[serde(rename = "client_cert_pem")]
+    #[orca(rename = "client_cert_pem")]
     client: String,
-    #[serde(rename = "server_cert_pem")]
+    #[orca(rename = "server_cert_pem")]
     server: String,
-    #[serde(rename = "ca_cert_pem")]
+    #[orca(rename = "ca_cert_pem")]
     ca: String,
 }
 
@@ -145,9 +141,9 @@ impl std::fmt::Debug for CaStatePayload {
 }
 
 #[derive::orca_struct(no_schema, verbatim, no_clone)]
-#[serde(from = "PushCaStateWire")]
+#[orca(from = "PushCaStateWire")]
 pub(crate) struct PushCaStateParams {
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub(crate) payload: CaStatePayload,
     pub(crate) auth: Option<crate::exec::CaPushAuth>,
 }
@@ -156,13 +152,9 @@ pub(crate) struct PushCaStateParams {
 struct PushCaStateWire {
     current_cert_pem: String,
     current_key_pem: Zeroizing<String>,
-    #[serde(default)]
     previous_cert_pem: Option<String>,
-    #[serde(default)]
     previous_key_pem: Option<Zeroizing<String>>,
-    #[serde(default)]
     previous_expires_at: Option<i64>,
-    #[serde(default)]
     auth: Option<crate::exec::CaPushAuth>,
 }
 
@@ -183,9 +175,7 @@ impl From<PushCaStateWire> for PushCaStateParams {
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct FrameHead {
-    #[serde(default)]
     id: Option<Value>,
-    #[serde(default)]
     method: Option<String>,
 }
 

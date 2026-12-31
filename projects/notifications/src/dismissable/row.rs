@@ -44,15 +44,10 @@ pub enum State {
 
 #[derive::orca_struct(omit_empty, no_schema, eq, default, rename_all = "camelCase")]
 pub struct Fix {
-    #[serde(default)]
     pub url: Option<String>,
-    #[serde(default)]
     pub provider: Option<String>,
-    #[serde(default)]
     pub repair_id: Option<String>,
-    #[serde(default)]
     pub unit: Option<String>,
-    #[serde(default)]
     pub action: Option<String>,
 }
 

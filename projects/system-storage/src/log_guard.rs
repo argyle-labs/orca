@@ -1026,7 +1026,7 @@ async fn disk_logs_audit(
 }
 
 #[derive::orca_struct(omit_empty, args, rename_all = "camelCase")]
-#[serde(default)]
+#[orca(default)]
 pub struct DiskLogsRepairArgs {
     #[arg(long = "action", value_parser = parse_action)]
     #[orca(

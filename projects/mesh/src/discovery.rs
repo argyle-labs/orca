@@ -76,11 +76,9 @@ const FLEET_ROUTE_SOURCE: &str = "fleet_config";
 const MAX_FQDN_LEN: usize = 253;
 
 #[derive::orca_struct(deserialize_only, no_schema, eq, default, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct MeshDocument {
-    #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
     pub public_fqdn: Option<String>,
 }
 
@@ -283,7 +281,7 @@ pub struct DiscoveryStatement {
 
 #[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
 #[derive(utoipa::ToSchema)]
-#[serde(tag = "kind")]
+#[orca(tag = "kind")]
 pub enum DiscoveryProof {
     Member(pki::MemberSignature),
     Bootstrap(pki::BootstrapSignature),
@@ -300,16 +298,14 @@ pub struct SignedDiscovery {
 #[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
 pub struct PublicDiscovery {
-    #[serde(default)]
     pub mesh: Option<MeshIdentity>,
     pub api_version: String,
-    #[serde(default)]
     pub endpoint: Option<ReachableEndpoint>,
 }
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
 #[derive(utoipa::ToSchema)]
-#[serde(untagged)]
+#[orca(untagged)]
 pub enum DiscoveryAnswer {
     Full(Box<SignedDiscovery>),
     Public(PublicDiscovery),

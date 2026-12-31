@@ -11,20 +11,20 @@ pub use plugin_proto::API_SURFACE_FORMAT as FORMAT;
 const MAX_DEPTH: usize = 128;
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct ApiSurface {
     pub format: String,
     pub surface: String,
     pub kind: SurfaceKind,
-    #[serde(default)]
+    #[orca(default)]
     pub base: Base,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub auth: Option<Auth>,
-    #[serde(default)]
+    #[orca(default)]
     pub response: ResponseRules,
-    #[serde(default)]
+    #[orca(default)]
     pub endpoint: EndpointBinding,
-    #[serde(default)]
+    #[orca(default)]
     pub defs: Map<String, Value>,
     pub ops: Vec<ApiOp>,
 }
@@ -36,26 +36,25 @@ pub enum SurfaceKind {
 }
 
 #[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct Base {
-    #[serde(default)]
+    #[orca(default)]
     pub api_root: String,
-    #[serde(default)]
     pub graphql_path: Option<String>,
 }
 
 #[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct EndpointBinding {
     #[orca(default = "endpoints")]
     pub table: String,
     #[orca(default = "name")]
     pub key: String,
-    #[serde(default)]
+    #[orca(default)]
     pub fields: EndpointFields,
-    #[serde(default)]
+    #[orca(default)]
     pub columns: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub public_columns: Vec<String>,
 }
 
@@ -72,7 +71,7 @@ impl Default for EndpointBinding {
 }
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct EndpointFields {
     #[orca(default = "routes")]
     pub routes: String,
@@ -99,7 +98,7 @@ pub enum AuthScheme {
 }
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct Auth {
     pub scheme: AuthScheme,
     pub header: String,
@@ -122,34 +121,33 @@ where
 }
 
 #[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct ResponseRules {
-    #[serde(default, deserialize_with = "envelope_key")]
+    #[orca(default, deserialize_with = "envelope_key")]
     pub envelope: Option<String>,
-    #[serde(default)]
     pub null_as: Option<Value>,
-    #[serde(default)]
+    #[orca(default)]
     pub lenient_bool: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub lenient_number: bool,
 }
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct ApiOp {
     pub tool: String,
     pub method: String,
     pub path: String,
-    #[serde(default)]
+    #[orca(default)]
     pub params: Vec<Param>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub body: Option<OpBody>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub output: Option<OpOutput>,
-    #[serde(default, skip_serializing_if = "ResponseKind::is_json")]
+    #[orca(default, skip_if = "ResponseKind::is_json")]
     pub response: ResponseKind,
     pub policy: Policy,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(default, skip_if = "std::ops::Not::not")]
     pub internal: bool,
 }
 
@@ -162,14 +160,13 @@ pub enum ParamIn {
 }
 
 #[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct Param {
     pub name: String,
-    #[serde(rename = "in")]
+    #[orca(rename = "in")]
     pub location: ParamIn,
-    #[serde(default)]
     pub wire: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub required: bool,
     #[orca(default = Value::Object(Map::new()))]
     pub schema: Value,
@@ -183,24 +180,23 @@ impl Param {
 }
 
 #[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct OpBody {
     #[orca(default = Value::Object(Map::new()))]
     pub schema: Value,
     #[orca(default = "application/json")]
     pub content_type: String,
-    #[serde(default)]
     pub param: Option<String>,
 }
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct OpOutput {
     pub schema: Value,
 }
 
 #[derive::orca_struct(no_schema, eq, default, rename_all = "lowercase")]
-#[serde(tag = "kind", deny_unknown_fields)]
+#[orca(tag = "kind", deny_unknown_fields)]
 pub enum ResponseKind {
     #[default]
     Json,
@@ -218,7 +214,7 @@ impl ResponseKind {
 }
 
 #[derive::orca_struct(no_schema, copy, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct Policy {
     pub role: ToolRole,
     pub core_planned: bool,
@@ -227,7 +223,7 @@ pub struct Policy {
 }
 
 #[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
-#[serde(from = "bool", into = "bool")]
+#[orca(from = "bool", into = "bool")]
 pub enum Reach {
     #[default]
     Mesh,

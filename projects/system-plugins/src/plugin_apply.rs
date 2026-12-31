@@ -17,11 +17,10 @@ const MAX_PLUGIN_BYTES: u64 = 512 * 1024 * 1024;
 const MAX_SIGNATURE_BYTES: u64 = 4096;
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct PluginApplyRequest {
     pub plugin: String,
     pub op: String,
-    #[serde(default)]
     pub payload: Option<Box<RawValue>>,
 }
 
@@ -34,9 +33,7 @@ struct PluginOp<'a> {
 #[derive::orca_struct(omit_empty, no_schema, verbatim, no_clone)]
 pub struct SeamReply {
     pub ok: bool,
-    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default)]
     pub error: Option<String>,
 }
 

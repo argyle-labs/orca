@@ -142,24 +142,24 @@ pub trait ReleaseFeed: Send + Sync {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct FeedRelease {
     pub tag_name: String,
-    #[serde(default)]
+    #[orca(default)]
     pub draft: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub prerelease: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub assets: Vec<FeedAsset>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct FeedAsset {
     pub name: String,
-    #[serde(default)]
+    #[orca(default)]
     pub browser_download_url: String,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct CargoLock {
-    #[serde(default)]
+    #[orca(default)]
     package: Vec<CargoLockPackage>,
 }
 

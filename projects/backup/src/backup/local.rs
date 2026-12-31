@@ -6,7 +6,6 @@ use super::target::{BackupTargetProvider, TargetLocation};
 
 #[derive::orca_struct(no_schema, default, verbatim)]
 pub struct LocalTargetConfig {
-    #[serde(default)]
     pub path: Option<String>,
 }
 

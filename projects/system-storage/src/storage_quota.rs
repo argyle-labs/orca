@@ -1652,13 +1652,13 @@ fn parse_stored(scope: &str, raw: &str, local: &str) -> anyhow::Result<QuotaConf
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
-#[serde(default)]
+#[orca(default)]
 struct LegacyBudgetMembers {
     budgets: Vec<LegacyBudgetMember>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
-#[serde(default)]
+#[orca(default)]
 struct LegacyBudgetMember {
     member: Option<String>,
 }

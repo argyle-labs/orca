@@ -108,9 +108,7 @@ impl Budget {
 
 #[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
 pub struct RateState {
-    #[serde(default)]
     pub last_search_at: Option<u64>,
-    #[serde(default)]
     pub cooldown_until: Option<u64>,
 }
 
@@ -139,7 +137,7 @@ pub enum WaitReason {
 }
 
 #[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
-#[serde(tag = "action")]
+#[orca(tag = "action")]
 pub enum SearchDecision {
     Idle,
     Search {

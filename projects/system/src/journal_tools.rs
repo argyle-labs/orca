@@ -150,20 +150,20 @@ pub fn journalctl_args(args: &JournalReadArgs) -> anyhow::Result<Vec<String>> {
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ExportRecord {
-    #[serde(rename = "__REALTIME_TIMESTAMP")]
+    #[orca(rename = "__REALTIME_TIMESTAMP")]
     realtime: Option<String>,
-    #[serde(rename = "PRIORITY")]
+    #[orca(rename = "PRIORITY")]
     priority: Option<String>,
-    #[serde(rename = "_SYSTEMD_UNIT")]
+    #[orca(rename = "_SYSTEMD_UNIT")]
     unit: Option<String>,
-    #[serde(rename = "SYSLOG_IDENTIFIER")]
+    #[orca(rename = "SYSLOG_IDENTIFIER")]
     identifier: Option<String>,
-    #[serde(rename = "MESSAGE")]
+    #[orca(rename = "MESSAGE")]
     message: Option<ExportMessage>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
-#[serde(untagged)]
+#[orca(untagged)]
 enum ExportMessage {
     Text(String),
     Bytes(Vec<u8>),

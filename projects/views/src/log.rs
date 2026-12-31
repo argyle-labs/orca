@@ -17,11 +17,8 @@ struct Tail {
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct LogJson {
-    #[serde(default)]
     timestamp: Option<String>,
-    #[serde(default)]
     message: Option<String>,
-    #[serde(default)]
     detail: Option<String>,
 }
 

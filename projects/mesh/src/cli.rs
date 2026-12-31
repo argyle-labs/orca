@@ -196,13 +196,10 @@ struct RequestOfferReply {
     mesh_id: String,
     code_hash: String,
     expires_at: i64,
-    #[serde(default)]
     inviter_display_name: Option<String>,
-    #[serde(default)]
     code_hint: Option<String>,
-    #[serde(default)]
     code_plain: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     inviter_addrs: Vec<String>,
 }
 

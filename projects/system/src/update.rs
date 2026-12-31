@@ -170,18 +170,18 @@ pub struct UpdateInfo {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct Release {
     pub tag_name: String,
-    #[serde(default)]
+    #[orca(default)]
     pub prerelease: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub draft: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub assets: Vec<Asset>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct Asset {
     pub name: String,
-    #[serde(rename = "browser_download_url")]
+    #[orca(rename = "browser_download_url")]
     pub url: String,
 }
 
@@ -288,13 +288,12 @@ pub struct VersionEntry {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ReleaseMeta {
     tag_name: String,
-    #[serde(default)]
+    #[orca(default)]
     prerelease: bool,
-    #[serde(default)]
+    #[orca(default)]
     draft: bool,
-    #[serde(default)]
+    #[orca(default)]
     assets: Vec<serde::de::IgnoredAny>,
-    #[serde(default)]
     published_at: Option<String>,
 }
 
@@ -306,7 +305,7 @@ fn versions_cache_path(home: &std::path::Path, api: &str, channel: Channel) -> P
     home.join("cache")
         .join("versions")
         .join(source)
-        .join(format!("{}.json", channel.as_marker()))
+        .join(format!("{}.json", channel.as_str()))
 }
 
 fn read_cached_versions(

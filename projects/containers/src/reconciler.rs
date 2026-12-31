@@ -47,7 +47,7 @@ pub enum ReconcileAction {
     description = "Typed reason field on a [`ReconcileRow`]. Each variant carries exactly the context the operator needs to understand the action."
 )]
 #[orca(tag = "kind")]
-#[serde(rename_all_fields = "camelCase")]
+#[orca(rename_all_fields = "camelCase")]
 pub enum ReconcileReason {
     #[orca(description = "Started, no breaker involvement.")]
     StartedClean,
@@ -185,7 +185,7 @@ pub struct HeldPendingBreakerPayload {
     pub container_name: String,
     pub exit_code: Option<i32>,
     pub hold_reason: HoldReason,
-    #[serde(default)]
+    #[orca(default)]
     pub currently_running: bool,
 }
 

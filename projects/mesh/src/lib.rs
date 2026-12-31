@@ -53,12 +53,12 @@ pub struct MeshPeerDto {
         default,
         description = "Legacy single dial address. No longer serialized — every address now lives in `addresses` as an equal channel (there is no privileged \"primary\" address). Kept as a `serde(default)` inbound field so rosters from pre-collapse peers (which still send `addr`) still deserialize, and as an internal fallback until every peer advertises a full `addresses` snapshot. The shaping layer folds this value into `addresses` so nothing is lost when it stops being serialized."
     )]
-    #[serde(skip_serializing)]
+    #[orca(skip_serializing)]
     pub addr: String,
     pub port: u16,
     pub last_seen_at: i64,
     #[orca(flatten)]
-    #[serde(skip_deserializing)]
+    #[orca(skip_deserializing)]
     pub trust_wire: Option<MemberTrustWire>,
     #[orca(description = "\"active\" | \"departed\".")]
     pub status: String,
@@ -201,7 +201,7 @@ mod legacy_id {
         #[derive::orca_struct(omit_empty, serialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct WithLegacyId<'a, T> {
             peer_id: Option<&'a str>,
-            #[serde(flatten)]
+            #[orca(flatten)]
             row: &'a T,
         }
         WithLegacyId {
@@ -2563,11 +2563,10 @@ pub struct MeshPingResult {
     pub peer_id: String,
     pub version: String,
     pub hostname: String,
-    #[serde(default)]
+    #[orca(default)]
     pub camel_wire: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub bound_envelopes: bool,
-    #[serde(default)]
     pub addressing: Option<HostAddressingSnapshot>,
 }
 
@@ -2581,7 +2580,7 @@ pub struct HostAddressingSnapshot {
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct AddressChannel {
     pub kind: String,
-    #[serde(default)]
+    #[orca(default)]
     pub kind_label: String,
     pub value: String,
 }
@@ -2589,9 +2588,7 @@ pub struct AddressChannel {
 #[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct MeshDevSyncResult {
     pub status: String,
-    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default)]
     pub commits_pulled: Option<u32>,
 }
 
@@ -2784,24 +2781,17 @@ pub async fn ping(host: &str) -> Result<MeshPingResult> {
 #[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct MeshDevEnableResult {
     pub status: String,
-    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default)]
     pub repo_path: Option<String>,
-    #[serde(default)]
     pub cloned: Option<bool>,
-    #[serde(default)]
     pub daemon_parked: Option<bool>,
 }
 
 #[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct MeshDevDisableResult {
     pub status: String,
-    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default)]
     pub dev_process_stopped: Option<bool>,
-    #[serde(default)]
     pub daemon_reclaimed: Option<bool>,
 }
 
@@ -2834,15 +2824,11 @@ mod exec_wire {
     #[derive::orca_struct(omit_empty, no_schema, verbatim)]
     pub struct MeshExecParams {
         pub tool: String,
-        #[serde(default)]
+        #[orca(default)]
         pub args: serde_json::Value,
-        #[serde(default)]
         pub caller_role: Option<String>,
-        #[serde(default)]
         pub caller_token: Option<pki::SignedEnvelope>,
-        #[serde(default)]
         pub ca_proof: Option<String>,
-        #[serde(default)]
         pub correlation_id: Option<String>,
     }
 
@@ -6194,44 +6180,30 @@ mod rc14_roster_compat_tests {
         pub(super) struct MeshPeerDto {
             pub peer_id: String,
             pub hostname: String,
-            #[serde(default)]
+            #[orca(default)]
             pub addr: String,
             pub port: u16,
             pub last_seen_at: i64,
             pub local_secure: bool,
             pub peer_secure: bool,
             pub status: String,
-            #[serde(default)]
+            #[orca(default)]
             pub routes: crate::Routes,
-            #[serde(default)]
+            #[orca(default)]
             pub local: bool,
-            #[serde(default)]
             pub reachable: Option<bool>,
-            #[serde(default)]
             pub latency_ms: Option<u32>,
-            #[serde(default)]
             pub probe_error: Option<String>,
-            #[serde(default)]
             pub version: Option<String>,
-            #[serde(default)]
             pub target: Option<String>,
-            #[serde(default)]
             pub frontend: Option<String>,
-            #[serde(default)]
             pub mode: Option<String>,
-            #[serde(default)]
             pub channel: Option<String>,
-            #[serde(default)]
             pub pinned_to: Option<String>,
-            #[serde(default)]
             pub update_latest: Option<String>,
-            #[serde(default)]
             pub update_available: Option<bool>,
-            #[serde(default)]
             pub update_checked_secs: Option<u64>,
-            #[serde(default)]
             pub system: Option<system::system_info_types::TopologyFacts>,
-            #[serde(default)]
             pub pubkey_fp: Option<String>,
         }
 
@@ -6242,7 +6214,7 @@ mod rc14_roster_compat_tests {
             no_debug,
             rename_all = "lowercase"
         )]
-        #[serde(tag = "state")]
+        #[orca(tag = "state")]
         pub(super) enum MeshMember {
             Joined(Box<MeshPeerDto>),
             Handshaking(MeshPendingOfferDto),

@@ -118,7 +118,7 @@ pub struct WakeTarget {
 #[derive::orca_struct(no_schema, rename_all = "camelCase")]
 pub struct PowerStateParams {
     pub state: PowerState,
-    #[serde(default)]
+    #[orca(default)]
     pub wake: WakeTarget,
 }
 

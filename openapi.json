@@ -137,6 +137,7 @@
             "type": "string"
           },
           "sysfs": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -367,9 +368,11 @@
                   {
                     "type": "null"
                   }
-                ]
+                ],
+                "default": null
               },
               "window": {
+                "default": null,
                 "type": [
                   "string",
                   "null"
@@ -532,6 +535,7 @@
             "$ref": "#/components/schemas/ActionOpens"
           },
           "reason": {
+            "default": null,
             "items": {
               "$ref": "#/components/schemas/Segment"
             },
@@ -632,6 +636,7 @@
       "ArmReport": {
         "properties": {
           "enabled": {
+            "default": null,
             "description": "The mode now in effect, read back from the kernel; null when unreadable.",
             "type": [
               "string",
@@ -1784,6 +1789,7 @@
         "description": "Flat, JsonSchema-friendly projection of [`HostCapability`]. `state` is a string at the boundary so consumers (UI / scripts) can match on the literal values without depending on an enum type, mirroring the `runtime` field on `containers.unhold` / `containers.unwedge`.",
         "properties": {
           "detail": {
+            "default": null,
             "description": "Version string when Available (e.g. docker server version).",
             "type": [
               "string",
@@ -1799,6 +1805,7 @@
             "type": "string"
           },
           "reason": {
+            "default": null,
             "description": "Failure reason (Absent) or operator-supplied note (Disabled). `None` when Available.",
             "type": [
               "string",
@@ -1998,6 +2005,7 @@
             "type": "array"
           },
           "lastValue": {
+            "default": null,
             "description": "Most recent raw value (pre-scaling). `None` when the series is empty or every sample lacked this metric. Lets the client render a \"current value\" label without re-fetching the raw history.",
             "format": "float",
             "type": [
@@ -2053,7 +2061,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "tone": {
             "$ref": "#/components/schemas/Tone"
@@ -2475,6 +2484,7 @@
             "type": "string"
           },
           "name": {
+            "default": null,
             "description": "Cluster name. `None` for standalone hosts that report no cluster.",
             "type": [
               "string",
@@ -2488,6 +2498,7 @@
             "type": "array"
           },
           "quorate": {
+            "default": null,
             "type": [
               "boolean",
               "null"
@@ -2503,6 +2514,7 @@
       "ClusterNode": {
         "properties": {
           "ip": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -2512,6 +2524,7 @@
             "type": "string"
           },
           "online": {
+            "default": null,
             "type": [
               "boolean",
               "null"
@@ -2911,6 +2924,7 @@
         "description": "Normalized container row — the unit every adapter returns and every reconciler consumes.\n\nField selection is the §2.1 minimum needed to decide an action:\n\n- `id` / `name` / `runtime` / `host` — identity and dispatch.\n- `state` / `restart_policy` — auto-start decision.\n- `image` — surfaced for operator context and crashloop classification.\n- `labels` — `orca.skip`, `orca.heal=manual`, `orca.heal.drain=long`\n  gates live here (§2.1 + §2.2 active-write drain).\n- `mounts` — dep-graph input for the mounts reconciler.\n- `ports` — surfaced for inventory aggregation; not used by the §2.1\n  loop directly.\n- `started_at` / `finished_at` — crashloop window math (§2.1 circuit\n  breaker).\n- `restart_count` — same.\n- `exit_code` — distinguishes clean exit from crash for the breaker.\n- `startup` — boot ordering (LXC), feeds the §2.2 forward/reverse\n  restart sequence.",
         "properties": {
           "exitCode": {
+            "default": null,
             "format": "int32",
             "type": [
               "integer",
@@ -2918,6 +2932,7 @@
             ]
           },
           "finishedAt": {
+            "default": null,
             "description": "RFC 3339 timestamp the container last exited.",
             "type": [
               "string",
@@ -2943,6 +2958,7 @@
             "type": "string"
           },
           "image": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -2991,6 +3007,7 @@
             "$ref": "#/components/schemas/RuntimeKind"
           },
           "startedAt": {
+            "default": null,
             "description": "RFC 3339 timestamp the container last entered `Running`.",
             "type": [
               "string",
@@ -3006,6 +3023,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "description": "Boot-time ordering hints (LXC only today). `None` when the runtime has no ordering primitive (docker)."
           },
           "state": {
@@ -3180,6 +3198,7 @@
             "type": "string"
           },
           "previouslyHeldSince": {
+            "default": null,
             "description": "`held_since` from the cleared record, RFC 3339. `None` if the record's prior held_since was unset (shouldn't happen for a real Held record, but the type doesn't enforce that).",
             "type": [
               "string",
@@ -3214,6 +3233,7 @@
             "type": "string"
           },
           "error": {
+            "default": null,
             "description": "Adapter error message when the recovery call itself failed. `None` when the recovery call returned Ok, regardless of `recovered`.",
             "type": [
               "string",
@@ -3414,6 +3434,7 @@
         "description": "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here.",
         "properties": {
           "pid": {
+            "default": null,
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -3422,6 +3443,7 @@
             ]
           },
           "port": {
+            "default": null,
             "format": "uint16",
             "maximum": 65535,
             "minimum": 0,
@@ -3434,6 +3456,7 @@
             "type": "boolean"
           },
           "uptime_seconds": {
+            "default": null,
             "format": "int64",
             "type": [
               "integer",
@@ -3967,6 +3990,7 @@
             "type": "string"
           },
           "driver": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -5005,6 +5029,7 @@
             "type": "array"
           },
           "fsid": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -5365,6 +5390,7 @@
       "FleetPluginResult": {
         "properties": {
           "applied": {
+            "default": null,
             "description": "Version installed by this run; set only when `status` is `updated`.",
             "type": [
               "string",
@@ -5381,6 +5407,7 @@
             "type": "string"
           },
           "installed": {
+            "default": null,
             "description": "Installed version on the host, or `None` when not installed.",
             "type": [
               "string",
@@ -5392,6 +5419,7 @@
             "type": "string"
           },
           "reason": {
+            "default": null,
             "description": "Why the row is `blocked`, `failed` or `unknown`, or why an `up_to_date` row was left alone (e.g. installed newer than the catalog).",
             "type": [
               "string",
@@ -5409,6 +5437,7 @@
             ]
           },
           "target": {
+            "default": null,
             "description": "Newest version resolved for the plugin.",
             "type": [
               "string",
@@ -5425,6 +5454,7 @@
       "FleetSystemResult": {
         "properties": {
           "applied": {
+            "default": null,
             "description": "Version the host reports applying; set on any execute run where the host applied one, whatever `status` says (a failed health gate keeps it).",
             "type": [
               "string",
@@ -5432,6 +5462,7 @@
             ]
           },
           "current": {
+            "default": null,
             "description": "Current daemon version probed on the host.",
             "type": [
               "string",
@@ -5447,6 +5478,7 @@
             "type": "string"
           },
           "reason": {
+            "default": null,
             "description": "Why the row is `blocked`, `failed` or `unknown`.",
             "type": [
               "string",
@@ -5464,6 +5496,7 @@
             ]
           },
           "target": {
+            "default": null,
             "description": "Channel-latest the host would move to.",
             "type": [
               "string",
@@ -5640,7 +5673,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           }
         },
         "required": [
@@ -6314,6 +6348,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "description": "Headroom of the filesystem hosting `~/.orca`. `None` when the probe fails or no mount matches — a disk probe error never fails the health call, and older decoders ignore the field."
           },
           "displayName": {
@@ -6333,6 +6368,7 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "description": "Request latency, database lock wait, and plugin restarts measured by this daemon. `None` from systems that do not measure it."
           },
           "machineId": {
@@ -6680,6 +6716,7 @@
       "InventoryCluster": {
         "properties": {
           "name": {
+            "default": null,
             "description": "`None` = ungrouped bucket (rendered last).",
             "type": [
               "string",
@@ -6874,6 +6911,7 @@
             "type": "string"
           },
           "lastRunDurationMs": {
+            "default": null,
             "format": "int64",
             "type": [
               "integer",
@@ -6881,24 +6919,28 @@
             ]
           },
           "lastRunError": {
+            "default": null,
             "type": [
               "string",
               "null"
             ]
           },
           "lastRunFinished": {
+            "default": null,
             "type": [
               "string",
               "null"
             ]
           },
           "lastRunOk": {
+            "default": null,
             "type": [
               "boolean",
               "null"
             ]
           },
           "lastRunStarted": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -6913,6 +6955,7 @@
       "JournalEntry": {
         "properties": {
           "identifier": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -6929,7 +6972,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "realtimeUsec": {
             "description": "Microseconds since the Unix epoch.",
@@ -6938,6 +6982,7 @@
             "type": "integer"
           },
           "unit": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -7054,6 +7099,7 @@
         "additionalProperties": false,
         "properties": {
           "id": {
+            "default": null,
             "format": "uuid",
             "type": [
               "string",
@@ -7064,6 +7110,7 @@
             "$ref": "#/components/schemas/DestinationKind"
           },
           "name": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -7402,7 +7449,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "text": {
             "items": {
@@ -7480,6 +7528,7 @@
       "LogLine": {
         "properties": {
           "level": {
+            "default": null,
             "description": "Best-effort parsed severity (`error`|`warn`|`info`|`debug`|`trace`), or `None` for lines with no recognizable level token.",
             "type": [
               "string",
@@ -8518,6 +8567,7 @@
       "MemSleep": {
         "properties": {
           "current": {
+            "default": null,
             "description": "The bracketed mode `mem` suspends into, e.g. `s2idle` or `deep`.",
             "type": [
               "string",
@@ -10155,7 +10205,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "status": {
             "$ref": "#/components/schemas/Status"
@@ -10184,7 +10235,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "mount": {
             "$ref": "#/components/schemas/Ref"
@@ -10197,7 +10249,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "remediation": {
             "anyOf": [
@@ -10207,7 +10260,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "share": {
             "$ref": "#/components/schemas/Ref"
@@ -10643,6 +10697,7 @@
       "NicWake": {
         "properties": {
           "deviceWakeup": {
+            "default": null,
             "description": "The NIC's own `power/wakeup` flag.",
             "type": [
               "boolean",
@@ -10659,12 +10714,14 @@
             "type": "string"
           },
           "supportsWakeOn": {
+            "default": null,
             "type": [
               "string",
               "null"
             ]
           },
           "wakeOn": {
+            "default": null,
             "description": "Wake-on letters in effect: `g` magic packet, `d` disabled.",
             "type": [
               "string",
@@ -10680,6 +10737,7 @@
       "NicWol": {
         "properties": {
           "enabled": {
+            "default": null,
             "description": "ethtool letters: `g` magic packet, `d` disabled; null when unreadable.",
             "type": [
               "string",
@@ -10704,6 +10762,7 @@
             ]
           },
           "supported": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -12180,9 +12239,11 @@
                 "type": "null"
               }
             ],
+            "default": null,
             "description": "Catalog metadata, when this name is a known first-party plugin."
           },
           "installedVersion": {
+            "default": null,
             "description": "Loaded semver, when live in-process.",
             "type": [
               "string",
@@ -12419,6 +12480,7 @@
         "description": "A tool a loaded plugin contributes; `id` is its committed UUIDv7 when the plugin declares one.",
         "properties": {
           "id": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -12663,6 +12725,7 @@
             "type": "string"
           },
           "line": {
+            "default": null,
             "format": "uint",
             "minimum": 0,
             "type": [
@@ -12678,6 +12741,7 @@
             "type": "string"
           },
           "source": {
+            "default": null,
             "description": "Where it was found, when tied to a specific rule.",
             "type": [
               "string",
@@ -13160,6 +13224,7 @@
         "additionalProperties": false,
         "properties": {
           "badge": {
+            "default": null,
             "format": "uint32",
             "minimum": 0,
             "type": [
@@ -13690,6 +13755,7 @@
             "description": "Started after a non-zero exit; breaker armed and returned `Proceed`.",
             "properties": {
               "exitCode": {
+                "default": null,
                 "format": "int32",
                 "type": [
                   "integer",
@@ -13764,6 +13830,7 @@
             "description": "Breaker returned `Hold` for a tentative start.",
             "properties": {
               "exitCode": {
+                "default": null,
                 "format": "int32",
                 "type": [
                   "integer",
@@ -14479,7 +14546,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "status": {
             "$ref": "#/components/schemas/Status"
@@ -14880,6 +14948,7 @@
             "type": "number"
           },
           "maxMb": {
+            "default": null,
             "description": "Resolved size cap in megabytes. `None` = unlimited.",
             "format": "double",
             "type": [
@@ -14893,6 +14962,7 @@
             "type": "integer"
           },
           "peerId": {
+            "default": null,
             "description": "`None` for the global default row, `Some(peer)` for a per-peer override.",
             "type": [
               "string",
@@ -15339,7 +15409,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "name": {
             "items": {
@@ -15355,7 +15426,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "remediation": {
             "anyOf": [
@@ -15365,7 +15437,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "status": {
             "anyOf": [
@@ -15375,7 +15448,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "summary": {
             "items": {
@@ -15687,6 +15761,7 @@
             "type": "string"
           },
           "nextRun": {
+            "default": null,
             "description": "Next firing time (RFC3339, UTC) if the cron parses, else null.",
             "type": [
               "string",
@@ -15710,6 +15785,7 @@
             "type": "string"
           },
           "fkTarget": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -15922,6 +15998,7 @@
             "type": "boolean"
           },
           "id": {
+            "default": null,
             "format": "uuid",
             "type": [
               "string",
@@ -16557,7 +16634,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "seam": {
             "$ref": "#/components/schemas/SeamKind"
@@ -16737,6 +16815,7 @@
             "type": "boolean"
           },
           "path": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -16749,6 +16828,7 @@
             "type": "string"
           },
           "target": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -17434,6 +17514,7 @@
         "description": "Boot-time ordering declared by the runtime. Proxmox LXC `startup: order=N,up=M,down=K` is the motivating shape (§2.1, §2.2 dep ordering); docker has no equivalent and leaves every field `None`. Modeled as typed fields rather than a raw string so the reconciler can compare across runtimes without re-parsing.",
         "properties": {
           "downDelaySecs": {
+            "default": null,
             "description": "Seconds to wait after issuing shutdown before the host kills the CT. Proxmox `down=<seconds>`.",
             "format": "uint32",
             "minimum": 0,
@@ -17443,6 +17524,7 @@
             ]
           },
           "order": {
+            "default": null,
             "description": "Lower-first start order. Proxmox `startup: order=<N>`.",
             "format": "uint32",
             "minimum": 0,
@@ -17452,6 +17534,7 @@
             ]
           },
           "upDelaySecs": {
+            "default": null,
             "description": "Seconds to wait after starting this CT before the host considers it up enough to start the next ordered peer. Proxmox `up=<seconds>`.",
             "format": "uint32",
             "minimum": 0,
@@ -17483,6 +17566,7 @@
         "additionalProperties": false,
         "properties": {
           "command": {
+            "default": null,
             "type": [
               "string",
               "null"
@@ -18055,7 +18139,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           }
         },
         "required": [
@@ -19436,7 +19521,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "value": {
             "items": {
@@ -19737,7 +19823,8 @@
               {
                 "type": "null"
               }
-            ]
+            ],
+            "default": null
           },
           "summary": {
             "items": {
@@ -20961,6 +21048,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -21219,7 +21307,8 @@
                             {
                               "type": "null"
                             }
-                          ]
+                          ],
+                          "default": null
                         },
                         "newValue": {
                           "anyOf": [
@@ -21229,9 +21318,11 @@
                             {
                               "type": "null"
                             }
-                          ]
+                          ],
+                          "default": null
                         },
                         "reason": {
+                          "default": null,
                           "type": [
                             "string",
                             "null"
@@ -22197,6 +22288,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -23138,6 +23230,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -26433,6 +26526,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -27186,6 +27280,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -27446,6 +27541,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "host": {
+                    "default": null,
                     "description": "Owning system id. Defaults to this host.",
                     "type": [
                       "string",
@@ -27609,7 +27705,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     }
                   },
                   "title": "ConfigGetOutput",
@@ -27799,6 +27896,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "cursor": {
+                    "default": null,
                     "description": "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.",
                     "type": [
                       "string",
@@ -27806,6 +27904,7 @@
                     ]
                   },
                   "host": {
+                    "default": null,
                     "description": "Filter by owning system id.",
                     "type": [
                       "string",
@@ -27813,6 +27912,7 @@
                     ]
                   },
                   "limit": {
+                    "default": null,
                     "description": "Max items to return this page (clamped to [1, 200]; default 50).",
                     "format": "uint32",
                     "minimum": 0,
@@ -27822,6 +27922,7 @@
                     ]
                   },
                   "noun": {
+                    "default": null,
                     "description": "Filter by noun (service, schedule, backup_job, nfs_watch, …).",
                     "type": [
                       "string",
@@ -27953,6 +28054,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "commit": {
+                    "default": null,
                     "description": "The commit that was reviewed. Required unless `dryRun`; refused unless the checkout is at exactly this commit.",
                     "type": [
                       "string",
@@ -28160,6 +28262,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "limit": {
+                    "default": null,
                     "description": "Most events to return, newest first. Default 100, max 1000.",
                     "format": "uint32",
                     "minimum": 0,
@@ -28380,6 +28483,7 @@
                     "type": "string"
                   },
                   "setting": {
+                    "default": null,
                     "description": "The setting this change proposes, when a setting asked for it.",
                     "type": [
                       "string",
@@ -28395,6 +28499,7 @@
                     "type": "string"
                   },
                   "value": {
+                    "default": null,
                     "description": "The value the setting would take once the change is merged and applied.",
                     "type": [
                       "string",
@@ -29275,6 +29380,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "host": {
+                    "default": null,
                     "description": "Owning system id. Defaults to this host. Must equal this host until cross-host routing lands (§3.3).",
                     "type": [
                       "string",
@@ -29473,6 +29579,7 @@
                       "description": "Result of a one-shot [`RuntimeAdapter::exec`]: the captured streams plus the command's exit status. `stdout`/`stderr` are best-effort UTF-8 (lossy); `exit_code` is `None` only when the runtime couldn't report one (e.g. the process was still attached when the stream closed).",
                       "properties": {
                         "exitCode": {
+                          "default": null,
                           "description": "Process exit code, when the runtime reported it.",
                           "format": "int64",
                           "type": [
@@ -31367,6 +31474,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "cursor": {
+                    "default": null,
                     "description": "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.",
                     "type": [
                       "string",
@@ -31374,6 +31482,7 @@
                     ]
                   },
                   "limit": {
+                    "default": null,
                     "description": "Max items to return this page (clamped to [1, 200]; default 50).",
                     "format": "uint32",
                     "minimum": 0,
@@ -31560,6 +31669,7 @@
                       "type": "string"
                     },
                     "root": {
+                      "default": null,
                       "type": [
                         "string",
                         "null"
@@ -32384,24 +32494,28 @@
                 "schema": {
                   "properties": {
                     "apkInstalled": {
+                      "default": null,
                       "type": [
                         "string",
                         "null"
                       ]
                     },
                     "dpkgStatus": {
+                      "default": null,
                       "type": [
                         "string",
                         "null"
                       ]
                     },
                     "osRelease": {
+                      "default": null,
                       "type": [
                         "string",
                         "null"
                       ]
                     },
                     "rpmPackages": {
+                      "default": null,
                       "type": [
                         "string",
                         "null"
@@ -32684,6 +32798,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -33211,6 +33326,7 @@
                 "schema": {
                   "properties": {
                     "current": {
+                      "default": null,
                       "type": [
                         "string",
                         "null"
@@ -33245,7 +33361,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "user": {
                       "type": "string"
@@ -34929,6 +35046,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -38531,6 +38649,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -40205,9 +40324,11 @@
                           "type": "null"
                         }
                       ],
+                      "default": null,
                       "description": "Catalog metadata, when this name is a known first-party plugin. Sideloaded third-party plugins not in the catalog have `None`."
                     },
                     "installedVersion": {
+                      "default": null,
                       "description": "Loaded semver, when live in-process.",
                       "type": [
                         "string",
@@ -40230,6 +40351,7 @@
                       "type": "string"
                     },
                     "orcaCompat": {
+                      "default": null,
                       "description": "orca-version compat range the loaded plugin declared.",
                       "type": [
                         "string",
@@ -40262,6 +40384,7 @@
                       ]
                     },
                     "targetCompat": {
+                      "default": null,
                       "description": "Target-software compat range, when loaded.",
                       "type": [
                         "string",
@@ -40671,6 +40794,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -41011,6 +41135,7 @@
                       "type": "boolean"
                     },
                     "installedVersion": {
+                      "default": null,
                       "description": "Currently-installed semver, or `None` when not installed on this host.",
                       "type": [
                         "string",
@@ -41633,6 +41758,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -42001,6 +42127,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "refreshedAt": {
+                      "default": null,
                       "format": "int64",
                       "type": [
                         "integer",
@@ -43365,6 +43492,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "cursor": {
+                    "default": null,
                     "description": "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.",
                     "format": "uint",
                     "minimum": 0,
@@ -43374,6 +43502,7 @@
                     ]
                   },
                   "limit": {
+                    "default": null,
                     "description": "Most plans to return, newest first (default 50, at most 500).",
                     "format": "uint",
                     "minimum": 0,
@@ -43554,6 +43683,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -43669,6 +43799,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "revision": {
+                    "default": null,
                     "description": "The sha256 revision that was reviewed (from a dry run). When given, the apply is refused unless the committed document is exactly that revision.",
                     "type": [
                       "string",
@@ -44076,6 +44207,7 @@
                           "type": "integer"
                         },
                         "error": {
+                          "default": null,
                           "type": [
                             "string",
                             "null"
@@ -44172,6 +44304,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "job": {
+                    "default": null,
                     "description": "If provided, return only this job's status.",
                     "type": [
                       "string",
@@ -44286,6 +44419,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "cursor": {
+                    "default": null,
                     "description": "Opaque cursor from a previous page's `nextCursor`. Omit for the first page.",
                     "type": [
                       "string",
@@ -44293,6 +44427,7 @@
                     ]
                   },
                   "host": {
+                    "default": null,
                     "description": "Filter by host_owner.",
                     "type": [
                       "string",
@@ -44300,6 +44435,7 @@
                     ]
                   },
                   "limit": {
+                    "default": null,
                     "description": "Max items to return this page (clamped to [1, 200]; default 50).",
                     "format": "uint32",
                     "minimum": 0,
@@ -45107,6 +45243,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -48799,6 +48936,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "scopeId": {
+                    "default": null,
                     "description": "The system to scope to, or none for the fleet.",
                     "format": "uuid",
                     "type": [
@@ -48977,7 +49115,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "before": {
                       "anyOf": [
@@ -48987,7 +49126,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "dryRun": {
                       "type": "boolean"
@@ -49145,7 +49285,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "before": {
                       "anyOf": [
@@ -49155,7 +49296,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "dryRun": {
                       "type": "boolean"
@@ -49890,6 +50032,7 @@
                     "type": "string"
                   },
                   "remountPolicy": {
+                    "default": null,
                     "description": "Serialized remount policy (per-placement host behaviour).",
                     "type": [
                       "string",
@@ -50466,6 +50609,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "scopeId": {
+                    "default": null,
                     "description": "The system to scope to, or none for the fleet.",
                     "format": "uuid",
                     "type": [
@@ -50858,7 +51002,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "mount": {
                       "$ref": "#/components/schemas/Ref"
@@ -50871,7 +51016,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "rankNote": {
                       "items": {
@@ -50887,7 +51033,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "share": {
                       "$ref": "#/components/schemas/Ref"
@@ -50988,6 +51135,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "scopeId": {
+                    "default": null,
                     "description": "The system to scope to, or none for the fleet.",
                     "format": "uuid",
                     "type": [
@@ -52301,6 +52449,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "scopeId": {
+                    "default": null,
                     "description": "The system to scope to, or none for the fleet.",
                     "format": "uuid",
                     "type": [
@@ -53997,6 +54146,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "arch": {
+                    "default": null,
                     "description": "CPU architecture override for cross-compiled binaries (x86_64 or aarch64).",
                     "type": [
                       "string",
@@ -54004,6 +54154,7 @@
                     ]
                   },
                   "binary": {
+                    "default": null,
                     "description": "Binary to package (default: running executable).",
                     "type": [
                       "string",
@@ -54011,6 +54162,7 @@
                     ]
                   },
                   "codesignIdentity": {
+                    "default": null,
                     "description": "macOS Developer ID Application identity for codesign (binary signing).",
                     "type": [
                       "string",
@@ -54026,6 +54178,7 @@
                         "type": "null"
                       }
                     ],
+                    "default": null,
                     "description": "Package format: deb / rpm / apk / pkgbuild / pkg / homebrew. Auto-detected when omitted."
                   },
                   "maintainer": {
@@ -54039,6 +54192,7 @@
                     "type": "string"
                   },
                   "pkgSignIdentity": {
+                    "default": null,
                     "description": "macOS Developer ID Installer identity for productsign (.pkg signing).",
                     "type": [
                       "string",
@@ -54046,6 +54200,7 @@
                     ]
                   },
                   "plgBinaryUrl": {
+                    "default": null,
                     "description": "`.plg` only — URL where the binary payload will live. Defaults to the github-releases convention for the current arch.",
                     "type": [
                       "string",
@@ -54053,6 +54208,7 @@
                     ]
                   },
                   "plgUrl": {
+                    "default": null,
                     "description": "`.plg` only — URL where the published `.plg` file itself will live (Unraid uses this to check for plugin updates). Defaults to the github-releases convention for this version.",
                     "type": [
                       "string",
@@ -55007,6 +55163,7 @@
                           "type": "array"
                         },
                         "filesystemAvailableBytes": {
+                          "default": null,
                           "format": "uint64",
                           "minimum": 0,
                           "type": [
@@ -55015,6 +55172,7 @@
                           ]
                         },
                         "filesystemTotalBytes": {
+                          "default": null,
                           "format": "uint64",
                           "minimum": 0,
                           "type": [
@@ -56320,6 +56478,7 @@
                       "type": "array"
                     },
                     "nextCursor": {
+                      "default": null,
                       "description": "Cursor to pass back as `cursor` for the next-older window, continuing into the rotated `daemon.jsonl.N` files. `None` when the oldest kept log was fully read.",
                       "type": [
                         "string",
@@ -57445,7 +57604,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "memSleep": {
                       "anyOf": [
@@ -57455,7 +57615,8 @@
                         {
                           "type": "null"
                         }
-                      ]
+                      ],
+                      "default": null
                     },
                     "nics": {
                       "items": {
@@ -57729,6 +57890,7 @@
                       "type": "array"
                     },
                     "wolUnreadableReason": {
+                      "default": null,
                       "description": "Interfaces whose mode is unknown, which is not the same as unarmed; null when every mode was read.",
                       "type": [
                         "string",
@@ -57998,6 +58160,7 @@
                           "type": "string"
                         },
                         "profDir": {
+                          "default": null,
                           "description": "Directory heap-profile dumps land in once the plugin respawns with profiling active. `None` if no state dir could be resolved.",
                           "type": [
                             "string",
@@ -60009,6 +60172,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -60112,6 +60276,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "filterId": {
+                    "default": null,
                     "description": "The system to show the subtree of, or none for everything.",
                     "format": "uuid",
                     "type": [
@@ -60479,6 +60644,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "owner": {
+                    "default": null,
                     "description": "Provider name to make the active owner of `--path`. Requires `--path`.",
                     "type": [
                       "string",
@@ -60486,6 +60652,7 @@
                     ]
                   },
                   "path": {
+                    "default": null,
                     "description": "Exact route path to assign an owner for (e.g. `/`). Omit to read-only probe the route table.",
                     "type": [
                       "string",
@@ -60532,6 +60699,7 @@
                               "type": "null"
                             }
                           ],
+                          "default": null,
                           "description": "Set when this call assigned an owner (`path` was provided)."
                         }
                       },
@@ -60618,6 +60786,7 @@
                 "additionalProperties": false,
                 "properties": {
                   "scopeId": {
+                    "default": null,
                     "description": "The system to scope to, or none for the fleet.",
                     "format": "uuid",
                     "type": [
@@ -60668,6 +60837,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },
@@ -60821,6 +60991,7 @@
                       "$ref": "#/components/schemas/HealthLevel"
                     },
                     "subtitle": {
+                      "default": null,
                       "items": {
                         "$ref": "#/components/schemas/Segment"
                       },

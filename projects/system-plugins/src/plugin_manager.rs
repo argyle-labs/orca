@@ -1313,10 +1313,7 @@ pub struct PluginCreateArgs {
     )]
     pub name: Option<String>,
     #[arg(long)]
-    #[orca(
-        default,
-        description = "`install` with `--name`: explicit plugin version/tag. Omit for newest."
-    )]
+    #[orca(description = "`install` with `--name`: explicit plugin version/tag. Omit for newest.")]
     #[arg(help = "`install` with `--name`: explicit plugin version/tag. Omit for newest.")]
     pub version: Option<String>,
     #[arg(long, value_enum, default_value_t)]

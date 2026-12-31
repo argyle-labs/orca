@@ -30,7 +30,7 @@ pub struct ModelOffer {
 pub struct CatalogQuery {}
 
 #[derive::orca_struct(no_schema, rename_all = "snake_case")]
-#[serde(tag = "role")]
+#[orca(tag = "role")]
 pub enum PromptMessage {
     User {
         content: String,

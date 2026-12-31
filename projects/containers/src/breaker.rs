@@ -29,7 +29,6 @@ pub struct BreakerRecord {
     pub held_reason: Option<HoldReason>,
     pub held_since: Option<Timestamp>,
     pub notified_at: Option<Timestamp>,
-    #[serde(default)]
     pub last_observed_state: Option<ContainerState>,
 }
 
@@ -66,7 +65,7 @@ pub enum BreakerStatus {
 
 #[derive::camel_aliases]
 #[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
-#[serde(tag = "kind", rename_all_fields = "snake_case")]
+#[orca(tag = "kind", rename_all_fields = "snake_case")]
 pub enum HoldReason {
     RestartStormIn5Min {
         count: u32,

@@ -10,7 +10,6 @@ const MANIFEST_DOC: DocName = DocName("orca-plugin.toml");
 pub struct NavLink {
     pub href: String,
     pub label: String,
-    #[serde(default)]
     pub section: Option<String>,
 }
 
@@ -24,33 +23,30 @@ pub struct PluginSection {
     pub id: String,
     pub version: String,
     pub tier: String,
-    #[serde(default)]
     pub context_injection: Option<String>,
-    #[serde(default)]
     pub mcp: Option<McpSection>,
-    #[serde(default)]
+    #[orca(default)]
     pub commands: HashMap<String, String>,
-    #[serde(default)]
+    #[orca(default)]
     pub nav_links: Vec<NavLink>,
-    #[serde(default)]
+    #[orca(default)]
     pub search_tools: Vec<PluginSearchTool>,
-    #[serde(default)]
     pub specs: Option<SpecsSection>,
-    #[serde(default, rename = "uses")]
+    #[orca(default, rename = "uses")]
     pub uses: Vec<UsesSection>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim)]
 pub struct McpSection {
-    #[serde(default)]
+    #[orca(default)]
     pub command: String,
-    #[serde(default)]
+    #[orca(default)]
     pub args: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub env: HashMap<String, String>,
     pub token_env: Option<String>,
     pub url: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub urls: Vec<String>,
 }
 

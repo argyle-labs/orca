@@ -90,7 +90,7 @@ fn lock_is_stale(started: &str, now: &utils::time::Timestamp) -> bool {
 }
 
 #[derive::orca_struct(no_schema, default, verbatim, no_clone, no_debug)]
-#[serde(default)]
+#[orca(default)]
 struct LockRecord {
     host: String,
     pid: Option<u32>,

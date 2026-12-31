@@ -655,7 +655,7 @@ pub struct ClusterStorage {
     verbatim,
     description = "`true`: the only value `members` takes."
 )]
-#[serde(try_from = "bool", into = "bool")]
+#[orca(try_from = "bool", into = "bool")]
 pub struct AllMembers;
 
 impl TryFrom<bool> for AllMembers {

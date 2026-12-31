@@ -448,18 +448,15 @@ pub enum VerbOutcome {
 #[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct ActionDecl {
     pub action: String,
-    #[serde(default)]
     pub payload_schema: Option<Schema>,
-    #[serde(default)]
     pub response_schema: Option<Schema>,
 }
 
 #[derive::orca_struct(omit_empty, no_schema, verbatim)]
 pub struct VerbDecl {
     pub verb: Verb,
-    #[serde(default)]
     pub query_schema: Option<Schema>,
-    #[serde(default)]
+    #[orca(default)]
     pub actions: Vec<ActionDecl>,
 }
 
@@ -597,7 +594,7 @@ impl VerbDecl {
 pub struct KindDeclaration {
     pub kind: String,
     pub verbs: Vec<VerbDecl>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub backup_spec: Option<crate::backup::BackupSpec>,
 }
 

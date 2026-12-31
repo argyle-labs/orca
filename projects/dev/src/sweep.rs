@@ -257,7 +257,7 @@ mod native {
             advisory: Option<AdvisoryFields>,
             severity: Option<String>,
             message: Option<String>,
-            #[serde(default)]
+            #[orca(default)]
             labels: Vec<Label>,
         }
         #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]

@@ -27,7 +27,6 @@ pub struct SpecDetailArgs {
     #[orca(description = "Which spec surface to report. Defaults to `openapi`.")]
     pub format: SpecDetailFormat,
     #[arg(long)]
-    #[orca(default)]
     #[orca(description = "`format=graphql`: the repo whose `<repo>.graphql` schema to parse.")]
     pub repo: Option<String>,
 }

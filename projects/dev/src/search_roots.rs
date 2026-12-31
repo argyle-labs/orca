@@ -11,19 +11,17 @@ pub const MAX_RESULTS_CEILING: u32 = 2000;
 const VIRTUAL_FILESYSTEMS: [&str; 3] = ["/proc", "/sys", "/dev"];
 
 #[derive::orca_struct(deserialize_only, no_schema, no_clone, rename_all = "camelCase")]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 struct SearchRootRow {
     name: String,
-    #[serde(default)]
     path: Option<String>,
-    #[serde(default)]
     mount: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     network: bool,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, no_clone, rename_all = "camelCase")]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 struct SearchRootsRow {
     roots: Vec<SearchRootRow>,
 }

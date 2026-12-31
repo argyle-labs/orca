@@ -11,22 +11,18 @@ use utils::json::GraphqlValue;
 
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct GraphQlResponse {
-    #[serde(default)]
+    #[orca(default)]
     pub data: GraphqlValue,
-    #[serde(default)]
+    #[orca(default)]
     pub errors: Vec<GraphQlError>,
-    #[serde(default)]
     pub extensions: Option<GraphqlValue>,
 }
 
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct GraphQlError {
     pub message: String,
-    #[serde(default)]
     pub path: Option<GraphqlValue>,
-    #[serde(default)]
     pub locations: Option<GraphqlValue>,
-    #[serde(default)]
     pub extensions: Option<GraphqlValue>,
 }
 

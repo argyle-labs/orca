@@ -71,9 +71,7 @@ const fn secure_attr() -> &'static str {
 #[derive(ToSchema)]
 pub struct SignupRequest {
     pub username: String,
-    #[serde(default)]
     pub password: Option<String>,
-    #[serde(default)]
     pub invite: Option<String>,
 }
 
@@ -82,11 +80,9 @@ pub struct SignupRequest {
 pub struct SigninRequest {
     pub username: String,
     pub password: String,
-    #[serde(default)]
     pub native: Option<NativeSigninParams>,
-    #[serde(default)]
     pub client: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub insecure_ok: bool,
 }
 
@@ -96,9 +92,7 @@ pub struct NativeSigninParams {
     pub redirect_uri: String,
     pub state: String,
     pub code_challenge: String,
-    #[serde(default)]
     pub code_challenge_method: Option<String>,
-    #[serde(default)]
     pub client: Option<String>,
 }
 
@@ -108,7 +102,7 @@ pub struct NativeTokenRequest {
     pub code: String,
     pub code_verifier: String,
     pub redirect_uri: String,
-    #[serde(default)]
+    #[orca(default)]
     pub insecure_ok: bool,
 }
 
@@ -684,7 +678,6 @@ pub struct NativeSigninStartQuery {
     pub redirect_uri: String,
     pub state: String,
     pub code_challenge: String,
-    #[serde(default)]
     pub code_challenge_method: Option<String>,
 }
 
@@ -693,7 +686,6 @@ pub struct NativeSigninDecision {
     pub redirect_uri: String,
     pub state: String,
     pub code_challenge: String,
-    #[serde(default)]
     pub code_challenge_method: Option<String>,
     pub csrf: String,
     pub decision: String,

@@ -36,15 +36,9 @@ pub struct QualityPolicy {
 pub struct ReleaseRef {
     #[orca(description = "Requester-local release id.")]
     pub id: String,
-    #[orca(
-        default,
-        description = "Human release title (`Book.Title.2020.RETAIL.EPUB-GRP`), when known."
-    )]
+    #[orca(description = "Human release title (`Book.Title.2020.RETAIL.EPUB-GRP`), when known.")]
     pub title: Option<String>,
-    #[orca(
-        default,
-        description = "Indexer/source the release came from, when known."
-    )]
+    #[orca(description = "Indexer/source the release came from, when known.")]
     pub source: Option<String>,
 }
 
@@ -84,15 +78,9 @@ pub struct RequestStatus {
     pub identity: MediaIdentity,
     #[orca(description = "Edition-normalized state (aggregated across every edition/row).")]
     pub state: RequestState,
-    #[orca(
-        default,
-        description = "The release currently acting for this identity, if any."
-    )]
+    #[orca(description = "The release currently acting for this identity, if any.")]
     pub active_release: Option<ReleaseRef>,
-    #[orca(
-        default,
-        description = "Backend-native detail for display/debug (never parsed by the brain)."
-    )]
+    #[orca(description = "Backend-native detail for display/debug (never parsed by the brain).")]
     pub detail: Option<String>,
 }
 
@@ -118,21 +106,14 @@ pub struct AddRequest {
 )]
 pub struct SearchHit {
     pub release: ReleaseRef,
-    #[orca(
-        default,
-        description = "The identity the adapter believes this hit matches, when resolvable."
-    )]
+    #[orca(description = "The identity the adapter believes this hit matches, when resolvable.")]
     pub identity: Option<MediaIdentity>,
-    #[orca(
-        default,
-        description = "Quality/format token of the release (`1080p`, `epub`), when known."
-    )]
+    #[orca(description = "Quality/format token of the release (`1080p`, `epub`), when known.")]
     pub quality: Option<String>,
-    #[orca(default)]
     pub size_bytes: Option<u64>,
-    #[orca(default, description = "Torrent seeders, when applicable.")]
+    #[orca(description = "Torrent seeders, when applicable.")]
     pub seeders: Option<u32>,
-    #[orca(default, description = "Usenet age in seconds, when applicable.")]
+    #[orca(description = "Usenet age in seconds, when applicable.")]
     pub age_secs: Option<u64>,
 }
 
@@ -208,10 +189,7 @@ pub struct Metadata {
 )]
 pub struct LibraryEntry {
     pub identity: MediaIdentity,
-    #[orca(
-        default,
-        description = "Backend-local item id, for targeted follow-up ops."
-    )]
+    #[orca(description = "Backend-local item id, for targeted follow-up ops.")]
     pub id: Option<String>,
     #[orca(
         default,
@@ -249,9 +227,8 @@ pub struct MediaScanRequest {
     description = "Args for [`crate::MediaBackend::collection_get`]. No `id` lists every collection, optionally narrowed to one `kind`."
 )]
 pub struct CollectionQuery {
-    #[orca(default, description = "Backend-local collection id; omit to list.")]
+    #[orca(description = "Backend-local collection id; omit to list.")]
     pub id: Option<String>,
-    #[orca(default)]
     pub kind: Option<CollectionKind>,
 }
 
@@ -308,10 +285,7 @@ pub struct WantedSearchRequest {
     description = "Args for [`crate::MediaBackend::import_trigger`]."
 )]
 pub struct ImportRequest {
-    #[orca(
-        default,
-        description = "Import only this identity's completed downloads; omit for all."
-    )]
+    #[orca(description = "Import only this identity's completed downloads; omit for all.")]
     pub identity: Option<MediaIdentity>,
     #[orca(default)]
     pub dry_run: bool,
@@ -336,10 +310,7 @@ pub struct BlocklistRequest {
     description = "Args for [`crate::MediaBackend::series_audit`]."
 )]
 pub struct SeriesAuditRequest {
-    #[orca(
-        default,
-        description = "Audit only this series (case-insensitive name); omit for all."
-    )]
+    #[orca(description = "Audit only this series (case-insensitive name); omit for all.")]
     pub series: Option<String>,
 }
 
@@ -391,11 +362,9 @@ pub struct RenumberRequest {
     description = "One change a maintenance verb made, or would make under dry-run."
 )]
 pub struct MaintenanceChange {
-    #[orca(default)]
     pub identity: Option<MediaIdentity>,
     #[orca(description = "Backend-chosen action word (`merge`, `delete`, `renumber`, …).")]
     pub action: String,
-    #[orca(default)]
     pub detail: Option<String>,
 }
 

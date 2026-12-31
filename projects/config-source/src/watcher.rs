@@ -193,17 +193,17 @@ pub struct WebhookDelivery<'a> {
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PushRepository {
-    #[serde(default)]
+    #[orca(default)]
     clone_url: String,
-    #[serde(default)]
+    #[orca(default)]
     ssh_url: String,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PushEvent {
-    #[serde(rename = "ref")]
+    #[orca(rename = "ref")]
     reference: String,
-    #[serde(default)]
+    #[orca(default)]
     after: String,
     repository: Option<PushRepository>,
 }

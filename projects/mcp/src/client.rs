@@ -111,10 +111,10 @@ use tokio::sync::Mutex;
 pub struct McpServerConfig {
     pub command: String,
     pub args: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub env: HashMap<String, String>,
     pub token: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub fallback_urls: Vec<String>,
 }
 
@@ -207,7 +207,7 @@ pub struct McpClient {
 pub struct McpTool {
     pub name: String,
     pub description: String,
-    #[serde(rename = "inputSchema")]
+    #[orca(rename = "inputSchema")]
     pub input_schema: wire::json_schema::JsonSchemaNode,
 }
 

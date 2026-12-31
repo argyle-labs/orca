@@ -1,24 +1,19 @@
 #[derive::orca_struct(args, copy, eq, rename_all = "lowercase")]
 pub enum Channel {
-    #[orca(
-        alias = "dev",
-        description = "Releases not flagged prerelease, with plain tags (e.g. `v0.0.4`)."
-    )]
+    #[orca(description = "Releases not flagged prerelease, with plain tags (e.g. `v0.0.4`).")]
     Stable,
     #[orca(
-        alias = "rc",
-        alias = "prerelease",
         description = "Every release, flagged prerelease or not. Legacy `-rc.N` / `-beta.N` tags still resolve here."
     )]
     Beta,
 }
 
 impl Channel {
-    #[must_use]
-    pub const fn as_marker(&self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::Beta => "beta",
+    pub fn from_marker(s: &str) -> Result<Self, utils::enum_str::UnknownVariant> {
+        match s {
+            "dev" => Ok(Self::Stable),
+            "rc" | "prerelease" => Ok(Self::Beta),
+            other => Self::parse(other),
         }
     }
 

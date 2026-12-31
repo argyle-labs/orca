@@ -816,7 +816,6 @@ pub(crate) fn reply_proves_ca_possession(
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
 pub(crate) struct CaHolderReply {
-    #[serde(default)]
     pub(crate) proof: Option<String>,
 }
 
@@ -1059,7 +1058,7 @@ fn local_peer_row() -> MeshPeerDto {
         utils::state::DaemonMode::Parked => "parked".to_owned(),
         utils::state::DaemonMode::Dev => "dev".to_owned(),
     });
-    let channel = read_channel_marker().map(|c| c.as_marker().to_owned());
+    let channel = read_channel_marker().map(|c| c.as_str().to_owned());
     let pinned_to: Option<String> = None;
     let routes: Routes = db::pool::with_pooled_or_open(db::host_addressing::list_host_addressing)
         .ok()

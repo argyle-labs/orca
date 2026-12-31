@@ -172,12 +172,15 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 .to_string();
             Ok(match id.as_str() {
                 "skip" => quote! { skip },
+                "skip_serializing" => quote! { skip_serializing },
+                "skip_deserializing" => quote! { skip_deserializing },
                 "default" => quote! { default },
                 "flatten" => quote! { flatten },
                 "untagged" => quote! { untagged },
                 "transparent" => quote! { transparent },
                 "other" => quote! { other },
-                "deny_unknown" => quote! { deny_unknown_fields },
+                "borrow" => quote! { borrow },
+                "deny_unknown" | "deny_unknown_fields" => quote! { deny_unknown_fields },
                 "skip_if_none" => quote! { skip_serializing_if = "Option::is_none" },
                 "optional" => quote! { default, skip_serializing_if = "Option::is_none" },
                 other => {
@@ -197,11 +200,18 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
             let val = &nv.value;
             Ok(match key.as_str() {
                 "rename_all" => quote! { rename_all = #val },
+                "rename_all_fields" => quote! { rename_all_fields = #val },
                 "rename" => quote! { rename = #val },
                 "tag" => quote! { tag = #val },
                 "content" => quote! { content = #val },
                 "alias" => quote! { alias = #val },
                 "with" => quote! { with = #val },
+                "serialize_with" => quote! { serialize_with = #val },
+                "deserialize_with" => quote! { deserialize_with = #val },
+                "from" => quote! { from = #val },
+                "into" => quote! { into = #val },
+                "try_from" => quote! { try_from = #val },
+                "bound" => quote! { bound = #val },
                 "default" => quote! { default = #val },
                 "skip_if" => quote! { skip_serializing_if = #val },
                 other => {
@@ -212,6 +222,7 @@ fn map_plugin_meta(m: &Meta) -> syn::Result<TokenStream2> {
                 }
             })
         }
+        Meta::List(l) if l.path.is_ident("bound") || l.path.is_ident("rename") => Ok(quote! { #l }),
         Meta::List(l) => Err(syn::Error::new_spanned(
             l,
             "nested #[orca(...)] lists are not supported",
@@ -409,18 +420,34 @@ fn reject_covered_derives(attrs: &[Attribute]) -> syn::Result<()> {
     Ok(())
 }
 
+fn serde_attr<'a>(attrs: impl IntoIterator<Item = &'a Attribute>) -> Option<&'a Attribute> {
+    attrs.into_iter().find(|a| a.path().is_ident("serde"))
+}
+
+fn reject_raw_serde(item: &DeriveInput) -> syn::Result<()> {
+    let inner = match &item.data {
+        Data::Struct(s) => serde_attr(s.fields.iter().flat_map(|f| &f.attrs)),
+        Data::Enum(e) => serde_attr(
+            e.variants
+                .iter()
+                .flat_map(|v| v.attrs.iter().chain(v.fields.iter().flat_map(|f| &f.attrs))),
+        ),
+        Data::Union(_) => None,
+    };
+    serde_attr(&item.attrs).or(inner).map_or(Ok(()), |attr| {
+        Err(syn::Error::new_spanned(
+            attr,
+            "write `#[orca(...)]` instead of `#[serde(...)]` on `orca_struct` items",
+        ))
+    })
+}
+
 fn reject_item_level_keys(attrs: &[Attribute]) -> syn::Result<()> {
     for attr in attrs {
-        let metas = if is_orca_field_attr(attr) {
-            attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?
-        } else if attr.path().is_ident("serde") && names_rename_all(attr) {
-            return Err(syn::Error::new_spanned(
-                attr,
-                "move `rename_all` into `#[orca_struct(rename_all = \"...\")]`",
-            ));
-        } else {
+        if !is_orca_field_attr(attr) {
             continue;
-        };
+        }
+        let metas = attr.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
         for m in &metas {
             for key in ["description", "rename_all"] {
                 if m.path().is_ident(key) {
@@ -495,10 +522,6 @@ fn serde_names(attr: &Attribute, key: &str) -> bool {
         })
     }
     attr.path().is_ident("serde") && walk(attr.meta.to_token_stream(), key)
-}
-
-fn names_rename_all(attr: &Attribute) -> bool {
-    serde_names(attr, "rename_all")
 }
 
 fn denies_unknown_fields(item: &DeriveInput) -> syn::Result<bool> {
@@ -586,6 +609,7 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
     reject_covered_derives(&item.attrs)?;
     reject_item_level_keys(&item.attrs)?;
     translate_item(item, args)?;
+    imply_option_defaults(item);
     if attr.has(OrcaStructFlag::OmitEmpty) {
         omit_empty(item);
     }
@@ -612,6 +636,52 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
             .push(parse_quote! { #[serde(rename_all = "camelCase")] });
     }
     Ok(())
+}
+
+fn imply_option_defaults(item: &mut DeriveInput) {
+    if item.attrs.iter().any(|a| {
+        serde_names(a, "default") || serde_names(a, "transparent") || serde_names(a, "untagged")
+    }) {
+        return;
+    }
+    let params: Vec<String> = item
+        .generics
+        .type_params()
+        .map(|p| p.ident.to_string())
+        .collect();
+    let mut fields: Vec<&mut syn::Field> = Vec::new();
+    match &mut item.data {
+        Data::Struct(s) => fields.extend(s.fields.iter_mut()),
+        Data::Enum(e) => {
+            for v in &mut e.variants {
+                fields.extend(v.fields.iter_mut());
+            }
+        }
+        Data::Union(_) => {}
+    }
+    for field in fields {
+        let empty = type_name(&field.ty).as_deref() == Some("Option");
+        let named = field.ident.is_some() && !mentions(&field.ty, &params);
+        let settled = field.attrs.iter().any(|a| {
+            ["default", "flatten", "skip", "with", "deserialize_with"]
+                .iter()
+                .any(|key| serde_names(a, key))
+        });
+        if empty && named && !settled {
+            field.attrs.push(parse_quote! { #[serde(default)] });
+        }
+    }
+}
+
+fn mentions(ty: &syn::Type, params: &[String]) -> bool {
+    fn walk(tokens: TokenStream2, params: &[String]) -> bool {
+        tokens.into_iter().any(|t| match t {
+            proc_macro2::TokenTree::Ident(i) => params.contains(&i.to_string()),
+            proc_macro2::TokenTree::Group(g) => walk(g.stream(), params),
+            proc_macro2::TokenTree::Punct(_) | proc_macro2::TokenTree::Literal(_) => false,
+        })
+    }
+    walk(ty.to_token_stream(), params)
 }
 
 fn omit_empty(item: &mut DeriveInput) {
@@ -713,6 +783,7 @@ fn literal_defaults(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Res
 }
 
 fn companions(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<TokenStream2> {
+    reject_raw_serde(item)?;
     let listing = crate::listing::generate(attr, item)?;
     let patching = crate::patching::generate(attr, item)?;
     let defaults = literal_defaults(attr, item)?;
@@ -992,7 +1063,7 @@ mod tests {
         let out = expand_str(
             &PluginStructAttr::default(),
             quote! {
-                #[serde(rename_all_fields = "camelCase")]
+                #[orca(rename_all_fields = "camelCase")]
                 pub enum E { SomeVariant { some_field: u32 } }
             },
         );
@@ -1138,27 +1209,64 @@ mod tests {
     #[test]
     fn item_level_rename_all_is_rejected() {
         let move_it = "move `rename_all` into `#[orca_struct(rename_all";
+        let item = quote! {
+            #[orca(rename_all = "snake_case")]
+            pub enum E { A }
+        };
+        assert_rejected(&PluginStructAttr::default(), item.clone(), move_it);
+        let attr: PluginStructAttr = syn::parse2(quote! { rename_all = "snake_case" }).unwrap();
+        assert_rejected(&attr, item, move_it);
+    }
+
+    #[test]
+    fn raw_serde_is_rejected_naming_the_orca_form() {
         for item in [
             quote! {
                 #[serde(rename_all = "snake_case")]
                 pub enum E { A }
             },
             quote! {
-                #[orca(rename_all = "snake_case")]
-                pub enum E { A }
+                pub struct A {
+                    #[serde(rename = "b")]
+                    pub a: u32,
+                }
+            },
+            quote! {
+                pub enum E {
+                    #[serde(rename = "b")]
+                    A,
+                }
             },
         ] {
-            assert_rejected(&PluginStructAttr::default(), item, move_it);
+            assert_rejected(&PluginStructAttr::default(), item, "write `#[orca(...)]`");
         }
-        let attr: PluginStructAttr = syn::parse2(quote! { rename_all = "snake_case" }).unwrap();
-        assert_rejected(
-            &attr,
+    }
+
+    #[test]
+    fn option_fields_default_unless_the_struct_does() {
+        let out = expand_str(
+            &PluginStructAttr::default(),
             quote! {
-                #[serde(rename_all = "snake_case")]
-                pub enum E { A }
+                pub struct A {
+                    pub a: Option<u32>,
+                    pub b: Vec<u32>,
+                    pub c: u32,
+                    #[orca(optional)]
+                    pub d: Option<u32>,
+                }
             },
-            move_it,
         );
+        assert_eq!(out.matches("serde (default)").count(), 1, "{out}");
+        let whole = expand_str(
+            &with(&[OrcaStructFlag::Default]),
+            quote! {
+                #[orca(default)]
+                pub struct A {
+                    pub a: Option<u32>,
+                }
+            },
+        );
+        assert_eq!(whole.matches("default").count(), 2, "{whole}");
     }
 
     #[test]
@@ -1398,14 +1506,13 @@ mod tests {
             quote! {
                 pub struct A {
                     #[orca(default = 1)]
-                    #[serde(default)]
+                    #[orca(default)]
                     pub a: u32,
                 }
             },
             quote! {
                 pub struct A {
-                    #[orca(optional)]
-                    #[serde(default)]
+                    #[orca(optional, default)]
                     pub a: Option<u32>,
                 }
             },

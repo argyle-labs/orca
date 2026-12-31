@@ -42,7 +42,7 @@ struct CompletionMessage {
 }
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct RerankHit {
     pub root: String,
     pub path: String,

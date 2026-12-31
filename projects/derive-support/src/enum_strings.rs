@@ -2,7 +2,7 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{Attribute, Data, DeriveInput, Fields, Meta, Token, punctuated::Punctuated};
 
-use crate::plugin_struct::{OrcaStructFlag, PluginStructAttr, dependency_path, split_orca_metas};
+use crate::plugin_struct::{OrcaStructFlag, PluginStructAttr, dependency_path};
 
 struct VariantNames {
     ident: syn::Ident,
@@ -10,15 +10,12 @@ struct VariantNames {
     aliases: Vec<String>,
 }
 
-pub(crate) fn generate(
-    attr: &PluginStructAttr,
-    item: &mut DeriveInput,
-) -> syn::Result<TokenStream2> {
+pub(crate) fn generate(attr: &PluginStructAttr, item: &DeriveInput) -> syn::Result<TokenStream2> {
     let untagged = keys(&item.attrs)?
         .iter()
         .any(|m| m.path().is_ident("untagged"));
     let generic = !item.generics.params.is_empty();
-    let Data::Enum(data) = &mut item.data else {
+    let Data::Enum(data) = &item.data else {
         return Ok(TokenStream2::new());
     };
     if generic
@@ -37,26 +34,22 @@ pub(crate) fn generate(
     );
     let ignore_case = attr.has(OrcaStructFlag::IgnoreCase);
     let mut variants = Vec::new();
-    for v in &mut data.variants {
+    for v in &data.variants {
+        let mut name = None;
         let mut aliases = Vec::new();
-        split_orca_metas(&mut v.attrs, |meta| match meta {
-            Meta::NameValue(nv) if nv.path.is_ident("alias") => {
+        for meta in keys(&v.attrs)? {
+            let Meta::NameValue(nv) = &meta else {
+                continue;
+            };
+            if nv.path.is_ident("rename") {
+                name = Some(crate::lit_str(&nv.value)?.value());
+            } else if nv.path.is_ident("alias") {
                 let alias = crate::lit_str(&nv.value)?.value();
                 aliases.push(if ignore_case {
                     alias.to_ascii_lowercase()
                 } else {
                     alias
                 });
-                Ok(None)
-            }
-            other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => Ok(Some(other)),
-        })?;
-        let mut name = None;
-        for meta in keys(&v.attrs)? {
-            if let Meta::NameValue(nv) = &meta
-                && nv.path.is_ident("rename")
-            {
-                name = Some(crate::lit_str(&nv.value)?.value());
             }
         }
         let name = name.unwrap_or_else(|| rename(&v.ident.to_string(), rule.as_deref()));
@@ -204,7 +197,7 @@ mod tests {
     fn unit_enums_get_strings_from_their_serde_names() {
         let attr: PluginStructAttr =
             syn::parse2(quote! { copy, ignore_case, rename_all = "snake_case" }).unwrap();
-        let mut item: DeriveInput = syn::parse2(quote! {
+        let item: DeriveInput = syn::parse2(quote! {
             pub enum Severity {
                 #[orca(alias = "Warning")]
                 Warn,
@@ -213,8 +206,7 @@ mod tests {
             }
         })
         .unwrap();
-        let out = generate(&attr, &mut item).unwrap().to_string();
-        assert!(!quote!(#item).to_string().contains("alias"), "{out}");
+        let out = generate(&attr, &item).unwrap().to_string();
         assert!(out.contains("Self :: Warn => \"warn\""), "{out}");
         assert!(out.contains("Self :: CriticalAlert => \"crit\""), "{out}");
         assert!(out.contains("\"warn\" | \"warning\""), "{out}");
@@ -224,12 +216,12 @@ mod tests {
 
     #[test]
     fn data_enums_get_no_strings() {
-        let mut item: DeriveInput = syn::parse2(quote! {
+        let item: DeriveInput = syn::parse2(quote! {
             pub enum E { A(u8) }
         })
         .unwrap();
         assert!(
-            generate(&PluginStructAttr::default(), &mut item)
+            generate(&PluginStructAttr::default(), &item)
                 .unwrap()
                 .is_empty()
         );

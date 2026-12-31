@@ -8,20 +8,20 @@ const GITHUB_API_VERSION: &str = "2022-11-28";
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginRelease {
     tag_name: String,
-    #[serde(default)]
+    #[orca(default)]
     prerelease: bool,
-    #[serde(default)]
+    #[orca(default)]
     draft: bool,
-    #[serde(default)]
+    #[orca(default)]
     assets: Vec<PluginAsset>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginAsset {
     name: String,
-    #[serde(default)]
+    #[orca(default)]
     url: String,
-    #[serde(default)]
+    #[orca(default)]
     browser_download_url: String,
 }
 
@@ -453,9 +453,9 @@ pub struct FetchedFile {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ContentsFile {
     content: String,
-    #[serde(default)]
+    #[orca(default)]
     encoding: String,
-    #[serde(default)]
+    #[orca(default)]
     sha: String,
 }
 

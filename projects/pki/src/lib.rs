@@ -2125,7 +2125,6 @@ pub struct SignedEnvelope {
     pub payload: String,
     pub signer_pubkey_b64: String,
     pub signature_b64: String,
-    #[serde(default)]
     pub binding: Option<BoundEnvelope>,
 }
 

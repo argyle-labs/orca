@@ -143,7 +143,7 @@ pub fn internal_error(subject: &str, detail: &str) -> String {
 pub fn is_audit_record(line: &str) -> bool {
     #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Target<'a> {
-        #[serde(borrow)]
+        #[orca(borrow)]
         target: Option<std::borrow::Cow<'a, str>>,
     }
     let Some(json) = line.find('{').and_then(|start| line.get(start..)) else {

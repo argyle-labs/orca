@@ -223,7 +223,6 @@ pub struct MediaCredentials {
     #[orca(description = "The username orca manages for this user on this backend.")]
     pub username: String,
     #[orca(
-        default,
         description = "Reference to the password secret (resolved via the secrets domain), if the backend uses a password. Never a plaintext value on the wire."
     )]
     pub password_ref: Option<SecretRef>,
@@ -244,7 +243,6 @@ pub struct MediaItem {
     #[orca(description = "Display title.")]
     pub title: String,
     #[orca(
-        default,
         description = "Owning-backend-defined status (`downloaded`/`wanted`/`missing`/…), free text."
     )]
     pub status: Option<String>,
@@ -262,7 +260,6 @@ pub struct MediaItem {
 )]
 pub struct MediaMutation {
     pub ok: bool,
-    #[orca(default)]
     pub message: Option<String>,
 }
 
@@ -298,17 +295,12 @@ pub struct RescanTarget {
     )]
     pub external_ids: Vec<ExternalId>,
     #[orca(
-        default,
         description = "Path locator, pre-mutation. Present for `Replaced`/`Renamed`/`Deleted` — this is the string a stale library row still holds, so it is what a path-keyed backend matches on."
     )]
     pub old_path: Option<String>,
-    #[orca(
-        default,
-        description = "Path locator, post-mutation. Present for `Replaced`/`Renamed`/`Added`."
-    )]
+    #[orca(description = "Path locator, post-mutation. Present for `Replaced`/`Renamed`/`Added`.")]
     pub new_path: Option<String>,
     #[orca(
-        default,
         description = "Human-readable title, for logs and for backends that can only fuzzy-match. Never a locator on its own."
     )]
     pub title: Option<String>,
@@ -357,7 +349,6 @@ pub struct ExternalId {
 )]
 pub struct SeriesRef {
     pub name: String,
-    #[orca(default)]
     pub sequence: Option<String>,
 }
 
@@ -368,17 +359,13 @@ pub struct SeriesRef {
 )]
 pub struct MediaIdentity {
     pub title: String,
-    #[orca(default)]
     pub year: Option<u16>,
     #[orca(
         default,
         description = "Canonical external ids — the cross-server/\u{200B}cross-format merge keys."
     )]
     pub external_ids: Vec<ExternalId>,
-    #[orca(
-        default,
-        description = "Series/sequence position, when part of a series."
-    )]
+    #[orca(description = "Series/sequence position, when part of a series.")]
     pub series: Option<SeriesRef>,
 }
 
@@ -402,20 +389,14 @@ pub enum TrackKind {
 )]
 pub struct Track {
     pub kind: TrackKind,
-    #[orca(
-        default,
-        description = "BCP-47/ISO language tag when known (`en`, `es`)."
-    )]
+    #[orca(description = "BCP-47/ISO language tag when known (`en`, `es`).")]
     pub language: Option<String>,
     #[orca(
         default,
         description = "Embedded in the container vs a sidecar file (e.g. an external `.srt`)."
     )]
     pub embedded: bool,
-    #[orca(
-        default,
-        description = "Sidecar file location, when the track is a separate file."
-    )]
+    #[orca(description = "Sidecar file location, when the track is a separate file.")]
     pub location: Option<Location>,
 }
 
@@ -426,11 +407,10 @@ pub struct Track {
 )]
 pub struct Location {
     #[orca(
-        default,
         description = "Storage-domain provider name backing this path (`nfs` / `smb`), when known."
     )]
     pub storage_backend: Option<String>,
-    #[orca(default, description = "Host the path is realized on, when known.")]
+    #[orca(description = "Host the path is realized on, when known.")]
     pub host: Option<String>,
     #[orca(description = "Absolute path to the file on that storage.")]
     pub path: String,
@@ -442,12 +422,9 @@ pub struct Location {
     description = "One concrete manifestation of a unit: a quality/format variant plus its tracks and where it lives. A 4K copy and a 1080p copy are two variants of one unit."
 )]
 pub struct Variant {
-    #[orca(
-        default,
-        description = "Quality/edition marker (`2160p` / `1080p` / `FLAC` / `epub` / `cbz`)."
-    )]
+    #[orca(description = "Quality/edition marker (`2160p` / `1080p` / `FLAC` / `epub` / `cbz`).")]
     pub quality: Option<String>,
-    #[orca(default, description = "Container/format (`mkv` / `m4b` / `epub`).")]
+    #[orca(description = "Container/format (`mkv` / `m4b` / `epub`).")]
     pub container: Option<String>,
     #[orca(
         default,
@@ -487,7 +464,6 @@ pub struct Source {
     )]
     pub by: String,
     #[orca(
-        default,
         description = "Stream URL or share URL (`smb://host/share/path`, `nfs://host:/export/path`)."
     )]
     pub url: Option<String>,

@@ -90,9 +90,8 @@ pub trait BackupTargetProvider: Send + Sync {
 pub(crate) fn placement() -> Placement {
     #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct PlacementRow {
-        #[serde(default)]
         host: Option<String>,
-        #[serde(default)]
+        #[orca(default)]
         labels: Vec<String>,
     }
     let read = db::pool::with_pooled_or_open(|conn| {

@@ -255,7 +255,6 @@ pub struct SystemHistoryPoint {
     #[orca(optional)]
     pub mem_total_mb: Option<u64>,
     #[orca(
-        default,
         description = "RSS of this orca process at sample time, in MiB. Lets the history ring carry the daemon's own memory footprint alongside host memory so a leak in orca is distinguishable from host-wide pressure."
     )]
     pub process_rss_mb: Option<u64>,

@@ -56,7 +56,7 @@ pub struct PostArgs<K: clap::Args, B: clap::Args> {
     description = "The arguments of a bulk PATCH: a filter and the changes to plan, or the `planId` of a plan to apply."
 )]
 #[schemars(rename = "BulkPatchArgs_for_{F}_and_{C}")]
-#[serde(bound(deserialize = "F: serde::de::DeserializeOwned"))]
+#[orca(bound(deserialize = "F: serde::de::DeserializeOwned"))]
 pub struct BulkPatchArgs<
     F: clap::Args + Default,
     C: serde::de::DeserializeOwned + Clone + Send + Sync + 'static,

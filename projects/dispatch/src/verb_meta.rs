@@ -216,19 +216,16 @@ fn role_of(role: &str) -> ToolRole {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct PluginVerbDecl {
     pub name: String,
-    #[serde(default)]
     pub id: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub description: String,
     #[orca(default = serde_json::json!({ "type": "object" }))]
     pub input_schema: Value,
-    #[serde(default)]
     pub output_schema: Option<Value>,
     #[orca(default = ToolRole::Admin)]
     pub role: ToolRole,
-    #[serde(default)]
     pub risk: Option<Risk>,
-    #[serde(default)]
+    #[orca(default)]
     pub flags: Vec<ToolFlag>,
 }
 

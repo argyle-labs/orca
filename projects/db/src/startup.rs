@@ -32,21 +32,21 @@ pub fn shared_config() -> anyhow::Result<Arc<Config>> {
 fn migrate_toml_servers_to_db(toml_path: &std::path::Path, db_path: &std::path::Path) {
     #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct LegacyToml {
-        #[serde(default)]
+        #[orca(default)]
         mcp: LegacyMcp,
     }
     #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct LegacyMcp {
-        #[serde(default)]
+        #[orca(default)]
         servers: Vec<LegacyServer>,
     }
     #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct LegacyServer {
         name: String,
         command: String,
-        #[serde(default)]
+        #[orca(default)]
         args: Vec<String>,
-        #[serde(default)]
+        #[orca(default)]
         env: std::collections::HashMap<String, String>,
     }
 
@@ -84,26 +84,26 @@ fn migrate_toml_schema_databases_to_db(toml_path: &std::path::Path, db_path: &st
     }
     #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct LegacySchema {
-        #[serde(default)]
+        #[orca(default)]
         databases: Vec<LegacySchemaDb>,
     }
     #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct LegacySchemaDb {
         name: String,
-        #[serde(default)]
+        #[orca(default)]
         host: String,
-        #[serde(default)]
+        #[orca(default)]
         port: u16,
-        #[serde(default)]
+        #[orca(default)]
         user: String,
-        #[serde(default)]
+        #[orca(default)]
         password: String,
-        #[serde(default)]
+        #[orca(default)]
         database: String,
         container: Option<String>,
-        #[serde(alias = "domainsFile")]
+        #[orca(alias = "domainsFile")]
         domains_file: Option<String>,
-        #[serde(default)]
+        #[orca(default)]
         tls: crate::schema_databases::DbTls,
     }
 

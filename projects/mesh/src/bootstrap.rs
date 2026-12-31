@@ -23,11 +23,8 @@ struct RequestOfferBody {
     joiner_peer_id: String,
     joiner_hostname: String,
     joiner_pubkey_fp: String,
-    #[serde(default)]
     joiner_display_name: Option<String>,
-    #[serde(default)]
     joiner_mesh_port: Option<u16>,
-    #[serde(default)]
     join_token: Option<String>,
 }
 
@@ -46,13 +43,10 @@ struct RequestOfferResult {
     mesh_id: String,
     code_hash: String,
     expires_at: i64,
-    #[serde(default)]
     inviter_display_name: Option<String>,
-    #[serde(default)]
     code_hint: Option<String>,
-    #[serde(default)]
     code_plain: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     inviter_addrs: Vec<String>,
 }
 
@@ -66,11 +60,9 @@ struct OfferBody {
     mesh_id: String,
     code_hash: String,
     expires_at: i64,
-    #[serde(default)]
     inviter_display_name: Option<String>,
-    #[serde(default)]
     code_plain: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     inviter_addrs: Vec<String>,
 }
 
@@ -85,7 +77,6 @@ struct JoinConfirmBody {
     joiner_hostname: String,
     csr_client_pem: String,
     csr_server_pem: String,
-    #[serde(default)]
     joiner_display_name: Option<String>,
 }
 
@@ -334,11 +325,11 @@ struct RefreshCertBootstrapBody {
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
 struct RefreshCertBootstrapResult {
-    #[serde(rename = "client_cert_pem")]
+    #[orca(rename = "client_cert_pem")]
     client: String,
-    #[serde(rename = "server_cert_pem")]
+    #[orca(rename = "server_cert_pem")]
     server: String,
-    #[serde(rename = "ca_cert_pem")]
+    #[orca(rename = "ca_cert_pem")]
     ca: String,
 }
 

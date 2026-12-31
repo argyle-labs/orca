@@ -54,9 +54,8 @@ pub struct PeerSummary {
     pub port: u16,
     pub last_seen_at: i64,
     pub status: String,
-    #[serde(default)]
+    #[orca(default)]
     pub routes: Routes,
-    #[serde(default)]
     pub pubkey_fp: Option<String>,
 }
 

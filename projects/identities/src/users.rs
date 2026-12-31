@@ -8,7 +8,6 @@ pub struct User {
     pub role: String,
     pub created_at: String,
     pub password_updated_at: String,
-    #[serde(default)]
     pub email: Option<String>,
 }
 
@@ -32,7 +31,6 @@ pub struct ReplicaUser {
     pub created_at: String,
     pub password_updated_at: String,
     pub updated_at: String,
-    #[serde(default)]
     pub email: Option<String>,
 }
 

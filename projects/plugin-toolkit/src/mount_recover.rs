@@ -418,7 +418,7 @@ pub struct StoppedConsumer {
     pub host_source: String,
     pub finished_at: String,
     pub healthy_sweeps: u32,
-    #[serde(default)]
+    #[orca(default)]
     pub start_failures: u32,
 }
 

@@ -27,7 +27,7 @@ const SCHEDULE_KEYWORDS: &[&str] = &[
 ];
 
 #[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
-#[serde(tag = "op")]
+#[orca(tag = "op")]
 pub enum CronOp {
     Read {
         user: String,

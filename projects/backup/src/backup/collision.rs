@@ -5,7 +5,7 @@ pub struct Destination {
     pub backing_key: String,
     pub subpath: String,
     pub target: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(default, skip_if = "std::ops::Not::not")]
     pub shared: bool,
 }
 

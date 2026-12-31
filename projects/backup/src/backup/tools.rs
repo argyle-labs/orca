@@ -1517,7 +1517,7 @@ async fn restore_from(
 pub(crate) fn configured_target_refs() -> Vec<BackupTargetRef> {
     #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct TargetsRow {
-        #[serde(default)]
+        #[orca(default)]
         targets: Vec<BackupTargetRef>,
     }
     let read = db::pool::with_pooled_or_open(|conn| {
@@ -1594,7 +1594,7 @@ async fn open_targets_reporting(
 
 #[derive::orca_struct(no_schema, default, no_clone, no_debug, rename_all = "camelCase")]
 struct DestinationsRow {
-    #[serde(default)]
+    #[orca(default)]
     destinations: Vec<Destination>,
 }
 

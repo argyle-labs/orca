@@ -94,13 +94,10 @@ pub enum SkipReason {
 #[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct GapAction {
     pub identity: MediaIdentity,
-    #[serde(default)]
+    #[orca(default)]
     pub sent: bool,
-    #[serde(default)]
     pub status: Option<RequestStatus>,
-    #[serde(default)]
     pub error: Option<String>,
-    #[serde(default)]
     pub skipped: Option<SkipReason>,
 }
 
@@ -124,11 +121,11 @@ pub struct ReconcileOutcome {
     pub expected: usize,
     pub owned: usize,
     pub gaps: Vec<MediaIdentity>,
-    #[serde(default)]
+    #[orca(default)]
     pub actions: Vec<GapAction>,
-    #[serde(default)]
+    #[orca(default)]
     pub selected: usize,
-    #[serde(default)]
+    #[orca(default)]
     pub remaining: usize,
     pub dry_run: bool,
 }

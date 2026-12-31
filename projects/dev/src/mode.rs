@@ -412,7 +412,7 @@ pub struct DevOverlay {
     pub https_port: u16,
     pub mesh_port: u16,
     pub pid: u32,
-    #[serde(default)]
+    #[orca(default)]
     pub pgid: u32,
     pub started_at: utils::time::Timestamp,
 }

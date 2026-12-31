@@ -34,16 +34,15 @@ pub enum AutofsInit {
 pub struct FileWrite {
     pub path: String,
     pub contents: String,
-    #[serde(default)]
     pub mode: Option<u32>,
 }
 
 #[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
-#[serde(tag = "op")]
+#[orca(tag = "op")]
 pub enum PrivilegedOp {
     Apply {
         writes: Vec<FileWrite>,
-        #[serde(default)]
+        #[orca(default)]
         keep_secret_files: Vec<String>,
         init: AutofsInit,
     },
@@ -52,7 +51,7 @@ pub enum PrivilegedOp {
     },
     Mount {
         mounts: Vec<crate::mount_exec::MountReq>,
-        #[serde(default)]
+        #[orca(default)]
         keep_secret_files: Vec<String>,
     },
     Reload {
@@ -60,20 +59,20 @@ pub enum PrivilegedOp {
     },
     SecretFiles {
         files: Vec<crate::mount_exec::SecretFile>,
-        #[serde(default)]
+        #[orca(default)]
         keep_secret_files: Vec<String>,
     },
     SetShareMode {
         path: String,
         mode: u32,
-        #[serde(default)]
+        #[orca(default)]
         recursive: bool,
     },
     SetShareOwner {
         path: String,
         uid: u32,
         gid: u32,
-        #[serde(default)]
+        #[orca(default)]
         recursive: bool,
     },
     LogSurvey {
@@ -93,11 +92,11 @@ pub struct PrivilegedResult {
     pub changed: Vec<String>,
     pub restarted: bool,
     pub errors: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub deferred: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub log_survey: Option<Box<crate::log_guard::LogSurvey>>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[orca(default, skip_if = "Vec::is_empty")]
     pub log_repair: Vec<crate::log_guard::LogRepairItem>,
 }
 

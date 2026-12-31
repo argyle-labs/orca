@@ -11,7 +11,7 @@ pub struct LxcExecResult {
     pub stderr_b64: String,
     pub stdout_len: usize,
     pub stderr_len: usize,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub truncation: Truncation,
 }
 

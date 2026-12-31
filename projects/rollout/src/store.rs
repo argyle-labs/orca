@@ -216,7 +216,7 @@ pub fn record_release(conn: &Connection, row: &ReleaseWatchRow) -> Result<()> {
              checked_at = excluded.checked_at",
         params![
             row.artifact.key(),
-            row.channel.as_marker(),
+            row.channel.as_str(),
             row.latest,
             row.error,
             row.checked_at
@@ -244,7 +244,7 @@ pub fn list_releases(conn: &Connection) -> Result<Vec<ReleaseWatchRow>> {
         let (artifact, channel, latest, error, checked_at) = row?;
         let (Some(artifact), Some(channel)) = (
             Artifact::parse_key(&artifact),
-            system::update_state::Channel::parse(&channel).ok(),
+            system::update_state::Channel::from_marker(&channel).ok(),
         ) else {
             continue;
         };
@@ -273,7 +273,7 @@ pub fn insert_plan(conn: &Connection, plan: &RolloutPlan) -> Result<bool> {
         params![
             plan.id.as_str(),
             plan.artifact.key(),
-            plan.channel.as_marker(),
+            plan.channel.as_str(),
             plan.version,
             plan.state.as_str(),
             plan.created_at,
@@ -295,12 +295,7 @@ pub fn plan_exists(
         .query_row(
             "SELECT 1 FROM rollout_plans
              WHERE artifact = ?1 AND channel = ?2 AND version = ?3 AND policy_revision = ?4",
-            params![
-                artifact.key(),
-                channel.as_marker(),
-                version,
-                policy_revision
-            ],
+            params![artifact.key(), channel.as_str(), version, policy_revision],
             |_| Ok(()),
         )
         .optional()?

@@ -1,7 +1,7 @@
 use utils::id::Id;
 
 #[derive::orca_struct(serialize_only, no_schema, eq, hash, verbatim)]
-#[serde(transparent)]
+#[orca(transparent)]
 pub struct SystemId(Id);
 
 impl SystemId {

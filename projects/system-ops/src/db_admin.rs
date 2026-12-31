@@ -138,10 +138,7 @@ pub struct DbUpdateArgs {
     #[arg(help = "Which maintenance action to run")]
     pub action: DbUpdateAction,
     #[arg(long)]
-    #[orca(
-        default,
-        description = "`sweep`: table to sweep (currently only `session_events`)."
-    )]
+    #[orca(description = "`sweep`: table to sweep (currently only `session_events`).")]
     #[arg(help = "`sweep`: table to sweep (currently only `session_events`)")]
     pub table: Option<String>,
     #[arg(long)]

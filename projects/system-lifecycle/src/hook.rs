@@ -44,33 +44,33 @@ pub fn cmd_hook(action: HookAction, env: &contract::config::OrcaEnv) -> Result<(
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca(default)]
 struct HookInput {
-    #[serde(deserialize_with = "string_or_none")]
+    #[orca(deserialize_with = "string_or_none")]
     session_id: Option<String>,
-    #[serde(deserialize_with = "string_or_none")]
+    #[orca(deserialize_with = "string_or_none")]
     cwd: Option<String>,
-    #[serde(deserialize_with = "string_or_none")]
+    #[orca(deserialize_with = "string_or_none")]
     prompt: Option<String>,
-    #[serde(deserialize_with = "string_or_none")]
+    #[orca(deserialize_with = "string_or_none")]
     transcript_path: Option<String>,
-    #[serde(deserialize_with = "string_or_none")]
+    #[orca(deserialize_with = "string_or_none")]
     hook_event_name: Option<String>,
-    #[serde(deserialize_with = "tool_input_or_default")]
+    #[orca(deserialize_with = "tool_input_or_default")]
     tool_input: ToolInput,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca(default)]
 struct ToolInput {
-    #[serde(deserialize_with = "string_or_none")]
+    #[orca(deserialize_with = "string_or_none")]
     command: Option<String>,
-    #[serde(deserialize_with = "string_or_none")]
+    #[orca(deserialize_with = "string_or_none")]
     file_path: Option<String>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
-#[serde(untagged)]
+#[orca(untagged)]
 enum StringOrOther {
     Text(String),
     Other(serde::de::IgnoredAny),
@@ -84,7 +84,7 @@ fn string_or_none<'de, D: Deserializer<'de>>(d: D) -> Result<Option<String>, D::
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
-#[serde(untagged)]
+#[orca(untagged)]
 enum ToolInputOrOther {
     Input(ToolInput),
     Other(serde::de::IgnoredAny),
@@ -146,34 +146,34 @@ impl SessionRecord {
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone)]
 struct StopDecision {
-    #[serde(rename = "continue")]
+    #[orca(rename = "continue")]
     proceed: bool,
-    #[serde(rename = "stopReason")]
+    #[orca(rename = "stopReason")]
     stop_reason: String,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca(default)]
 struct TranscriptEntry {
-    #[serde(rename = "type", deserialize_with = "string_or_none")]
+    #[orca(rename = "type", deserialize_with = "string_or_none")]
     kind: Option<String>,
     message: Option<TranscriptMessage>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca(default)]
 struct TranscriptMessage {
-    #[serde(deserialize_with = "string_or_none")]
+    #[orca(deserialize_with = "string_or_none")]
     role: Option<String>,
     content: Option<Vec<TranscriptBlock>>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca(default)]
 struct TranscriptBlock {
-    #[serde(rename = "type", deserialize_with = "string_or_none")]
+    #[orca(rename = "type", deserialize_with = "string_or_none")]
     kind: Option<String>,
-    #[serde(deserialize_with = "string_or_none")]
+    #[orca(deserialize_with = "string_or_none")]
     text: Option<String>,
 }
 

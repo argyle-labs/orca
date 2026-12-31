@@ -677,7 +677,7 @@ fn rollout_row(p: &PlanSummary) -> crate::model::Row {
             "{} {} · {}",
             artifact_name(&p.artifact),
             p.version,
-            p.channel.as_marker()
+            p.channel.as_str()
         )),
         txt(&format!(
             "{} healthy · {} failed · {} held{ring}",
@@ -696,11 +696,11 @@ fn rollout_row(p: &PlanSummary) -> crate::model::Row {
 
 fn release_row(w: &ReleaseWatch) -> crate::model::Row {
     row(
-        ItemKey::of(&[artifact_name(&w.artifact), w.channel.as_marker()]),
+        ItemKey::of(&[artifact_name(&w.artifact), w.channel.as_str()]),
         txt(&format!(
             "{} · {}",
             artifact_name(&w.artifact),
-            w.channel.as_marker()
+            w.channel.as_str()
         )),
         txt(w.latest.as_deref().unwrap_or("no release seen")),
         RowParts {

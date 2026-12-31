@@ -14,7 +14,7 @@ pub struct SearxngConfig {
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, no_clone, rename_all = "camelCase")]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 struct SearxngRow {
     base_url: String,
 }
@@ -69,7 +69,7 @@ struct SearxngResponse {
 struct SearxngResult {
     url: String,
     title: String,
-    #[serde(default)]
+    #[orca(default)]
     content: String,
     engine: String,
 }

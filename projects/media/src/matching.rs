@@ -31,7 +31,6 @@ impl Default for MatchPolicy {
 #[derive::orca_struct(no_schema, eq, verbatim)]
 pub struct MatchTarget {
     pub title: String,
-    #[serde(default)]
     pub creator: Option<String>,
 }
 
@@ -39,7 +38,6 @@ pub struct MatchTarget {
 pub struct MatchCandidate {
     pub id: String,
     pub title: String,
-    #[serde(default)]
     pub creator: Option<String>,
 }
 
@@ -54,7 +52,6 @@ pub enum RejectReason {
 pub struct Verdict {
     pub candidate_id: String,
     pub accepted: bool,
-    #[serde(default)]
     pub reason: Option<RejectReason>,
 }
 

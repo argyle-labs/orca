@@ -1243,12 +1243,12 @@ impl StreamResponse {
 pub struct Response {
     pub status: u16,
     pub headers: HashMap<String, String>,
-    #[serde(flatten)]
+    #[orca(flatten)]
     pub body: ResponseBody,
 }
 
 #[derive::orca_struct(no_schema, verbatim)]
-#[serde(untagged)]
+#[orca(untagged)]
 pub enum ResponseBody {
     Json { json: UpstreamJson },
     Text { text: String },
