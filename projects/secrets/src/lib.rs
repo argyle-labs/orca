@@ -231,6 +231,10 @@ pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
             "DELETE FROM secret_grants WHERE secret_name = ?1",
             rusqlite::params![name],
         )?;
+        conn.execute(
+            "DELETE FROM secret_user_grants WHERE secret_name = ?1",
+            rusqlite::params![name],
+        )?;
         if r.backend == "inline" {
             let _ = settings::secret_delete(conn, name)?;
         }
@@ -482,6 +486,39 @@ pub fn revoke(conn: &Connection, holder: &str, secret_name: &str) -> Result<bool
         rusqlite::params![holder, secret_name],
     )?;
     Ok(n > 0)
+}
+
+pub fn grant_user(
+    conn: &Connection,
+    user_id: &str,
+    secret_name: &str,
+    granted_by: &str,
+) -> Result<bool> {
+    if get(conn, secret_name)?.is_none() {
+        anyhow::bail!("secret '{secret_name}' does not exist");
+    }
+    let n = conn.execute(
+        "INSERT INTO secret_user_grants (user_id, secret_name, granted_by) VALUES (?1, ?2, ?3)
+         ON CONFLICT(user_id, secret_name) DO NOTHING",
+        rusqlite::params![user_id, secret_name, granted_by],
+    )?;
+    Ok(n > 0)
+}
+
+pub fn revoke_user(conn: &Connection, user_id: &str, secret_name: &str) -> Result<bool> {
+    let n = conn.execute(
+        "DELETE FROM secret_user_grants WHERE user_id = ?1 AND secret_name = ?2",
+        rusqlite::params![user_id, secret_name],
+    )?;
+    Ok(n > 0)
+}
+
+pub fn list_user_grants(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT user_id, secret_name FROM secret_user_grants ORDER BY user_id, secret_name",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    utils::rows::collect_readable(rows).map_err(Into::into)
 }
 
 pub fn list_grants(conn: &Connection) -> Result<Vec<SecretGrant>> {

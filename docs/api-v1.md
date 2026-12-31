@@ -203,7 +203,7 @@ list, get, create, patch, bulk patch, delete. Reads need `admin`, writes need
 | `path` | the value's path in its source; empty for `inline` |
 | `description` | free text |
 | `updatedAt` | when it last changed |
-| `grants` | who may read the value besides the plugin whose namespace holds it |
+| `grants` | who may read the value besides the plugin whose namespace holds it: a `workload` by name or a `user` by id |
 
 `value` is write-only: it is accepted by create and by a patch of one secret
 and never returned. Filters: `name`, `source`. Find a secret's `id` by name with
@@ -271,6 +271,25 @@ deleted. Filters: `username`, `role`, `state`.
 and returns its secret once. Its role is `super-admin`, `admin` or `read` and
 never above the user's or the caller's. On a host with no tokens yet, a
 loopback caller may mint the first one.
+
+## Session
+
+Singleton `sessions`: `/v1/sessions`, `sessions_<verb>`, `orca sessions
+<verb>`; create and delete. Any caller may use them.
+
+| Field | Meaning |
+|---|---|
+| `userId` | the signed-in user's id |
+| `username` | the signed-in user's name |
+| `role` | the user's role |
+| `expiresAt` | when the session ends, 24 hours after it starts |
+
+Create takes `username` and a write-only `password` (or `--password-stdin`),
+signs the operator in on this host and keeps the session at
+`$ORCA_HOME/session`, revoking the one it replaces. Delete signs it out and
+removes the file. Credentials for providers such as Anthropic, GitHub and
+Atlassian are secrets: create one with `orca secrets create` and grant it to a
+user with a `user` grant.
 
 ## Seams
 

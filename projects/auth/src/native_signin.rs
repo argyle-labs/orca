@@ -1,7 +1,12 @@
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use utils::sync::LockExt;
+
+fn pkce_challenge(verifier: &str) -> String {
+    utils::encoding::base64url_encode(Sha256::digest(verifier.as_bytes()).as_slice())
+}
 
 pub const DEFAULT_REDIRECT_URI: &str = "keelhaven://signin";
 pub const DEFAULT_CLIENT: &str = "Keelhaven";
@@ -297,7 +302,7 @@ fn redeem_at(
         .ok_or(NativeSigninError::UnknownCode)?;
     if !PKCE_VERIFIER_LEN.contains(&code_verifier.len())
         || !code_verifier.chars().all(is_unreserved)
-        || crate::oauth::pkce_challenge(code_verifier) != pending.authorize.code_challenge
+        || pkce_challenge(code_verifier) != pending.authorize.code_challenge
     {
         return Err(NativeSigninError::InvalidVerifier);
     }
@@ -362,7 +367,7 @@ mod tests {
 
     #[test]
     fn the_challenge_matches_the_rfc_7636_example() {
-        assert_eq!(crate::oauth::pkce_challenge(VERIFIER), CHALLENGE);
+        assert_eq!(pkce_challenge(VERIFIER), CHALLENGE);
     }
 
     #[test]

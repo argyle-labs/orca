@@ -366,7 +366,6 @@ const RC11_DECODED_OUTPUTS: &[(&str, &str)] = &[
 ];
 
 const RC11_CONTROLLER_LIMITS: &[&str] = &[
-    "auth.login",
     "config.detail",
     "config.list",
     "config.source.diff",

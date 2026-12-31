@@ -3766,7 +3766,6 @@ dependencies = [
  "orca-utils",
  "orca-workspace-hack",
  "rand 0.10.5",
- "rpassword",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3774,7 +3773,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "url",
 ]
 
 [[package]]

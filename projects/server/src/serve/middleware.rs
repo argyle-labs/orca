@@ -281,7 +281,7 @@ const OPTIONAL_AUTH_PATHS: &[&str] = &["/api/auth/web/signout", "/api/discovery"
 
 const BOOTSTRAP_ALLOWED_TOOL: &str = "/api/v1/users.tokens.create";
 
-const LOGIN_TOOL_PATH: &str = "/api/v1/auth.login";
+const LOGIN_TOOL_PATH: &str = "/api/v1/sessions.create";
 
 fn declared_auth(path: &str) -> Option<RouteAuth> {
     dispatch::routes::declared(path).map(|entry| entry.auth)

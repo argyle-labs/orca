@@ -34,10 +34,8 @@ tokio = { workspace = true, features = ["rt", "sync", "time"] }
 clap = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
-url = { workspace = true }
 rusqlite = { workspace = true }
 argon2 = { workspace = true }
-rpassword = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]

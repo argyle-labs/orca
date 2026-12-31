@@ -63,7 +63,8 @@ Core domains (always present). Verbs shown are representative — use
 |---|---|---|
 | `secrets` | list, detail, upsert, delete | encrypted secret store |
 | `users` | list, get, create, patch, bulk-patch, delete, tokens create | users, invites, their roles, profiles and API tokens |
-| `auth` | login, logout | session auth (`auth.session` and `auth.trusted_proxies` sub-nouns manage provider credentials and the proxies whose X-Forwarded-For is believed) |
+| `sessions` | create, delete | sign this host's CLI in and out (`$ORCA_HOME/session`) |
+| `auth` | trusted_proxies | the proxies whose X-Forwarded-For is believed; provider credentials (Anthropic, GitHub, Atlassian) are `secrets` granted to a user |
 | `pki` | list, create | CA / peer certificate material |
 | `account` | list, detail, create, update, delete, rotate, recover, verify | credentials on every unit; `account.holder` records which units hold a credential, `account.rotation` lists the rotation journal |
 

@@ -591,7 +591,7 @@ fn remote_ok_gate(tool: &str, remote_ok: bool, required_role: &str) -> Result<bo
     Ok(required_role != "any")
 }
 
-const MESH_ANY_ROLE_DENY: &[&str] = &["auth.login"];
+const MESH_ANY_ROLE_DENY: &[&str] = &["sessions.create", "sessions.delete"];
 
 fn inbound_is_work(method: &str, params: Option<&Value>) -> bool {
     method == crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD
@@ -4075,7 +4075,7 @@ mod tests {
         assert!(err.to_string().contains(DENIED), "got: {err}");
         let err = remote_role_gate("x.apply", Some("any"), true).unwrap_err();
         assert!(err.to_string().contains(DENIED), "got: {err}");
-        let err = remote_role_gate("auth.login", Some("any"), false).unwrap_err();
+        let err = remote_role_gate("sessions.create", Some("any"), false).unwrap_err();
         assert!(err.to_string().contains(DENIED), "got: {err}");
         assert_eq!(
             remote_role_gate("system.list", Some("any"), false).unwrap(),

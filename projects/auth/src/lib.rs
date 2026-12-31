@@ -5,8 +5,6 @@ pub mod client_addr;
 pub mod credential_generation;
 pub mod invites;
 pub mod native_signin;
-pub mod oauth;
-pub mod oauth_store;
 pub mod pki;
 pub mod secret_refs;
 pub mod secrets;

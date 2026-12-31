@@ -23,11 +23,6 @@ agent.detail
 agent.list
 agent_hook.approve
 agent_hook.list
-auth.login
-auth.logout
-auth.session.create
-auth.session.delete
-auth.session.detail
 auth.trusted_proxies.detail
 auth.trusted_proxies.update
 backup.audit
@@ -216,6 +211,8 @@ service.list
 service.overview
 service.update
 service.view
+sessions.create
+sessions.delete
 settings.get
 settings.patch
 spec.create
