@@ -365,7 +365,7 @@ it. Security scans raise each open finding as an alert and dismiss it once
 resolved, and diagnostics findings arrive through `notify.update`. Filters:
 `key`, `source`, `severity`, `actionable`, `audience`, `state`, `userId`.
 
-The rows live in `dismissable_notifications`, declared as a `db::table::Row`
+The rows live in `dismissable_notifications`, declared as a `db::table::TableRow`
 with `#[derive(SqlRow)]`; see [Table-backed resources](#table-backed-resources).
 
 ## Table-backed resources

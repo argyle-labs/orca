@@ -11,7 +11,7 @@ pub use rusqlite::Row as SqlRow;
 pub use rusqlite::types::{FromSql, Value as SqlValue};
 pub use serde_json as json;
 
-pub trait Row: Sized + Send + 'static {
+pub trait TableRow: Sized + Send + 'static {
     const TABLE: &'static str;
     const KEY: &'static str;
     const COLUMNS: &'static [&'static str];
@@ -98,11 +98,11 @@ macro_rules! json_column {
 #[derive(Debug)]
 pub struct Table<R>(PhantomData<R>);
 
-fn select<R: Row>() -> String {
+fn select<R: TableRow>() -> String {
     format!("SELECT {} FROM {}", R::COLUMNS.join(", "), R::TABLE)
 }
 
-impl<R: Row> Table<R> {
+impl<R: TableRow> Table<R> {
     pub fn all() -> Result<Vec<R>> {
         Self::matching(&[])
     }
@@ -216,7 +216,7 @@ impl<R: Row> Table<R> {
     }
 }
 
-fn checked<R: Row>(column: &str) -> Result<&'static str> {
+fn checked<R: TableRow>(column: &str) -> Result<&'static str> {
     R::COLUMNS
         .iter()
         .copied()

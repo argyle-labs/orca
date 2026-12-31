@@ -20,7 +20,6 @@ Health: orca-contract orca-server orca-storage
 IdArg: orca-container-runtime orca-storage
 Inner: orca-net orca-plugin-toolkit
 InvokeThunk: orca-contract orca-deploy-target orca-media orca-notifications orca-service orca-storage
-ListFilter: orca-container-runtime orca-notifications
 LxcExecResult: orca-plugin-toolkit orca-system-lifecycle
 LxcPushResult: orca-plugin-toolkit orca-system-lifecycle
 MappingRow: orca-db orca-plugin-toolkit

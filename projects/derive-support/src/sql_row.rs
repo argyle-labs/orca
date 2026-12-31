@@ -2,13 +2,13 @@ use proc_macro2::TokenStream as TokenStream2;
 use quote::quote;
 use syn::{Data, DeriveInput, Fields, LitStr};
 
-struct Table {
+struct TableAttr {
     name: LitStr,
     key: LitStr,
     resource: bool,
 }
 
-fn table(input: &DeriveInput) -> syn::Result<Table> {
+fn table(input: &DeriveInput) -> syn::Result<TableAttr> {
     let mut name = None;
     let mut key = None;
     let mut resource = false;
@@ -27,7 +27,7 @@ fn table(input: &DeriveInput) -> syn::Result<Table> {
         })?;
     }
     match (name, key) {
-        (Some(name), Some(key)) => Ok(Table {
+        (Some(name), Some(key)) => Ok(TableAttr {
             name,
             key,
             resource,
@@ -55,7 +55,7 @@ fn read_only(field: &syn::Field) -> syn::Result<bool> {
 }
 
 pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
-    let Table {
+    let TableAttr {
         name,
         key,
         resource,
@@ -114,7 +114,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     Ok(quote! {
         #store
 
-        impl ::db::table::Row for #ident {
+        impl ::db::table::TableRow for #ident {
             const TABLE: &'static str = #name;
             const KEY: &'static str = #key;
             const COLUMNS: &'static [&'static str] = &[#(#columns),*];
