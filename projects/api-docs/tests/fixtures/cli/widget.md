@@ -17,7 +17,7 @@ List widgets
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--all` | `flag` | no | `false` | Include retired widgets |
+| `--all` | `flag` | no |  | Include retired widgets |
 
 ## Example
 
