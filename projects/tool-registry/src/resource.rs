@@ -1247,6 +1247,20 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn no_since_entry_carries_the_placeholder_version() {
+        let placeholders: Vec<String> = recorded_since()
+            .into_iter()
+            .filter(|(_, since)| since == "0.0.0")
+            .map(|(path, _)| path)
+            .collect();
+        assert!(
+            placeholders.is_empty(),
+            "since.json entries stamped 0.0.0: {placeholders:?}"
+        );
+        assert_ne!(env!("CARGO_PKG_VERSION"), "0.0.0");
+    }
+
     static PLANS: Mutex<Vec<BulkPlanRecord>> = Mutex::new(Vec::new());
     static RUNNING: AtomicUsize = AtomicUsize::new(0);
     static PEAK: AtomicUsize = AtomicUsize::new(0);

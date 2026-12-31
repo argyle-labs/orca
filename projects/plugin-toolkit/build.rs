@@ -1,6 +1,8 @@
 fn main() {
-    let version = build_env::release_version().unwrap_or_else(|| "0.0.0-dev".to_owned());
-    println!("cargo:rustc-env=ORCA_PLUGIN_RELEASE_VERSION={version}");
-    println!("cargo:rerun-if-env-changed={}", build_env::RELEASE_VERSION);
+    let kind = build_env::build_kind();
+    let suffix = kind.version_suffix(build_env::build_sha().as_deref());
+    println!("cargo:rustc-env=ORCA_PLUGIN_VERSION_SUFFIX={suffix}");
+    println!("cargo:rerun-if-env-changed={}", build_env::BUILD_KIND);
+    println!("cargo:rerun-if-env-changed={}", build_env::BUILD_SHA);
     println!("cargo:rerun-if-changed=build.rs");
 }

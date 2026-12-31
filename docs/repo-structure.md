@@ -149,27 +149,28 @@ Dev builds are incremental: sccache caches dependency crates only, while
 workspace crates reuse incremental state in `target/`. Reclaim space from a
 single crate with `cargo clean -p <crate>`. CI builds with `CARGO_INCREMENTAL=0`.
 
-Version stamping: the release tag is the only version source. The workspace
-`version` in `Cargo.toml` is the placeholder `0.0.0` and never changes, so tags
-no longer match the manifest: `v0.3.1` is built from a tree whose `Cargo.toml`
-says `0.0.0`. `Cargo.toml` and `Cargo.lock` are identical in CI and release
-builds, so a release reuses the cached compiled crates. Only `orca-server`'s
-`build.rs` stamps `ORCA_VERSION`, reading `ORCA_RELEASE_VERSION` at build time
-(trimmed, one leading `v` stripped, empty treated as unset), so only that crate
-rebuilds for a new version. A release build (`ORCA_RELEASE_VERSION` exported
-from the tag by the release actions) reports the release; CI builds pin
-`0.0.0-dev+gci`. A local release-profile build reports `0.0.0-dev+g<sha>` and
-rebuilds on HEAD/ref changes. A non-release build reports `0.0.0-dev+local`
-and does not watch git, so commits never rebuild it. A `0.0.0-dev*` build is
-never treated as older than a release: self-update, fleet update and the
-"update available" views leave it alone, and only an explicit `--version`
-replaces it. `plugin-toolkit`'s build script stamps every plugin with the same normalized
-`ORCA_RELEASE_VERSION` (through `orca-build-env`, rebuilt when it changes), or
-`0.0.0-dev` when unset; `Plugin::named` applies it and plugins never set a version. Crate
-publishing writes the tag version into `Cargo.toml` in `job-release-crates`
-only, after the release build.
-`orca openapi emit` writes the version without the `-dev+g<sha>` suffix so the
-committed spec does not change per commit. It sorts every object key, so the output is byte-stable
+Version stamping: `Cargo.toml` carries the real version. `[workspace.package]
+`version` is the next release (the tag after the latest one), and every
+internal path dependency pins `=<that version>`. The release workflow refuses a
+tag `vX.Y.Z` unless the workspace version is `X.Y.Z`, then opens a PR on `main`
+bumping it to the next patch version. Version fields are excluded from CI crate
+hashes (`crate-hashes`) and from `scripts/prepush-scope.sh`, so a version-only
+commit rebuilds and retests nothing. Every crate reports `CARGO_PKG_VERSION`;
+`orca-server`'s `build.rs` stamps `ORCA_VERSION` and `ORCA_BUILD_KIND` from
+`orca-build-env`. A release build (`ORCA_BUILD_KIND=release`, exported by the
+release actions) reports the plain version. Any other build is a dev build and
+reports `<version>-dev+g<sha>`: CI pins `ORCA_BUILD_SHA=ci`, a local
+release-profile build reads the sha from git and rebuilds on HEAD/ref changes,
+and a non-release-profile build reports `<version>-dev+local` without watching
+git. Self-update compares a dev build by its base version, ignoring the `-dev`
+marker: it offers a release newer than that base and skips one at or below it.
+Every binary entry point sets its build kind (`utils::set_build_kind!()`, or
+`Plugin::serve` for plugins); a test enforces it. Plugins pass
+`plugin_toolkit::plugin_version!()` as the required second argument of
+`Plugin::named`; it expands to the plugin's own `CARGO_PKG_VERSION` with the
+same dev marker.
+`orca openapi emit` writes the API version (`1`) as `info.version`, so the
+committed spec does not change per commit or per release. It sorts every object key, so the output is byte-stable
 across builds. `orca openapi emit > openapi.json` writes it at the repo root, and
 the `orca-server` integration test `the_committed_root_spec_matches_emit` fails
 when the committed file drifts. `orca package build` normalises the

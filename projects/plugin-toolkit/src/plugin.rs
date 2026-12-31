@@ -48,13 +48,25 @@ fn is_namespace_prefix(prefix: &str) -> bool {
     })
 }
 
-pub(crate) const PLUGIN_VERSION: &str = env!("ORCA_PLUGIN_RELEASE_VERSION");
+const VERSION_SUFFIX: &str = env!("ORCA_PLUGIN_VERSION_SUFFIX");
+
+#[macro_export]
+macro_rules! plugin_version {
+    () => {
+        $crate::plugin::stamped_version(env!("CARGO_PKG_VERSION"))
+    };
+}
+
+#[must_use]
+pub fn stamped_version(package_version: &str) -> String {
+    format!("{package_version}{VERSION_SUFFIX}")
+}
 
 impl Plugin {
-    pub fn named(name: impl Into<String>) -> Self {
+    pub fn named(name: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             name: name.into(),
-            version: PLUGIN_VERSION.to_owned(),
+            version: version.into(),
             prefixes: Vec::new(),
             defs: Vec::new(),
             dispatchers: Vec::new(),
@@ -811,6 +823,7 @@ impl Plugin {
     }
 
     pub fn serve(self) -> anyhow::Result<()> {
+        utils::set_build_kind!();
         #[cfg(feature = "http")]
         tls::ensure_crypto_provider();
         serve(self.into_spec(&tool_registry::INVENTORY_DISPATCHER)?)
@@ -939,7 +952,7 @@ mod tests {
     #[test]
     fn prefixes_default_to_the_plugin_name() {
         assert_eq!(
-            Plugin::named("agents")
+            Plugin::named("agents", crate::plugin_version!())
                 .into_spec(&tool_registry::INVENTORY_DISPATCHER)
                 .unwrap()
                 .prefixes,
@@ -949,7 +962,7 @@ mod tests {
 
     #[test]
     fn explicit_tools_override_the_default_prefix() {
-        let spec = Plugin::named("arr")
+        let spec = Plugin::named("arr", crate::plugin_version!())
             .tools(["sonarr.", "radarr."])
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1029,7 +1042,7 @@ mod tests {
 
     #[cfg(feature = "containers")]
     fn runtime_capabilities(runtime: DemoRuntime) -> Vec<String> {
-        let spec = Plugin::named("docker")
+        let spec = Plugin::named("docker", crate::plugin_version!())
             .container_runtime(runtime)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1054,7 +1067,7 @@ mod tests {
         for bad in [
             "", ".", "..", "sonarr", "a..b.", ".a.", "a b.", "a.\t", "Sonarr.", "a/b.",
         ] {
-            let err = Plugin::named("arr")
+            let err = Plugin::named("arr", crate::plugin_version!())
                 .tools([bad])
                 .validate()
                 .expect_err(&format!("{bad:?} must be rejected"));
@@ -1064,7 +1077,7 @@ mod tests {
 
     #[test]
     fn tools_accepts_dotted_namespaces() {
-        let spec = Plugin::named("arr")
+        let spec = Plugin::named("arr", crate::plugin_version!())
             .tools(["sonarr.", "media.sonarr.", "home_assistant.", "pocket-id."])
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1075,14 +1088,17 @@ mod tests {
     }
 
     #[test]
-    fn a_plugin_is_stamped_with_the_build_release_version() {
-        assert_eq!(Plugin::named("x").version, PLUGIN_VERSION);
-        assert_ne!(PLUGIN_VERSION, "0");
+    fn a_plugin_reports_its_package_version_with_the_build_kind() {
+        assert_eq!(
+            Plugin::named("x", crate::plugin_version!()).version,
+            format!("{}{VERSION_SUFFIX}", env!("CARGO_PKG_VERSION"))
+        );
+        assert!(VERSION_SUFFIX.is_empty() || VERSION_SUFFIX.starts_with("-dev+"));
     }
 
     #[test]
     fn one_plugin_advertises_service_and_two_media_facets() {
-        let spec = Plugin::named("audiobookshelf")
+        let spec = Plugin::named("audiobookshelf", crate::plugin_version!())
             .service(DemoService)
             .media(DemoMedia {
                 media_type: MediaType::Audiobooks,
@@ -1109,7 +1125,7 @@ mod tests {
 
     #[test]
     fn composed_dispatch_routes_each_facet_and_falls_through() {
-        let spec = Plugin::named("audiobookshelf")
+        let spec = Plugin::named("audiobookshelf", crate::plugin_version!())
             .media(DemoMedia {
                 media_type: MediaType::Audiobooks,
             })
@@ -1130,7 +1146,7 @@ mod tests {
 
     #[test]
     fn media_seam_verbs_dispatch_through_the_facet() {
-        let spec = Plugin::named("audiobookshelf")
+        let spec = Plugin::named("audiobookshelf", crate::plugin_version!())
             .media(DemoMedia {
                 media_type: MediaType::Audiobooks,
             })
@@ -1189,7 +1205,7 @@ mod tests {
 
     #[test]
     fn security_facet_advertises_and_routes_its_prefix() {
-        let spec = Plugin::named("sec")
+        let spec = Plugin::named("sec", crate::plugin_version!())
             .security(DemoScanner("img"))
             .security(DemoScanner("img.x"))
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
@@ -1220,7 +1236,7 @@ mod tests {
 
     #[test]
     fn a_duplicate_scanner_name_is_refused() {
-        let err = Plugin::named("sec")
+        let err = Plugin::named("sec", crate::plugin_version!())
             .security(DemoScanner("img"))
             .security(DemoScanner("img"))
             .validate()
@@ -1234,7 +1250,7 @@ mod tests {
 
     #[test]
     fn tool_calls_apply_to_backends_added_after_them() {
-        let spec = Plugin::named("security")
+        let spec = Plugin::named("security", crate::plugin_version!())
             .tool_calls(&["guest.read_packages"])
             .security(DemoScanner("img"))
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
@@ -1246,7 +1262,7 @@ mod tests {
 
     #[test]
     fn tool_calls_are_declared_on_every_backend_def() {
-        let spec = Plugin::named("security")
+        let spec = Plugin::named("security", crate::plugin_version!())
             .security(DemoScanner("img"))
             .security(DemoScanner("os-pkg"))
             .tool_calls(&["system.topology", "guest.read_packages"])
@@ -1294,7 +1310,7 @@ mod tests {
     #[test]
     fn account_facet_scrubs_secret_bearing_ops() {
         const VALUE: &str = "facet-s3cr3t-0123456789";
-        let spec = Plugin::named("prowlarr")
+        let spec = Plugin::named("prowlarr", crate::plugin_version!())
             .account(DemoAccount)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1319,7 +1335,7 @@ mod tests {
 
     #[test]
     fn account_facet_advertises_and_routes_its_prefix() {
-        let spec = Plugin::named("prowlarr")
+        let spec = Plugin::named("prowlarr", crate::plugin_version!())
             .account(DemoAccount)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1389,7 +1405,7 @@ mod tests {
 
     #[test]
     fn template_kind_facet_advertises_and_routes_its_prefix() {
-        let spec = Plugin::named("compose")
+        let spec = Plugin::named("compose", crate::plugin_version!())
             .template_kind(DemoTemplateKind)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1469,7 +1485,7 @@ mod tests {
 
     #[test]
     fn network_facets_advertise_their_domains_and_route_their_ops() {
-        let spec = Plugin::named("edge")
+        let spec = Plugin::named("edge", crate::plugin_version!())
             .route_realizer(DemoRealizer)
             .rule_provider(DemoRules)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
@@ -1510,7 +1526,7 @@ mod tests {
 
     #[test]
     fn a_provider_facet_serves_its_seam_under_the_given_domain() {
-        let spec = Plugin::named("edge")
+        let spec = Plugin::named("edge", crate::plugin_version!())
             .provider_facet(contract::network::NETWORK_DOMAIN, DemoRules)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();

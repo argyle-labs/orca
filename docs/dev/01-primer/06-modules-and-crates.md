@@ -135,8 +135,8 @@ modules (and tests) need to share.
 
 Cargo runs a crate's `build.rs` (if present) before compiling it. The script can
 print `cargo:` directives that change how the crate compiles.
-[`projects/server/build.rs`](../../../projects/server/build.rs) resolves the
-release version and prints `cargo:rustc-env=ORCA_VERSION=<version>`; the crate
+[`projects/server/build.rs`](../../../projects/server/build.rs) stamps
+`CARGO_PKG_VERSION` with the build kind and prints `cargo:rustc-env=ORCA_VERSION=<version>`; the crate
 reads it at compile time with
 
 ```rust

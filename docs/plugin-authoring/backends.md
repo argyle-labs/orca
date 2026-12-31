@@ -17,7 +17,7 @@ plugin_toolkit::instrument::bootstrap!();
 use plugin_toolkit::plugin::Plugin;
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
-    Plugin::named("onepassword")
+    Plugin::named("onepassword", plugin_toolkit::plugin_version!())
         .secrets(onepassword::OnePasswordBackend::new("onepassword"))
         .serve()
 }
@@ -54,11 +54,11 @@ that implements the matching `contract` trait (see
 [`../../projects/plugin-toolkit/src/plugin.rs`](../../projects/plugin-toolkit/src/plugin.rs)):
 
 ```rust
-Plugin::named("audiobookshelf")
+Plugin::named("audiobookshelf", plugin_toolkit::plugin_version!())
     .service(AudiobookshelfBackend::new("audiobookshelf"))
     .serve()
 
-Plugin::named("smb")
+Plugin::named("smb", plugin_toolkit::plugin_version!())
     .storage(SmbBackend::new("smb"))
     .serve()
 ```

@@ -252,10 +252,13 @@ const DEFAULT_TMP_DIR: &str = "/data/local/tmp";
 const DEFAULT_TMP_DIR: &str = "/tmp";
 
 pub const KNOWN: &[&str] = &[
+    "ORCA_ACTIONS_DIR",
     "ORCA_ADMIN_PUBKEY",
     "ORCA_API",
     "ORCA_API_URL",
+    "ORCA_BUILD_KIND",
     "ORCA_BUILD_NUMBER",
+    "ORCA_BUILD_SHA",
     "ORCA_BUILD_TARGET",
     "ORCA_CODESIGN_IDENTIFIER",
     "ORCA_CODESIGN_KEYCHAIN",
@@ -288,7 +291,6 @@ pub const KNOWN: &[&str] = &[
     "ORCA_RELEASE_LIB_SOURCED",
     "ORCA_RELEASE_SIGNING_KEY",
     "ORCA_RELEASE_TOKEN",
-    "ORCA_RELEASE_VERSION",
     "ORCA_ROOT",
     "ORCA_SERVICE_BIN",
     "ORCA_SKIP_SHA",
