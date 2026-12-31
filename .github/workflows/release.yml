@@ -20,7 +20,6 @@ env:
   TAG: ${{ github.event.release.tag_name || inputs.version }}
   CARGO_TERM_COLOR: always
   CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-  CARGO_REGISTRIES_GITEA_INDEX: sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/
 
 jobs:
   version:
@@ -303,24 +302,6 @@ jobs:
             echo "GitHub mirror dispatched: ${run:-see the Mirror to GitHub workflow}."
             echo "A failed mirror opens a Gitea issue."
           } >> "$GITHUB_STEP_SUMMARY"
-
-  crates:
-    needs: publish
-    runs-on: ci-large
-    container:
-      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
-      credentials:
-        username: ${{ secrets.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_REGISTRY_TOKEN }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - name: Publish crates
-        uses: argyle-labs/.github/.github/actions/job-release-crates@main
-        with:
-          tag: ${{ env.TAG }}
-          registry-token: ${{ secrets.CI_REGISTRY_TOKEN }}
 
   eslint-config:
     needs: publish

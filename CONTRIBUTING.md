@@ -104,3 +104,6 @@ obvious from the diff.
 Releases are **user-owned**. Do not run `make release`, `make deploy`, or
 `gh release create` as part of a contribution, and never push tags. The release
 pipeline builds each published prerelease once and promotes it to stable without a rebuild; see `.github/workflows/release.yml`.
+Releases ship the orca binary and plugin artifacts only; crates are not
+published to any registry. Plugins depend on orca from git main:
+`plugin-toolkit = { git = "https://github.com/argyle-labs/orca", branch = "main" }`.
