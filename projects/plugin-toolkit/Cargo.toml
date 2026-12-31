@@ -118,10 +118,6 @@ wiremock = { workspace = true }
 utils = { workspace = true, features = ["test-scope"] }
 
 [[test]]
-name = "doc_authoring_anchor"
-required-features = ["full"]
-
-[[test]]
 name = "default_tool_prefix"
 required-features = ["full"]
 
