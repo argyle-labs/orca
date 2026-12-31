@@ -58,7 +58,6 @@ ServerRow: orca-mcp orca-plugin-toolkit
 Session: orca-auth orca-contract orca-conversation orca-plugin-loader
 Severity: orca-contract orca-notifications
 Share: orca-storage orca-system-storage
-ShareRow: orca-namespace orca-system-storage
 State: orca-auth orca-notifications
 Target: orca-deploy-target orca-dispatch orca-mesh orca-plugin-loader
 ToolCall: orca-contract orca-plugin-proto
