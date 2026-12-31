@@ -15,41 +15,6 @@ pub use inventory;
 
 use crate::invocation_scope::BackendCall;
 
-#[must_use]
-#[inline(never)]
-pub fn link() -> Vec<&'static str> {
-    [
-        crate::agent_host::AgentHostOp::link(),
-        crate::app_logs::AppLogProviderOp::link(),
-        crate::account::AccountProviderOp::link(),
-        crate::change_host::ChangeHostOp::link(),
-        crate::cluster_roster::ClusterRosterOp::link(),
-        crate::diagnostics::DiagnosticsProviderOp::link(),
-        crate::guest_exec::GuestExecOp::link(),
-        crate::host_facts::HostFactsProviderOp::link(),
-        crate::host_reclaim::HostReclaimProviderOp::link(),
-        crate::notification_source::NotificationSourceOp::link(),
-        crate::model_backend::ModelBackendProviderOp::link(),
-        crate::network::ProviderSeamOp::link(),
-        crate::permissions::PermissionsProviderOp::link(),
-        crate::release_host::ReleaseHostOp::link(),
-        crate::route::RouteRealizerOp::link(),
-        crate::runner_host::RunnerHostOp::link(),
-        crate::secrets_backend::SecretsBackendOp::link(),
-        crate::service_identity::ServiceIdentityProviderOp::link(),
-        crate::security::SecurityScannerOp::link(),
-        crate::subprocess_env::EnvProviderOp::link(),
-        crate::template_kind::TemplateKindProviderOp::link(),
-        crate::topology::TopologyCollectorOp::link(),
-        crate::tunnel::TunnelProviderOp::link(),
-        crate::ups::UpsProviderOp::link(),
-        crate::vpn::VpnProviderOp::link(),
-        crate::web::WebProviderOp::link(),
-        crate::unit::UnitProviderOp::link(),
-    ]
-    .concat()
-}
-
 pub type ResolvedIds = BTreeMap<String, utils::id::Id>;
 
 pub type StringPayloadThunk<E> =

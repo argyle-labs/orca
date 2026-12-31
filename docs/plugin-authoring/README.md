@@ -9,7 +9,7 @@ Orca has two plugin mechanisms:
 |---|---|---|
 | Language | Rust | any (MCP SDK) |
 | Runs | own process, spoken to over a Unix socket | external process / HTTP endpoint |
-| Tool model | `#[orca_tool]` + inventory, served by a `serve_*_plugin!` macro | MCP tools over stdio / HTTP-SSE |
+| Tool model | `#[orca::tool]` + inventory, served by a `serve_*_plugin!` macro | MCP tools over stdio / HTTP-SSE |
 | Author depends on | `plugin-toolkit` | the MCP SDK of your language |
 | When | first-party integrations, typed orca contracts | non-Rust, third-party, experimental |
 
@@ -23,12 +23,12 @@ how to *write* one.
 
 1. [Anatomy & the serve loop](native-plugin.md) — crate shape, `Cargo.toml`, the
    `serve_*_plugin!` family, the zero-tool dead-strip guard.
-2. [Registering tools](registering-tools.md) — `#[orca_tool]`, the real tool
+2. [Registering tools](registering-tools.md) — `#[orca::tool]`, the real tool
    signature, and which of the three mechanisms to use.
-3. [CRUD resources](endpoint-resource-crud.md) — `endpoint_resource!` for a
+3. [CRUD resources](endpoint-resource-crud.md) — `orca::object(table)!` for a
    stored `{list,detail,create,update,delete}` surface.
 4. [Unit-shaped resources](unit-provider.md) — containers/VMs via
-   `contract::unit::UnitProvider` (not `endpoint_resource!`).
+   `contract::unit::UnitProvider` (not `orca::object(table)!`).
 5. [Backend plugins](backends.md) — secrets / service / storage / backup.
 6. [Toolkit capabilities](toolkit-capabilities.md) — the capabilities orca
    exposes and the tools/macros the toolkit gives a plugin author.
@@ -48,7 +48,7 @@ The code snippets on these pages are pinned against real source so a renamed or
 removed symbol **fails orca CI**:
 
 - **Compiled anchor** — [`../../projects/plugin-toolkit/tests/integration/doc_authoring_anchor.rs`](../../projects/plugin-toolkit/tests/integration/doc_authoring_anchor.rs)
-  applies `#[orca_tool]` and `#[endpoint_resource]` with the documented forms,
+  applies `#[orca::tool]` and `#[orca::object(table(...))]` with the documented forms,
   imports the `serve_*_plugin!` family, and coerces every cited toolkit function
   to its documented type. `cargo nextest` compiles it in CI; a rename/removal
   breaks the build.

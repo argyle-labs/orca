@@ -13,7 +13,7 @@ doc disagree, the reference doc wins — and the lesson is a bug.
 ## Track 1 — The shape of the system
 
 - [`00-what-orca-is.md`](00-what-orca-is.md) — one binary, three surfaces, a mesh of peers. The mental model everything else hangs on.
-- `01-the-tool-macro.md` — how `#[orca_tool]` becomes a CLI subcommand, a REST route, and an MCP tool at once.
+- `01-the-tool-macro.md` — how `#[orca::tool]` becomes a CLI subcommand, a REST route, and an MCP tool at once.
 - `02-crates-and-the-spine.md` — the domain-crate model and the acyclic dependency spine.
 - `03-state-config-secrets.md` — what lives in the encrypted DB, what is read live from the host, and where secrets come from.
 - `04-the-mesh.md` — identity, pairing, mTLS, and how a verb issued here executes there.

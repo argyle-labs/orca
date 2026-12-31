@@ -1,0 +1,418 @@
+#!/usr/bin/env python3
+import re
+import sys
+from pathlib import Path
+
+OLD_CRATES = ("crate", "", "derive", "derive_tool", "derive_resource", "macro_runtime", "plugin_toolkit", "prelude")
+STRUCT_LIKE = re.compile(r"\s*(pub(\([^)]*\))?\s+)?(struct|enum|union)\s+([A-Za-z_][A-Za-z0-9_]*)")
+TRAIT_LIKE = re.compile(r"\s*(pub(\([^)]*\))?\s+)?(unsafe\s+)?trait\s")
+IMPL_LIKE = re.compile(r"\s*(unsafe\s+)?impl\b")
+OLD_NAMES = {
+    "orca_struct", "orca_tool", "orca_seam", "orca_route", "orca_async", "orca_error",
+    "endpoint_tool", "endpoint_resource", "snake_aliases", "camel_aliases", "Replicated",
+}
+REGISTRATION = re.compile(
+    r"^[ \t]*(?:[a-z_]+::)*orca_(resource|watch|subresource|sublist)!\s*\(([^;$]*?)\)\s*;[ \t]*\n(?:[ \t]*\n)?",
+    re.S | re.M,
+)
+
+
+class Stats:
+    def __init__(self):
+        self.rewritten = 0
+        self.unconverted = []
+
+
+def skip_string(text, i):
+    if text.startswith('r#"', i) or text.startswith('r"', i):
+        hashes = 0
+        j = i + 1
+        while text[j] == "#":
+            hashes += 1
+            j += 1
+        end = text.find('"' + "#" * hashes, j + 1)
+        return end + 1 + hashes
+    j = i + 1
+    while j < len(text):
+        if text[j] == "\\":
+            j += 2
+            continue
+        if text[j] == '"':
+            return j + 1
+        j += 1
+    return j
+
+
+def match_bracket(text, i):
+    pairs = {"[": "]", "(": ")", "{": "}"}
+    stack = [pairs[text[i]]]
+    j = i + 1
+    while j < len(text) and stack:
+        c = text[j]
+        if c == '"' or (c == "r" and text[j + 1 : j + 2] in ('"', "#") and not text[j - 1].isalnum()):
+            if c == "r" and not (text.startswith('r"', j) or text.startswith('r#"', j)):
+                j += 1
+                continue
+            j = skip_string(text, j)
+            continue
+        if text.startswith("//", j):
+            j = text.find("\n", j)
+            continue
+        if c == "'" and j + 2 < len(text) and text[j + 2] == "'":
+            j += 3
+            continue
+        if c in pairs:
+            stack.append(pairs[c])
+        elif stack and c == stack[-1]:
+            stack.pop()
+        j += 1
+    return j
+
+
+class Attr:
+    def __init__(self, start, end, path, args):
+        self.start, self.end, self.path, self.args = start, end, path, args
+
+    @property
+    def name(self):
+        return self.path.split("::")[-1]
+
+    def old(self):
+        parts = self.path.split("::")
+        return parts[-1] in OLD_NAMES and all(p in OLD_CRATES for p in parts[:-1])
+
+
+def parse_attr(text, i):
+    end = match_bracket(text, i + 1)
+    body = text[i + 2 : end - 1].strip()
+    m = re.match(r"([A-Za-z_][A-Za-z0-9_:]*)\s*(\((.*)\))?\s*$", body, re.S)
+    if not m:
+        return Attr(i, end, body, None)
+    return Attr(i, end, m.group(1), m.group(3))
+
+
+def attr_runs(text):
+    i = 0
+    while True:
+        i = text.find("#[", i)
+        if i < 0:
+            return
+        if text[max(0, i - 1)] == "!" or text[i - 1 : i] == "#":
+            i += 2
+            continue
+        line_start = text.rfind("\n", 0, i) + 1
+        if "//" in text[line_start:i] or text[line_start:i].strip():
+            i += 2
+            continue
+        run = []
+        j = i
+        while text.startswith("#[", j):
+            attr = parse_attr(text, j)
+            run.append(attr)
+            k = attr.end
+            while k < len(text) and text[k] in " \t\r\n":
+                k += 1
+            j = k
+        yield run, j
+        i = j
+
+
+def split_args(args):
+    out, depth, cur, k = [], 0, "", 0
+    while k < len(args):
+        c = args[k]
+        if c == '"':
+            e = skip_string(args, k)
+            cur += args[k:e]
+            k = e
+            continue
+        if c in "([{":
+            depth += 1
+        elif c in ")]}":
+            depth -= 1
+        if c == "," and depth == 0:
+            if cur.strip():
+                out.append(cur.strip())
+            cur = ""
+        else:
+            cur += c
+        k += 1
+    if cur.strip():
+        out.append(cur.strip())
+    return out
+
+
+def indent_of(text, pos):
+    line_start = text.rfind("\n", 0, pos) + 1
+    return text[line_start:pos]
+
+
+def render(prefix, name, keys, indent):
+    if not keys:
+        return f"#[{prefix}::{name}]"
+    one = f"#[{prefix}::{name}({', '.join(keys)})]"
+    if len(one) + len(indent) <= 100 and "\n" not in one:
+        return one
+    inner = "".join(f"{indent}    {k},\n" for k in keys)
+    return f"#[{prefix}::{name}(\n{inner}{indent})]"
+
+
+def rewrite_run(text, run, item_at, prefix, stats, registrations):
+    if not any(a.old() or a.name in ("derive", "replicate") for a in run):
+        return None
+    head = text[item_at : item_at + 200]
+    struct = STRUCT_LIKE.match(head)
+    trait = TRAIT_LIKE.match(head)
+    impl = IMPL_LIKE.match(head)
+    object_keys, object_needed, out = [], False, []
+    replicate = next((a for a in run if a.name == "replicate" and a.path == "replicate"), None)
+    for a in run:
+        if a is replicate:
+            continue
+        if a.name == "derive" and a.path == "derive" and a.args and replicate:
+            kept = [d for d in split_args(a.args) if d.split("::")[-1] != "Replicated"]
+            if kept != split_args(a.args):
+                stats.rewritten += 1
+            if kept:
+                out.append(f"#[derive({', '.join(kept)})]")
+            continue
+        if not a.old():
+            out.append(text[a.start : a.end])
+            continue
+        args = split_args(a.args) if a.args else []
+        stats.rewritten += 1
+        n = a.name
+        if n == "orca_struct":
+            object_needed = True
+            object_keys.extend(args)
+        elif n in ("snake_aliases", "camel_aliases"):
+            object_needed = True
+            object_keys.insert(0, f"aliases = {n.split('_')[0]}")
+        elif n == "orca_error":
+            object_needed = True
+            object_keys.insert(0, "error")
+        elif n == "endpoint_resource":
+            object_needed = True
+            object_keys.insert(0, f"table({', '.join(args)})")
+        elif n == "orca_tool":
+            out.append(render(prefix, "tool", args, ""))
+        elif n == "endpoint_tool":
+            args = [re.sub(r"^resolve\s*=", "endpoint =", x) for x in args]
+            if not any(x.startswith("endpoint") for x in args):
+                args.insert(0, "endpoint = make_client")
+            out.append(render(prefix, "tool", args, ""))
+        elif n == "orca_seam" and (trait or impl):
+            if any(x.name == "orca_async" for x in run):
+                args.insert(0, "boxed")
+            out.append(render(prefix, "seam", args, ""))
+        elif n == "orca_seam":
+            out.append(f"#[orca({a.args})]")
+        elif n == "orca_async" and any(x.name == "orca_seam" for x in run):
+            continue
+        elif n == "orca_async":
+            out.append(f"#[{prefix}::seam]")
+        elif n == "orca_route":
+            out.append(f"#[{prefix}::route({a.args})]")
+        else:
+            stats.rewritten -= 1
+            stats.unconverted.append(f"attribute {a.path}")
+            out.append(text[a.start : a.end])
+    if replicate:
+        object_needed = True
+        object_keys.append(f"replicate({replicate.args})")
+        stats.rewritten += 1
+    if struct and struct.group(4) in registrations:
+        if not object_needed:
+            object_keys.insert(0, "plain")
+        object_needed = True
+        object_keys.extend(registrations.pop(struct.group(4)))
+    indent = indent_of(text, run[0].start)
+    if object_needed:
+        out.insert(0, render(prefix, "object", object_keys, indent))
+    sep = "\n" + indent
+    return sep.join(out) + sep
+
+
+def collect_registrations(text, stats):
+    regs, subs = {}, []
+
+    def drop(m):
+        kind, body = m.group(1), m.group(2).strip()
+        if kind == "resource":
+            r = re.match(r'(collection|singleton)\s+([A-Za-z0-9_]+)\s*=\s*("[^"]+")\s*,\s*\[([^\]]*)\]', body)
+            if not r:
+                stats.unconverted.append(f"orca_resource!({body})")
+                return m.group(0)
+            keys = regs.setdefault(r.group(2), [])
+            keys.insert(0, f"resource = {r.group(3)}")
+            if r.group(1) == "singleton":
+                keys.insert(1, "singleton")
+            verbs = [v.strip() for v in r.group(4).split(",") if v.strip()]
+            keys.append(("verbs", verbs))
+        elif kind == "watch":
+            r = re.match(r'([A-Za-z0-9_]+)\s*=\s*("[^"]+")', body)
+            keys = regs.setdefault(r.group(1), [])
+            if not any(isinstance(k, str) and k.startswith("resource") for k in keys):
+                keys.insert(0, f"resource = {r.group(2)}")
+            keys.append(("verbs", ["watch"]))
+        else:
+            r = re.match(r'([A-Za-z0-9_:]+)\s*=\s*"([^"]+)"\s*/\s*"([^"]+)"', body)
+            subs.append((r.group(1), r.group(2), r.group(3), kind == "sublist"))
+        stats.rewritten += 1
+        return ""
+
+    text = REGISTRATION.sub(drop, text)
+    for child, parent, sub, listed in subs:
+        owner = next(
+            (t for t, keys in regs.items() if f'resource = "{parent}"' in keys),
+            None,
+        )
+        if owner is None:
+            key = "sublist_of" if listed else "sub_of"
+            regs.setdefault(child, []).append(f'{key} = "{parent}/{sub}"')
+            continue
+        regs[owner].append(f"{'sublist' if listed else 'sub'}({sub} = {child})")
+    for ty, keys in regs.items():
+        verbs = [v for k in keys if isinstance(k, tuple) for v in k[1]]
+        flat = [k for k in keys if isinstance(k, str)]
+        if verbs:
+            flat.insert(2 if "singleton" in flat else 1, f"verbs({', '.join(verbs)})")
+        regs[ty] = flat
+    return text, regs
+
+
+def prune_use(stmt):
+    body = re.match(r"(\s*(?:pub(?:\([^)]*\))? )?use )(.*);(\s*)$", stmt, re.S)
+    if not body:
+        return stmt
+    lead, tree, trail = body.groups()
+    tree = re.sub(r"\s+", " ", tree).strip()
+    root = tree.split("::")[0]
+    if root in ("derive", "derive_tool", "derive_resource", "verb_shape", "derive_support"):
+        if "{" not in tree and tree.split("::")[-1] in OLD_NAMES:
+            return ""
+    m = re.match(r"(.*)::\{(.*)\}$", tree)
+    if m:
+        items = [x.strip() for x in m.group(2).split(",") if x.strip()]
+        kept = [x for x in items if x.split(" as ")[0] not in OLD_NAMES]
+        if not kept:
+            return ""
+        if kept != items:
+            inner = kept[0] if len(kept) == 1 and "{" not in kept[0] else "{" + ", ".join(kept) + "}"
+            return f"{lead}{m.group(1)}::{inner};{trail}"
+    elif tree.split("::")[-1] in OLD_NAMES and tree.split("::")[0] in OLD_CRATES:
+        return ""
+    return stmt
+
+
+PATHS = [
+    (r"#\[(?:[a-z_]+::)*orca_seam\(", "#[orca("),
+    (r"\bverb_shape::", "orca_macros_impl::verb_shape::"),
+    (r"\bderive_support::", "orca_macros_impl::"),
+    (r"\bmacro_runtime::", "orca::"),
+    (r"\bextern crate macro_runtime\b", "extern crate orca"),
+    (r"crate\s*=\s*::macro_runtime\b", "crate = ::orca"),
+]
+
+
+def rewrite_rust(text, prefix, stats):
+    text = re.sub(r"\b(?:derive|derive_tool|derive_resource|macro_runtime)::SqlRow\b", f"{prefix}::SqlRow", text)
+    text, regs = collect_registrations(text, stats)
+    edits = []
+    for run, item_at in attr_runs(text):
+        new = rewrite_run(text, run, item_at, prefix, stats, regs)
+        if new is not None:
+            edits.append((run[0].start, item_at, new))
+    for start, end, new in reversed(edits):
+        text = text[:start] + new + text[end:]
+    for ty in regs:
+        stats.unconverted.append(f"registration for {ty} (type not declared in this file)")
+    text = re.sub(
+        r"^((?:[ \t]*#\[[^\n]*\][ \t]*\n)*)([ \t]*(?:pub(?:\([^)]*\))? )?use [^;]*;[ \t]*\n)",
+        lambda m: (m.group(1) + kept) if (kept := prune_use(m.group(2))) else "",
+        text,
+        flags=re.M,
+    )
+    for pat, rep in PATHS:
+        text = re.sub(pat, rep, text)
+    return text
+
+
+TOML_KEYS = {
+    "derive": "macros",
+    "derive-tool": "macros",
+    "derive-resource": "macros",
+    "macro-runtime": "orca",
+    "verb-shape": "impl",
+    "derive-support": "impl",
+}
+
+
+def rewrite_toml(text, macros_key):
+    out, added, section = [], set(), ""
+    for line in text.splitlines(keepends=True):
+        s = re.match(r"\s*\[([^\]]+)\]", line)
+        if s:
+            section = s.group(1)
+        m = re.match(r"(\s*)([a-z-]+)(\s*=\s*)(.*)", line)
+        if m and m.group(2) in TOML_KEYS and "dependencies" in section:
+            kind = TOML_KEYS[m.group(2)]
+            key = {"macros": macros_key, "orca": "orca", "impl": "orca-macros-impl"}[kind]
+            if (section, key) in added:
+                continue
+            added.add((section, key))
+            out.append(f"{m.group(1)}{key}{m.group(3)}{m.group(4)}\n")
+            continue
+        line = re.sub(r'"macro-runtime/', '"orca/', line)
+        line = re.sub(r'"dep:macro-runtime"', '"dep:orca"', line)
+        out.append(line)
+    return "".join(out)
+
+
+def add_orca_to_plugin(text):
+    if re.search(r"^orca\s*=", text, re.M):
+        return text
+    m = re.search(r"^plugin-toolkit\s*=\s*\{([^}]*)\}", text, re.M)
+    if not m:
+        return text
+    spec = m.group(1)
+    keep = [p.strip() for p in spec.split(",") if re.match(r"\s*(version|registry|path|git|branch)\b", p)]
+    keep = [re.sub(r'path\s*=\s*"([^"]*)plugin-toolkit"', r'path = "\1orca"', p) for p in keep]
+    line = "orca = { " + ", ".join(keep + ['package = "orca"']) + " }\n"
+    return text[: m.end()] + "\n" + line.rstrip("\n") + text[m.end() :]
+
+
+def main():
+    root = Path(sys.argv[1])
+    facade_free = set(sys.argv[2].split(",")) if len(sys.argv) > 2 and sys.argv[2] else set()
+    stats = Stats()
+    in_repo = (root / "projects").is_dir()
+    for manifest in sorted(root.rglob("Cargo.toml")):
+        if "target" in manifest.parts or ".worktrees" in manifest.parts:
+            continue
+        crate = manifest.parent.name
+        prefix = "orca_macros" if crate in facade_free else "orca"
+        text = manifest.read_text()
+        new = rewrite_toml(text, "orca-macros" if crate in facade_free else "orca")
+        if not in_repo:
+            new = add_orca_to_plugin(new)
+        if new != text:
+            manifest.write_text(new)
+        for src in sorted(manifest.parent.rglob("*.rs")):
+            if "target" in src.parts or any(p in ("orca-macros", "orca-macros-impl") for p in src.parts):
+                continue
+            owner = next(p for p in [src.parent, *src.parents] if (p / "Cargo.toml").exists())
+            if owner != manifest.parent:
+                continue
+            text = src.read_text()
+            new = rewrite_rust(text, prefix, stats)
+            if new != text:
+                src.write_text(new)
+    print(f"rewritten: {stats.rewritten}")
+    print(f"unconverted: {len(stats.unconverted)}")
+    for u in stats.unconverted:
+        print(f"  {u}")
+
+
+if __name__ == "__main__":
+    main()

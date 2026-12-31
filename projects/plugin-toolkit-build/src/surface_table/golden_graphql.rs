@@ -37,7 +37,8 @@ fn diff(schemas: &Path, queries: &Path, name: &str) -> (Vec<String>, BTreeSet<St
             ));
         }
         if !existing.contains_key(&op.tool) && !op.internal {
-            let read_shaped = verb_shape::is_read_shaped(op.tool.rsplit('.').next().unwrap());
+            let read_shaped =
+                orca_macros_impl::verb_shape::is_read_shaped(op.tool.rsplit('.').next().unwrap());
             let role = if !mutation && read_shaped {
                 "read"
             } else {

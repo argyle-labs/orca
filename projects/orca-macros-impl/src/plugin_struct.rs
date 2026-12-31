@@ -128,7 +128,7 @@ impl Parse for PluginStructAttr {
                         other => {
                             return Err(syn::Error::new_spanned(
                                 &nv.path,
-                                format!("unknown orca_struct key '{other}'"),
+                                format!("unknown orca::object key '{other}'"),
                             ));
                         }
                     }
@@ -282,7 +282,7 @@ fn translate_attrs(attrs: &mut Vec<Attribute>, clap_help: ClapHelp) -> syn::Resu
         if crate::is_doc_comment(attr) {
             return Err(syn::Error::new_spanned(
                 attr,
-                "doc comments are not descriptions; use `description = \"...\"` in `#[orca_struct(...)]` on the item or `#[orca(...)]` on fields and variants",
+                "doc comments are not descriptions; use `description = \"...\"` in `#[orca::object(...)]` on the item or `#[orca(...)]` on fields and variants",
             ));
         }
         if !is_orca_field_attr(attr) {
@@ -408,10 +408,10 @@ fn reject_covered_derives(attrs: &[Attribute]) -> syn::Result<()> {
             let fix = match derive_coverage(&name) {
                 None => continue,
                 Some(DeriveCoverage::Always) => format!(
-                    "`#[orca_struct]` already derives `{name}`; remove it from `#[derive(...)]`"
+                    "`#[orca::object]` already derives `{name}`; remove it from `#[derive(...)]`"
                 ),
                 Some(DeriveCoverage::Flag(flag)) => format!(
-                    "`#[orca_struct]` derives `{name}`; remove it from `#[derive(...)]` and add the `{flag}` flag"
+                    "`#[orca::object]` derives `{name}`; remove it from `#[derive(...)]` and add the `{flag}` flag"
                 ),
             };
             return Err(syn::Error::new_spanned(path, fix));
@@ -453,7 +453,7 @@ fn reject_item_level_keys(attrs: &[Attribute]) -> syn::Result<()> {
                 if m.path().is_ident(key) {
                     return Err(syn::Error::new_spanned(
                         m,
-                        format!("move `{key}` into `#[orca_struct({key} = \"...\")]`"),
+                        format!("move `{key}` into `#[orca::object({key} = \"...\")]`"),
                     ));
                 }
             }
@@ -1208,7 +1208,7 @@ mod tests {
 
     #[test]
     fn item_level_rename_all_is_rejected() {
-        let move_it = "move `rename_all` into `#[orca_struct(rename_all";
+        let move_it = "move `rename_all` into `#[orca::object(rename_all";
         let item = quote! {
             #[orca(rename_all = "snake_case")]
             pub enum E { A }
@@ -1275,7 +1275,7 @@ mod tests {
             #[orca(deny_unknown, description = "X.")]
             pub struct A { pub x: u32 }
         };
-        let move_it = "move `description` into `#[orca_struct(description";
+        let move_it = "move `description` into `#[orca::object(description";
         assert_rejected(&PluginStructAttr::default(), item.clone(), move_it);
         let both: PluginStructAttr = syn::parse2(quote! { description = "Y." }).unwrap();
         assert_rejected(&both, item, move_it);

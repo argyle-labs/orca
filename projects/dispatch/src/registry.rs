@@ -39,18 +39,41 @@ static CACHE: OnceLock<ToolCache> = OnceLock::new();
 fn cache() -> &'static ToolCache {
     CACHE.get_or_init(|| {
         let ordered = tool_registry::registered_tools();
-        let by_name = ordered
-            .iter()
-            .enumerate()
-            .map(|(i, t)| (t.name(), i))
-            .collect();
-        let (_, id_conflicts) = index_ids(ordered);
+        let names: Vec<_> = ordered.iter().map(|t| (t.name(), t.was())).collect();
+        let (by_name, mut id_conflicts) = index_names(&names);
+        id_conflicts.extend(index_ids(ordered).1);
         ToolCache {
             ordered,
             by_name,
             id_conflicts,
         }
     })
+}
+
+type NameIndex = (HashMap<&'static str, usize>, Vec<String>);
+
+fn index_names(tools: &[(&'static str, &'static [&'static str])]) -> NameIndex {
+    let mut by_name: HashMap<&'static str, usize> = HashMap::new();
+    let mut conflicts = Vec::new();
+    let names = tools.iter().enumerate().map(|(i, (name, _))| (*name, i));
+    let aliases = tools
+        .iter()
+        .enumerate()
+        .flat_map(|(i, (_, was))| was.iter().map(move |alias| (*alias, i)));
+    for (name, i) in names.chain(aliases) {
+        match by_name.get(name) {
+            Some(&first) if first != i => conflicts.push(format!(
+                "tool name `{name}` is claimed by both `{}` and `{}`",
+                tools.get(first).map_or("?", |t| t.0),
+                tools.get(i).map_or("?", |t| t.0)
+            )),
+            Some(_) => {}
+            None => {
+                by_name.insert(name, i);
+            }
+        }
+    }
+    (by_name, conflicts)
 }
 
 fn index_ids(ordered: &[Box<dyn ErasedTool>]) -> (HashMap<&'static str, usize>, Vec<String>) {
@@ -787,7 +810,7 @@ struct DispatchRequest {
 }
 
 #[cfg(feature = "server")]
-#[derive::orca_route("/{name}", auth = Session, mount = Tools, crate = crate)]
+#[orca::route("/{name}", auth = Session, mount = Tools, crate = crate)]
 async fn http_dispatch(
     State(state): State<ToolHttpState>,
     request: DispatchRequest,
@@ -1253,7 +1276,20 @@ mod tests {
     use std::sync::Arc;
     use tool_registry::ToolWrapper;
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[test]
+    fn a_was_alias_resolves_to_its_tool() {
+        let (by_name, conflicts) = index_names(&[("a.list", &[]), ("b.list", &["old.list"])]);
+        assert!(conflicts.is_empty(), "{conflicts:?}");
+        assert_eq!(by_name.get("old.list"), Some(&1));
+    }
+
+    #[test]
+    fn a_name_claimed_twice_is_a_conflict() {
+        let (_, conflicts) = index_names(&[("a.list", &[]), ("b.list", &["a.list"])]);
+        assert_eq!(conflicts.len(), 1, "{conflicts:?}");
+    }
+
+    #[orca::object(verbatim, no_clone, no_debug)]
     struct EchoArgs {
         message: String,
     }
@@ -1278,7 +1314,7 @@ mod tests {
 
     use tool_registry::test_ctx as make_ctx;
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca::object(verbatim, no_clone, no_debug)]
     struct AddArgs {
         a: i64,
         b: i64,

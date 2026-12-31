@@ -1,12 +1,12 @@
 [package]
-name = "orca-macro-runtime"
+name = "orca"
 version.workspace = true
 publish = ["gitea"]
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "macro_runtime"
+name = "orca"
 path = "src/lib.rs"
 test = false
 doctest = false
@@ -18,9 +18,7 @@ replication = ["dep:replicate", "dep:rusqlite", "dep:tracing"]
 
 [dependencies]
 contract = { workspace = true }
-derive = { workspace = true }
-derive-resource = { workspace = true }
-derive-tool = { workspace = true }
+orca-macros = { workspace = true }
 tool-registry = { workspace = true }
 utils = { workspace = true }
 

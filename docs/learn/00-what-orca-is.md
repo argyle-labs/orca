@@ -26,7 +26,7 @@ See [`../single-binary.md`](../single-binary.md).
 
 ## Claim 2 — One verb, three surfaces
 
-A domain crate declares a verb once, with the `#[orca_tool]` macro. That one
+A domain crate declares a verb once, with the `#[orca::tool]` macro. That one
 declaration emits:
 
 | Surface | What you get |
@@ -48,7 +48,7 @@ out-of-process plugin (**peacock**) that consumes the REST surface like any
 other client. That constraint is what keeps the API honest: anything the UI
 can do, the CLI and MCP can do, because there is nowhere else to put logic.
 
-Count of `orca_tool` references across the workspace, as of this writing: 343,
+Count of `orca::tool` references across the workspace, as of this writing: 343,
 concentrated most heavily in `projects/system` — lifecycle is the largest
 domain.
 
@@ -108,7 +108,7 @@ the spine above. `CRATE_RESPONSIBILITIES.md` is the north star for where code
 1. Confirm the binary and its version:
    `orca --version`
 2. Pick any noun from `orca --help` and find the crate that owns it:
-   `grep -rl "orca_tool" --include="*.rs" projects/ | xargs grep -l "<noun>"`
+   `grep -rl "orca::tool" --include="*.rs" projects/ | xargs grep -l "<noun>"`
    You should land in a domain crate, never in `projects/server`.
 3. Ask the live daemon for the fleet's shape: `orca system list`. Each row is
    a host running this same binary.

@@ -1,9 +1,5 @@
-#[cfg(not(test))]
-use proc_macro::TokenStream;
 use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
-#[cfg(not(test))]
-use syn::parse_macro_input;
 use syn::{
     Expr, ExprLit, FnArg, Ident, ItemFn, Lit, LitStr, MetaNameValue, Pat, PatType, ReturnType,
     Token, Type,
@@ -11,15 +7,7 @@ use syn::{
     punctuated::Punctuated,
 };
 
-use derive_support::{is_canonical_uuidv7, is_doc_comment, lit_str, parse_path};
-
-mod endpoint_tool;
-
-#[cfg(not(test))]
-#[proc_macro_attribute]
-pub fn endpoint_tool(attr: TokenStream, item: TokenStream) -> TokenStream {
-    endpoint_tool::expand(attr.into(), item.into()).into()
-}
+use crate::{is_canonical_uuidv7, is_doc_comment, lit_str, parse_path};
 
 struct RemotePolicy {
     ok: bool,
@@ -67,6 +55,7 @@ struct ToolAttr {
     dry_run: DryRunPolicy,
     reaches: Vec<LitStr>,
     tool_calls: Vec<LitStr>,
+    was: Vec<LitStr>,
     tool_callable: bool,
     auth: AuthPolicy,
     availability: Availability,
@@ -89,6 +78,7 @@ struct ToolAttrBuilder {
     dry_run: DryRunPolicy,
     reaches: Vec<LitStr>,
     tool_calls: Vec<LitStr>,
+    was: Vec<LitStr>,
     tool_callable: bool,
     auth: AuthPolicy,
     availability: Availability,
@@ -125,6 +115,7 @@ impl ToolAttrBuilder {
             "tool_callable" => self.tool_callable = lit_bool(value, "tool_callable")?,
             "remote_admin" => self.remote.admin = lit_bool(value, "remote_admin")?,
             "tool_calls" => push_tool_calls(&mut self.tool_calls, value)?,
+            "was" => self.was.push(lit_str(value)?),
             "role" => self.auth.role = Some(parse_role(value)?),
             "owner" => self.auth.owner = Some(lit_str(value)?),
             "second_factor" => self.auth.second_factor = lit_bool(value, "second_factor")?,
@@ -174,9 +165,10 @@ impl ToolAttrBuilder {
         let verb = self
             .verb
             .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `verb = \"…\"`"))?;
-        let id = self
-            .id
-            .ok_or_else(|| missing_id(&domain.value(), &verb.value()))?;
+        let id = self.id.unwrap_or_else(|| {
+            let derived = crate::derived_tool_id(&format!("{}.{}", domain.value(), verb.value()));
+            LitStr::new(&derived, Span::call_site())
+        });
         Ok(ToolAttr {
             domain,
             verb,
@@ -188,6 +180,7 @@ impl ToolAttrBuilder {
             dry_run: self.dry_run,
             reaches: self.reaches,
             tool_calls: self.tool_calls,
+            was: self.was,
             tool_callable: self.tool_callable,
             auth: self.auth,
             availability: self.availability,
@@ -197,9 +190,7 @@ impl ToolAttrBuilder {
             description: self.description.ok_or_else(|| {
                 syn::Error::new(Span::call_site(), "missing `description = \"…\"`")
             })?,
-            crate_path: self
-                .crate_path
-                .unwrap_or_else(derive_support::default_crate_path),
+            crate_path: self.crate_path.unwrap_or_else(crate::default_crate_path),
         })
     }
 }
@@ -227,18 +218,6 @@ fn lit_bool(value: &Expr, key: &str) -> syn::Result<bool> {
             format!("{key} expects a bool literal"),
         ))
     }
-}
-
-fn missing_id(domain: &str, verb: &str) -> syn::Error {
-    let suggested = derive_support::derived_tool_id(&format!("{domain}.{verb}"));
-    syn::Error::new(
-        Span::call_site(),
-        format!(
-            "missing `id`: every tool needs a stable lowercase UUIDv7 that never changes, \
-             even if the tool is renamed. Add `id = \"{suggested}\"` (derived from \
-             `{domain}.{verb}`) to this #[orca_tool]."
-        ),
-    )
 }
 
 fn parse_domain(value: &Expr) -> syn::Result<LitStr> {
@@ -374,12 +353,25 @@ fn parse_cli_mode(value: &Expr) -> syn::Result<Ident> {
     Err(syn::Error::new_spanned(value, "expected ident"))
 }
 
-#[cfg(not(test))]
-#[proc_macro_attribute]
-pub fn orca_tool(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let attr = parse_macro_input!(attr as ToolAttr);
-    let item = parse_macro_input!(item as ItemFn);
-    expand_to_tokens(&attr, &item).into()
+#[must_use]
+pub fn expand_tool(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
+    if names_endpoint(&attr) {
+        return crate::endpoint_tool::expand(attr, item);
+    }
+    let parsed =
+        syn::parse2::<ToolAttr>(attr).and_then(|attr| Ok((attr, syn::parse2::<ItemFn>(item)?)));
+    match parsed {
+        Ok((attr, item)) => expand_to_tokens(&attr, &item),
+        Err(e) => e.to_compile_error(),
+    }
+}
+
+fn names_endpoint(attr: &TokenStream2) -> bool {
+    syn::parse::Parser::parse2(
+        Punctuated::<syn::Meta, Token![,]>::parse_terminated,
+        attr.clone(),
+    )
+    .is_ok_and(|metas| metas.iter().any(|m| m.path().is_ident("endpoint")))
 }
 
 fn expand_to_tokens(attr: &ToolAttr, item: &ItemFn) -> TokenStream2 {
@@ -417,7 +409,7 @@ fn inspect_tool_fn(item: &ItemFn) -> syn::Result<ToolFn> {
     if let Some(doc) = item.attrs.iter().find(|a| is_doc_comment(a)) {
         return Err(syn::Error::new_spanned(
             doc,
-            "doc comments are not descriptions; use `#[orca_tool(..., description = \"...\")]`",
+            "doc comments are not descriptions; use `#[orca::tool(..., description = \"...\")]`",
         ));
     }
     let fn_ident = item.sig.ident.clone();
@@ -481,7 +473,7 @@ fn expand(attr: &ToolAttr, item: &ItemFn) -> syn::Result<TokenStream2> {
             "refresh_runtime=true is meaningless on a local_only tool",
         ));
     }
-    let read_shaped = verb_shape::is_read_shaped(attr.verb.value().as_str());
+    let read_shaped = crate::verb_shape::is_read_shaped(attr.verb.value().as_str());
     let facts = ToolFacts {
         tool_name: format!("{}.{}", attr.domain.value(), attr.verb.value()),
         read_shaped,
@@ -570,6 +562,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
     let dev_only = attr.availability == Availability::DevOnly;
     let reaches = &attr.reaches;
     let tool_calls = &attr.tool_calls;
+    let was = &attr.was;
     let risk_variant = Ident::new(
         attr.risk
             .unwrap_or(if facts.read_shaped { "Low" } else { "Medium" }),
@@ -607,6 +600,7 @@ fn tool_def_impl(attr: &ToolAttr, tool: &ToolFn, facts: &ToolFacts) -> TokenStre
             const DRY_RUN_AWARE: bool = #dry_run_aware;
             const REACHES: &'static [&'static str] = &[#(#reaches),*];
             const TOOL_CALLS: &'static [&'static str] = &[#(#tool_calls),*];
+            const WAS: &'static [&'static str] = &[#(#was),*];
             const TOOL_CALLABLE: bool = #tool_callable;
             const REMOTE_ADMIN: bool = #remote_admin;
             const DEV_ONLY: bool = #dev_only;
@@ -843,21 +837,15 @@ mod tests {
     }
 
     #[test]
-    fn a_tool_without_an_id_is_a_compile_error_naming_the_id_to_add() {
-        let Err(err) = parse_id_attr("") else {
-            panic!("a tool without an id must not parse");
-        };
-        let suggested = derive_support::derived_tool_id("d.list");
-        let message = err.to_string();
-        assert!(message.starts_with("missing `id`"), "{message}");
-        assert!(
-            message.contains(&format!("id = \"{suggested}\"")),
-            "{message}"
-        );
-        assert!(
-            err.to_compile_error().to_string().contains("compile_error"),
-            "{message}"
-        );
+    fn was_aliases_reach_the_tool_def() {
+        let attr = parse_id_attr(", was = \"old.list\"").expect("parses");
+        assert_eq!(attr.was.len(), 1);
+    }
+
+    #[test]
+    fn a_tool_without_an_id_derives_it_from_its_domain_and_verb() {
+        let attr = parse_id_attr("").expect("a tool without an id parses");
+        assert_eq!(attr.id.value(), crate::derived_tool_id("d.list"));
     }
 
     #[test]
@@ -1388,11 +1376,13 @@ mod tests {
 
     #[test]
     fn a_dotted_verb_is_classified_by_its_last_segment() {
-        assert!(verb_shape::is_read_shaped("remediation.get"));
-        assert!(verb_shape::is_read_shaped("update.status"));
-        assert!(!verb_shape::is_read_shaped("remediation.set"));
-        assert!(!verb_shape::is_read_shaped("share.repair-permissions"));
-        assert!(!verb_shape::is_read_shaped("mount.create"));
+        assert!(crate::verb_shape::is_read_shaped("remediation.get"));
+        assert!(crate::verb_shape::is_read_shaped("update.status"));
+        assert!(!crate::verb_shape::is_read_shaped("remediation.set"));
+        assert!(!crate::verb_shape::is_read_shaped(
+            "share.repair-permissions"
+        ));
+        assert!(!crate::verb_shape::is_read_shaped("mount.create"));
     }
 
     #[test]
@@ -1417,7 +1407,7 @@ mod tests {
 
     #[test]
     fn a_noun_shaped_write_verb_is_not_read_shaped() {
-        assert!(!verb_shape::is_read_shaped("profile"));
+        assert!(!crate::verb_shape::is_read_shaped("profile"));
         let attr = parse_attr(quote!(
             description = "d",
             domain = "system",
@@ -1435,8 +1425,8 @@ mod tests {
 
     #[test]
     fn audit_is_read_shaped() {
-        assert!(verb_shape::is_read_shaped("audit"));
-        assert!(verb_shape::is_read_shaped("privilege.audit"));
+        assert!(crate::verb_shape::is_read_shaped("audit"));
+        assert!(crate::verb_shape::is_read_shaped("privilege.audit"));
     }
 
     #[test]
@@ -1698,7 +1688,7 @@ mod tests {
 
     #[test]
     fn doc_comment_on_endpoint_tool_fn_is_rejected() {
-        let out = endpoint_tool::expand(
+        let out = crate::endpoint_tool::expand(
             quote! { domain = "d", verb = "v", description = "d" },
             quote! {
                 #[doc = "x"]
@@ -1753,7 +1743,7 @@ mod tests {
 
     #[test]
     fn endpoint_tool_generates_args_struct_and_wrapper() {
-        let out = endpoint_tool::expand(
+        let out = crate::endpoint_tool::expand(
             quote! { domain = "home-assistant", verb = "entities", description = "List entities." },
             quote! {
                 async fn ha_entities(client: Client, #[arg(long)] domain: Option<String>) -> Result<JsonAny> {
@@ -1765,8 +1755,8 @@ mod tests {
         assert!(out.contains("struct HaEntitiesArgs"), "got: {out}");
         assert!(out.contains("pub endpoint : String") || out.contains("pub endpoint: String"));
         assert!(out.contains("pub domain : Option") || out.contains("pub domain: Option"));
-        assert!(out.contains("orca_struct (args)") || out.contains("orca_struct(args)"));
-        assert!(out.contains("orca_tool"));
+        assert!(out.contains("object (args)") || out.contains("object(args)"));
+        assert!(out.contains(":: tool (") || out.contains("::tool("));
         assert!(
             out.contains("make_client (& args . endpoint)")
                 || out.contains("make_client(&args.endpoint)")
@@ -1778,9 +1768,9 @@ mod tests {
     }
 
     #[test]
-    fn endpoint_tool_honors_resolve_override() {
-        let out = endpoint_tool::expand(
-            quote! { domain = "d", verb = "v", description = "d", resolve = my_client },
+    fn endpoint_tool_honors_its_endpoint_resolver() {
+        let out = crate::endpoint_tool::expand(
+            quote! { domain = "d", verb = "v", description = "d", endpoint = my_client },
             quote! {
                 async fn t(client: C) -> Result<()> { Ok(()) }
             },
@@ -1790,12 +1780,12 @@ mod tests {
             out.contains("my_client (& args . endpoint)")
                 || out.contains("my_client(&args.endpoint)")
         );
-        assert!(!out.contains("resolve ="), "got: {out}");
+        assert!(!out.contains("endpoint = my_client"), "got: {out}");
     }
 
     #[test]
     fn endpoint_tool_rejects_missing_client_param() {
-        let out = endpoint_tool::expand(
+        let out = crate::endpoint_tool::expand(
             quote! { domain = "d", verb = "v", description = "d" },
             quote! { async fn t() -> Result<()> { Ok(()) } },
         )

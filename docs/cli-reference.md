@@ -3,7 +3,7 @@
 `orca` is the command-line surface. Everything is one of two shapes:
 
 1. **Tool nouns** — `orca <noun> <verb>`. `dispatch` projects every
-   `#[orca_tool]` in a domain crate to a clap subcommand, and the same tool
+   `#[orca::tool]` in a domain crate to a clap subcommand, and the same tool
    definition drives the REST and MCP surfaces.
 2. **Built-in commands** — a small curated set (`serve`, `run`, `daemon`, …)
    that are process entrypoints rather than tools.

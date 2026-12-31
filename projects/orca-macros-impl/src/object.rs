@@ -1,0 +1,230 @@
+use proc_macro2::{Span, TokenStream as TokenStream2};
+use quote::{ToTokens, format_ident, quote};
+use syn::punctuated::Punctuated;
+use syn::{DeriveInput, Expr, Ident, LitStr, Meta, MetaList, Token, parse_quote};
+
+use crate::snake_aliases::Case;
+
+const COMPANIONS: [(&str, &str); 5] = [
+    ("filter", "Filter"),
+    ("sort", "Sort"),
+    ("patch", "Changes"),
+    ("draft", "Draft"),
+    ("settings", "Settings"),
+];
+
+struct Sub {
+    name: Ident,
+    child: syn::Path,
+    listed: bool,
+}
+
+#[derive(Default)]
+enum Body {
+    #[default]
+    Shape,
+    Error,
+    Plain,
+    Table(MetaList),
+}
+
+#[derive(Default)]
+struct ObjectAttr {
+    shape: Vec<Meta>,
+    body: Body,
+    aliases: Option<Case>,
+    replicate: Option<MetaList>,
+    resource: Option<LitStr>,
+    kind: Option<Ident>,
+    verbs: Vec<Ident>,
+    subs: Vec<Sub>,
+    parent: Option<Parent>,
+}
+
+struct Parent {
+    path: LitStr,
+    listed: bool,
+}
+
+impl ObjectAttr {
+    fn parse(metas: Punctuated<Meta, Token![,]>, ty: &Ident) -> syn::Result<Self> {
+        let mut out = Self::default();
+        for meta in metas {
+            match &meta {
+                Meta::Path(p) if p.is_ident("error") => out.body = Body::Error,
+                Meta::Path(p) if p.is_ident("plain") => out.body = Body::Plain,
+                Meta::Path(p) if p.is_ident("singleton") => out.kind = p.get_ident().cloned(),
+                Meta::NameValue(nv) if nv.path.is_ident("aliases") => {
+                    out.aliases = Some(parse_case(&nv.value)?);
+                }
+                Meta::NameValue(nv)
+                    if nv.path.is_ident("sub_of") || nv.path.is_ident("sublist_of") =>
+                {
+                    out.parent = Some(Parent {
+                        path: crate::lit_str(&nv.value)?,
+                        listed: nv.path.is_ident("sublist_of"),
+                    });
+                }
+                Meta::NameValue(nv) if nv.path.is_ident("resource") => {
+                    out.resource = Some(crate::lit_str(&nv.value)?);
+                }
+                Meta::List(l) if l.path.is_ident("replicate") => out.replicate = Some(l.clone()),
+                Meta::List(l) if l.path.is_ident("table") => out.body = Body::Table(l.clone()),
+                Meta::List(l) if l.path.is_ident("verbs") => {
+                    out.verbs = l
+                        .parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?
+                        .into_iter()
+                        .collect();
+                }
+                Meta::List(l) if l.path.is_ident("sub") || l.path.is_ident("sublist") => {
+                    out.subs.extend(parse_subs(l)?);
+                }
+                Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                    out.shape.push(default_companion_name(meta, ty)?);
+                }
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn parse_subs(list: &MetaList) -> syn::Result<Vec<Sub>> {
+    let listed = list.path.is_ident("sublist");
+    list.parse_args_with(Punctuated::<syn::MetaNameValue, Token![,]>::parse_terminated)?
+        .into_iter()
+        .map(|nv| {
+            let name = nv
+                .path
+                .get_ident()
+                .cloned()
+                .ok_or_else(|| syn::Error::new_spanned(&nv.path, "expected a name"))?;
+            Ok(Sub {
+                name,
+                child: crate::parse_path(&nv.value)?,
+                listed,
+            })
+        })
+        .collect()
+}
+
+fn parse_case(value: &Expr) -> syn::Result<Case> {
+    match value.to_token_stream().to_string().as_str() {
+        "snake" => Ok(Case::Snake),
+        "camel" => Ok(Case::Camel),
+        _ => Err(syn::Error::new_spanned(
+            value,
+            "expected `aliases = snake` or `aliases = camel`",
+        )),
+    }
+}
+
+fn default_companion_name(meta: Meta, ty: &Ident) -> syn::Result<Meta> {
+    let Meta::List(list) = &meta else {
+        return Ok(meta);
+    };
+    let Some((_, suffix)) = COMPANIONS.iter().find(|(key, _)| list.path.is_ident(key)) else {
+        return Ok(meta);
+    };
+    let nested = list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)?;
+    if nested.iter().any(|m| m.path().is_ident("name")) {
+        return Ok(meta);
+    }
+    let name = format_ident!("{ty}{suffix}");
+    let path = &list.path;
+    let nested = nested.iter();
+    Ok(parse_quote!(#path(name = #name #(, #nested)*)))
+}
+
+pub fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
+    expand_inner(attr, item).unwrap_or_else(syn::Error::into_compile_error)
+}
+
+fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+    let mut input: DeriveInput = syn::parse2(item)?;
+    let metas = syn::parse::Parser::parse2(Punctuated::<Meta, Token![,]>::parse_terminated, attr)?;
+    let attr = ObjectAttr::parse(metas, &input.ident)?;
+    if let Some(case) = attr.aliases {
+        input = syn::parse2(crate::snake_aliases::expand(input, case))?;
+    }
+    let replicated = attr
+        .replicate
+        .as_ref()
+        .map(|list| crate::replicated::expand_replicated_list(&input, list));
+    let body = match &attr.body {
+        Body::Error => crate::orca_error::expand(input.clone()),
+        Body::Table(table) => {
+            let table: crate::endpoint_resource_attr::EndpointResourceAttr =
+                syn::parse2(table.tokens.clone())?;
+            let item: syn::ItemStruct = syn::parse2(input.to_token_stream())?;
+            crate::endpoint_resource_attr::expand(table, &item)?
+        }
+        Body::Plain => input.to_token_stream(),
+        Body::Shape => {
+            let shape = &attr.shape;
+            let shape: crate::plugin_struct::PluginStructAttr = syn::parse2(quote!(#(#shape),*))?;
+            crate::plugin_struct::expand(&shape, input.clone())
+        }
+    };
+    let registry = attr
+        .resource
+        .as_ref()
+        .map(|name| registrations(&attr, &input.ident, name));
+    let parent = attr
+        .parent
+        .as_ref()
+        .map(|parent| parent_registration(parent, &input.ident))
+        .transpose()?;
+    Ok(quote! {
+        #body
+        #replicated
+        #registry
+        #parent
+    })
+}
+
+fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
+    let registry = crate::crate_path("tool_registry");
+    let kind = attr
+        .kind
+        .clone()
+        .unwrap_or_else(|| format_ident!("collection"));
+    let (watch, verbs): (Vec<&Ident>, Vec<&Ident>) = attr.verbs.iter().partition(|v| *v == "watch");
+    let declared = (!verbs.is_empty())
+        .then(|| quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*]);));
+    let watched = (!watch.is_empty()).then(|| quote!(#registry::__orca_watch!(#ty = #name);));
+    let subs = attr.subs.iter().map(
+        |Sub {
+             name: sub,
+             child: path,
+             listed,
+         }| {
+            let sub = LitStr::new(&sub.to_string(), Span::call_site());
+            if *listed {
+                quote!(#registry::__orca_sublist!(#path = #name / #sub);)
+            } else {
+                quote!(#registry::__orca_subresource!(#path = #name / #sub);)
+            }
+        },
+    );
+    quote! {
+        #declared
+        #watched
+        #(#subs)*
+    }
+}
+
+fn parent_registration(parent: &Parent, ty: &Ident) -> syn::Result<TokenStream2> {
+    let value = parent.path.value();
+    let (of, sub) = value.split_once('/').ok_or_else(|| {
+        syn::Error::new_spanned(
+            &parent.path,
+            "expected \"parent/sub\", such as \"workloads/logs\"",
+        )
+    })?;
+    let registry = crate::crate_path("tool_registry");
+    Ok(if parent.listed {
+        quote!(#registry::__orca_sublist!(#ty = #of / #sub);)
+    } else {
+        quote!(#registry::__orca_subresource!(#ty = #of / #sub);)
+    })
+}

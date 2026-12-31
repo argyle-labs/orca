@@ -36,7 +36,7 @@ top-level so that tree stays current-state only):
 ---
 
 Canonical sequencing for orca development, grounded in the actual tree.
-Every "shipped" claim cites a file path or a live `#[orca_tool]` verb;
+Every "shipped" claim cites a file path or a live `#[orca::tool]` verb;
 every "missing" claim names what does not yet exist. When code and this
 file disagree, the code wins — fix this file.
 
@@ -48,7 +48,7 @@ A composable tool for unified communication over REST, MCP, and CLI to
 manage a fleet of machines from a single pane of glass: **one orca-core
 binary** on every host in a mesh (augmented by composable, out-of-process
 plugins), **one config repo** as source of truth, and **one tool surface**
-exposed across three surfaces — CLI, REST, and MCP. Every operation is an `#[orca_tool]`
+exposed across three surfaces — CLI, REST, and MCP. Every operation is an `#[orca::tool]`
 (`projects/derive` + `projects/dispatch` + `projects/contract`) that
 dispatches identically on all three. The web UI is not in this repo — it
 is the out-of-process [`peacock`](https://github.com/argyle-labs/peacock)
@@ -109,7 +109,7 @@ run `orca --help` for the build-current list.
 
 | Capability | Location |
 |---|---|
-| One-binary CLI / REST / MCP tool surface via `#[orca_tool]` | `projects/{derive,dispatch,contract}` |
+| One-binary CLI / REST / MCP tool surface via `#[orca::tool]` | `projects/{derive,dispatch,contract}` |
 | **Managed Unit** — universal CRUD surface unifying VMs, containers, services, media behind one verb set | `projects/contract/src/unit.rs` + `projects/dispatch/src/unit_surface.rs` |
 | Install / delete / self-update (`system.{install,delete,update,serve_release,build,kill}`); channels stable/beta (dev is a state, not a channel), mesh-relay, pinned versions | `projects/system/src/{install.rs,update.rs,commands.rs}` |
 | In-process scheduler (cron tick, periodic primitive, runs table; `schedule.{list,run,status}`) | `projects/system/src/{scheduler.rs,periodic.rs}` |
@@ -135,7 +135,7 @@ run `orca --help` for the build-current list.
 |---|---|
 | Out-of-process subprocess plugins (JSON frames over UDS, capability-delegated) | `projects/plugin-proto` + `projects/plugin-loader/src/{supervisor.rs,capability.rs}` |
 | Capability delegation — plugins call back to daemon for `http.request` / `db.op` / `secret.op`, keeping reqwest/rusqlite in the daemon | `projects/plugin-loader/src/capability.rs` |
-| Plugin authoring gateway (single dep: `plugin-toolkit`; `#[orca_tool]` + `serve`) | `projects/plugin-toolkit` + `projects/plugin-toolkit-build` + `projects/macro-runtime` |
+| Plugin authoring gateway (single dep: `plugin-toolkit`; `#[orca::tool]` + `serve`) | `projects/plugin-toolkit` + `projects/plugin-toolkit-build` + `projects/orca` |
 | Manifest / MCP plugins (`orca-plugin.toml` → external MCP server; `plugin.*`) | `projects/runtime` (crate `plugins`) + `db::plugin_manifest` |
 | First-party plugins as standalone repos (proxmox, docker, dockge, unraid, nfs, smb, plex, jellyfin, arr, ollama, lmstudio, mcp, ntfy, homeassistant, peacock) | `argyle-labs/*` |
 
@@ -217,7 +217,7 @@ mesh-wide **share/mount desired-state model landed** (rc.47, orca #187): two
 replicated entities — Share (defined once, mesh-wide) and Mount (per-host desired
 placement) — plus a convergence loop that materializes each host's own mounts.
 Surface is the `shares` resource and `storage.mount.*`, wired via
-`#[endpoint_resource]` in `projects/system/src/{shares,mounts}.rs` (the mount
+`#[orca::object(table(...))]` in `projects/system/src/{shares,mounts}.rs` (the mount
 imperatives fold onto `storage.mount.update{action=apply|unmount|recover}` and
 capacity onto `storage.detail{view=usage}` in `storage_tools.rs`); the
 convergence + native-mount apply path lives in

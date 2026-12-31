@@ -172,9 +172,9 @@ instead of stdout.
 ## Derive macros
 
 The `#[derive(...)]` attribute auto-implements common traits. Orca's data types
-get theirs from one attribute, `#[derive::orca_struct]`, which derives
+get theirs from one attribute, `#[orca::object]`, which derives
 `Serialize`, `Deserialize`, `JsonSchema`, `Clone` and `Debug` (see
-[data types](../02-patterns.md#8-data-types-orca_struct)); other types, like the
+[data types](../02-patterns.md#8-data-types-orca::object)); other types, like the
 clap ones, derive directly:
 
 | Derive | Trait | What it gives you |
@@ -190,7 +190,7 @@ clap ones, derive directly:
 
 Derive macros are proc macros — they run at compile time, inspect the
 struct/enum definition, and generate the implementation. You never write the
-boilerplate; the macro does. (Orca's own `#[orca_tool]` attribute macro, in the
+boilerplate; the macro does. (Orca's own `#[orca::tool]` attribute macro, in the
 [`derive`](../../../projects/derive/src/lib.rs) crate, works the same way — it
 reads a function and generates its CLI, REST, and MCP surfaces.)
 

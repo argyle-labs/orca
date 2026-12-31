@@ -2,15 +2,23 @@ use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{Expr, ExprLit, Lit, LitStr};
 
+pub mod endpoint_resource;
+pub mod endpoint_resource_attr;
+pub mod endpoint_tool;
 pub mod enum_strings;
 pub mod listing;
+pub mod object;
+pub mod orca_async;
 pub mod orca_error;
 pub mod orca_route;
 pub mod orca_seam;
 pub mod patching;
 pub mod plugin_struct;
+pub mod replicated;
 pub mod snake_aliases;
 pub mod sql_row;
+pub mod tool;
+pub mod verb_shape;
 
 #[must_use]
 pub fn emit_inventory_submit(inventory: &TokenStream2, entry: &TokenStream2) -> TokenStream2 {
@@ -63,10 +71,7 @@ pub fn lit_str(expr: &Expr) -> syn::Result<LitStr> {
 
 const TOOLKIT_LIB: &str = "plugin_toolkit";
 
-const MACRO_ANCHORS: [(&str, &str); 2] = [
-    ("orca-plugin-toolkit", TOOLKIT_LIB),
-    ("orca-macro-runtime", "macro_runtime"),
-];
+const MACRO_ANCHORS: [(&str, &str); 2] = [("orca-plugin-toolkit", TOOLKIT_LIB), ("orca", "orca")];
 
 #[must_use]
 pub fn default_crate_path() -> syn::Path {
@@ -122,12 +127,28 @@ const DATA_ANCHORS: [(&str, &str, &[&str]); 3] = [
     (
         "orca-plugin-toolkit",
         TOOLKIT_LIB,
-        &["serde", "schemars", "clap", "utils"],
+        &[
+            "serde",
+            "schemars",
+            "clap",
+            "utils",
+            "contract",
+            "tool_registry",
+            "inventory",
+        ],
     ),
     (
-        "orca-macro-runtime",
-        "macro_runtime",
-        &["serde", "schemars", "clap", "utils"],
+        "orca",
+        "orca",
+        &[
+            "serde",
+            "schemars",
+            "clap",
+            "utils",
+            "contract",
+            "tool_registry",
+            "inventory",
+        ],
     ),
     ("orca-utils", "utils", &["serde", "schemars"]),
 ];
@@ -152,9 +173,9 @@ fn data_path_in(manifest: &toml::Table, crate_name: Option<&str>, dependency: &s
         .get("package")
         .and_then(|p| p.get("name"))
         .and_then(toml::Value::as_str);
-    if package
-        .is_some_and(|name| name == dependency || name.strip_prefix("orca-") == Some(dependency))
-    {
+    let package_lib =
+        package.map(|name| name.strip_prefix("orca-").unwrap_or(name).replace('-', "_"));
+    if package_lib.as_deref() == Some(dependency) {
         return if crate_name == Some(dependency) {
             DataPath::Local
         } else {
@@ -162,9 +183,18 @@ fn data_path_in(manifest: &toml::Table, crate_name: Option<&str>, dependency: &s
         };
     }
     let dependencies = unconditional_dependencies(manifest);
-    let direct = dependencies
-        .iter()
-        .any(|(key, spec)| key.as_str() == dependency && depends_on(key, spec, dependency));
+    let direct = dependencies.iter().any(|(key, spec)| {
+        let package = spec
+            .get("package")
+            .and_then(toml::Value::as_str)
+            .unwrap_or(key);
+        key.replace('-', "_") == dependency
+            && package
+                .strip_prefix("orca-")
+                .unwrap_or(package)
+                .replace('-', "_")
+                == dependency
+    });
     let is_anchor = DATA_ANCHORS
         .iter()
         .any(|&(anchor, _, _)| package == Some(anchor));
@@ -197,6 +227,47 @@ fn data_path_in(manifest: &toml::Table, crate_name: Option<&str>, dependency: &s
 }
 
 #[must_use]
+pub fn base_name(name: &str) -> &str {
+    ["Seam", "Row", "Entry"]
+        .iter()
+        .find_map(|suffix| name.strip_suffix(suffix).filter(|base| !base.is_empty()))
+        .unwrap_or(name)
+}
+
+#[must_use]
+pub fn seam_home() -> TokenStream2 {
+    let contract = crate_path("contract");
+    quote!(#contract::seam)
+}
+
+#[must_use]
+pub fn macros_path() -> TokenStream2 {
+    let direct = calling_crate().is_some_and(|caller| {
+        normal_dependencies(&caller.manifest)
+            .iter()
+            .any(|(key, spec)| depends_on(key, spec, "orca-macros"))
+    });
+    if direct {
+        quote!(::orca_macros)
+    } else {
+        quote!(::orca)
+    }
+}
+
+#[must_use]
+pub fn crate_path(dependency: &str) -> TokenStream2 {
+    let ident = syn::Ident::new(dependency, Span::call_site());
+    match data_dependency_path(dependency) {
+        DataPath::Direct => quote!(::#ident),
+        DataPath::Local => quote!(crate),
+        DataPath::Reexport(lib) => {
+            let lib = syn::Ident::new(&lib, Span::call_site());
+            quote!(::#lib::#ident)
+        }
+    }
+}
+
+#[must_use]
 pub fn enum_str_home() -> Option<syn::Path> {
     let caller = calling_crate()?;
     let package = caller
@@ -218,7 +289,7 @@ pub fn enum_str_home() -> Option<syn::Path> {
             .find(|(key, spec)| depends_on(key, spec, anchor))
             .map(|(key, _)| key.replace('-', "_"))
     };
-    let reaches_utils = ["orca-utils", "orca-macro-runtime", "orca-plugin-toolkit"]
+    let reaches_utils = ["orca-utils", "orca", "orca-plugin-toolkit"]
         .iter()
         .any(|anchor| key_of(anchor).is_some());
     let abi = key_of("orca-plugin-abi").filter(|_| !reaches_utils)?;
@@ -264,7 +335,7 @@ pub fn parse_path(expr: &Expr) -> syn::Result<syn::Path> {
     } else {
         Err(syn::Error::new_spanned(
             expr,
-            "expected a path (e.g. `::plugin_toolkit` or `::macro_runtime`)",
+            "expected a path (e.g. `::plugin_toolkit` or `::orca`)",
         ))
     }
 }
@@ -292,21 +363,22 @@ mod tests {
     }
 
     #[test]
-    fn the_toolkit_wins_over_macro_runtime() {
-        let manifest = "[dependencies]\nmacro-runtime = { workspace = true }\nplugin-toolkit = { workspace = true }\n";
+    fn the_toolkit_wins_over_facade() {
+        let manifest =
+            "[dependencies]\norca = { workspace = true }\nplugin-toolkit = { workspace = true }\n";
         assert_eq!(extern_name_for(manifest).as_deref(), Some("plugin_toolkit"));
     }
 
     #[test]
-    fn a_core_crate_on_macro_runtime_gets_macro_runtime() {
-        let manifest = "[dependencies]\nmacro-runtime = { workspace = true }\n";
-        assert_eq!(extern_name_for(manifest).as_deref(), Some("macro_runtime"));
+    fn a_core_crate_on_facade_gets_facade() {
+        let manifest = "[dependencies]\norca = { workspace = true }\n";
+        assert_eq!(extern_name_for(manifest).as_deref(), Some("orca"));
     }
 
     #[test]
     fn dev_dependencies_are_ignored() {
-        let manifest = "[dependencies]\nmacro-runtime = { workspace = true }\n[dev-dependencies]\nplugin-toolkit = { workspace = true }\n";
-        assert_eq!(extern_name_for(manifest).as_deref(), Some("macro_runtime"));
+        let manifest = "[dependencies]\norca = { workspace = true }\n[dev-dependencies]\nplugin-toolkit = { workspace = true }\n";
+        assert_eq!(extern_name_for(manifest).as_deref(), Some("orca"));
     }
 
     #[test]
@@ -323,8 +395,8 @@ mod tests {
 
     #[test]
     fn the_anchor_itself_names_its_own_lib_for_tests_and_doctests() {
-        let manifest = "[package]\nname = \"orca-macro-runtime\"\n";
-        assert_eq!(extern_name_for(manifest).as_deref(), Some("macro_runtime"));
+        let manifest = "[package]\nname = \"orca\"\n";
+        assert_eq!(extern_name_for(manifest).as_deref(), Some("orca"));
     }
 
     #[test]

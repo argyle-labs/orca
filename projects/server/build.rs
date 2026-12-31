@@ -1,7 +1,12 @@
+#[path = "build_link_all.rs"]
+mod link_all;
+
 use std::fs;
+
+use environment::{EntryPoint, OrcaEnv};
 use std::path::{Path, PathBuf};
 
-fn main() {
+fn main() -> Result<(), String> {
     let manifest = env!("CARGO_MANIFEST_DIR");
 
     let release_build = !cfg!(debug_assertions);
@@ -14,8 +19,15 @@ fn main() {
         watch_git_head(&repo_root(manifest));
     }
 
+    let out_dir = OrcaEnv::load(EntryPoint::Tool)
+        .map_err(|report| report.to_string())?
+        .out_dir
+        .ok_or("OUT_DIR is unset")?;
+    link_all::generate(Path::new(manifest), &out_dir).map_err(|e| e.to_string())?;
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=build_link_all.rs");
     println!("cargo:rerun-if-env-changed={}", build_env::RELEASE_VERSION);
+    Ok(())
 }
 
 fn repo_root(manifest: &str) -> PathBuf {

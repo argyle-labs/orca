@@ -32,7 +32,7 @@ every write on `secrets::ensure_write_allowed`, and requires `super-admin`; a
 backend never authorizes. Backend names are unique per host, so registering a
 name already held fails.
 
-A plugin that also exposes an `#[orca_tool]` surface just adds `.tools([..])`
+A plugin that also exposes an `#[orca::tool]` surface just adds `.tools([..])`
 (plus the force-link `use <crate> as _;`) alongside the facet.
 
 Contract + def builders:

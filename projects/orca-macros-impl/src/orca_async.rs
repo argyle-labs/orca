@@ -7,7 +7,8 @@ use syn::{
     parse_quote, parse2,
 };
 
-pub(crate) fn expand(item: TokenStream2) -> TokenStream2 {
+#[must_use]
+pub fn expand(item: TokenStream2) -> TokenStream2 {
     match parse2::<Item>(item) {
         Ok(Item::Trait(mut it)) => {
             for m in &mut it.items {
@@ -33,7 +34,7 @@ pub(crate) fn expand(item: TokenStream2) -> TokenStream2 {
         }
         Ok(other) => syn::Error::new_spanned(
             other,
-            "#[orca_async] expects a trait definition or an impl block",
+            "#[orca::seam] expects a trait definition or an impl block",
         )
         .to_compile_error(),
         Err(e) => e.to_compile_error(),
@@ -145,4 +146,69 @@ fn assign_receiver_lifetime(
 
 fn new_lt(n: usize) -> Lifetime {
     Lifetime::new(&format!("'life{n}"), Span::call_site())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use quote::quote;
+
+    #[test]
+    fn orca_async_rewrites_trait_required_and_provided_methods() {
+        let out = expand(quote! {
+            pub trait Backend: Send + Sync {
+                fn name(&self) -> &str;
+                async fn emit(&self, event: &Event) -> Result<Msg, Err>;
+                async fn ping(&self) -> bool { true }
+            }
+        })
+        .to_string();
+        assert!(out.contains("fn name"));
+        assert!(!out.contains("async fn"));
+        assert!(out.contains("Pin") && out.contains("dyn") && out.contains("Future"));
+        assert!(out.contains("Send"));
+        assert!(out.contains("'async_trait"));
+        assert!(out.contains("Self : 'async_trait") || out.contains("Self: 'async_trait"));
+        assert!(out.contains("Box :: pin") || out.contains("Box::pin"));
+    }
+
+    #[test]
+    fn orca_async_wraps_impl_bodies_and_leaves_sync_alone() {
+        let out = expand(quote! {
+            impl Backend for NtfyBackend {
+                fn name(&self) -> &str { &self.name }
+                async fn emit(&self, event: &Event) -> Result<Msg, Err> { send(event).await }
+            }
+        })
+        .to_string();
+        assert!(!out.contains("async fn"));
+        assert!(out.contains("Box :: pin") || out.contains("Box::pin"));
+        assert!(out.contains("& self . name"));
+    }
+
+    #[test]
+    fn orca_async_threads_elided_refs_in_generic_args_only() {
+        let out = expand(quote! {
+            impl<'a> Backend for B<'a> {
+                async fn rm(&self, src: Option<&str>, named: Option<&'a str>) -> bool { true }
+            }
+        })
+        .to_string();
+        assert!(out.contains("Option < & 'life1 str >"));
+        assert!(out.contains("Option < & 'a str >"));
+        assert!(!out.contains("'a : 'async_trait"), "{out}");
+        assert!(
+            out.contains("fn rm < 'life0 , 'life1 , 'async_trait >"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn orca_async_rejects_non_trait_non_impl() {
+        let out = expand(quote! {
+            struct S;
+        })
+        .to_string();
+        assert!(out.contains("compile_error"));
+    }
 }

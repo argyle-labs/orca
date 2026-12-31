@@ -26,10 +26,10 @@ For `tools/call`, `serve()` picks one of a few routes by tool name:
 
 1. **Plugin tools** — a dotted name that `is_plugin_tool` recognizes is forwarded to the daemon, which dispatches it via the in-process plugin registry (plugins are out-of-process; the daemon owns them).
 2. **Federated tools** — names present in the in-memory `tool_registry` are forwarded to the owning MCP server over the `McpPool`.
-3. **Orca's own tools** — when `dispatch::names()` contains the name, the call goes to `dispatch::dispatch_text(name, args, ctx)`. This is the `#[orca_tool]` path: the dispatch runtime looks the name up in its inventory-backed cache and invokes the erased tool. Reserved keys (peer target, correlation id) are stripped from `arguments` and folded onto a per-call `ToolCtx` clone before the call.
+3. **Orca's own tools** — when `dispatch::names()` contains the name, the call goes to `dispatch::dispatch_text(name, args, ctx)`. This is the `#[orca::tool]` path: the dispatch runtime looks the name up in its inventory-backed cache and invokes the erased tool. Reserved keys (peer target, correlation id) are stripped from `arguments` and folded onto a per-call `ToolCtx` clone before the call.
 4. **Fallback** — anything else is offered to the live daemon, and only then to legacy Context7 federation.
 
-The tool surface is projected from the `#[orca_tool]` inventory (see [patterns §4](02-patterns.md#4-macro-driven-tool-dispatch-orca_tool)), so `dispatch::names()` and `dispatch::dispatch_text()` are the seam that routes every one of orca's own tools.
+The tool surface is projected from the `#[orca::tool]` inventory (see [patterns §4](02-patterns.md#4-macro-driven-tool-dispatch-orcatool)), so `dispatch::names()` and `dispatch::dispatch_text()` are the seam that routes every one of orca's own tools.
 
 ### Step 5: Response written to stdout
 
@@ -39,7 +39,7 @@ The JSON-RPC response is serialized to a single newline-terminated line and flus
 ```
 mcp/mod.rs:serve()                     ← stdin loop, method + tools/call routing
 dispatch/src/registry.rs               ← names(), dispatch_text() over the tool inventory
-<domain>/src/…  (the #[orca_tool] fn)  ← the actual tool logic
+<domain>/src/…  (the #[orca::tool] fn)  ← the actual tool logic
 ```
 
 ---
@@ -55,14 +55,14 @@ directly. The web dashboard reaches it the same way: the external
 [peacock](https://github.com/argyle-labs/peacock) plugin renders the UI, and its
 generated typed client turns a call like `systemUpdate` into a POST to
 `/api/v1/system.update` (adding `X-Orca-Peer` to target a remote mesh peer). One
-`#[orca_tool]` declaration serves that HTTP route, the MCP tool, and the CLI
+`#[orca::tool]` declaration serves that HTTP route, the MCP tool, and the CLI
 subcommand at once — so every one of these callers lands on the same dispatch.
 Peacock owns its own client and route files; this doc picks the request up at
 axum.
 
 ### Step 1: axum router
 
-`build_router(dev, db_path)` assembles the route tree: a handful of fixed routes (`/api/health`, `/docs`, `/docs.json`, `/api/catalog`, auth, …) plus — the important part — the **entire tool surface** mounted under `/api/v1` via `dispatch::axum_router(ctx)`. That call emits one POST route per `#[orca_tool]`, so the same inventory that backs the MCP and CLI surfaces backs HTTP too. The router carries shared state (the `McpPool`) and CORS + correlation-id layers.
+`build_router(dev, db_path)` assembles the route tree: a handful of fixed routes (`/api/health`, `/docs`, `/docs.json`, `/api/catalog`, auth, …) plus — the important part — the **entire tool surface** mounted under `/api/v1` via `dispatch::axum_router(ctx)`. That call emits one POST route per `#[orca::tool]`, so the same inventory that backs the MCP and CLI surfaces backs HTTP too. The router carries shared state (the `McpPool`) and CORS + correlation-id layers.
 
 ### Step 2: Middleware runs
 

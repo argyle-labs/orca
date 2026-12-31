@@ -4,7 +4,7 @@ use syn::parse::Parser;
 use syn::punctuated::Punctuated;
 use syn::{FnArg, ItemFn, Meta, Path, Token, parse_quote, parse2};
 
-pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
+pub fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     let func: ItemFn = match parse2(item) {
         Ok(f) => f,
         Err(e) => return e.to_compile_error(),
@@ -15,10 +15,11 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     };
 
     let mut resolve: Path = parse_quote!(make_client);
+    let macros = crate::macros_path();
     let mut tool_metas: Vec<Meta> = Vec::new();
     for m in metas {
         if let Meta::NameValue(nv) = &m
-            && nv.path.is_ident("resolve")
+            && nv.path.is_ident("endpoint")
         {
             match parse2::<Path>(nv.value.to_token_stream()) {
                 Ok(p) => resolve = p,
@@ -29,14 +30,10 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
         tool_metas.push(m);
     }
 
-    if let Some(doc) = func
-        .attrs
-        .iter()
-        .find(|a| derive_support::is_doc_comment(a))
-    {
+    if let Some(doc) = func.attrs.iter().find(|a| crate::is_doc_comment(a)) {
         return syn::Error::new_spanned(
             doc,
-            "doc comments are not descriptions; use `#[endpoint_tool(..., description = \"...\")]`",
+            "doc comments are not descriptions; use `#[orca::tool(endpoint = ..., description = \"...\")]`",
         )
         .to_compile_error();
     }
@@ -45,7 +42,7 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     let Some(FnArg::Typed(client_arg)) = inputs.next() else {
         return syn::Error::new_spanned(
             &func.sig,
-            "#[endpoint_tool] fn must take the resolved client as its first parameter",
+            "#[orca::tool(endpoint = ...)] fn must take the resolved client as its first parameter",
         )
         .to_compile_error();
     };
@@ -55,8 +52,11 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     let mut binds = Vec::new();
     for arg in inputs {
         let FnArg::Typed(pt) = arg else {
-            return syn::Error::new_spanned(arg, "#[endpoint_tool] does not take a receiver")
-                .to_compile_error();
+            return syn::Error::new_spanned(
+                arg,
+                "#[orca::tool(endpoint = ...)] does not take a receiver",
+            )
+            .to_compile_error();
         };
         let attrs = &pt.attrs;
         let pat = &pt.pat;
@@ -70,7 +70,7 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     let ret = &func.sig.output;
     let body = &func.block;
     quote! {
-        #[orca_struct(args)]
+        #[#macros::object(args)]
         pub struct #struct_name {
             #[arg(long)]
             #[orca(description = "Registered endpoint name.")]
@@ -78,7 +78,7 @@ pub(crate) fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
             #(#fields,)*
         }
 
-        #[orca_tool(#(#tool_metas),*)]
+        #[#macros::tool(#(#tool_metas),*)]
         async fn #fn_name(args: #struct_name, _ctx: &ToolCtx) #ret {
             let #client_pat = #resolve(&args.endpoint)?;
             #(#binds)*

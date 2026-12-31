@@ -12,7 +12,7 @@ my-plugin/
 ├── specs/              ← (optional) vendored spec files
 └── src/
     ├── main.rs         ← the Plugin builder chain (the whole fn main)
-    └── tools.rs        ← #[orca_tool] functions
+    └── tools.rs        ← #[orca::tool] functions
 ```
 
 ## `Cargo.toml`
@@ -47,7 +47,7 @@ hand-write the loop. Builder:
 ```rust
 // Pure tool-surface plugin. `use docker as _;` force-links this plugin's OWN lib
 // crate; without it the linker dead-strips the rlib (and with it every
-// #[orca_tool] registration). The builder does NOT force-link for you, so this
+// #[orca::tool] registration). The builder does NOT force-link for you, so this
 // `use ... as _;` is required.
 plugin_toolkit::instrument::bootstrap!();
 use plugin_toolkit::plugin::Plugin;

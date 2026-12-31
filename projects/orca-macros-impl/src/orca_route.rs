@@ -25,7 +25,7 @@ impl Parse for RouteAttr {
         let mut auth = None;
         let mut mount = format_ident!("Api");
         let mut layer = None;
-        let mut krate: syn::Path = syn::parse_quote!(::dispatch);
+        let mut krate: syn::Path = parse2(crate::crate_path("dispatch"))?;
         while !input.is_empty() {
             input.parse::<Token![,]>()?;
             if input.peek(Token![crate]) {
@@ -43,7 +43,7 @@ impl Parse for RouteAttr {
                 other => {
                     return Err(syn::Error::new_spanned(
                         &key,
-                        format!("unknown #[orca_route] key `{other}`"),
+                        format!("unknown #[orca::route] key `{other}`"),
                     ));
                 }
             }
@@ -51,7 +51,7 @@ impl Parse for RouteAttr {
         let auth = auth.ok_or_else(|| {
             syn::Error::new(
                 path.span(),
-                "#[orca_route] needs `auth = Public | Session | Role(..)`",
+                "#[orca::route] needs `auth = Public | Session | Role(..)`",
             )
         })?;
         Ok(Self {
@@ -75,7 +75,7 @@ fn method_of(method: &Ident) -> syn::Result<(Ident, Ident)> {
         other => {
             return Err(syn::Error::new_spanned(
                 method,
-                format!("#[orca_route] method `{other}` is not GET, POST, PATCH, DELETE or ANY"),
+                format!("#[orca::route] method `{other}` is not GET, POST, PATCH, DELETE or ANY"),
             ));
         }
     };
@@ -121,14 +121,14 @@ fn auth_of(auth: &Expr, krate: &syn::Path) -> syn::Result<TokenStream2> {
     let Expr::Call(call) = auth else {
         return Err(syn::Error::new_spanned(
             auth,
-            "#[orca_route] auth is `Public`, `Session` or `Role(..)`",
+            "#[orca::route] auth is `Public`, `Session` or `Role(..)`",
         ));
     };
     let func = &call.func;
     let role = call
         .args
         .first()
-        .ok_or_else(|| syn::Error::new_spanned(call, "#[orca_route] `Role(..)` needs a role"))?;
+        .ok_or_else(|| syn::Error::new_spanned(call, "#[orca::route] `Role(..)` needs a role"))?;
     Ok(quote!(#krate::routes::RouteAuth::#func(#krate::routes::RoleName::#role)))
 }
 

@@ -58,7 +58,7 @@ exists:
 >    capability; `orca agents install` materializes it into `~/.claude/agents/`.
 
 > ❌ Dispatch is no longer a hand-written match in `mcp/handlers.rs`.
-> ✅ Each `#[orca_tool]` function is projected to CLI, HTTP, and MCP by
+> ✅ Each `#[orca::tool]` function is projected to CLI, HTTP, and MCP by
 >    [`dispatch`](../projects/dispatch).
 
 The rare exception is a doc whose *subject* is a migration (a design RFC's
@@ -103,7 +103,7 @@ Docs describe **this** repository. They never carry:
 - **Roadmaps self-expire.** When a roadmap item ships, move it out of "planned."
 - **No superseded architecture presented as current.** The plugin model is
   out-of-process (subprocess), not in-process cdylib/`abi_stable`; dispatch is
-  the `#[orca_tool]` macro, not a hand-written match. Docs that still teach the
+  the `#[orca::tool]` macro, not a hand-written match. Docs that still teach the
   old model are wrong, not merely dated.
 
 ## The three things a newcomer's docs must answer

@@ -1,7 +1,7 @@
 # Unit-shaped resources (`UnitProvider`)
 
 Containers, VMs — anything a user addresses as `orca <kind> <verb>` — are
-**unit-shaped**. They are **not** `endpoint_resource!`. You implement the
+**unit-shaped**. They are **not** `orca::object(table)!`. You implement the
 `contract::unit::UnitProvider` trait and advertise it with the `Plugin`
 builder's `.unit(..)` facet.
 

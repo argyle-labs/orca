@@ -12,7 +12,7 @@ is a domain surfaced through one uniform tool interface, and out-of-process
 plugins contribute most concrete functionality. It:
 
 - Exposes a uniform **tool surface** across CLI, HTTP, and MCP — every
-  `#[orca_tool]` verb (e.g. `config_detail`, `inventory_tree`, `agent_run`) is
+  `#[orca::tool]` verb (e.g. `config_detail`, `inventory_tree`, `agent_run`) is
   projected to all three at once (see [`dispatch`](../../projects/dispatch)).
 - Serves a **web dashboard** for docs, logs, health checks, and API specs (the
   UI itself is the external `peacock` plugin).
@@ -40,7 +40,7 @@ parses; a first argument that is neither fails with `unknown command`.
 The hard-coded variants are the lifecycle/built-in commands. Everything else —
 `orca docker list`, `orca model list`, `orca plugin add`, … — routes to the
 macro-generated tool CLI, so each tool's
-CLI handler comes from its `#[orca_tool]` declaration.
+CLI handler comes from its `#[orca::tool]` declaration.
 
 ### 2. Web Server (axum)
 `orca serve` calls `serve::run()` in `projects/server/src/serve/mod.rs`. It builds an axum `Router`, binds a TCP listener, and serves:
@@ -67,7 +67,7 @@ touch most often:
 | Crate | Path | Purpose |
 |---|---|---|
 | `server` (binary `orca`) | `projects/server/` | CLI entry, HTTP/HTTPS + MCP-stdio server, `ToolCtx` wiring, daemon supervisor |
-| `derive` / `dispatch` | `projects/derive`, `projects/dispatch` | `#[orca_tool]` proc-macro + the runtime that routes tool calls to all surfaces |
+| `derive` / `dispatch` | `projects/derive`, `projects/dispatch` | `#[orca::tool]` proc-macro + the runtime that routes tool calls to all surfaces |
 | `contract` | `projects/contract/` | Stable tool/metadata types (`ToolCtx`, `OrcaTool`, `OrcaError`) |
 | `db` | `projects/db/` | Encrypted SQLite: config rows, migrations, registries, `orca-plugin.toml` parser |
 | `model` | `projects/model/` | Model registry + provider backends — Claude / Ollama / LM Studio (`model.*`) (core) |
@@ -77,7 +77,7 @@ touch most often:
 
 Tools live in their domain crate, not in `server`; the `server` crate is the
 top of the dependency tree and the only one with a `main.rs`. A single
-`#[orca_tool]` declaration is emitted to CLI, REST, and MCP
+`#[orca::tool]` declaration is emitted to CLI, REST, and MCP
 automatically — the macro generates the dispatch for all three surfaces.
 
 ---
@@ -114,7 +114,7 @@ cargo run -- mcp-serve
 
 | What you want to change | Where to look |
 |---|---|
-| Add a tool (CLI + REST + MCP at once) | Add an `#[orca_tool]` fn in the owning domain crate (see `CRATE_RESPONSIBILITIES.md`). No per-surface wiring. |
+| Add a tool (CLI + REST + MCP at once) | Add an `#[orca::tool]` fn in the owning domain crate (see `CRATE_RESPONSIBILITIES.md`). No per-surface wiring. |
 | Add a built-in CLI subcommand (non-tool) | `projects/server/src/main.rs` (add a variant to the `Command` enum) |
 | Wire a service into the shared context | `build_tool_ctx` in `projects/server/` |
 | Add a new agent | Register it in a plugin's agent registry (via the `agents.register` capability), then run `orca agents install` (re-materializes `~/.claude/agents/` from the registered roster) |

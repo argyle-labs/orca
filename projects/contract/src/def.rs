@@ -16,6 +16,7 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     const DRY_RUN_AWARE: bool = false;
     const REACHES: &'static [&'static str] = &[];
     const TOOL_CALLS: &'static [&'static str] = &[];
+    const WAS: &'static [&'static str] = &[];
     const TOOL_CALLABLE: bool = false;
     const REMOTE_ADMIN: bool = false;
     const DEV_ONLY: bool = false;

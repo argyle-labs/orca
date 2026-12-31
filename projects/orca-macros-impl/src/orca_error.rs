@@ -46,7 +46,7 @@ fn take_variant_orca(attrs: &mut Vec<Attribute>, span: &syn::Ident) -> syn::Resu
                 other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                     return Err(syn::Error::new_spanned(
                         other,
-                        "#[orca_error] variants accept only `display = \"...\"` and `from`",
+                        "#[orca::object(error)] variants accept only `display = \"...\"` and `from`",
                     ));
                 }
             }
@@ -200,7 +200,7 @@ fn expand_inner(mut item: DeriveInput) -> syn::Result<TokenStream2> {
     let Data::Enum(data) = &mut item.data else {
         return Err(syn::Error::new_spanned(
             &item.ident,
-            "#[orca_error] can only be applied to an enum",
+            "#[orca::object(error)] can only be applied to an enum",
         ));
     };
 

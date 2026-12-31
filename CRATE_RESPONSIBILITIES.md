@@ -111,28 +111,28 @@ type, and the generic **namespacing seam** any crate uses to group its resources
 
 ### `sdk`
 The **universal tool-authoring + dev** crate. Every tool-defining crate (core or
-plugin) depends on it. Absorbs: the `#[orca_tool]` proc-macros + registration
-runtime (⟵ `derive` + `macro-runtime`), the toolkit facade, plugin wire types
+plugin) depends on it. Absorbs: the `#[orca::tool]` proc-macros + registration
+runtime (⟵ `derive` + `orca`), the toolkit facade, plugin wire types
 (⟵ `plugin-abi` + `plugin-proto`), codegen (⟵ `plugin-toolkit-build`), and the **dev-overlay** (⟵ `dev`, see
 Cross-cutting).
 
 Current crates on this path, split so that editing the tool macro or the
 dispatcher rebuilds only the crates that use them:
 
-- `derive` — the stable macros: `snake_aliases`/`camel_aliases`,
-  `orca_struct` (every data type), `orca_error`, `orca_async`. It sits below
+- `derive` — the stable macros: `aliases = snake`/`aliases = camel`,
+  `orca::object` (every data type), `orca::object(error)`, `orca::seam`. It sits below
   `utils`, so every crate can depend on it.
-- `derive-tool` — `#[orca_tool]` and `#[endpoint_tool]`.
-- `derive-resource` — `#[endpoint_resource]` and `#[derive(Replicated)]`.
-- `derive-support` — the expansion helpers the three macro crates share.
-- `tool-registry` — what `#[orca_tool]` expands into: `ToolRegistration`,
+- `orca-macros` — `#[orca::tool]` and `#[orca::tool(endpoint = make_client)]`.
+- `orca-macros` — `#[orca::object(table(...))]` and `#[orca::object(replicate(...))]`.
+- `orca-macros` — the expansion helpers the three macro crates share.
+- `tool-registry` — what `#[orca::tool]` expands into: `ToolRegistration`,
   `OpenApiToolRegistration`, `ErasedTool`/`ToolWrapper`, the `CliOp` inventory,
   `register_op!` with its typed CLI helpers, and the `ToolDispatcher` fn-pointer
   table through which `register_op!` CLI ops and the plugin serve loop reach a
   dispatcher, plus `INVENTORY_DISPATCHER`, the one plugins run on.
 - `dispatch` — the dispatcher itself (routing, surfaces, REST/CLI/OpenAPI
   assembly). It exports `dispatch::DISPATCHER` for the daemon and CLI; only
-  they and the crates that call it directly depend on it. `macro-runtime` and
+  they and the crates that call it directly depend on it. `orca` and
   `plugin-toolkit` re-export `tool-registry`, never `dispatch`.
 - A plugin binary's entry point is `plugin_toolkit::plugin::Plugin::serve`. It
   clears inherited ambient capabilities, then runs the `Plugin` builder on
@@ -267,7 +267,7 @@ notifications/events through it **and** register delivery backends.
 orca as an MCP **client**: the `McpPool` connecting to and calling **external**
 MCP servers; fetches needed credentials from `secrets`. **Seam:**
 plugin-registered MCP servers. Distinct from orca *serving* its own
-`#[orca_tool]`s over MCP (that is `sdk`/dispatch/`server`).
+`#[orca::tool]`s over MCP (that is `sdk`/dispatch/`server`).
 
 ### `media`  🔌 seam
 Generic media capability domain: media **types** (audiobook / ebook / comic /
@@ -381,7 +381,7 @@ notifications, mcp, media.
 - **Dissolved:** the mesh crate → `systems` (a peer is another system); `namespace` →
   generic seam in `contracts` (sharing → `authorization`, membership per-crate);
   `dispatch`'s role table → `identities`; `macros`
-  (`derive` + `macro-runtime`) → `sdk`; `dev` → `sdk`.
+  (`derive` + `orca`) → `sdk`; `dev` → `sdk`.
 - **Merges:** `service` + `deploy-target` + `containers` → `deployments`;
   `agents` + `conversation` → `agents`; `config_store` + `config-source` →
   `configs`; `plugin-abi` + `plugin-proto` + `plugin-toolkit` +

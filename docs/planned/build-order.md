@@ -207,7 +207,7 @@ Design of record: [`../design/unified-media-acquisition.md`](../design/unified-m
   (`projects/server/src/serve/openapi.rs`); serving that Scalar page is peacock's
   responsibility (core emits the spec, does not host the viewer). The UI is a
   **continuous surface, not a gated phase**: every program that adds
-  `#[orca_tool]` endpoints extends the OpenAPI spec, and peacock regenerates one
+  `#[orca::tool]` endpoints extends the OpenAPI spec, and peacock regenerates one
   SDK method per endpoint and re-renders Scalar automatically. UI work tracks the
   backend tiers rather than following them. Milestone ladder:
   - **Now** — read-oriented dashboard over the current tool surface (fleet, hosts,
@@ -222,7 +222,7 @@ Design of record: [`../design/unified-media-acquisition.md`](../design/unified-m
     networking-admins).
   - **On B2 (media)** — the media views: unified search, add-request submission,
     the `media-admins` approval queue, purchase flows.
-  The OpenAPI tool surface is the UI contract: keep `#[orca_tool]` endpoints and
+  The OpenAPI tool surface is the UI contract: keep `#[orca::tool]` endpoints and
   their schemas clean as each program lands, since peacock generates directly from
   them (raw `fetch()` is disallowed).
 

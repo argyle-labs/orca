@@ -15,7 +15,7 @@ plain Rust call. "Re-export is not abstraction" — the plugin builds an orca
 |---|---|---|
 | `http.request` | `plugin_toolkit::client::Client` | buffered HTTP |
 | `http.stream` | `Client::stream` / `Client::events` | byte / SSE streams |
-| `db.op` | `plugin_toolkit::runtime` (via `endpoint_resource!`) and `core_tables` | namespaced + core tables |
+| `db.op` | `plugin_toolkit::runtime` (via `orca::object(table)!`) and `core_tables` | namespaced + core tables |
 | `secret.op` | resolved host-side; a plugin *provides* a backend (see [backends](backends.md)) | secret resolution |
 | `agents.register` | `plugin_toolkit::agents::register` | contribute agents/hooks/skills |
 
@@ -98,12 +98,12 @@ The gateway is one import: `use plugin_toolkit::prelude::*;`. What it gives you:
 
 | Item | Kind | What it does |
 |---|---|---|
-| `#[orca_tool]` | attr macro | register an async tool ([registering tools](registering-tools.md)) |
-| `#[endpoint_tool]` | attr macro | sugar: args-struct + `#[orca_tool]` wrapper |
-| `#[endpoint_resource]` | attr macro | CRUD resource + table ([CRUD](endpoint-resource-crud.md)) |
-| `#[orca_struct]` / `#[orca_struct(args)]` | attr macro | every data type: serde + schemars + `Clone` + `Debug`, camelCase; flags `eq`, `partial_eq`, `ord`, `hash`, `copy`, `default`, `verbatim`, `no_clone`, `no_debug`, `serialize_only`, `deserialize_only`, `no_schema`, `args`, `no_default`; `rename_all = "..."`, `description = "..."`; `args` structs deny unknown fields ([data types](../dev/02-patterns.md#8-data-types-orca_struct)) |
-| `#[orca_error]` | attr macro | error enum with `#[orca(display=…, from)]` |
-| `#[orca_async]` | attr macro | implement a core async trait with plain `async fn` |
+| `#[orca::tool]` | attr macro | register an async tool ([registering tools](registering-tools.md)) |
+| `#[orca::tool(endpoint = make_client)]` | attr macro | sugar: args-struct + `#[orca::tool]` wrapper |
+| `#[orca::object(table(...))]` | attr macro | CRUD resource + table ([CRUD](endpoint-resource-crud.md)) |
+| `#[orca::object]` / `#[orca::object(args)]` | attr macro | every data type: serde + schemars + `Clone` + `Debug`, camelCase; flags `eq`, `partial_eq`, `ord`, `hash`, `copy`, `default`, `verbatim`, `no_clone`, `no_debug`, `serialize_only`, `deserialize_only`, `no_schema`, `args`, `no_default`; `rename_all = "..."`, `description = "..."`; `args` structs deny unknown fields ([data types](../dev/02-patterns.md#8-data-types-orca::object)) |
+| `#[orca::object(error)]` | attr macro | error enum with `#[orca(display=…, from)]` |
+| `#[orca::seam]` | attr macro | implement a core async trait with plain `async fn` |
 | `ToolCtx`, `JsonAny` | types | the tool context + typed-JSON value |
 | `Result`, `anyhow`, `bail`, `Context` | re-exports | the plugin error surface (`anyhow`) |
 | `json!` | macro | ad-hoc JSON (test fixtures; real payloads are typed) |
@@ -116,7 +116,7 @@ Authority: [`../../projects/plugin-toolkit/src/prelude.rs`](../../projects/plugi
 (the only import a plugin source file writes — if something isn't in the prelude,
 treat it as nonexistent from the plugin's perspective).
 
-### `#[orca_async]`
+### `#[orca::seam]`
 
 Put it on a trait definition or an impl block and write plain `async fn`
 methods. Each `async fn` becomes a method returning

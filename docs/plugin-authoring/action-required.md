@@ -66,7 +66,7 @@ The steps are `contract::ManualSteps` (re-exported by
 - **Success with follow-up**: put the steps under `actionRequired` in the
   output (or in a unit item's `payload`).
 - **api-surface ops** (the generated `<plugin>.<op>` tools run by core): add a
-  read-only `#[orca_tool(domain = "<plugin>", verb = "upstream_remediation")]`
+  read-only `#[orca::tool(domain = "<plugin>", verb = "upstream_remediation")]`
   taking `{tool, status, body, args}` and returning `{action: null}` or
   `{action: {code, detail, steps, stripArgs?, replaceArgs?, retry?}}`. Core
   calls it on any non-2xx upstream reply (with sensitive args redacted) and

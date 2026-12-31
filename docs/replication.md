@@ -2,15 +2,15 @@
 
 Mesh members keep shared tables in sync by exchanging per-table bundles. The
 runtime lives in the `orca-replicate` crate (`projects/replicate`). It depends
-only on `utils`, and `macro-runtime` re-exports it, so derive output still
-resolves through `::macro_runtime`.
+only on `utils`, and `orca` re-exports it, so derive output still
+resolves through `::orca`.
 
 ## Registration
 
 Every replicated table submits one `ReplicatedRegistration`. It carries the
 table name, an `export` fn, a `merge` fn, the JSON keys a peer may write, and
-an optional `peer_delete` gate. `#[derive(Replicated)]` emits the registration
-for a fixed field set. `endpoint_resource!(… lww = "…")` tables have a dynamic
+an optional `peer_delete` gate. `#[orca::object(replicate(...))]` emits the registration
+for a fixed field set. `orca::object(table)!(… lww = "…")` tables have a dynamic
 column set (the PK, the declared fields, and the built-in `addresses`,
 `enabled` and timestamp columns). For those, the macro emits two one-line
 wrappers that call `replicate_table` with the table's column list.

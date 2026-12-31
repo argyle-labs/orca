@@ -110,7 +110,7 @@ claude mcp add orca-local -- orca mcp-serve
 
 ### Tool surface
 
-Every `#[orca_tool]` in a domain crate is emitted to all three surfaces. On the
+Every `#[orca::tool]` in a domain crate is emitted to all three surfaces. On the
 CLI they appear as `orca <noun> <verb>`:
 
 ```sh

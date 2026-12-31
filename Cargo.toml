@@ -165,10 +165,8 @@ conversation = { path = "projects/conversation", version = "=0.0.0", registry = 
 db = { path = "projects/db", version = "=0.0.0", registry = "gitea", package = "orca-db", default-features = false }
 db-remote = { path = "projects/db-remote", package = "orca-db-remote" }
 deploy-target = { path = "projects/deploy-target", version = "=0.0.0", registry = "gitea", package = "orca-deploy-target", default-features = false }
-derive = { path = "projects/derive", version = "=0.0.0", registry = "gitea", package = "orca-derive" }
-derive-resource = { path = "projects/derive-resource", version = "=0.0.0", registry = "gitea", package = "orca-derive-resource" }
-derive-support = { path = "projects/derive-support", version = "=0.0.0", registry = "gitea", package = "orca-derive-support" }
-derive-tool = { path = "projects/derive-tool", version = "=0.0.0", registry = "gitea", package = "orca-derive-tool" }
+orca-macros = { path = "projects/orca-macros", version = "=0.0.0", registry = "gitea" }
+orca-macros-impl = { path = "projects/orca-macros-impl", version = "=0.0.0", registry = "gitea" }
 dev = { path = "projects/dev", version = "=0.0.0", registry = "gitea", package = "orca-dev" }
 dispatch = { path = "projects/dispatch", version = "=0.0.0", registry = "gitea", package = "orca-dispatch", default-features = false }
 build_env = { path = "projects/build-env", version = "=0.0.0", registry = "gitea", package = "orca-build-env" }
@@ -179,7 +177,7 @@ graphql = { path = "projects/graphql", version = "=0.0.0", registry = "gitea", p
 hosts = { path = "projects/hosts", version = "=0.0.0", registry = "gitea", package = "orca-hosts" }
 identities = { path = "projects/identities", version = "=0.0.0", registry = "gitea", package = "orca-identities" }
 inventory-tests = { path = "projects/inventory-tests", version = "=0.0.0", registry = "gitea", package = "orca-inventory-tests" }
-macro-runtime = { path = "projects/macro-runtime", version = "=0.0.0", registry = "gitea", package = "orca-macro-runtime" }
+orca = { path = "projects/orca", version = "=0.0.0", registry = "gitea" }
 mcp = { path = "projects/mcp", version = "=0.0.0", registry = "gitea", package = "orca-mcp", default-features = false }
 media = { path = "projects/media", version = "=0.0.0", registry = "gitea", package = "orca-media", default-features = false }
 model = { path = "projects/model", version = "=0.0.0", registry = "gitea", package = "orca-model" }
@@ -196,7 +194,7 @@ rollout = { path = "projects/rollout", version = "=0.0.0", registry = "gitea", p
 replicate = { path = "projects/replicate", version = "=0.0.0", registry = "gitea", package = "orca-replicate" }
 plugins = { path = "projects/runtime", version = "=0.0.0", registry = "gitea", package = "orca-plugins" }
 secrets = { path = "projects/secrets", version = "=0.0.0", registry = "gitea", package = "orca-secrets" }
-orca = { path = "projects/server", version = "=0.0.0", registry = "gitea", package = "orca-server" }
+orca-server = { path = "projects/server", version = "=0.0.0", registry = "gitea", package = "orca-server" }
 service = { path = "projects/service", version = "=0.0.0", registry = "gitea", package = "orca-service", default-features = false }
 spec = { path = "projects/spec", version = "=0.0.0", registry = "gitea", package = "orca-spec" }
 tool-registry = { path = "projects/tool-registry", version = "=0.0.0", registry = "gitea", package = "orca-tool-registry" }
@@ -210,7 +208,6 @@ system-storage = { path = "projects/system-storage", version = "=0.0.0", registr
 system-plugins = { path = "projects/system-plugins", version = "=0.0.0", registry = "gitea", package = "orca-system-plugins" }
 mesh = { path = "projects/mesh", version = "=0.0.0", registry = "gitea", package = "orca-mesh" }
 system = { path = "projects/system", version = "=0.0.0", registry = "gitea", package = "orca-system" }
-verb-shape = { path = "projects/verb-shape", version = "=0.0.0", registry = "gitea", package = "orca-verb-shape" }
 net = { path = "projects/net", version = "=0.0.0", registry = "gitea", package = "orca-net", default-features = false }
 tls = { path = "projects/tls", version = "=0.0.0", registry = "gitea", package = "orca-tls", default-features = false }
 pki = { path = "projects/pki", version = "=0.0.0", registry = "gitea", package = "orca-pki", default-features = false }
@@ -220,19 +217,16 @@ utils = { path = "projects/utils", version = "=0.0.0", registry = "gitea", packa
 
 [workspace]
 members = [
-    "projects/verb-shape",
     "projects/db",
     "projects/db-remote",
     "projects/db-shared",
     "projects/server",
     "projects/contract",
     "projects/dispatch",
-    "projects/derive",
-    "projects/derive-resource",
-    "projects/derive-support",
-    "projects/derive-tool",
+    "projects/orca-macros",
+    "projects/orca-macros-impl",
     "projects/tool-registry",
-    "projects/macro-runtime",
+    "projects/orca",
     "projects/replicate",
     "projects/plugin-abi",
     "projects/plugin-proto",
@@ -296,7 +290,7 @@ default-members = [
     "projects/server",
     "projects/contract",
     "projects/dispatch",
-    "projects/derive",
+    "projects/orca-macros",
     "projects/auth",
     "projects/dev",
     "projects/inventory-tests",

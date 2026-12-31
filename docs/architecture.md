@@ -4,7 +4,7 @@
 
 Orca is a single Rust binary that runs on every system in the mesh and
 exposes one tool surface (CLI / REST / MCP) via the
-`#[orca_tool]` macro. Every host runs the same daemon; lifecycle,
+`#[orca::tool]` macro. Every host runs the same daemon; lifecycle,
 storage, services, and observability are all orca verbs.
 
 For sequencing of what's shipped vs. next, see
@@ -12,7 +12,7 @@ For sequencing of what's shipped vs. next, see
 
 ## The three-surface model
 
-A single `#[orca_tool]` declaration in a domain crate (e.g.
+A single `#[orca::tool]` declaration in a domain crate (e.g.
 `projects/system`, `projects/containers`) emits to all three
 surfaces automatically:
 
@@ -25,7 +25,7 @@ surfaces automatically:
 The web UI is a separate surface: the out-of-process `peacock` plugin
 consumes the REST surface and owns route `/`.
 
-The `#[orca_tool]` macro is the sole emitter of `#[utoipa::path]`
+The `#[orca::tool]` macro is the sole emitter of `#[utoipa::path]`
 entries, so every endpoint lands in the OpenAPI spec automatically.
 Transport-specific domain logic lives in the domain crates;
 `projects/server` stays thin.
@@ -46,10 +46,10 @@ projects/
   conversation/    agent session state + background agent jobs
   db/              encrypted SQLite: config rows, migrations, registries, manifest parser
   deploy-target/   generic deploy-target domain (one model, one adapter trait, one registry)
-  derive/          stable proc-macros (orca_struct/orca_error/orca_async, aliases)
-  derive-resource/ #[endpoint_resource] + #[derive(Replicated)] proc-macros
-  derive-support/  expansion helpers shared by the derive crates
-  derive-tool/     #[orca_tool] + #[endpoint_tool] proc-macros
+  derive/          stable proc-macros (orca::object/orca::object(error)/orca::seam, aliases)
+  orca-macros/ #[orca::object(table(...))] + #[orca::object(replicate(...))] proc-macros
+  orca-macros/  expansion helpers shared by the derive crates
+  orca-macros/     #[orca::tool] + #[orca::tool(endpoint = make_client)] proc-macros
   dev/             developer-only tooling (cargo-watch supervisor, dist helpers)
   dispatch/        tool dispatcher (routing + manifest emit); exports DISPATCHER
   eslint-config/   shared ESLint config for TypeScript surfaces
@@ -59,7 +59,7 @@ projects/
   identities/      principals: users, groups, hosts, systems
   inventory-tests/ test-only crate linking every domain (inventory population)
   lint-ratchet/    clippy warning ratchet against .config/lint-baseline.json
-  macro-runtime/   registration types/paths the derive macros expand into
+  orca/   registration types/paths the derive macros expand into
   mcp/             MCP serving core: the long-lived McpPool JSON-RPC client
   media/           generic media domain: media types, units, served_by/downloaded_by
   mesh/            mesh: mTLS, mDNS discovery, pairing, peer exec, cert rotation, power and wake (orca-mesh)
@@ -91,7 +91,7 @@ projects/
   system-services/ service endpoints/instances/tools and the container reconciler (orca-system-services)
   system-storage/  quotas, mounts, shares, autofs, replication, source election, CI runner (orca-system-storage)
   thin-plugin-fixture/  minimal plugin used to test the plugin toolkit surface
-  tool-registry/   what #[orca_tool] expands into: registrations, ErasedTool, CliOp, register_op!
+  tool-registry/   what #[orca::tool] expands into: registrations, ErasedTool, CliOp, register_op!
   utils/           dependency-free primitives: ids, hashing, encoding, time, paths, atomic writes, Route types, procs, privileged exec, daemon state
   verb-shape/      canonical verb names and shapes
   wire/            JSON schema/validate/wire coercion, JSON-RPC, framing, YAML (orca-wire)
@@ -129,7 +129,7 @@ privileged copy after a self-update) and `policy_scope::MemberClassProbe`
 (storage reports `ci-runner`, mesh reports `workstation`). The fleet fan-out
 behind `system.update` lives in lifecycle and reaches mesh's
 `fleet_targets`. `server` links every leaf with `use <leaf> as _;` so each
-leaf's `#[orca_tool]` registrations reach the binary;
+leaf's `#[orca::tool]` registrations reach the binary;
 `inventory-tests/tests/server_tool_set.rs` pins the linked tool set.
 
 The convergence drivers `container_reconcile.rs` (orca-system-services) and

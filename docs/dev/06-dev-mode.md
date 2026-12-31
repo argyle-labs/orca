@@ -35,7 +35,7 @@ What dev mode changes:
 
 `orca` installs the resolved mode into the tool registry
 (`tool_registry::install_dev_mode`) before anything builds a surface. A tool
-declared with `#[orca_tool(..., dev_only = true)]` is left out of the tool set,
+declared with `#[orca::tool(..., dev_only = true)]` is left out of the tool set,
 the CLI tree and the OpenAPI document when the mode is `Off`, so the MCP, CLI and
 REST surfaces agree and a call answers `unknown tool`.
 

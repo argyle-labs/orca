@@ -86,7 +86,7 @@ fn required(value: Option<Expr>, key: &str) -> syn::Result<Expr> {
     value.ok_or_else(|| {
         syn::Error::new(
             Span::call_site(),
-            format!("#[orca_seam] needs `{key} = ...`"),
+            format!("#[orca::seam] needs `{key} = ...`"),
         )
     })
 }
@@ -135,13 +135,13 @@ impl SeamAttr {
                 |failed| {
                     Err(syn::Error::new_spanned(
                         failed,
-                        "#[orca_seam] takes failed only with before and reply",
+                        "#[orca::seam] takes failed only with before and reply",
                     ))
                 },
             ),
             (Some(hook), None) | (None, Some(hook)) => Err(syn::Error::new_spanned(
                 hook,
-                "#[orca_seam] takes before and reply together",
+                "#[orca::seam] takes before and reply together",
             )),
         }
     }
@@ -344,12 +344,7 @@ impl SeamAttr {
     ) -> TokenStream2 {
         let seam_ident = &seam.ident;
         let proxy = &parts.proxy;
-        let async_attrs = seam.attrs.iter().filter(|a| {
-            a.path()
-                .segments
-                .last()
-                .is_some_and(|s| s.ident == "async_trait" || s.ident == "orca_async")
-        });
+        let async_attrs = seam.attrs.iter().filter(|a| is_boxing_attr(a));
         let state_idents = self.state.iter().map(|f| &f.ident);
         let state_tys = self.state.iter().map(|f| &f.ty);
         let assoc_idents: Vec<&Ident> = parts.assoc.iter().map(|(ident, _)| ident).collect();
@@ -455,7 +450,7 @@ impl MethodMarks {
         let name = matches!(self.naming, Naming::Name);
         let local = self.field.is_some() || self.with.is_some();
         if (name || local) && self.proxies() {
-            Some("#[orca_seam(field)] and #[orca_seam(with)] cannot be combined with a proxy mark")
+            Some("#[orca(field)] and #[orca(with)] cannot be combined with a proxy mark")
         } else if self.with.is_some() && (name || self.field.is_some()) {
             Some("a seam method takes one of name, field or with")
         } else if name && self.field.is_some() {
@@ -488,17 +483,37 @@ struct ProxiedMethod {
 }
 
 #[must_use]
+fn is_boxing_attr(attr: &Attribute) -> bool {
+    let last = attr.path().segments.last();
+    last.is_some_and(|s| s.ident == "async_trait")
+        || (last.is_some_and(|s| s.ident == "seam") && matches!(attr.meta, Meta::Path(_)))
+}
+
+fn take_boxed(attr: TokenStream2) -> syn::Result<(bool, TokenStream2)> {
+    let metas = Punctuated::<Meta, Comma>::parse_terminated.parse2(attr)?;
+    let (boxed, rest): (Vec<Meta>, Vec<Meta>) = metas
+        .into_iter()
+        .partition(|m| matches!(m, Meta::Path(p) if p.is_ident("boxed")));
+    Ok((!boxed.is_empty(), quote!(#(#rest),*)))
+}
+
+#[must_use]
 pub fn expand(attr: TokenStream2, item: TokenStream2) -> TokenStream2 {
     expand_seam(attr, item).unwrap_or_else(|e| e.to_compile_error())
 }
 
 fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStream2> {
+    let (boxed, attr) = take_boxed(attr)?;
     let attr = parse_seam_attr(attr)?;
     let mut seam: ItemTrait = parse2(item)?;
+    if boxed {
+        let macros = crate::macros_path();
+        seam.attrs.push(syn::parse_quote!(#[#macros::seam]));
+    }
     if !seam.generics.params.is_empty() || seam.generics.where_clause.is_some() {
         return Err(syn::Error::new_spanned(
             &seam.generics,
-            "#[orca_seam] supports associated types, not generic parameters",
+            "#[orca::seam] supports associated types, not generic parameters",
         ));
     }
     let parts = SeamParts {
@@ -513,7 +528,7 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
     }
     let ctx = SeamCtx {
         domain: attr.call_domain(),
-        ops: format_ident!("{}Op", seam.ident),
+        ops: format_ident!("{}Seam", crate::base_name(&seam.ident.to_string())),
         hooks: attr.hooks()?,
         path: attr.path.clone(),
         map_err: attr.map_err.clone(),
@@ -629,7 +644,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
             other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => {
                 return Err(syn::Error::new_spanned(
                     other,
-                    "#[orca_seam] takes domain, register, deregister, bind, scope, software, before, reply, failed, state, register_err, path, feature, proxy and map_err",
+                    "#[orca::seam] takes domain, register, deregister, bind, scope, software, before, reply, failed, state, register_err, path, feature, proxy and map_err",
                 ));
             }
         }
@@ -639,7 +654,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
     } else if domain.is_some() || register.is_some() || deregister.is_some() || host.is_some() {
         return Err(syn::Error::new(
             Span::call_site(),
-            "#[orca_seam] takes bind(...) or domain/register/deregister/proxy, not both",
+            "#[orca::seam] takes bind(...) or domain/register/deregister/proxy, not both",
         ));
     } else {
         Entries::Bound(binds)
@@ -659,7 +674,7 @@ fn parse_seam_attr(attr: TokenStream2) -> syn::Result<SeamAttr> {
         state,
         register_err,
         map_err,
-        path: path.map_or_else(|| quote!(crate::seam), |path| quote!(#path)),
+        path: path.map_or_else(crate::seam_home, |path| quote!(#path)),
         gate,
     })
 }
@@ -681,7 +696,7 @@ fn single_entries(
         (None, None, Some(host)) => Ok(Entries::Extends(domain, host)),
         _ => Err(syn::Error::new(
             Span::call_site(),
-            "#[orca_seam] takes register and deregister together, or proxy = ... without them",
+            "#[orca::seam] takes register and deregister together, or proxy = ... without them",
         )),
     }
 }
@@ -689,7 +704,7 @@ fn single_entries(
 fn take_seam_marks(attrs: &mut Vec<Attribute>) -> syn::Result<Vec<Meta>> {
     let (marks, rest): (Vec<Attribute>, Vec<Attribute>) = std::mem::take(attrs)
         .into_iter()
-        .partition(|a| a.path().is_ident("orca_seam"));
+        .partition(|a| a.path().is_ident("orca"));
     *attrs = rest;
     let mut metas = Vec::new();
     for mark in marks {
@@ -699,7 +714,7 @@ fn take_seam_marks(attrs: &mut Vec<Attribute>) -> syn::Result<Vec<Meta>> {
 }
 
 fn marked_twice(meta: &Meta) -> syn::Error {
-    syn::Error::new_spanned(meta, "a seam method sets each #[orca_seam] mark once")
+    syn::Error::new_spanned(meta, "a seam method sets each #[orca::seam] mark once")
 }
 
 fn set_once<T>(slot: &mut Option<T>, value: T, meta: &Meta) -> syn::Result<()> {
@@ -878,7 +893,7 @@ fn take_arg_keys(f: &mut TraitItemFn) -> syn::Result<Vec<Option<LitStr>>> {
                 Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
                     return Err(syn::Error::new_spanned(
                         &meta,
-                        "a seam argument takes #[orca_seam(rename = \"...\")] or #[orca_seam(skip)]",
+                        "a seam argument takes #[orca(rename = \"...\")] or #[orca(skip)]",
                     ));
                 }
             }
@@ -899,7 +914,7 @@ fn take_arg_keys(f: &mut TraitItemFn) -> syn::Result<Vec<Option<LitStr>>> {
             let Pat::Ident(pat) = &*typed.pat else {
                 return Err(syn::Error::new_spanned(
                     &typed.pat,
-                    "a seam argument needs a plain name or #[orca_seam(rename = \"...\")]",
+                    "a seam argument needs a plain name or #[orca(rename = \"...\")]",
                 ));
             };
             LitStr::new(&camel_case(&pat.ident.to_string()), Span::call_site())

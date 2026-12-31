@@ -20,7 +20,7 @@ pub fn expand(mut input: DeriveInput, case: Case) -> TokenStream2 {
         Data::Union(_) => {
             return syn::Error::new_spanned(
                 &input.ident,
-                "#[snake_aliases]/#[camel_aliases] apply to structs and enums only",
+                "aliases = snake|camel apply to structs and enums only",
             )
             .to_compile_error();
         }

@@ -1,50 +1,20 @@
-#[cfg(not(test))]
-use proc_macro::TokenStream;
-#[cfg(not(test))]
 use proc_macro2::{Span, TokenStream as TokenStream2};
-#[cfg(not(test))]
 use quote::quote;
-#[cfg(not(test))]
 use syn::{
     Data, DeriveInput, Expr, ExprLit, Field, Fields, Ident, Lit, MetaNameValue, Token, Type,
-    parse_macro_input, punctuated::Punctuated,
+    punctuated::Punctuated,
 };
 
-#[cfg(not(test))]
-use derive_support::parse_path;
+use crate::parse_path;
 
-#[cfg(not(test))]
-mod endpoint_resource;
-#[cfg(not(test))]
-mod endpoint_resource_attr;
-
-#[cfg(not(test))]
-#[proc_macro_attribute]
-pub fn endpoint_resource(attr: TokenStream, item: TokenStream) -> TokenStream {
-    let attr = parse_macro_input!(attr as endpoint_resource_attr::EndpointResourceAttr);
-    let item = parse_macro_input!(item as syn::ItemStruct);
-    match endpoint_resource_attr::expand(attr, &item) {
-        Ok(ts) => ts.into(),
-        Err(e) => e.to_compile_error().into(),
-    }
-}
-
-#[cfg(not(test))]
-#[proc_macro_derive(Replicated, attributes(replicate))]
-pub fn derive_replicated(item: TokenStream) -> TokenStream {
-    let input = parse_macro_input!(item as DeriveInput);
-    expand_replicated_to_tokens(&input).into()
-}
-
-#[cfg(not(test))]
-fn expand_replicated_to_tokens(input: &DeriveInput) -> TokenStream2 {
-    match expand_replicated(input) {
+#[must_use]
+pub fn expand_replicated_list(input: &DeriveInput, list: &syn::MetaList) -> TokenStream2 {
+    match expand_replicated(input, list) {
         Ok(ts) => ts,
         Err(e) => e.to_compile_error(),
     }
 }
 
-#[cfg(not(test))]
 struct ReplicateAttr {
     table: String,
     lww: String,
@@ -57,7 +27,6 @@ struct ReplicateAttr {
     crate_path: syn::Path,
 }
 
-#[cfg(not(test))]
 #[derive(Default)]
 struct ReplicateAttrBuilder {
     table: Option<String>,
@@ -71,7 +40,6 @@ struct ReplicateAttrBuilder {
     crate_path: Option<syn::Path>,
 }
 
-#[cfg(not(test))]
 fn replicate_string(value: &Expr) -> syn::Result<String> {
     if let Expr::Lit(ExprLit {
         lit: Lit::Str(s), ..
@@ -83,7 +51,6 @@ fn replicate_string(value: &Expr) -> syn::Result<String> {
     }
 }
 
-#[cfg(not(test))]
 impl ReplicateAttrBuilder {
     fn apply(&mut self, nv: &MetaNameValue) -> syn::Result<()> {
         let key = nv
@@ -118,7 +85,7 @@ impl ReplicateAttrBuilder {
             other => {
                 return Err(syn::Error::new_spanned(
                     &nv.path,
-                    format!("unknown #[replicate] key '{other}'"),
+                    format!("unknown replicate(...) key '{other}'"),
                 ));
             }
         }
@@ -128,36 +95,24 @@ impl ReplicateAttrBuilder {
     fn build(self) -> syn::Result<ReplicateAttr> {
         Ok(ReplicateAttr {
             table: self.table.ok_or_else(|| {
-                syn::Error::new(Span::call_site(), "#[replicate] requires `table`")
+                syn::Error::new(Span::call_site(), "replicate(...) requires `table`")
             })?,
-            lww: self
-                .lww
-                .ok_or_else(|| syn::Error::new(Span::call_site(), "#[replicate] requires `lww`"))?,
+            lww: self.lww.ok_or_else(|| {
+                syn::Error::new(Span::call_site(), "replicate(...) requires `lww`")
+            })?,
             pk: self.pk.unwrap_or_else(|| "id".to_owned()),
             unique: self.unique,
             protected: self.protected,
             peer_delete: self.peer_delete,
             verify: self.verify,
             immutable: self.immutable,
-            crate_path: self
-                .crate_path
-                .unwrap_or_else(|| syn::parse_quote!(::plugin_toolkit)),
+            crate_path: self.crate_path.unwrap_or_else(crate::default_crate_path),
         })
     }
 }
 
-#[cfg(not(test))]
-fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> {
-    let attr = attrs
-        .iter()
-        .find(|a| a.path().is_ident("replicate"))
-        .ok_or_else(|| {
-            syn::Error::new(
-                Span::call_site(),
-                "#[derive(Replicated)] requires a #[replicate(table = \"...\", lww = \"...\")] attribute",
-            )
-        })?;
-    let items = attr.parse_args_with(Punctuated::<MetaNameValue, Token![,]>::parse_terminated)?;
+fn parse_replicate_list(list: &syn::MetaList) -> syn::Result<ReplicateAttr> {
+    let items = list.parse_args_with(Punctuated::<MetaNameValue, Token![,]>::parse_terminated)?;
     let mut builder = ReplicateAttrBuilder::default();
     for nv in &items {
         builder.apply(nv)?;
@@ -165,7 +120,6 @@ fn parse_replicate_attr(attrs: &[syn::Attribute]) -> syn::Result<ReplicateAttr> 
     builder.build()
 }
 
-#[cfg(not(test))]
 fn named_fields(input: &DeriveInput) -> syn::Result<&Punctuated<Field, Token![,]>> {
     let ty = &input.ident;
     match &input.data {
@@ -173,29 +127,27 @@ fn named_fields(input: &DeriveInput) -> syn::Result<&Punctuated<Field, Token![,]
             Fields::Named(n) => Ok(&n.named),
             Fields::Unnamed(_) | Fields::Unit => Err(syn::Error::new_spanned(
                 ty,
-                "#[derive(Replicated)] requires a struct with named fields",
+                "replicate(...) requires a struct with named fields",
             )),
         },
         Data::Enum(_) | Data::Union(_) => Err(syn::Error::new_spanned(
             ty,
-            "#[derive(Replicated)] can only be applied to structs",
+            "replicate(...) can only be applied to structs",
         )),
     }
 }
 
-#[cfg(not(test))]
 fn require_field(field_names: &[String], ty: &Ident, role: &str, name: &str) -> syn::Result<()> {
     if field_names.iter().any(|f| f == name) {
         Ok(())
     } else {
         Err(syn::Error::new_spanned(
             ty,
-            format!("#[replicate] {role} '{name}' is not a field of the struct"),
+            format!("replicate(...) {role} '{name}' is not a field of the struct"),
         ))
     }
 }
 
-#[cfg(not(test))]
 fn validate_replicate_fields(
     cfg: &ReplicateAttr,
     field_names: &[String],
@@ -212,7 +164,6 @@ fn validate_replicate_fields(
     Ok(())
 }
 
-#[cfg(not(test))]
 fn locally_owned_fields(cfg: &ReplicateAttr, field_names: &[String]) -> Vec<String> {
     if cfg.immutable {
         return Vec::new();
@@ -224,7 +175,6 @@ fn locally_owned_fields(cfg: &ReplicateAttr, field_names: &[String]) -> Vec<Stri
         .collect()
 }
 
-#[cfg(not(test))]
 struct ReplicationAttr<'a> {
     cfg: ReplicateAttr,
     ty: &'a Ident,
@@ -235,10 +185,9 @@ struct ReplicationAttr<'a> {
     lww_ident: Ident,
 }
 
-#[cfg(not(test))]
 impl<'a> ReplicationAttr<'a> {
-    fn new(input: &'a DeriveInput) -> syn::Result<Self> {
-        let mut cfg = parse_replicate_attr(&input.attrs)?;
+    fn new(input: &'a DeriveInput, list: &syn::MetaList) -> syn::Result<Self> {
+        let mut cfg = parse_replicate_list(list)?;
         let ty = &input.ident;
         let named = named_fields(input)?;
         let field_idents: Vec<&Ident> = named.iter().filter_map(|f| f.ident.as_ref()).collect();
@@ -410,7 +359,7 @@ impl<'a> ReplicationAttr<'a> {
                     .ok_or_else(|| {
                         syn::Error::new_spanned(
                             self.ty,
-                            format!("#[replicate] field '{p}' is not a field of the struct"),
+                            format!("replicate(...) field '{p}' is not a field of the struct"),
                         )
                     })
             })
@@ -576,9 +525,8 @@ impl<'a> ReplicationAttr<'a> {
     }
 }
 
-#[cfg(not(test))]
-fn expand_replicated(input: &DeriveInput) -> syn::Result<TokenStream2> {
-    let replication = ReplicationAttr::new(input)?;
+fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<TokenStream2> {
+    let replication = ReplicationAttr::new(input, list)?;
     let crate_path = &replication.cfg.crate_path;
     let ty = replication.ty;
     let table = &replication.cfg.table;

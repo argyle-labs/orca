@@ -69,7 +69,7 @@ tabulated in [`plugin-loading.md`](plugin-loading.md).
 
 On connect the plugin sends a `Hello` (its protocol semver, plugin name and
 version, tool `manifest`, `backends`, declared SQL `schema`, `api_surfaces`,
-and `inventory_count`, the number of `#[orca_tool]`s linked into the binary);
+and `inventory_count`, the number of `#[orca::tool]`s linked into the binary);
 orca refuses a `Hello` whose `inventory_count` differs from its manifest
 length. Every frame field is always sent: empty lists as `[]`, absent values
 as `null`, and a frame missing a field is refused. orca replies
@@ -84,7 +84,7 @@ of the daemon's build or libc.
 Each manifest entry carries the tool's `id` (its committed UUIDv7), `role`
 (`any`/`read`/`admin`/`super-admin`), `core_planned`, `risk`,
 `dry_run_aware`, `data_mutation`, `local_only`, `reaches`, `tool_calls`,
-`tool_callable` and `remote_admin`, as `#[orca_tool]` declared them; all are
+`tool_callable` and `remote_admin`, as `#[orca::tool]` declared them; all are
 required. The daemon installs these into `dispatch::tool_roles` at load, so
 REST, MCP and `mesh/exec` gate plugin tools exactly like core ones. A `Hello`
 whose tool names any other role fails to decode. The daemon refuses a role-`any`
@@ -96,7 +96,7 @@ surface naming any other role, including `any`, is refused with the op named.
 Tools the daemon derives from surface ops carry no manifest id.
 
 Unit-surface ops (`<kind>.<action>` from a plugin's unit provider) declare no
-role. They follow the `#[orca_tool]` default: `list`/`detail` are `any`, and
+role. They follow the `#[orca::tool]` default: `list`/`detail` are `any`, and
 every create, update, upsert and delete is an `admin` data mutation. Update,
 upsert and delete args carry the same verified `caller`.
 
@@ -162,7 +162,7 @@ generalized to every heavy capability and carried on the socket.
 
 ## Plugin runtime harness (`plugin-toolkit`)
 
-Authoring is declarative. A plugin declares its tools with `#[orca_tool]` and
+Authoring is declarative. A plugin declares its tools with `#[orca::tool]` and
 its backends with the backend declarations, and ships as an `rlib` + a `[[bin]]`
 whose `fn main()` is a short call to the typed `Plugin` builder
 (`projects/plugin-toolkit/src/plugin.rs`):
@@ -170,7 +170,7 @@ whose `fn main()` is a short call to the typed `Plugin` builder
 ```rust
 plugin_toolkit::instrument::bootstrap!();
 use plugin_toolkit::plugin::Plugin;
-use jellyfin as _; // force-link so #[orca_tool] registrations aren't dead-stripped
+use jellyfin as _; // force-link so #[orca::tool] registrations aren't dead-stripped
 
 fn main() -> plugin_toolkit::anyhow::Result<()> {
     Plugin::named("jellyfin")
@@ -184,7 +184,7 @@ The builder facets and the required force-link `use <crate> as _;` are documente
 in [`plugin-authoring/native-plugin.md`](plugin-authoring/native-plugin.md).
 
 `Plugin::serve` first clears inherited ambient capabilities, then runs the
-toolkit's serve loop over the linked `#[orca_tool]` inventory. The loop owns: socket connect, handshake, decode `Invoke` frames, call the generated
+toolkit's serve loop over the linked `#[orca::tool]` inventory. The loop owns: socket connect, handshake, decode `Invoke` frames, call the generated
 dispatch fn, encode `Result`. The HTTP client seam (`plugin_toolkit::client`) and
 the DB/secret accessors emit `cap` frames and await the reply, so the plugin
 links **none** of reqwest/rustls/hyper. The plugin drives its tool futures on the
@@ -304,7 +304,7 @@ Phase D is **deferred**: the only runtime `schemars` entry on the thin path is
 the tool-manifest `schema_for!` in `dispatch::erased`, and baking it at build
 time is trivial for descriptor/codegen plugins (proxmox — schemas are already
 spec-derived data in `plugin-toolkit-build`) but forks for hand-written
-`#[orca_tool]` plugins, since a plugin's `build.rs` can't introspect its own
+`#[orca::tool]` plugins, since a plugin's `build.rs` can't introspect its own
 not-yet-compiled tool types. The two resolutions (build-side type replica vs.
 committed manifest artifact + drift gate) should be chosen against a *real*
 hand-written thin plugin's needs — and none exist in-tree yet (docker/dockge

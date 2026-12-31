@@ -6,16 +6,16 @@ Step-by-step instructions for the five most common development tasks. Each recip
 
 ## Recipe 1: Add a New Tool
 
-A tool is a single annotated function. The dispatch runtime projects every surface from the `#[orca_tool]` inventory (see [patterns §4](02-patterns.md#4-macro-driven-tool-dispatch-orca_tool)), so one function gives you the CLI verb, the `/api/v1` HTTP route, and the MCP tool all at once. The inventory carries the dispatch routing and the JSON schema, so the function and its args struct are the only things you write.
+A tool is a single annotated function. The dispatch runtime projects every surface from the `#[orca::tool]` inventory (see [patterns §4](02-patterns.md#4-macro-driven-tool-dispatch-orcatool)), so one function gives you the CLI verb, the `/api/v1` HTTP route, and the MCP tool all at once. The inventory carries the dispatch routing and the JSON schema, so the function and its args struct are the only things you write.
 
 ### Step 1: Write the function in the owning domain crate
 
 Put the tool with the domain it belongs to (e.g. a files tool goes in [`projects/files/src/tools.rs`](../../projects/files/src/tools.rs); an agent tool in [`projects/conversation/src/run.rs`](../../projects/conversation/src/run.rs)). Annotate an `async fn` that takes a typed args struct and a `&ToolCtx` and returns a typed `Result`:
 
 ```rust
-use derive_tool::orca_tool;
+use orca::prelude::*;
 
-#[orca_tool(
+#[orca::tool(
     id = "ae0a1c4a-a11e-7672-8df2-119f98b2b4d3",
     domain = "example",
     verb = "greet",
@@ -29,9 +29,9 @@ async fn example_greet(args: GreetArgs, ctx: &contract::ToolCtx) -> anyhow::Resu
 ```
 
 - The tool name is `<domain>.<verb>` — here `example.greet`.
-- `id` is required: a stable lowercase UUIDv7 that never changes. Leave it out and the compile error prints the line to add.
+- `id` is optional: it defaults to a stable UUIDv7 derived from `domain.verb`. Set it only to keep an old id after a rename.
 - The args and output structs derive `serde` (and the toolkit's schema derive); their fields become the tool's JSON schema and its typed HTTP/CLI arguments.
-- Attributes carry metadata: `role = "read"` (auth role), `data_mutation = true` (marks a state-changing tool), etc. See the `#[orca_tool]` attribute parsing in [`projects/derive/src/lib.rs`](../../projects/derive/src/lib.rs).
+- Attributes carry metadata: `role = "read"` (auth role), `data_mutation = true` (marks a state-changing tool), etc. See the `#[orca::tool]` attribute parsing in [`projects/derive/src/lib.rs`](../../projects/derive/src/lib.rs).
 - Use `anyhow` errors; the dispatch runtime turns your `Result` into the right per-surface response.
 
 ### Step 2: Make sure the crate is linked
@@ -51,7 +51,7 @@ The same tool is now also reachable over MCP (`tools/call` with name `example.gr
 
 ## Recipe 2: Add an HTTP Route
 
-Most data operations belong in an `#[orca_tool]` (Recipe 1) — that automatically mounts a `/api/v1/<name>` route through `dispatch::axum_router`, which covers the common case.
+Most data operations belong in an `#[orca::tool]` (Recipe 1) — that automatically mounts a `/api/v1/<name>` route through `dispatch::axum_router`, which covers the common case.
 
 Reach for a bespoke handler for endpoints that stand outside the tool surface — health, the OpenAPI document, auth bootstrap, asset/proxy routes. Those are registered in `build_router()` in [`projects/server/src/serve/mod.rs`](../../projects/server/src/serve/mod.rs).
 
@@ -75,7 +75,7 @@ curl http://localhost:12000/api/my-thing
 
 ## Recipe 3: Add a CLI Subcommand
 
-Most CLI verbs come for free from `#[orca_tool]` — they surface as `orca <domain> <verb>` through the `dispatch::cli` inventory. Add a hand-written subcommand for a top-level verb that stands on its own outside the tool surface (like `logs`, `daemon`, or `openapi`).
+Most CLI verbs come for free from `#[orca::tool]` — they surface as `orca <domain> <verb>` through the `dispatch::cli` inventory. Add a hand-written subcommand for a top-level verb that stands on its own outside the tool surface (like `logs`, `daemon`, or `openapi`).
 
 ### Step 1: Add a variant to `Command`
 
@@ -153,7 +153,7 @@ cargo run -- serve --dev      # then browse the docs surface
 
 ## Common Pitfalls
 
-**A tool that never appears:** if a new `#[orca_tool]` doesn't show up on any surface, its crate's inventory entries were probably dropped by the linker — make sure the crate is a real dependency of the `server` binary and actually referenced.
+**A tool that never appears:** if a new `#[orca::tool]` doesn't show up on any surface, its crate's inventory entries were probably dropped by the linker — make sure the crate is a real dependency of the `server` binary and actually referenced.
 
 **Moving vs borrowing:** a "value used after move" error usually means you need to clone instead of move. See [Ownership and Borrowing](01-primer/01-ownership-and-borrowing.md).
 

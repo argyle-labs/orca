@@ -38,7 +38,7 @@ impl Parse for EndpointResourceAttr {
                 let Expr::Path(p) = &nv.value else {
                     return Err(syn::Error::new_spanned(
                         &nv.value,
-                        "expected a path (e.g. `::plugin_toolkit` or `::macro_runtime`)",
+                        "expected a path (e.g. `::plugin_toolkit` or `::orca`)",
                     ));
                 };
                 crate_path = Some(p.path.clone());
@@ -79,7 +79,7 @@ impl Parse for EndpointResourceAttr {
             plugin: plugin
                 .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `plugin = \"...\"`"))?,
             table,
-            crate_path: crate_path.unwrap_or_else(derive_support::default_crate_path),
+            crate_path: crate_path.unwrap_or_else(crate::default_crate_path),
             lww,
             skip,
             peer_writable,
@@ -93,7 +93,7 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: &ItemStruct) -> syn::Resu
         Fields::Unnamed(_) | Fields::Unit => {
             return Err(syn::Error::new_spanned(
                 &item.ident,
-                "#[endpoint_resource] requires a struct with named fields",
+                "#[orca::object(table(...))] requires a struct with named fields",
             ));
         }
     };
@@ -149,13 +149,15 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: &ItemStruct) -> syn::Resu
         shared,
         skip: attr.skip,
         peer_writable: attr.peer_writable,
+        base: crate::base_name(&item.ident.to_string()).to_owned(),
     };
 
     let struct_ident = &item.ident;
-    let alias = if struct_ident == "EndpointRow" {
+    let row = quote::format_ident!("{}Row", resource.base);
+    let alias = if *struct_ident == row {
         quote! {}
     } else {
-        quote! { pub type #struct_ident = EndpointRow; }
+        quote! { pub type #struct_ident = #row; }
     };
 
     let expanded = crate::endpoint_resource::expand(&resource)?;

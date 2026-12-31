@@ -1,7 +1,7 @@
 # Plugin → Core Generics Punchlist
 
 > **Purpose:** cross-plugin survey (2026-07-27) of logic reimplemented per-plugin that should be
-> abstracted UP into orca core (`contract` / `utils` / `plugin-toolkit` / the `#[endpoint_resource]`
+> abstracted UP into orca core (`contract` / `utils` / `plugin-toolkit` / the `#[orca::object(table(...))]`
 > derive / the shared backend traits). A todo backlog for other sessions — findings only, nothing
 > here is implemented yet.
 >
@@ -44,8 +44,8 @@ just still-valid, it is now the missing backbone under the direction the code al
 next, per the `on-demand-not-poll-and-cache` north star.
 
 **Landed since the 2026-07-27 survey:**
-- `#[orca_struct]` / `#[orca_error]` derives exist (`derive/src/lib.rs`). `#[plugin_struct]` and its
-  `#[plugin(...)]` field attribute are removed. `#[plugin_error]` and its `#[plugin(...)]` variant attributes are removed; error enums use `#[orca_error]` with `#[orca(...)]` variant attributes.
+- `#[orca::object]` / `#[orca::object(error)]` derives exist (`derive/src/lib.rs`). `#[plugin_struct]` and its
+  `#[plugin(...)]` field attribute are removed. `#[plugin_error]` and its `#[plugin(...)]` variant attributes are removed; error enums use `#[orca::object(error)]` with `#[orca(...)]` variant attributes.
   **N22 is done.**
 - `plugin_toolkit::process::Command::run_checked()` exists (N6 primitive is **built**; adoption is
   partial — plex still uses raw `tokio::process`, jellyfin already migrated).
@@ -81,19 +81,19 @@ a clean reference already sitting in proxmox `tools.rs`.
 
 These exist today; several punchlist items are just "adopt the existing thing."
 
-- **`#[endpoint_resource]`** (`projects/derive-resource/src/endpoint_resource.rs`) — generates the endpoint row
+- **`#[orca::object(table(...))]`** (`projects/orca-macros/src/orca::object(table).rs`) — generates the endpoint row
   struct, `EndpointEntry` (secret-filtered), `endpoint_db::{list,get,require,insert,update,upsert,remove}`,
-  the 5 CRUD `#[orca_tool]`s, SQL schema, **and a built-in `routes: Vec<Route>` column + `enabled`**
+  the 5 CRUD `#[orca::tool]`s, SQL schema, **and a built-in `routes: Vec<Route>` column + `enabled`**
   (the column/type is `addresses`/`Address` in current code; WS2 renames it to `routes`/`Route` — see N3).
 - **`address::resolve_reachable()` + last-good cache** (`plugin-toolkit/src/address.rs`) — ordered
   multi-path fallback over `routes[]` with per-endpoint caching (module/fn renames to `route::…` in WS2).
 - **HTTP client** (`utils/src/http`) — pooled, TLS, timeouts, insecure mode, `HttpError`.
 - **Secrets** (`plugin-toolkit/src/secrets.rs`) — `SecretRef`, `get_required`, `scoped_name`.
-- **Error taxonomy** — `ErrorKind`→HTTP/CLI-exit (`contract/src/error.rs`) **and the `#[orca_error]`
-  derive** (`derive-support/src/orca_error.rs`; `#[plugin_error]` is removed)
+- **Error taxonomy** — `ErrorKind`→HTTP/CLI-exit (`contract/src/error.rs`) **and the `#[orca::object(error)]`
+  derive** (`orca-macros/src/orca::object(error).rs`; `#[plugin_error]` is removed)
   that injects `Display`/`Error`/`From`.
 - **Topology** — `TopologyClaim`/`ClaimAddress`/`ClaimEndpoint` + uuidv7 identity/merge
-  (`contract/src/topology.rs`), `#[derive(Replicated)]` natural-key merge (`derive/src/lib.rs`).
+  (`contract/src/topology.rs`), `#[orca::object(replicate(...))]` natural-key merge (`derive/src/lib.rs`).
 - **Backup contract** — `BackupSpec`/`BackupStrategy`/`Retention`/`BackupRef` (`contract/src/backup.rs`).
 - **Notifications** — `Event`/`EventClass`/`Severity`/`Dispatcher`/`Backend` (`notifications/src/lib.rs`).
 - **StorageBackend trait** + `probe_health`/`mount_table`/`MountStyle`/`SmbCredentials`
@@ -108,7 +108,7 @@ These exist today; several punchlist items are just "adopt the existing thing."
 
 | # | Item | Plugins not adopting | Fix | Effort |
 |---|------|----------------------|-----|--------|
-| A1 | **Hand-rolled `Display`/`Error`/`From` error enums** instead of the `#[orca_error]` derive (`#[plugin_error]` is removed) | plex `lib.rs:56-66`, jellyfin `lib.rs:66-97`, arr-base `lib.rs:90-121`, ntfy `lib.rs:49-73`, homeassistant `lib.rs:32-62` | Switch each error enum to `#[orca_error]` (already injects the boilerplate + `From<HttpError>`). If the derive genuinely can't route `HttpError`, that's a one-time toolkit fix, then adopt everywhere. | S |
+| A1 | **Hand-rolled `Display`/`Error`/`From` error enums** instead of the `#[orca::object(error)]` derive (`#[plugin_error]` is removed) | plex `lib.rs:56-66`, jellyfin `lib.rs:66-97`, arr-base `lib.rs:90-121`, ntfy `lib.rs:49-73`, homeassistant `lib.rs:32-62` | Switch each error enum to `#[orca::object(error)]` (already injects the boilerplate + `From<HttpError>`). If the derive genuinely can't route `HttpError`, that's a one-time toolkit fix, then adopt everywhere. | S |
 | A2 | **Scalar `base_url` instead of the built-in `routes[]` + `resolve_reachable`** | plex `tools.rs:46-53`, jellyfin `tools.rs:47-54`, ntfy `lib.rs:206-212`, homeassistant `tools.rs:36-43` (gitea/proxmox/arr already do it right) | Populate the macro's `routes` column, call `resolve_reachable()` in `make_client`. Folds into **N1/WS2**. | S each |
 | A3 | **Custom notify emit** vs the `notifications` dispatcher | plex has a `// TODO notify` (`account/mod.rs:69-86`); jellyfin already uses `plugin_toolkit::notify::emit` correctly (`tools.rs:407-448`) | Make jellyfin's pattern idiomatic; wire plex's TODO to the existing dispatcher. | S |
 
@@ -116,7 +116,7 @@ These exist today; several punchlist items are just "adopt the existing thing."
 
 ## Section 2 — New abstractions, by proposed home
 
-### `#[endpoint_resource]` derive enhancements
+### `#[orca::object(table(...))]` derive enhancements
 
 | # | Item | Duplicated in | Proposal | Effort | Depends on |
 |---|------|---------------|----------|--------|-----------|
@@ -168,11 +168,11 @@ These exist today; several punchlist items are just "adopt the existing thing."
 
 ### Naming — retire the `plugin_` prefix on core derives (operator: "all `plugin_` needs to go away")
 
-The derive crate already names most macros `orca_*` / `endpoint_*` (`orca_async`, `orca_tool`, `endpoint_tool`, `endpoint_resource`). Two stragglers still carry a `plugin_` prefix even though they're generic orca-core machinery, not plugin-subsystem concepts.
+The derive crate already names most macros `orca_*` / `endpoint_*` (`orca::seam`, `orca::tool`, `orca::tool(endpoint)`, `orca::object(table)`). Two stragglers still carry a `plugin_` prefix even though they're generic orca-core machinery, not plugin-subsystem concepts.
 
 | # | Item | Where | Proposal | Effort |
 |---|------|-------|----------|--------|
-| N22 | **Done.** ~~**Rename the `plugin_`-prefixed derives → `orca_`**~~ | `derive/src/lib.rs:141` `plugin_struct` (25 usages), `plugin_error`, both removed; shared field-attr `#[plugin(display=…, from, rename_all=…, skip_if_none)]`, removed | Renamed proc-macros `plugin_struct`→`orca_struct`, `plugin_error`→`orca_error`, and removed the old names; rename helper attr `#[plugin(...)]`→`#[orca(...)]`. Update the `prelude` re-exports and all call sites. Mechanical but touches every plugin repo (git-dep of `derive` via toolkit) → coordinate a toolkit release + fleet reinstall like any breaking change. Subsumes the rename half of **A1**. | S (in-repo) / M (cross-repo rollout) |
+| N22 | **Done.** ~~**Rename the `plugin_`-prefixed derives → `orca_`**~~ | `derive/src/lib.rs:141` `plugin_struct` (25 usages), `plugin_error`, both removed; shared field-attr `#[plugin(display=…, from, rename_all=…, skip_if_none)]`, removed | Renamed proc-macros `plugin_struct`→`orca::object`, `plugin_error`→`orca::object(error)`, and removed the old names; rename helper attr `#[plugin(...)]`→`#[orca(...)]`. Update the `prelude` re-exports and all call sites. Mechanical but touches every plugin repo (git-dep of `derive` via toolkit) → coordinate a toolkit release + fleet reinstall like any breaking change. Subsumes the rename half of **A1**. | S (in-repo) / M (cross-repo rollout) |
 
 > **Scope decision needed — the `plugin_toolkit` crate itself.** "All `plugin_` gone" could extend to
 > renaming the `plugin_toolkit` crate → `orca_toolkit` (64+ in-repo files + the `branch=main` git-dep in
@@ -212,7 +212,7 @@ only in name/port/runtimes. This is the highest-plugin-count duplication in the 
 
 | # | Item | Duplicated in | Proposal | Effort | Depends on |
 |---|------|---------------|----------|--------|-----------|
-| NEW-I1 | **`ServiceBackend` struct + trait-impl boilerplate** — identical `struct XBackend { provider }` + `new()` + `provider()`/`default_port()`/`capabilities()`/`runtimes()`/`data_paths()` + unimplemented `workload_spec`/`configure`/`status` stubs + test module (~100 LoC each, ~2000 LoC across the fleet) | mikrotik, opnsense, unifi, caddy, traefik, openvpn, mqtt, zigbee2mqtt, zwave-js-ui, ollama, lmstudio, whisper-ai, pbs, uptime-kuma (infra, `lib.rs:14-99`) **+** audiobookshelf, navidrome, immich, syncthing, qbittorrent, sabnzbd (media stubs) — ~20 plugins | **`#[service_backend(name=…, default_port=…, runtimes=[…], data_paths=[…])]`** attribute macro on an empty struct → generates the full impl, `descriptor()` self-report, all trait methods, the `unimplemented!` stubs, and the test. Plugin authors declare only the facts, not the scaffold. Mirrors the `#[endpoint_resource]` / `#[storage_backend]` (N18) philosophy. | M | — |
+| NEW-I1 | **`ServiceBackend` struct + trait-impl boilerplate** — identical `struct XBackend { provider }` + `new()` + `provider()`/`default_port()`/`capabilities()`/`runtimes()`/`data_paths()` + unimplemented `workload_spec`/`configure`/`status` stubs + test module (~100 LoC each, ~2000 LoC across the fleet) | mikrotik, opnsense, unifi, caddy, traefik, openvpn, mqtt, zigbee2mqtt, zwave-js-ui, ollama, lmstudio, whisper-ai, pbs, uptime-kuma (infra, `lib.rs:14-99`) **+** audiobookshelf, navidrome, immich, syncthing, qbittorrent, sabnzbd (media stubs) — ~20 plugins | **`#[service_backend(name=…, default_port=…, runtimes=[…], data_paths=[…])]`** attribute macro on an empty struct → generates the full impl, `descriptor()` self-report, all trait methods, the `unimplemented!` stubs, and the test. Plugin authors declare only the facts, not the scaffold. Mirrors the `#[orca::object(table(...))]` / `#[storage_backend]` (N18) philosophy. | M | — |
 | NEW-I2 | **`serve_service_plugin!` main.rs boilerplate** — identical 4-line macro call per plugin _(done: `serve_*_plugin!` macros removed; the typed `Plugin` builder is now canonical)_ | all ~20 thin plugins `main.rs:6-10` | The macro is already generic; this is NOT real duplication. A plugin template in `docs/plugin-authoring/` (or having NEW-I1 optionally emit `main.rs`) is enough. Low priority — listed only for completeness. | S | NEW-I1 |
 
 > Note: NEW-I1 pairs naturally with **N18** (`#[storage_backend]`) — both are "declare-the-facts,
@@ -228,7 +228,7 @@ only in name/port/runtimes. This is the highest-plugin-count duplication in the 
    One derive-crate macro; adopt across the stubs. Design as a family with **N18** (`#[storage_backend]`).
 1. **N2 `for_each_enabled_endpoint`** (S) — cheapest of all: lift proxmox's existing clean impl into
    `plugin_toolkit::prelude`; unraid + dockge import it. Byte-identical code, zero risk.
-2. **Adoption gaps A1–A3 + finish N22** (S each) — the `#[orca_error]`/`#[orca_struct]` derives and
+2. **Adoption gaps A1–A3 + finish N22** (S each) — the `#[orca::object(error)]`/`#[orca::object]` derives and
    `process::run_checked` **already exist on rc.48**; these are now pure *adoption* sweeps (switch the
    5 hand-rolled error enums, wire plex's notify TODO). Not "build the derive" tasks anymore.
 

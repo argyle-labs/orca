@@ -214,7 +214,7 @@ The server crate and `orca-inventory-tests` each compile their integration
 tests into a single binary: `tests/integration/main.rs` declares every test file
 as a module. One binary links once instead of once per file.
 
-`orca-inventory-tests` verifies the `#[orca_tool]` registry end to end, which
+`orca-inventory-tests` verifies the `#[orca::tool]` registry end to end, which
 only works if every crate that hosts a tool is linked into that binary. A
 crate's `inventory::submit!` statics are linked only when something references
 the crate, so [`main.rs`](../projects/inventory-tests/tests/integration/main.rs)

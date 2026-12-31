@@ -230,7 +230,7 @@ demotion.
 
 A `mesh/exec` caller token acts with the lower of the named user's role and
 the token's role. Every role-gated tool is a custody tool unless it is marked
-`remote_admin = true` in `#[orca_tool]` or in its plugin manifest entry. A
+`remote_admin = true` in `#[orca::tool]` or in its plugin manifest entry. A
 custody call is refused unless the signing peer proves it holds the mesh CA key
 by signing the token nonce with it. A host relaying a mesh call onward forwards
 the verified caller and never attaches its own proof. A schedule saved over the

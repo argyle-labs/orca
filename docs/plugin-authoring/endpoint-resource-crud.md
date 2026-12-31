@@ -1,13 +1,13 @@
-# CRUD resources (`#[endpoint_resource]`)
+# CRUD resources (`#[orca::object(table(...))]`)
 
-`#[endpoint_resource]` is a struct **attribute** (not a `!` macro). It generates
+`#[orca::object(table(...))]` is a struct **attribute** (not a `!` macro). It generates
 the five `{list, detail, create, update, delete}` tools **and** the backing
 SQLite table from one struct — CLI / MCP / REST surfaces are automatic.
 
 ```rust
-use plugin_toolkit::endpoint_resource;
+use plugin_toolkit::orca::object(table);
 
-#[endpoint_resource(plugin = "dockge", table = "dockge_endpoints")]
+#[orca::object(table(plugin = "dockge", table = "dockge_endpoints"))]
 pub struct DockgeEndpoint {
     pub base_url: String,
     pub token: String,   // add #[secret] to encrypt at rest
@@ -21,7 +21,7 @@ row carries a built-in `routes` column; `Routes::resolve_reachable` (prelude)
 picks a live base URL per instance.
 
 - Attribute + `#[secret]`/`table` options:
-  [`../../projects/derive-resource/src/endpoint_resource_attr.rs`](../../projects/derive-resource/src/endpoint_resource_attr.rs)
+  [`../../projects/orca-macros/src/endpoint_resource_attr.rs`](../../projects/orca-macros/src/endpoint_resource_attr.rs)
 - Real usage: [`../../projects/system/src/unit_identity.rs:23`](../../projects/system/src/unit_identity.rs)
 
 ## Generated `endpoint_db` module

@@ -180,7 +180,7 @@ pub async fn run(dev: bool, port: u16, config: Arc<contract::config::Config>) ->
 }
 
 fn unresolved_seam_domains() -> Vec<&'static str> {
-    plugin_loader::unresolved_seam_domains(&backup::backup::proxy::link())
+    plugin_loader::unresolved_seam_domains(&crate::link_all())
 }
 
 fn require_linked_seam_domains() -> Result<()> {
@@ -601,17 +601,17 @@ fn rest_server_config(pki_dir: &std::path::Path) -> Result<rustls::ServerConfig>
     Ok(config)
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct BootstrapStatus {
     available: bool,
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct Health {
     ok: bool,
 }
 
-#[derive::orca_route("/api/health", auth = Public)]
+#[orca::route("/api/health", auth = Public)]
 async fn ping_handler() -> axum::Json<Health> {
     axum::Json(Health { ok: true })
 }
@@ -620,7 +620,7 @@ static RENDERED_MCP_CATALOG: contract::catalog_generation::GenerationCache<
     openapi::RenderedCatalog,
 > = contract::catalog_generation::GenerationCache::new();
 
-#[derive::orca_route("/api/mcp/catalog", auth = Session)]
+#[orca::route("/api/mcp/catalog", auth = Session)]
 async fn mcp_catalog_handler(
     auth: Option<axum::Extension<middleware::AuthIdentity>>,
 ) -> axum::response::Response {
@@ -651,7 +651,7 @@ fn progress_token_probe(req: &JsonRpcValue) -> Option<&'static str> {
     Some(kind)
 }
 
-#[derive::orca_route("/api/mcp", auth = Session)]
+#[orca::route("/api/mcp", auth = Session)]
 async fn mcp_jsonrpc_handler(
     axum::extract::State(pool): axum::extract::State<Arc<::mcp::client::McpPool>>,
     extensions: axum::http::Extensions,
@@ -709,7 +709,7 @@ async fn mcp_jsonrpc_handler(
     )
 }
 
-#[derive::orca_route("/api/auth/bootstrap", auth = Public)]
+#[orca::route("/api/auth/bootstrap", auth = Public)]
 async fn bootstrap_status_handler(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
 ) -> axum::Json<BootstrapStatus> {
@@ -721,7 +721,7 @@ async fn bootstrap_status_handler(
     })
 }
 
-#[derive::orca_route("/docs", auth = Public)]
+#[orca::route("/docs", auth = Public)]
 async fn docs_handler() -> axum::response::Response {
     render_scalar("/docs.json", "API Reference")
 }
@@ -802,7 +802,7 @@ const DOCS_AUTH_JS: &str = r"    (function () {
     })();
 ";
 
-#[derive::orca_route("/docs/auth.js", auth = Public)]
+#[orca::route("/docs/auth.js", auth = Public)]
 async fn docs_auth_js_handler() -> axum::response::Response {
     use axum::body::Body;
     use axum::http::header;
@@ -1018,7 +1018,7 @@ fn spawn_dev_source_poll() {
     }
 }
 
-#[derive::orca_route("/api/hooks/config-source", auth = Public)]
+#[orca::route("/api/hooks/config-source", auth = Public)]
 async fn config_source_webhook_handler(
     axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
     headers: axum::http::HeaderMap,
@@ -1648,8 +1648,8 @@ async fn dev_proxy_handler(req: axum::extract::Request) -> axum::response::Respo
     resp
 }
 
-#[derive::orca_route(ANY, "/storybook", auth = Public, mount = Dev)]
-#[derive::orca_route(ANY, "/storybook/{*path}", auth = Public, mount = Dev)]
+#[orca::route(ANY, "/storybook", auth = Public, mount = Dev)]
+#[orca::route(ANY, "/storybook/{*path}", auth = Public, mount = Dev)]
 async fn storybook_proxy_handler(req: axum::extract::Request) -> axum::response::Response {
     proxy_to(
         req,
@@ -1777,7 +1777,7 @@ async fn proxy_ws(mut browser: ws::WebSocket, path: String, ws_origin: String) {
     drop(browser.close(None).await);
 }
 
-#[derive::orca_route("/api/subscribe/fleet-update", auth = Role(Admin))]
+#[orca::route("/api/subscribe/fleet-update", auth = Role(Admin))]
 async fn fleet_update_ws_handler(ws: ws::WebSocketUpgrade) -> axum::response::Response {
     ws.on_upgrade(fleet_update_ws)
 }
@@ -1822,7 +1822,7 @@ async fn fleet_update_ws(mut socket: ws::WebSocket) {
 
 const ROSTER_PUSH_TICK: Duration = Duration::from_secs(2);
 
-#[derive::orca_route("/api/subscribe/systems", auth = Session)]
+#[orca::route("/api/subscribe/systems", auth = Session)]
 async fn systems_ws_handler(
     ws: ws::WebSocketUpgrade,
     caller: Option<axum::Extension<contract::CallerIdentity>>,
@@ -2432,11 +2432,11 @@ mod tests {
 
     #[tokio::test]
     async fn mcp_catalog_handler_hides_tools_above_the_callers_role() {
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Tool {
             name: String,
         }
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Catalog {
             tools: Vec<Tool>,
         }

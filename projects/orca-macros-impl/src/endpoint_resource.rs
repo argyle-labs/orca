@@ -87,6 +87,7 @@ pub(crate) struct EndpointResource {
     pub(crate) shared: bool,
     pub(crate) skip: std::collections::HashSet<String>,
     pub(crate) peer_writable: Vec<String>,
+    pub(crate) base: String,
 }
 
 pub(crate) fn parse_skip(raw: &str) -> std::collections::HashSet<String> {
@@ -159,6 +160,7 @@ impl Parse for EndpointResource {
             lww,
             skip,
             peer_writable: Vec::new(),
+            base: "Endpoint".to_owned(),
         })
     }
 }
@@ -264,8 +266,8 @@ impl<'a> Generator<'a> {
             crate_path: &input.crate_path,
             plugin_lit: LitStr::new(&plugin_str, Span::call_site()),
             plugin_str,
-            entry_ident: format_ident!("EndpointEntry"),
-            row_ident: format_ident!("EndpointRow"),
+            entry_ident: format_ident!("{}Entry", input.base),
+            row_ident: format_ident!("{}Row", input.base),
             serde_path_str: format!("{crate_path_str}::serde"),
             schemars_path_str: format!("{crate_path_str}::schemars"),
         }
@@ -303,7 +305,7 @@ impl<'a> Generator<'a> {
             output: format_ident!("{pascal_plugin}{pascal_verb}Output"),
             fn_ident: format_ident!("{}_{}", plugin_ident_str, verb),
             id: LitStr::new(
-                &derive_support::derived_tool_id(&format!("{}.{verb}", self.plugin_str)),
+                &crate::derived_tool_id(&format!("{}.{verb}", self.plugin_str)),
                 Span::call_site(),
             ),
             doc: LitStr::new(doc, Span::call_site()),
@@ -394,7 +396,7 @@ impl<'a> Generator<'a> {
             .map(|f| {
                 let n = &f.name;
                 let ty = self.arg_ty(f);
-                let alias = derive_support::snake_aliases::alias_attr(n);
+                let alias = crate::snake_aliases::alias_attr(n);
                 if f.optional {
                     quote! { #[arg(long)] #alias pub #n: Option<#ty>, }
                 } else {
@@ -428,7 +430,7 @@ impl<'a> Generator<'a> {
             .map(|f| {
                 let n = &f.name;
                 let ty = self.arg_ty(f);
-                let alias = derive_support::snake_aliases::alias_attr(n);
+                let alias = crate::snake_aliases::alias_attr(n);
                 quote! { #[arg(long)] #alias pub #n: Option<#ty>, }
             })
             .collect()
@@ -1154,6 +1156,7 @@ impl<'a> Generator<'a> {
     }
 
     fn list_tool(&self) -> TokenStream2 {
+        let macros = crate::macros_path();
         if self.skips("list") {
             return quote! {};
         }
@@ -1200,7 +1203,7 @@ impl<'a> Generator<'a> {
                 pub total: ::std::option::Option<u64>,
             }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "list", id = #id, description = #doc)]
+            #[#macros::tool(domain = #plugin_lit, verb = "list", id = #id, description = #doc)]
             async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 let mut endpoints: ::std::vec::Vec<#entry_ident> = endpoint_db::list()?
                     .into_iter()
@@ -1223,6 +1226,7 @@ impl<'a> Generator<'a> {
     }
 
     fn detail_tool(&self) -> TokenStream2 {
+        let macros = crate::macros_path();
         if self.skips("detail") {
             return quote! {};
         }
@@ -1248,7 +1252,7 @@ impl<'a> Generator<'a> {
             #output_attrs
             pub struct #output { pub endpoint: #entry_ident }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "detail", id = #id, description = #doc)]
+            #[#macros::tool(domain = #plugin_lit, verb = "detail", id = #id, description = #doc)]
             async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 let row = endpoint_db::get(&args.name)?
                     .ok_or_else(|| #crate_path::runtime::missing_row_error(#plugin_lit, &args.name))?;
@@ -1262,6 +1266,7 @@ impl<'a> Generator<'a> {
     }
 
     fn create_tool(&self, hooks: &SecretHooks) -> TokenStream2 {
+        let macros = crate::macros_path();
         if self.skips("create") {
             return quote! {};
         }
@@ -1313,7 +1318,7 @@ impl<'a> Generator<'a> {
             #output_attrs
             pub struct #output { pub endpoint: #entry_ident }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "create", id = #id, description = #doc)]
+            #[#macros::tool(domain = #plugin_lit, verb = "create", id = #id, description = #doc)]
             async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 #create_validate
                 let row = #row_ident {
@@ -1360,6 +1365,7 @@ impl<'a> Generator<'a> {
     }
 
     fn update_tool(&self, hooks: &SecretHooks) -> TokenStream2 {
+        let macros = crate::macros_path();
         if self.skips("update") {
             return quote! {};
         }
@@ -1397,7 +1403,7 @@ impl<'a> Generator<'a> {
                 pub applied: ::std::vec::Vec<::std::string::String>,
             }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "update", id = #id, description = #doc)]
+            #[#macros::tool(domain = #plugin_lit, verb = "update", id = #id, description = #doc)]
             async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 #create_validate
                 let mut row = endpoint_db::get(&args.name)?
@@ -1431,6 +1437,7 @@ impl<'a> Generator<'a> {
     }
 
     fn delete_tool(&self) -> TokenStream2 {
+        let macros = crate::macros_path();
         if self.skips("delete") {
             return quote! {};
         }
@@ -1457,7 +1464,7 @@ impl<'a> Generator<'a> {
             #output_attrs
             pub struct #output { pub name: ::std::string::String, pub changed: bool }
 
-            #[#crate_path::derive_tool::orca_tool(domain = #plugin_lit, verb = "delete", id = #id, description = #doc)]
+            #[#macros::tool(domain = #plugin_lit, verb = "delete", id = #id, description = #doc)]
             async fn #fn_ident(args: #args, _ctx: &#crate_path::contract::ToolCtx) -> #crate_path::anyhow::Result<#output> {
                 let changed = endpoint_db::remove(&args.name)?;
                 Ok(#output { name: args.name, changed })

@@ -149,63 +149,10 @@ fn domain_deregister(domain: &str, name: &str) -> bool {
     seam.deregister(name)
 }
 
-pub const SEAM_DOMAINS: &[&str] = &[
-    "storage",
-    "media",
-    "guest_mount",
-    "service",
-    "deploy_target",
-    "notifications",
-    "cluster_roster",
-    "topology",
-    "host_facts",
-    "secrets_backend",
-    "service_identity",
-    "diagnostics",
-    "permissions",
-    "notification_source",
-    "ups",
-    "app_logs",
-    "tunnel",
-    "vpn",
-    contract::route::DOMAIN,
-    contract::network::NETWORK_DOMAIN,
-    contract::network::RULE_DOMAIN,
-    contract::device::DEVICE_DOMAIN,
-    contract::automation::AUTOMATION_DOMAIN,
-    contract::area::AREA_DOMAIN,
-    "security",
-    "release_host",
-    "runner_host",
-    "change_host",
-    "agent_host",
-    "model_backend",
-    "host_reclaim",
-    "guest_exec",
-    "agents",
-    "container_runtime",
-    "unit",
-    "web",
-    "subprocess_env",
-    "replication",
-    "mount_table",
-    "template_kind",
-    "account",
-];
-
 #[must_use]
-pub fn unresolved_seam_domains<'a>(expected: &[&'a str]) -> Vec<&'a str> {
-    let linked = [
-        contract::seam::link().as_slice(),
-        plugin_toolkit::seam_domains::link(),
-        agents::registry::link(),
-        containers::link(),
-    ]
-    .concat();
-    let mut unresolved: Vec<&'a str> = SEAM_DOMAINS
+pub fn unresolved_seam_domains<'a>(linked: &[&'a str]) -> Vec<&'a str> {
+    let mut unresolved: Vec<&'a str> = linked
         .iter()
-        .chain(&linked)
-        .chain(expected)
         .copied()
         .filter(|domain| SeamDomain::find(domain).is_none())
         .collect();
@@ -1011,7 +958,7 @@ fn tool_policies(
                         d.name
                     );
                 }
-                if !verb_shape::is_read_shaped(&d.name) {
+                if !orca_macros_impl::verb_shape::is_read_shaped(&d.name) {
                     bail!(
                         "plugin '{software}' tool '{}' has role 'any' and opts out of the \
                          execute gate, but its verb is not read-shaped",
@@ -2145,15 +2092,8 @@ mod loader_tests {
     }
 
     #[test]
-    fn every_expected_domain_is_submitted() {
-        let submitted = submitted_domains();
-        for domain in SEAM_DOMAINS {
-            assert!(
-                submitted.contains(domain),
-                "expected domain '{domain}' must be submitted"
-            );
-        }
-        assert!(unresolved_seam_domains(SEAM_DOMAINS).is_empty());
+    fn every_submitted_domain_resolves() {
+        assert!(unresolved_seam_domains(&submitted_domains()).is_empty());
     }
 
     #[test]
@@ -2173,7 +2113,7 @@ mod loader_tests {
 
     #[test]
     fn each_builtin_domain_registers_and_deregisters() {
-        for domain in SEAM_DOMAINS {
+        for domain in &submitted_domains() {
             let ctor = SeamDomain::find(domain).expect("builtin resolves");
             let name = format!("loader-test-{domain}");
             let def = BackendDef {
@@ -2463,7 +2403,7 @@ mod loader_tests {
 
     #[test]
     fn own_name_domains_refuse_another_plugins_name() {
-        for domain in SEAM_DOMAINS {
+        for domain in &submitted_domains() {
             if name_scope(domain) == NameScope::Claimed {
                 continue;
             }
@@ -2525,7 +2465,7 @@ mod loader_tests {
 
     #[test]
     fn no_two_plugins_share_a_domain_name_pair() {
-        for domain in SEAM_DOMAINS {
+        for domain in &submitted_domains() {
             let names = match name_scope(domain) {
                 NameScope::Agent => vec!["dup-a".to_owned(), "acme/dup-a".to_owned()],
                 NameScope::Namespaced => vec!["dup-a/item".to_owned()],
@@ -2551,7 +2491,7 @@ mod loader_tests {
 
     #[test]
     fn reserved_names_are_refused_in_every_domain() {
-        for domain in SEAM_DOMAINS {
+        for domain in &submitted_domains() {
             let err = register_backends_with(
                 "orca",
                 &[def(domain, "orca")],

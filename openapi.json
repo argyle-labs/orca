@@ -17931,7 +17931,7 @@
     }
   },
   "info": {
-    "description": "orca — typed tool dispatch via #[orca_tool]; auth is the only hand-written REST surface",
+    "description": "orca — typed tool dispatch via #[orca::tool]; auth is the only hand-written REST surface",
     "license": {
       "identifier": "LicenseRef-PolyForm-Strict-1.0.0",
       "name": "LicenseRef-PolyForm-Strict-1.0.0"

@@ -45,8 +45,8 @@ refusal, no allowlist); the end state is simply that none remain.
 
 | Source | Tools |
 |---|---|
-| Hand-written `#[orca_tool]` functions across the 28 plugins with tools | 294 |
-| `endpoint_resource!` / `#[endpoint_resource]` endpoint CRUD (list, detail, create, update, delete), generated in almost every plugin | 109 |
+| Hand-written `#[orca::tool]` functions across the 28 plugins with tools | 294 |
+| `orca::object(table)!` / `#[orca::object(table(...))]` endpoint CRUD (list, detail, create, update, delete), generated in almost every plugin | 109 |
 | proxmox `build.rs` api-surface table generated from `specs/proxmox.openapi.json` (one tool per PVE operation) | 646 |
 | **Total** | **1,049** |
 
@@ -488,7 +488,7 @@ declares a typed connection schema: routes, auth scheme, and secret refs.
   by hand today).
 - Remediation: `Verify` returns `MissingAccess` with the exact grant.
 - Core already has `service.instance.*` and `service.instance.endpoint.*`.
-  This seam is that registry, made the only one; `endpoint_resource!` is
+  This seam is that registry, made the only one; `orca::object(table)!` is
   deleted.
 
 ### 3. Service (lifecycle and composition)
@@ -962,7 +962,7 @@ Hand-written tools and endpoint CRUD:
 | `node_detail` | C | workload | List{target=…} | workload list filtered by target |
 | `thin.audit` | M | health | Probe{check=ThinDiscard} |  |
 | `thin.enable_discard` | M | storage | Pool::SetDiscard | the remediation the finding names |
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 
 Generated PVE API passthrough (646 ops), by area. The raw passthrough is deleted; the typed api-surface table stays as the adapter's internal client and its `reaches` declaration, with every op marked `x-orca-no-tool`.
 
@@ -1098,7 +1098,7 @@ Seams: network, dns, vpn, health observations.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `status` | M | dns | Status |  |
 | `reconfigure` | D | - | - | internal step of every Apply |
 | `unbound.hostoverride.list` | M | dns | Record::List |  |
@@ -1127,7 +1127,7 @@ Seams: storage (buckets, object cluster), account, health observations.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `cluster.status` | M | storage | Cluster::Status{kind=Object} |  |
 | `cluster.health` | M | health | Probe{check=Quorum} |  |
 | `layout.detail` | P | storage | cap ObjectLayout: Cluster::Layout |  |
@@ -1154,7 +1154,7 @@ repairs).
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `entities` | M | home | Entity::List |  |
 | `entity` | M | home | Entity::Detail |  |
 | `automations` | M | home | Automation::List |  |
@@ -1201,7 +1201,7 @@ Seams: acquire, settings, logs, health observations.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `status` | M | health | Probe{check=SettingsDrift|StuckGrab} |  |
 | `configure` | M | settings | Apply{section=AppSettings} |  |
 | `logs` | M | logs | Query{source=App} |  |
@@ -1241,7 +1241,7 @@ Seams: library, account.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `libraries.list` | M | library | Libraries |  |
 | `library.scan` | M | library | Scan |  |
 | `items.list` | M | library | Items |  |
@@ -1278,7 +1278,7 @@ library and manages acquisition into it, so it is both.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `authors.list` | M | acquire | Monitored{kind=Author} | the same authors are library `Collections{kind=Author}` |
 | `books.list` | M | acquire | Monitored{kind=Book} | the same books are library `Items` |
 | `parity.list` | C | acquire | core format parity |  |
@@ -1294,7 +1294,7 @@ Seams: library, account.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `library.scan` | M | library | Scan |  |
 | `library.audit` | C | library | core numbering audit |  |
 | `books.renumber` | M | library | SetMetadata | core computes the numbers |
@@ -1309,7 +1309,7 @@ Seams: dns.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `status` | M | dns | Status |  |
 | `rewrite.list` | M | dns | Record::List |  |
 | `rewrite.set` | M | dns | Record::Upsert |  |
@@ -1324,7 +1324,7 @@ Seams: download, health (upstream warnings).
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `incomplete.status` | M | health | Probe{check=IncompleteOnNetwork} |  |
 | `incomplete.sync` | M | download | SetPaths | remediation |
 | `servers.status` | P | download | cap UsenetServers: Server::List |  |
@@ -1338,7 +1338,7 @@ Seams: download, health observations.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `listen_port.status` | P | download | cap ListenPort: Ports |  |
 | `listen_port.sync` | P | download | cap ListenPort: SetPorts | core aligns with vpn.PortForward |
 | `temp_path.status` | M | health | Probe{check=IncompleteOnNetwork} |  |
@@ -1352,7 +1352,7 @@ Seams: service, library, account, task.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `server_info` | M | service | Status |  |
 | `libraries` | M | library | Libraries |  |
 | `library.scan` | M | library | Scan |  |
@@ -1365,7 +1365,7 @@ Seams: service, library, account.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `status` | M | service | Status |  |
 | `assets.stats` | M | library | Libraries (counts) |  |
 | `trash.list` | M | library | Items{state=Trashed} |  |
@@ -1378,7 +1378,7 @@ Seams: library, account.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `books.list` | M | library | Items |  |
 | `series.list` | M | library | Collections{kind=Series} |  |
 | `authors.list` | M | library | Collections{kind=Author} |  |
@@ -1390,7 +1390,7 @@ Seams: network.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `sites` | P | network | cap Sites: Site::List |  |
 | `devices` | M | network | Device::List |  |
 | `clients` | M | network | Client::List |  |
@@ -1401,7 +1401,7 @@ Seams: storage (replication).
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `folders.health` | C | storage | ReplicationStatusProvider | seam exists |
 | `ignore_perms.sync` | M | storage | Replication::Update{ignore_perms} |  |
 | `ignores.check_pbs` | C | health | Probe{check=ReplicaCompleteness} | cross-plugin policy is core |
@@ -1412,7 +1412,7 @@ Seams: notify, service.
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `send` | C | notify | notify.send | bypass of routing; delete |
 | `install` | C | service | Deploy |  |
 | `upgrade` | C | service | Upgrade |  |
@@ -1447,7 +1447,7 @@ the acquisition source that feeds it into the ebook and audiobook pipeline
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 | `library.list` | M | library | Items | purchased-store inventory; the same items are acquire `History` for the purchased source |
 | `library.summary` | C | library | core aggregate over Items |  |
 
@@ -1457,7 +1457,7 @@ Seams: workload (groups).
 
 | Tool | Disposition | Seam | Verb | Note |
 |---|---|---|---|---|
-| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic endpoint_resource CRUD |
+| `endpoint list/detail/create/update/delete (5)` | C | instance | List/Detail/Register/Update/Remove | generic orca::object(table) CRUD |
 
 ### peacock (1)
 
@@ -1488,7 +1488,7 @@ it drives.
 | 1 | **App users (account seam implementations), starting with audiobookshelf** | `AccountProvider` exists, but zero plugins implement it, and its capabilities are four bools | 9 tools directly, plus per-app user management for every media app, the "users" section of `ServiceSpec`, and per-user join/SSO info (#535) |
 | 2 | **Service composition (#1602)** | `ServiceBackend` exists; there is no `ServiceSpec`, no composite cross-provider plan, and no transactional apply | 24 lifecycle tools, plus the single service page that drives placement, IP, FQDN, tailnet, shares and users from one plan |
 | 3 | **Workload seam (one concept) and `DeployProvider`** | Split across `container.*`, `guest.*`, `lxc.dev_passthrough`, `UnitProvider` free-string kinds, `DeployTarget`/`TargetKind`, `RuntimeAdapter`, and docker `stack_*` | 148 tools, one workload page for VMs, LXCs, containers and groups, the placement section of #1602, cloud providers and Apple containers (walrus); `UnitProvider` deleted |
-| 4 | **Instance registry as the only endpoint store** | `service.instance.endpoint.*` exists alongside per-plugin `endpoint_resource!` tables | 132 tools deleted; one instance page per plugin |
+| 4 | **Instance registry as the only endpoint store** | `service.instance.endpoint.*` exists alongside per-plugin `orca::object(table)!` tables | 132 tools deleted; one instance page per plugin |
 | 5 | **Route realizers in plugins** | `RouteRealizer` exists, but no plugin implements it; adguard, caddy and opnsense expose bespoke record/route/reservation tools instead | dns (14), proxy (8), and network reservation and forward (6), plus the routes section of #1602 and like-provider migration |
 | 6 | **Health findings with remediation** | `contract::remediation` has `Remediation`/`MissingAccess`, but there is no `FindingKind`, no check registry, and no remediation ladder | 30 tools directly; replaces about 60 status/sync and check/repair tools spread across the seams; "every problem shows its remediation" in the UI |
 | 7 | **Network seam (firewall, overlay, interfaces, inventory)** | No seam | 175 tools (mostly the PVE firewall and SDN, plus OPNsense and UniFi) |
@@ -1527,9 +1527,9 @@ every one is migrated onto seams, not because a gate refuses them.
   `x-orca-no-tool`.
 
 ### Final cleanup
-Once no plugin uses them, `Plugin::tools(prefixes)`, `#[orca_tool]`,
-`#[endpoint_tool]` and `endpoint_resource!` are removed from the toolkit's
-public API, and `plugin-proto` drops the tool field. `orca_tool` stays a
+Once no plugin uses them, `Plugin::tools(prefixes)`, `#[orca::tool]`,
+`#[orca::tool(endpoint = make_client)]` and `orca::object(table)!` are removed from the toolkit's
+public API, and `plugin-proto` drops the tool field. `orca::tool` stays a
 core-internal macro used only by core seam surfaces. This is cleanup of dead
 API, not a gate.
 
@@ -1565,7 +1565,7 @@ The stream, in order:
    engine, `Finding`/`Remediation`, `.implements::<S>()`, the surface generated
    from verb enums (typed MCP, REST and CLI alike), and the conformance kit.
 3. **Instance registry** becomes the only endpoint store, with
-   `Verify`/`Bootstrap`/`RefusalHints`. Every plugin drops `endpoint_resource!`
+   `Verify`/`Bootstrap`/`RefusalHints`. Every plugin drops `orca::object(table)!`
    and hand CRUD; proxmox `access_*` and `upstream_remediation`, opnsense
    `privileges`, mcp `health`. (132 tools.)
 4. **Account seam**: enum capabilities, `Grant`, reconcile from
@@ -1623,7 +1623,7 @@ The stream, in order:
 17. **Proxmox api-surface**: every op marked `x-orca-no-tool`; the remaining
     passthrough is deleted.
 18. **Final cleanup**: with no plugin using them, remove `.tools()`,
-    `#[orca_tool]`, `#[endpoint_tool]` and `endpoint_resource!` from the
+    `#[orca::tool]`, `#[orca::tool(endpoint = make_client)]` and `orca::object(table)!` from the
     toolkit's public API and the tool field from `plugin-proto`.
 
 The end state is simply that no bespoke tools are left. The "about" figures

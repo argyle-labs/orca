@@ -1,13 +1,16 @@
 [package]
-name = "orca-verb-shape"
+name = "orca-macros"
 version.workspace = true
 publish = ["gitea"]
 edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "verb_shape"
-path = "src/lib.rs"
+proc-macro = true
+
+[dependencies]
+syn = { workspace = true }
+orca-macros-impl = { workspace = true }
 
 [lints]
 workspace = true

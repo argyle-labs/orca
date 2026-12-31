@@ -55,7 +55,7 @@ or surface, which needs no socket.
 
 `ORCA_PLUGIN_DUMP_MANIFEST` makes a plugin print its tool manifest as JSON and
 exit without a socket; the release gate fails on an empty manifest, which
-catches a linker dead-strip of the `#[orca_tool]` inventory.
+catches a linker dead-strip of the `#[orca::tool]` inventory.
 `ORCA_PLUGIN_DUMP_SURFACE` prints the full declared surface (tools, and
 backends with their capabilities) so a release gate can compare the declared
 capabilities with the target orca release (#605). They stay separate because

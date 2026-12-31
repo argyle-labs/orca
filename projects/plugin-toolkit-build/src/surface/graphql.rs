@@ -5,7 +5,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use graphql_parser::query::{Definition, OperationDefinition};
 
-use derive_support::plugin_struct::{DeriveCoverage, derive_coverage};
+use orca_macros_impl::plugin_struct::{DeriveCoverage, derive_coverage};
 
 use crate::surface::common::{
     GENERATED_HEADER, Marker, Markers, ToolPolicy, collect_doc, derive_list, has_serde_crate_attr,
@@ -364,7 +364,7 @@ fn anchor_module(items: &mut [syn::Item]) -> usize {
             continue;
         };
         if has_serde_crate_attr(attrs) {
-            on_orca_struct(attrs);
+            on_object(attrs);
             members_docs_to_descriptions(it);
         } else if !derive_list(attrs).iter().any(|d| d == "JsonSchema") {
             push_jsonschema_anchor(attrs);
@@ -374,7 +374,7 @@ fn anchor_module(items: &mut [syn::Item]) -> usize {
     n
 }
 
-fn on_orca_struct(attrs: &mut Vec<syn::Attribute>) {
+fn on_object(attrs: &mut Vec<syn::Attribute>) {
     let derived = derive_list(attrs);
     let description = take_doc(attrs);
     let mut rename_all = None;
@@ -406,16 +406,16 @@ fn on_orca_struct(attrs: &mut Vec<syn::Attribute>) {
             || a.path().is_ident("schemars"))
             || a.meta.require_list().is_ok_and(|l| !l.tokens.is_empty())
     });
-    let args = orca_struct_args(&derived, rename_all, description);
+    let args = object_args(&derived, rename_all, description);
     attrs.insert(
         0,
         syn::parse_quote!(
-            #[::plugin_toolkit::prelude::orca_struct( #( #args, )* crate = ::plugin_toolkit)]
+            #[::orca::object( #( #args, )* crate = ::plugin_toolkit)]
         ),
     );
 }
 
-fn orca_struct_args(
+fn object_args(
     derived: &[String],
     rename_all: Option<syn::Expr>,
     description: Option<String>,
@@ -569,12 +569,12 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
     };
     let kind = if *is_mutation { "mutation" } else { "query" };
     let description = format!("Auto-generated from the `{marker}` GraphQL {kind}.");
-    let id = derive_support::derived_tool_id(&format!("{plugin_name}.{module}"));
+    let id = orca_macros_impl::derived_tool_id(&format!("{plugin_name}.{module}"));
 
     format!(
-        "#[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\n\
+        "#[::orca::object(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\n\
          pub struct {args_ident} {{\n{fields}}}\n\n\
-         #[orca_tool(id = \"{id}\", domain = \"{plugin_name}\", verb = \"{module}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
+         #[orca::tool(id = \"{id}\", domain = \"{plugin_name}\", verb = \"{module}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{module}(args: {args_ident}, _ctx: &ToolCtx) -> Result<{mod_path}::ResponseData> {{\n    \
          let client = crate::tools::surface_client(args.endpoint, args.from, args.api_key, args.insecure).await?;\n    \
          let vars = {vars_expr};\n    \
@@ -827,7 +827,7 @@ mod tests {
     }
 
     #[test]
-    fn anchor_module_puts_serde_types_on_orca_struct() {
+    fn anchor_module_puts_serde_types_on_object() {
         let mut its = items(
             "#[derive(::plugin_toolkit::serde::Serialize)]\n#[serde(crate = \"x\")]\npub struct V { pub a: String }",
         );
@@ -841,7 +841,7 @@ mod tests {
         assert_eq!(
             first_attr.as_deref(),
             Some(
-                "# [:: plugin_toolkit :: prelude :: orca_struct (verbatim , no_clone , no_debug , crate = :: plugin_toolkit)]"
+                "# [:: orca :: object (verbatim , no_clone , no_debug , crate = :: plugin_toolkit)]"
             )
         );
         assert!(derive_list(attrs).is_empty());
@@ -862,7 +862,7 @@ mod tests {
         assert_eq!(
             kept.first().map(String::as_str),
             Some(
-                "# [:: plugin_toolkit :: prelude :: orca_struct (no_clone , no_debug , rename_all = \"camelCase\" , crate = :: plugin_toolkit)]"
+                "# [:: orca :: object (no_clone , no_debug , rename_all = \"camelCase\" , crate = :: plugin_toolkit)]"
             ),
             "{kept:?}"
         );
@@ -919,7 +919,7 @@ mod tests {
         assert_eq!(
             fattrs,
             vec![
-                "# [:: plugin_toolkit :: prelude :: orca_struct (verbatim , eq , hash , ord , copy , crate = :: plugin_toolkit)]"
+                "# [:: orca :: object (verbatim , eq , hash , ord , copy , crate = :: plugin_toolkit)]"
                     .to_owned()
             ]
         );
@@ -947,7 +947,7 @@ mod tests {
         assert!(out.contains("crate::generated::v1::array_status::Variables;"));
         assert!(out.contains("Auto-generated from the `ArrayStatus` GraphQL query"));
         assert!(out.starts_with(
-            "#[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\npub struct SurfaceArgsArrayStatus {"
+            "#[::orca::object(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\npub struct SurfaceArgsArrayStatus {"
         ));
         assert!(!out.contains("#[derive("));
     }
@@ -1059,9 +1059,9 @@ mod tests {
     fn every_generated_tool_carries_its_derived_id() {
         let ops = vec![op("a", "A", false, vec![]), op("b", "B", true, vec![])];
         let out = emit_surface(&ops, "crate::generated::v1", "demo", &HashMap::new());
-        assert_eq!(out.matches("#[orca_tool(id = \"").count(), ops.len());
+        assert_eq!(out.matches("#[orca::tool(id = \"").count(), ops.len());
         for tool in ["demo.a", "demo.b"] {
-            let id = derive_support::derived_tool_id(tool);
+            let id = orca_macros_impl::derived_tool_id(tool);
             assert_eq!(out.matches(&format!("id = \"{id}\"")).count(), 1, "{tool}");
         }
     }

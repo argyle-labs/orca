@@ -221,6 +221,7 @@ pub trait ErasedTool: Send + Sync {
     fn dry_run_neutralizes(&self) -> bool;
     fn reaches(&self) -> &'static [&'static str];
     fn tool_calls(&self) -> &'static [&'static str];
+    fn was(&self) -> &'static [&'static str];
     fn owner_scope(&self) -> Option<&'static str>;
     fn authorize(&self, args: &Value, ctx: &ToolCtx) -> Result<()>;
     fn tool_callable(&self) -> bool;
@@ -373,6 +374,10 @@ impl<T: OrcaTool> ErasedTool for ToolWrapper<T> {
 
     fn tool_calls(&self) -> &'static [&'static str] {
         T::TOOL_CALLS
+    }
+
+    fn was(&self) -> &'static [&'static str] {
+        T::WAS
     }
 
     fn owner_scope(&self) -> Option<&'static str> {
@@ -670,14 +675,14 @@ mod tests {
     use serde::Serialize;
     use std::sync::Arc;
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct Args {
         n: i64,
     }
 
     #[test]
     fn untyped_value_property_is_coerced_to_open_object() {
-        #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
+        #[orca_macros::object(deserialize_only, verbatim, no_clone, no_debug)]
         struct OpaqueArgs {
             variables: Option<Value>,
             name: String,
@@ -774,7 +779,7 @@ mod tests {
         assert_eq!(node, Value::String("scalar".into()));
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct Out {
         doubled: i64,
     }
@@ -800,7 +805,7 @@ mod tests {
         }
     }
 
-    #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
+    #[orca_macros::object(deserialize_only, verbatim, no_clone, no_debug)]
     #[schemars(
         description = "Output whose serializer always errors — exercises the serialize- failure branch in `run_json`. We hand-roll Serialize to fail and derive everything else from a unit struct wrapper."
     )]
@@ -943,11 +948,11 @@ mod tests {
 
     #[test]
     fn accepted_keys_follow_flatten_refs_and_options() {
-        #[derive::orca_struct(deserialize_only, no_clone, no_debug, rename_all = "camelCase")]
+        #[orca_macros::object(deserialize_only, no_clone, no_debug, rename_all = "camelCase")]
         struct Inner {
             host_id: String,
         }
-        #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
+        #[orca_macros::object(deserialize_only, verbatim, no_clone, no_debug)]
         struct Outer {
             #[orca(flatten)]
             inner: Inner,
@@ -978,7 +983,7 @@ mod tests {
 
     #[test]
     fn open_args_accept_any_key() {
-        #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
+        #[orca_macros::object(deserialize_only, verbatim, no_clone, no_debug)]
         struct WithMap {
             n: i64,
             #[orca(flatten)]
@@ -993,7 +998,7 @@ mod tests {
         assert_eq!(parsed.rest.get("extra"), Some(&Value::Bool(true)));
     }
 
-    #[derive::orca_struct(deserialize_only, args, no_clone, no_debug, no_default)]
+    #[orca_macros::object(deserialize_only, args, no_clone, no_debug, no_default)]
     struct StrictArgs {
         #[arg(long)]
         #[orca(description = "Mirrors.")]
@@ -1125,13 +1130,13 @@ mod tests {
         RAN_TARGETS.lock().unwrap().iter().any(|t| t == target)
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     #[orca(deny_unknown)]
     struct GatedArgs {
         target: String,
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct GatedOut {
         applied: String,
     }
@@ -1161,7 +1166,7 @@ mod tests {
         ToolWrapper(PhantomData)
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct FlattenArgs {
         target: String,
         #[orca(flatten)]
@@ -1550,7 +1555,7 @@ mod tests {
         }
     }
 
-    #[derive::orca_struct(verbatim, no_clone, no_debug)]
+    #[orca_macros::object(verbatim, no_clone, no_debug)]
     struct AwareOut {
         saw_dry_run: bool,
     }

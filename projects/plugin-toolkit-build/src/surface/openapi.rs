@@ -552,11 +552,11 @@ fn emit_one(m: &OperationMethod, markers: Markers, flavor: &str) -> String {
         ""
     };
     let description = format!("Auto-generated from `{} {}`.", m.http, m.path);
-    let id = derive_support::derived_tool_id(&format!("{flavor}.{verb}"));
+    let id = orca_macros_impl::derived_tool_id(&format!("{flavor}.{verb}"));
     format!(
-        "#[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\n\
+        "#[::orca::object(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\n\
          pub struct {struct_ident} {{\n{fields}}}\n\n\
-         #[orca_tool(id = \"{id}\", domain = \"{flavor}\", verb = \"{verb}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
+         #[orca::tool(id = \"{id}\", domain = \"{flavor}\", verb = \"{verb}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{verb}(args: {struct_ident}, _ctx: &ToolCtx) -> anyhow::Result<{ret}> {{\n    \
          let client = crate::tools::make_client(&args.endpoint).await?;\n    \
          let out = client.{ident}({call_args}).await.map_err(|e| anyhow::anyhow!(\"{flavor}.{verb}: {{e}}\"))?.into_inner();\n    \
@@ -1426,7 +1426,7 @@ mod tests {
 
         let out = emit_surface(&matched, "prox");
         assert_eq!(
-            out.matches("#[orca_tool").count(),
+            out.matches("#[orca::tool").count(),
             2,
             "the unit-returning delete is surfaced alongside the read"
         );
@@ -1441,9 +1441,9 @@ mod tests {
         let matched = vec![(&m1, Markers::default()), (&m2, Markers::default())];
         let out = emit_surface(&matched, "prox");
         assert!(out.starts_with("// @generated"));
-        assert_eq!(out.matches("#[orca_tool").count(), 2);
+        assert_eq!(out.matches("#[orca::tool").count(), 2);
         assert_eq!(
-            out.matches("#[::plugin_toolkit::prelude::orca_struct(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\npub struct ").count(),
+            out.matches("#[::orca::object(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\npub struct ").count(),
             2
         );
         assert!(!out.contains("#[derive("));
@@ -1456,9 +1456,9 @@ mod tests {
         m2.ident = "create_thing".into();
         let matched = vec![(&m1, Markers::default()), (&m2, Markers::default())];
         let out = emit_surface(&matched, "prox");
-        assert_eq!(out.matches("#[orca_tool(id = \"").count(), matched.len());
+        assert_eq!(out.matches("#[orca::tool(id = \"").count(), matched.len());
         for m in [&m1, &m2] {
-            let id = derive_support::derived_tool_id(&format!("prox.{}", m.ident));
+            let id = orca_macros_impl::derived_tool_id(&format!("prox.{}", m.ident));
             assert_eq!(
                 out.matches(&format!("id = \"{id}\"")).count(),
                 1,

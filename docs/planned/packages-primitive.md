@@ -41,7 +41,7 @@ Rust stays on rustup and is out of scope for the package primitive.
 Grounded in the current architecture (`CRATE_RESPONSIBILITIES.md`):
 
 - Primitives are Rust domains owned by a platform crate, exposing
-  `#[orca_tool(domain, verb)]` functions that auto-register into MCP via
+  `#[orca::tool(domain, verb)]` functions that auto-register into MCP via
   `dispatch` — no server wiring. Tool `package.reconcile` → MCP
   `package_reconcile`.
 - Persistent state is a table in the `db` crate (`apply_schema()` in
@@ -58,7 +58,7 @@ Grounded in the current architecture (`CRATE_RESPONSIBILITIES.md`):
 ### 1. New crate `projects/packages/`
 - Register in workspace `Cargo.toml` `[workspace.members]` and add a row to
   `CRATE_RESPONSIBILITIES.md` (required by the "justify new crate" rule).
-- DTOs (`clap::Args` + `serde` + `schemars::JsonSchema`) + `#[orca_tool]`
+- DTOs (`clap::Args` + `serde` + `schemars::JsonSchema`) + `#[orca::tool]`
   functions in `projects/packages/src/lib.rs`:
   `package.{list,detail,create,update,delete,reconcile,reconcile_dry}`.
 

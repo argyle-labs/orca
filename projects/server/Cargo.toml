@@ -6,7 +6,7 @@ edition.workspace = true
 license.workspace = true
 
 [lib]
-name = "orca"
+name = "orca_server"
 path = "src/lib.rs"
 
 [[bin]]
@@ -26,8 +26,7 @@ pki = { workspace = true }
 wire = { workspace = true, features = ["framing"] }
 dispatch = { workspace = true, default-features = true, features = ["server"] }
 plugin-loader = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
+orca = { workspace = true }
 scrub = { workspace = true }
 contract = { workspace = true, default-features = true }
 db = { workspace = true, default-features = true }
@@ -108,6 +107,9 @@ orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [build-dependencies]
 build_env = { workspace = true }
+environment = { workspace = true }
+orca-macros-impl = { workspace = true }
+toml = { workspace = true }
 
 [dev-dependencies]
 scrub = { workspace = true, features = ["sink"] }
@@ -118,3 +120,6 @@ utils = { workspace = true, features = ["test-scope"] }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["orca-inventory"]

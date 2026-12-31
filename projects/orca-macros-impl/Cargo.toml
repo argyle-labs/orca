@@ -1,19 +1,19 @@
 [package]
-name = "orca-derive-tool"
+name = "orca-macros-impl"
 version.workspace = true
 publish = ["gitea"]
 edition.workspace = true
 license.workspace = true
 
 [lib]
-proc-macro = true
+name = "orca_macros_impl"
+path = "src/lib.rs"
 
 [dependencies]
-derive-support = { workspace = true }
 proc-macro2 = { workspace = true }
 quote = { workspace = true }
-syn = { workspace = true }
-verb-shape = { workspace = true }
+syn = { workspace = true, features = ["extra-traits"] }
+toml = { workspace = true }
 
 [lints]
 workspace = true

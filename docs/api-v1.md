@@ -1,7 +1,7 @@
 # API v1 resources
 
 The v1 API is a small set of typed resources. Each resource is one Rust type
-declared with `tool_registry::orca_resource!`; that one declaration gives it a
+declared with `#[orca::object(resource = ...)]`; that one declaration gives it a
 REST route, an MCP tool and a CLI command with the same arguments and output.
 Installing a plugin never adds an operation: plugins implement the seams below
 and their data appears in these resources.
