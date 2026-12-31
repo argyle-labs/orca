@@ -45,7 +45,7 @@ curl -fsSL https://github.com/argyle-labs/orca/releases/latest/download/install.
 Then run it:
 
 ```sh
-orca <noun> <verb>       # the CLI surface — every capability, e.g. `orca system list`
+orca <resource> <verb>   # the CLI surface; see docs/cli/index.md
 orca serve               # web UI + REST + MCP over HTTP on :12000 / :12443
 orca --help              # full, build-current command list
 ```

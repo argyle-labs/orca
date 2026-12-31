@@ -98,15 +98,13 @@ Other steps are returned without their completion and are not kept.
 ## Lifecycle
 
 Items persist in the `action_items` table, deduplicated while pending, and
-survive restarts. They are `action` activities: `orca activities list --kind action`
-shows them (`--state pending|running|completed|dismissed`), and
-`orca activities patch --id <id> --state completed [--value name=value]… [--secret-value name=value]…`
+survive restarts. They are `action` [activities](../api/activities.md). Completing one
 validates the values, then claims the item (pending to running; a second
 caller is refused), saves the
 values, runs the check, retries the call and closes it. A secret input is
-accepted only through `--secret-value` (`secretValues`). When the check or
+accepted only as a secret value. When the check or
 retry fails the item returns to pending with the failure recorded, passed-back
-values redacted. Only admins list, complete or dismiss items, and `orca activities patch --id <id> --state dismissed` (also clears a claim left running) drops
+values redacted. Only admins list, complete or dismiss items, and dismissing one (which also clears a claim left running) drops
 it. CLI errors print the steps as numbered commands with `on:` / `as:` lines;
 MCP carries the steps as `structuredContent`; the web UI lists pending items
 on its Actions page with copyable commands, value inputs, the check and retry

@@ -37,10 +37,9 @@ lifecycle/built-in commands (`Logs`, `Serve`, `McpServe`, `Daemon`, `Dev`, `DevS
 `Openapi`, `Admin`). Registered `<domain> <verb>` ops are routed before clap
 parses; a first argument that is neither fails with `unknown command`.
 
-The hard-coded variants are the lifecycle/built-in commands. Everything else —
-`orca docker list`, `orca model list`, `orca plugin add`, … — routes to the
-macro-generated tool CLI, so each tool's
-CLI handler comes from its `#[orca::tool]` declaration.
+The hard-coded variants are the lifecycle/built-in commands. Everything else
+routes to the macro-generated CLI, so each command comes from its declaration;
+the [CLI reference](../cli/index.md) lists them.
 
 ### 2. Web Server (axum)
 `orca serve` calls `serve::run()` in `projects/server/src/serve/mod.rs`. It builds an axum `Router`, binds a TCP listener, and serves:

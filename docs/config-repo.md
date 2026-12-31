@@ -2,25 +2,18 @@
 
 A git repository declares the fleet's configuration. Every system that has the repo configured watches it, and applies the part of each new commit that belongs to that system. Each commit is validated, planned and authorized, then either applied or held for an approver. Nothing in orca names the repository; it is one typed setting.
 
-The `orca config source` commands below are retired with their API tools; their `settings` replacements are listed in [`dev/api-cutover-gaps/config.md`](dev/api-cutover-gaps/config.md).
+The config repo operations below (status, diff, sync, apply, signers, events, objects) are [planned `settings` actions](dev/api-cutover-gaps/README.md#settings).
 
 ## The setting
 
-The `configRepo` field of the settings resource (`PATCH /v1/settings`, `settings_patch` over MCP, `orca settings patch --config-repo '<json>'`; setting it needs `super-admin` and a caller on the local system) stores `config_source.repo`:
+The `configRepo` field of [`settings`](api/settings.md) stores `config_source.repo`; setting it needs `super-admin` and a caller on the local system. Its fields are in the settings reference. What they guarantee:
 
-| Field | Meaning |
-|---|---|
-| `url` | Clone URL: `https://`, `ssh://`, `git@host:path` or `file://`. An `https://` URL never carries userinfo. An `ssh://` URL may name the ssh user, but never a password. |
-| `branch` | The branch orca applies. Default `main`. |
-| `checkout` | Absolute path of orca's checkout: a bare repository with no working tree. orca clones into it when it is absent. After that it fetches from the configured URL and moves the branch ref only by fast-forward, and it refuses a checkout whose `origin` has changed. |
-| `credential` | Name of the secret holding an `https://` access token. git receives it through a credential helper scoped to the configured URL, never in a URL, an argument or an error. |
-| `credentialUsername` | Username sent with the token: 1 to 64 characters, no whitespace or control character. Default `git`. |
-| `knownHosts` | Absolute path, outside the checkout, of the ssh `known_hosts` file that pins the server's host key. Required for ssh URLs. |
-| `webhookSecret` | Name of the secret holding the push webhook's HMAC key. Without it, every webhook delivery is refused and orca relies on polling. |
-| `pollIntervalSecs` | Seconds between polls, 30 to 86400. Default 300. |
-| `allowedSigners` | Required. Absolute path, outside the checkout, of the git `allowedSignersFile` that verifies SSH-signed commits. |
-| `revocationFile` | Absolute path, outside the checkout, of the git `gpg.ssh.revocationFile`. Retire a key by listing it here, and remove it from `allowedSigners`. A `valid-before` option in `allowedSigners` does not retire a key: git checks it against the committer date, which whoever holds the key can backdate. |
-| `allowUnsigned` | When set, an unsigned commit may authorize `admin` changes. It never authorizes anything higher. Default false. |
+- An `https://` URL never carries userinfo; an `ssh://` URL may name the user, never a password.
+- The checkout is a bare repository orca clones once, then only fast-forwards from the configured URL; a changed `origin` is refused.
+- The token reaches git through a credential helper scoped to the URL, never in a URL, argument or error.
+- Without a webhook secret every delivery is refused and orca polls.
+- `allowedSigners`, `revocationFile` and `knownHosts` live outside the checkout. Retire a key through the revocation file: a `valid-before` in `allowedSigners` is checked against the committer date, which the key holder can backdate.
+- `allowUnsigned` lets an unsigned commit authorize `admin` changes and nothing higher.
 
 "Outside the checkout" is checked on the resolved path, so a symlink cannot place a file inside it. Every path (`checkout`, `allowedSigners`, `revocationFile`, `knownHosts`) may only hold letters, digits, `.`, `_`, `-` and `/`, and `knownHosts` reaches ssh shell-quoted.
 
@@ -62,7 +55,7 @@ A noun is declared by registering its schema with `db::config_store::register_sc
 
 ## Pipeline
 
-1. **Trigger.** A Gitea or GitHub push webhook at `POST /api/hooks/config-source` wakes the watcher. Polling is the fallback, and `orca config source sync` does the same on demand.
+1. **Trigger.** A Gitea or GitHub push webhook at `POST /api/hooks/config-source` wakes the watcher. Polling is the fallback, and a config repo sync does the same on demand.
    - The delivery is checked on a read path before anything is written: HMAC-SHA256 over the body with a cached key, a delivery id, the sending repository (it must match the configured URL), and the branch.
    - Each client may make 30 deliveries a minute, and at most 4096 clients are tracked at once. The client is the connecting address, or the `X-Forwarded-For` hop a `web.trusted_proxies` proxy reports; IPv6 is counted per /64.
    - Deliveries that pass that check and the HMAC check count toward 300 a minute for the whole webhook, so one client's refused deliveries never spend anyone else's budget.
@@ -94,8 +87,8 @@ A noun is declared by registering its schema with `db::config_store::register_sc
    - `elevated` and `billable` need the `super-admin` role; `admin` needs `admin`.
    - A change is authorized when its introducing commit carries the authority, or when that exact commit was approved at that authority or higher.
    - A later commit on top never lends its authority to an earlier one.
-6. **Apply or hold.** An authorized plan is applied in one transaction, and replication is told once, after the commit. The transaction first re-checks every live row the plan touches and refuses if any changed since it was planned. Otherwise the plan is held, and `orca config source status` shows it, with the commits that need approval.
-   - A `super-admin` approves it with `orca config source apply --commit <held commit>`.
+6. **Apply or hold.** An authorized plan is applied in one transaction, and replication is told once, after the commit. The transaction first re-checks every live row the plan touches and refuses if any changed since it was planned. Otherwise the plan is held, and the config repo status shows it, with the commits that need approval.
+   - A `super-admin` approves it by applying the held commit.
    - The approval is refused unless the plan computed now has exactly the held plan's changes (object, action, authority and introducing commit).
    - It records an approval for each introducing commit, at the highest authority its held changes need, inside the apply transaction, so the same changes stay authorized under later commits. A later approval never lowers one already recorded.
    - The `config-repo.apply` settings action without `dryRun` needs `commit` set to the reviewed head.
@@ -106,7 +99,7 @@ A noun is declared by registering its schema with `db::config_store::register_sc
 
 ## Commit identity
 
-- **Signed.** git verifies the signature against `allowedSigners` and `revocationFile`. The verified principal maps to an orca user only through a signer binding, `orca config source signer upsert --principal <p> --user-id <uuidv7>` (`super-admin`, local only; bindings never replicate, and every bind and unbind is audited with the old and new user). The bound user's role is the commit's authority.
+- **Signed.** git verifies the signature against `allowedSigners` and `revocationFile`. The verified principal maps to an orca user only through a signer binding (`super-admin`, local only; bindings never replicate, and every bind and unbind is audited with the old and new user). The bound user's role is the commit's authority.
 - **Forged fields.** The signature status is read on its own, never alongside the author or subject. A commit whose author or subject carries a control character carries nothing.
 - **Unsigned or unbound.** The commit carries nothing, or `admin` when `allowUnsigned` is set.
 - **Bad signature.** The commit carries nothing.
@@ -116,17 +109,17 @@ User email addresses are never used for authorization. A user's `role` replicate
 
 ## Audit and provenance
 
-Every step is recorded with its commit and actor: webhook, pull, plan, reject, hold, apply and fail. See `orca config source event list`.
+Every step is recorded with its commit and actor: webhook, pull, plan, reject, hold, apply and fail.
 - Plan, pull and webhook events older than 90 days are pruned; apply, hold and fail events are kept.
-- Each applied object records the file that declares it and the commit that applied it; see `orca config source object list`.
+- Each applied object records the file that declares it and the commit that applied it.
 - Config rows written by the pipeline carry `updated_by = config.source@<commit>`.
 
 ## Operator setup
 
-1. Create the webhook key secret: `orca secrets create --name config-repo.webhook --value-stdin` with the key piped in (preferred: `--value` puts it in argv, where any local process can read it). For an `https://` repo, also create a token secret, for example `config-repo.token`.
+1. Create the webhook key as a [secret](api/secrets.md), for example `config-repo.webhook`, reading the value from stdin so it never lands in argv. For an `https://` repo, also create a token secret, for example `config-repo.token`.
 2. Write the allowed-signers file outside the checkout, with one `<principal> namespaces="git" <ssh-public-key>` line per approver.
-3. Set the repo: `orca settings patch --config-repo '{"url": "<clone-url>", "checkout": "<abs-path>", "allowedSigners": "<abs-path>", "webhookSecret": "config-repo.webhook", "credential": "config-repo.token", "knownHosts": "<abs-path>"}'` (`knownHosts` is required for ssh URLs; `credential` is optional).
-4. Bind each approver: `orca config source signer upsert --principal <principal> --user-id <orca-user-id>`.
+3. Set `configRepo` on [`settings`](api/settings.md) with the clone URL, checkout, allowed-signers file, webhook secret and, for ssh URLs, known hosts.
+4. Bind each approver's principal to their orca user.
 5. In the forge, add a push webhook to `https://<orca-host>/api/hooks/config-source`. Use content type `application/json`, the same key, and push events only.
 6. Protect the branch, so only reviewed merges land on it.
 

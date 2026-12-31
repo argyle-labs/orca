@@ -139,13 +139,7 @@ Every verb checks the caller's role (reads `any`, writes `admin` unless declared
 
 ## Surfaces
 
-| Surface | Result |
-| --- | --- |
-| REST | `/v1/x` and `/v1/x/{id}`, core only |
-| MCP | `x_list`, `x_get`, `x_create`, `x_patch`, `x_bulk_patch`, `x_delete` |
-| CLI | `orca x list --provider ollama`, `orca x patch --id <id> --enabled false` |
-| OpenAPI | `/v1/openapi.json`, the only contract for clients |
-| Watch | `?watch=true` on list and get |
+One declaration gives the REST path, MCP tool, CLI command, OpenAPI entry and watch stream; the generated [REST](../api/index.md), [MCP](../mcp/index.md) and [CLI](../cli/index.md) references list them. `/v1/openapi.json` is the only contract for clients.
 
 **Watch** is opt-in through the `watch` verb. It streams `Change { cursor, op, value }` frames:
 

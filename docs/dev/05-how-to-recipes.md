@@ -47,13 +47,13 @@ cargo check -p orca-server
 orca example greet --target world          # CLI surface
 ```
 
-The same tool is now also reachable over MCP (`tools/call` with name `example.greet`) and HTTP (`POST /api/v1/example.greet`).
+The same declaration also gives the MCP tool and the REST path; see the generated [MCP](../mcp/index.md) and [REST](../api/index.md) references.
 
 ---
 
 ## Recipe 2: Add an HTTP Route
 
-Most data operations belong in an `#[orca::tool]` (Recipe 1) — that automatically mounts a `/api/v1/<name>` route through `dispatch::axum_router`, which covers the common case.
+Most data operations belong in a declared resource or tool (Recipe 1), which mounts its REST route automatically.
 
 Reach for a bespoke handler for endpoints that stand outside the tool surface — health, the OpenAPI document, auth bootstrap, asset/proxy routes. Those are registered in `build_router()` in [`projects/server/src/serve/mod.rs`](../../projects/server/src/serve/mod.rs).
 
