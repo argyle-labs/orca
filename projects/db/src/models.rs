@@ -3,6 +3,7 @@ use rusqlite::{Connection, OptionalExtension};
 
 #[derive(Debug, Clone)]
 pub struct Model {
+    pub uuid: String,
     pub id: String,
     pub provider: String,
     pub endpoint: Option<String>,
@@ -13,17 +14,18 @@ pub struct Model {
 }
 
 const SELECT_MODEL: &str =
-    "SELECT id, provider, endpoint, model_name, is_default, enabled, created_at FROM models";
+    "SELECT uuid, id, provider, endpoint, model_name, is_default, enabled, created_at FROM models";
 
 fn model_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Model> {
     Ok(Model {
-        id: row.get(0)?,
-        provider: row.get(1)?,
-        endpoint: row.get(2)?,
-        model_name: row.get(3)?,
-        is_default: row.get(4)?,
-        enabled: row.get(5)?,
-        created_at: row.get(6)?,
+        uuid: row.get(0)?,
+        id: row.get(1)?,
+        provider: row.get(2)?,
+        endpoint: row.get(3)?,
+        model_name: row.get(4)?,
+        is_default: row.get(5)?,
+        enabled: row.get(6)?,
+        created_at: row.get(7)?,
     })
 }
 
@@ -63,15 +65,15 @@ pub fn default(conn: &Connection) -> Result<Option<Model>> {
     .map_err(Into::into)
 }
 
-pub fn insert(conn: &mut Connection, m: &Model) -> Result<()> {
-    let tx = conn.transaction()?;
+pub fn insert(conn: &Connection, m: &Model) -> Result<()> {
     if m.is_default {
-        tx.execute("UPDATE models SET is_default = 0 WHERE is_default = 1", [])?;
+        conn.execute("UPDATE models SET is_default = 0 WHERE is_default = 1", [])?;
     }
-    tx.execute(
-        "INSERT INTO models (id, provider, endpoint, model_name, is_default, enabled)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+    conn.execute(
+        "INSERT INTO models (uuid, id, provider, endpoint, model_name, is_default, enabled)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         rusqlite::params![
+            m.uuid,
             m.id,
             m.provider,
             m.endpoint,
@@ -80,19 +82,17 @@ pub fn insert(conn: &mut Connection, m: &Model) -> Result<()> {
             m.enabled
         ],
     )?;
-    tx.commit()?;
     Ok(())
 }
 
-pub fn update(conn: &mut Connection, m: &Model) -> Result<()> {
-    let tx = conn.transaction()?;
+pub fn update(conn: &Connection, m: &Model) -> Result<()> {
     if m.is_default {
-        tx.execute(
+        conn.execute(
             "UPDATE models SET is_default = 0 WHERE is_default = 1 AND id != ?1",
             rusqlite::params![m.id],
         )?;
     }
-    let n = tx.execute(
+    let n = conn.execute(
         "UPDATE models
             SET provider   = ?2,
                 endpoint   = ?3,
@@ -112,7 +112,6 @@ pub fn update(conn: &mut Connection, m: &Model) -> Result<()> {
     if n == 0 {
         anyhow::bail!("model '{}' not found", m.id);
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -128,6 +127,7 @@ mod tests {
 
     fn row(id: &str, is_default: bool) -> Model {
         Model {
+            uuid: utils::id::new(),
             id: id.into(),
             provider: "lmstudio".into(),
             endpoint: Some("http://localhost:1234".into()),
@@ -140,20 +140,20 @@ mod tests {
 
     #[test]
     fn model_crud() {
-        let mut conn = test_conn().unwrap();
+        let conn = test_conn().unwrap();
         assert!(list(&conn).unwrap().is_empty());
 
-        insert(&mut conn, &row("a", false)).unwrap();
+        insert(&conn, &row("a", false)).unwrap();
         assert!(exists(&conn, "a").unwrap());
-        assert!(insert(&mut conn, &row("a", false)).is_err());
+        assert!(insert(&conn, &row("a", false)).is_err());
 
-        insert(&mut conn, &row("b", true)).unwrap();
+        insert(&conn, &row("b", true)).unwrap();
         let d = default(&conn).unwrap().unwrap();
         assert_eq!(d.id, "b");
 
         let mut a = row("a", true);
         a.model_name = "llama3:70b".into();
-        update(&mut conn, &a).unwrap();
+        update(&conn, &a).unwrap();
         let d2 = default(&conn).unwrap().unwrap();
         assert_eq!(d2.id, "a");
         assert_eq!(d2.model_name, "llama3:70b");
@@ -161,6 +161,6 @@ mod tests {
 
         assert!(remove(&conn, "a").unwrap());
         assert!(!exists(&conn, "a").unwrap());
-        assert!(update(&mut conn, &row("a", false)).is_err());
+        assert!(update(&conn, &row("a", false)).is_err());
     }
 }

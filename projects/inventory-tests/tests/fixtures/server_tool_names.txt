@@ -115,11 +115,12 @@ media.unit.want
 media.wanted.list
 media.wanted.search
 model.backends_check
-model.create
-model.delete
-model.detail
-model.list
-model.update
+models.bulk_patch
+models.create
+models.delete
+models.get
+models.list
+models.patch
 namespace.access.create
 namespace.access.delete
 namespace.access.list

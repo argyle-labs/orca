@@ -383,7 +383,6 @@ const RC11_CONTROLLER_LIMITS: &[&str] = &[
     "media.unit.detail",
     "media.unit.list",
     "model.backends_check",
-    "model.list",
     "namespace.access.list",
     "namespace.create",
     "namespace.detail",

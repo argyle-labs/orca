@@ -39,7 +39,7 @@ pub fn lookup_model_for_agent(agent: &str) -> Result<db::models::Model> {
         });
     }
     db::models::default(&conn)?
-        .context("no default model installed — run `model.create --is-default ...` to install one")
+        .context("no default model installed — run `models create --is-default ...` to install one")
 }
 
 pub fn resolve(agent: &str, _config: &Config) -> Result<Resolution> {
@@ -80,7 +80,7 @@ pub fn decide(row: &db::models::Model) -> Result<Resolution> {
             let key = db::settings::secret_get(&conn, &format!("model.{}.api_key", row.id))?;
             if key.is_none() {
                 anyhow::bail!(
-                    "model '{}' (anthropic) has no API key — store one with `model.update --api-key …`",
+                    "model '{}' (anthropic) has no API key — store one with `models patch --api-key …`",
                     row.id
                 );
             }
@@ -125,7 +125,7 @@ pub async fn resolve_model(config: &Config, task: Option<TaskKind>) -> Result<Mo
     match select_for_task(&available, task) {
         Some(m) => Ok(to_config_model(m)),
         None => anyhow::bail!(
-            "no models available — install one with `model.create ...`, or start LM Studio / Ollama with a model loaded"
+            "no models available — install one with `models create ...`, or start LM Studio / Ollama with a model loaded"
         ),
     }
 }
@@ -146,6 +146,7 @@ mod tests {
 
     fn row(provider: &str, endpoint: Option<&str>, name: &str) -> db::models::Model {
         db::models::Model {
+            uuid: utils::id::new(),
             id: "test".into(),
             provider: provider.into(),
             endpoint: endpoint.map(str::to_owned),

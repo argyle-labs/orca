@@ -137,7 +137,7 @@ orca mcp list
 orca mcp run <server> <tool> '{"arg":"value"}'
 
 # Models & agents
-orca model list
+orca models list
 orca agent list
 ```
 

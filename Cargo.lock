@@ -4439,6 +4439,7 @@ dependencies = [
  "orca-macro-runtime",
  "orca-net",
  "orca-tls",
+ "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",

@@ -13,6 +13,7 @@ pub enum ErrorCode {
     FilterRequired,
     LogUnknownSubject,
     MethodUndeclared,
+    ModelsNotFound,
     PlanCallerRequired,
     PlanExpired,
     PlanRefused,
@@ -32,7 +33,7 @@ pub enum ErrorCode {
     Other(String),
 }
 
-static KNOWN: [ErrorCode; 29] = [
+static KNOWN: [ErrorCode; 30] = [
     ErrorCode::ActionUnknown,
     ErrorCode::ArgsConflict,
     ErrorCode::ArgsInvalid,
@@ -46,6 +47,7 @@ static KNOWN: [ErrorCode; 29] = [
     ErrorCode::FilterRequired,
     ErrorCode::LogUnknownSubject,
     ErrorCode::MethodUndeclared,
+    ErrorCode::ModelsNotFound,
     ErrorCode::PlanCallerRequired,
     ErrorCode::PlanExpired,
     ErrorCode::PlanRefused,
@@ -81,6 +83,7 @@ impl ErrorCode {
             Self::FilterRequired => "filter.required",
             Self::LogUnknownSubject => "log.unknown_subject",
             Self::MethodUndeclared => "method.undeclared",
+            Self::ModelsNotFound => "models.not_found",
             Self::PlanCallerRequired => "plan_caller_required",
             Self::PlanExpired => "plan_expired",
             Self::PlanRefused => "plan_refused",

@@ -1,0 +1,2 @@
+DROP INDEX IF EXISTS models_uuid;
+ALTER TABLE models DROP COLUMN uuid;

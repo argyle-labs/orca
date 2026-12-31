@@ -55,7 +55,8 @@ Core domains (always present). Verbs shown are representative — use
 | `spec` | list, detail, create, update, delete | OpenAPI / GraphQL spec registry |
 | `db` | detail, update | local SQLite maintenance (`detail` reports, `update` runs sweep/compact actions) |
 | `files` | list, read, update, delete, stat, search, tree | filesystem surface |
-| `model` | list, detail, create, update, delete, backends_check | model backend config (backends themselves ship in plugins) |
+| `models` | list, get, create, patch, bulk-patch, delete | the models agents talk to (backends themselves ship in plugins) |
+| `model` | backends_check | probe every configured model backend |
 
 ### Identity & secrets
 | Noun | Verbs | What |

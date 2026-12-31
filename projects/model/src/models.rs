@@ -1,194 +1,176 @@
 use crate::discovery::{DiscoveredModel, EndpointProbe, claude_models, probe_endpoints};
+use contract::api::{Finding, Health, HealthState, Mutation};
+use contract::plan::{ExecutionPlan, PlannedChange};
+use contract::remediation::ManualSteps;
+use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
+use contract::{OrcaError, ToolCtx};
 use derive_tool::orca_tool;
+use utils::BoxFuture;
+use utils::id::Id;
 
-#[derive::orca_struct(omit_empty)]
-pub struct ModelRow {
-    pub id: String,
-    pub provider: String,
-    pub endpoint: Option<String>,
-    pub model_name: String,
-    pub is_default: bool,
-    pub enabled: bool,
-    pub created_at: String,
+#[derive::orca_struct(
+    args,
+    copy,
+    eq,
+    ord,
+    default,
+    rename_all = "kebab-case",
+    description = "Where a model runs."
+)]
+pub enum ModelProvider {
+    Anthropic,
+    Lmstudio,
+    Ollama,
+    ClaudeCode,
+    #[default]
+    #[orca(other)]
+    Unknown,
+}
+
+impl ModelProvider {
+    const fn stored(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::Lmstudio => "lmstudio",
+            Self::Ollama => "ollama",
+            Self::ClaudeCode => "claude-code",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    fn of_stored(stored: &str) -> Self {
+        [
+            Self::Anthropic,
+            Self::Lmstudio,
+            Self::Ollama,
+            Self::ClaudeCode,
+        ]
+        .into_iter()
+        .find(|provider| provider.stored() == stored)
+        .unwrap_or_default()
+    }
+
+    const fn takes_endpoint(self) -> bool {
+        matches!(self, Self::Lmstudio | Self::Ollama)
+    }
+}
+
+#[derive::orca_struct(
+    description = "A model orca can talk to: where it runs, the provider's model name, and whether it is the default.",
+    filter(name = ModelFilter, description = "Which models a list returns."),
+    sort(name = ModelSortKey, description = "What a model list is ordered by.")
+)]
+pub struct OrcaModel {
+    pub id: Id,
     #[orca(
-        description = "Masked form of the stored API key; absent when no key is stored. The key value itself is never returned."
+        description = "The model's unique name; agents are pinned to it by this name.",
+        filter,
+        sort(default),
+        search
+    )]
+    pub name: String,
+    #[orca(filter, sort)]
+    pub provider: ModelProvider,
+    #[orca(
+        optional,
+        description = "The server a local provider is reached at: a URL, or `member://<system-id>:<port>[/<path>]` for a mesh member.",
+        search
+    )]
+    pub endpoint: Option<String>,
+    #[orca(
+        description = "The provider's name for the model, e.g. `llama3:70b`; empty for `claude-code`.",
+        search
+    )]
+    pub model_name: String,
+    #[orca(description = "This is the model agents use unless pinned.", filter)]
+    pub is_default: bool,
+    #[orca(filter)]
+    pub enabled: bool,
+    #[orca(
+        optional,
+        description = "The stored API key, masked; absent when none is stored."
     )]
     pub api_key_masked: Option<String>,
+    #[orca(sort)]
+    pub created_at: String,
+    #[orca(filter(on = state, name = health, ty = HealthState))]
+    pub health: Health,
 }
 
-fn key_name(id: &str) -> String {
-    format!("model.{id}.api_key")
-}
-
-fn enrich(conn: &db::Conn, m: db::models::Model) -> anyhow::Result<ModelRow> {
-    let stored = db::settings::secret_get(conn, &key_name(&m.id))?;
-    let api_key_masked = stored.as_deref().map(db::settings::mask_key);
-    Ok(ModelRow {
-        id: m.id,
-        provider: m.provider,
-        endpoint: m.endpoint,
-        model_name: m.model_name,
-        is_default: m.is_default,
-        enabled: m.enabled,
-        created_at: m.created_at,
-        api_key_masked,
-    })
-}
-
-fn validate_provider(provider: &str, endpoint: Option<&str>) -> anyhow::Result<()> {
-    match provider {
-        "anthropic" | "claude-code" => {
-            if endpoint.is_some() {
-                anyhow::bail!("provider '{provider}' does not take an endpoint");
-            }
-        }
-        "lmstudio" | "ollama" => {
-            if endpoint.is_none_or(str::is_empty) {
-                anyhow::bail!("provider '{provider}' requires endpoint URL");
-            }
-            if let Some(member) = endpoint.and_then(crate::backend::member::MemberEndpoint::parse) {
-                member?;
-            }
-        }
-        other => anyhow::bail!(
-            "unknown provider '{other}' (want: anthropic|lmstudio|ollama|claude-code)"
-        ),
-    }
-    Ok(())
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct ModelListArgs {
+#[derive::orca_struct(args, no_default, description = "Address a model by id.")]
+pub struct ModelKey {
     #[arg(long)]
-    #[orca(description = "Filter by provider.")]
-    pub provider: Option<String>,
+    pub id: Id,
+}
+
+#[derive::orca_struct(args, no_debug, no_default, description = "A new model.")]
+pub struct ModelDraft {
     #[arg(long)]
-    #[orca(description = "Only enabled rows.")]
-    pub enabled_only: bool,
+    pub name: String,
     #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
+    pub provider: ModelProvider,
     #[arg(long)]
     #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct ModelListOutput {
-    pub models: Vec<ModelRow>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total rows across all pages.")]
-    pub total: Option<u64>,
-}
-
-#[orca_tool(
-    id = "ec388b5d-a3eb-7a44-81b4-89a6c033928b",
-    domain = "model",
-    verb = "list",
-    description = "List installed models (filter by provider / enabled) — THIN + paginated."
-)]
-fn model_list(args: ModelListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelListOutput> {
-    let conn = db::open_default()?;
-    let rows = db::models::list(&conn)?;
-    let mut out = Vec::with_capacity(rows.len());
-    for row in rows {
-        if let Some(p) = args.provider.as_deref()
-            && row.provider != p
-        {
-            continue;
-        }
-        if args.enabled_only && !row.enabled {
-            continue;
-        }
-        out.push(enrich(&conn, row)?);
-    }
-    out.sort_by(|a, b| a.id.cmp(&b.id));
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(out, &params);
-    Ok(ModelListOutput {
-        models: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct ModelDetailArgs {
-    pub id: String,
-}
-
-#[orca_tool(
-    id = "a636bf4c-4ba9-776d-ae05-9d98eaf0cc52",
-    domain = "model",
-    verb = "detail",
-    description = "Show one installed model."
-)]
-fn model_detail(args: ModelDetailArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
-    let ModelDetailArgs { id } = args;
-    let conn = db::open_default()?;
-    let row =
-        db::models::get(&conn, &id)?.ok_or_else(|| anyhow::anyhow!("model '{id}' not found"))?;
-    enrich(&conn, row)
-}
-
-#[derive::orca_struct(args, no_clone, no_debug, no_default)]
-pub struct ModelCreateArgs {
-    #[orca(
-        description = "User-chosen id, unique. Examples: \"claude-opus\", \"local-llama3-70b\"."
-    )]
-    #[arg(help = "User-chosen id, unique. Examples: \"claude-opus\", \"local-llama3-70b\".")]
-    pub id: String,
-    #[arg(long)]
-    #[orca(description = "One of: anthropic, lmstudio, ollama, claude-code.")]
-    #[arg(help = "One of: anthropic, lmstudio, ollama, claude-code")]
-    pub provider: String,
-    #[arg(long)]
-    #[orca(
-        description = "Required for lmstudio/ollama; rejected for anthropic/claude-code. A URL, or `member://<system-id>:<port>[/<path>]` for a server on a mesh member, which is woken for the request when its `wakeFor` policy allows `model`."
-    )]
-    #[arg(
-        help = "Required for lmstudio/ollama; rejected for anthropic/claude-code. A URL, or `member://<system-id>:<port>[/<path>]` for a server on a mesh member, which is woken for the request when its `wakeFor` policy allows `model`."
+        optional,
+        description = "Required for `lmstudio` and `ollama`, refused for the others."
     )]
     pub endpoint: Option<String>,
     #[arg(long, default_value = "")]
-    #[orca(
-        description = "Provider-specific model name (e.g. \"claude-opus-4-7\", \"llama3:70b\"). Empty allowed for claude-code (no upstream model)."
-    )]
-    #[arg(
-        help = "Provider-specific model name (e.g. \"claude-opus-4-7\", \"llama3:70b\"). Empty allowed for claude-code (no upstream model)."
-    )]
+    #[orca(default)]
     pub model_name: String,
     #[arg(long)]
-    #[orca(description = "Mark this row the global default. Clears any previous default.")]
-    #[arg(help = "Mark this row the global default. Clears any previous default.")]
+    #[orca(
+        default,
+        description = "Make this the default; the previous default is cleared."
+    )]
     pub is_default: bool,
     #[arg(long)]
     #[orca(
-        description = "API key stored in the encrypted orca DB. Only meaningful for `anthropic`; ignored for local providers and claude-code."
-    )]
-    #[arg(
-        help = "API key stored in the encrypted orca DB. Only meaningful for `anthropic`; ignored for local providers and claude-code."
+        optional,
+        description = "The API key. Write-only: it is never returned."
     )]
     #[schemars(extend("x-orca-secret" = true))]
     pub api_key: Option<String>,
 }
 
-impl std::fmt::Debug for ModelCreateArgs {
+#[derive::orca_struct(
+    args,
+    default,
+    no_debug,
+    description = "The model fields to set; every omitted field is left as it is."
+)]
+pub struct ModelChanges {
+    #[arg(long)]
+    #[orca(optional)]
+    pub provider: Option<ModelProvider>,
+    #[arg(long)]
+    #[orca(optional, description = "The endpoint; an empty value removes it.")]
+    pub endpoint: Option<String>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub model_name: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Make this the default; the previous default is cleared."
+    )]
+    pub is_default: Option<bool>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub enabled: Option<bool>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "A new API key; an empty value removes the stored key. Write-only: it is never returned."
+    )]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub api_key: Option<String>,
+}
+
+impl std::fmt::Debug for ModelDraft {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ModelCreateArgs")
-            .field("id", &self.id)
+        f.debug_struct("ModelDraft")
+            .field("name", &self.name)
             .field("provider", &self.provider)
             .field("endpoint", &self.endpoint)
             .field("model_name", &self.model_name)
@@ -198,159 +180,300 @@ impl std::fmt::Debug for ModelCreateArgs {
     }
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct ModelCreateOutput {
-    pub id: String,
-}
-
-#[orca_tool(
-    id = "f26c8bf5-973b-7b68-ac6e-c090ffdf8f33",
-    domain = "model",
-    verb = "create",
-    description = "Install a new model. Errors if `id` already exists."
-)]
-fn model_create(
-    args: ModelCreateArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ModelCreateOutput> {
-    validate_provider(&args.provider, args.endpoint.as_deref())?;
-    let mut conn = db::open_default()?;
-    if db::models::exists(&conn, &args.id)? {
-        anyhow::bail!(
-            "model '{}' already exists; use model.update to modify",
-            args.id
-        );
-    }
-    let row = db::models::Model {
-        id: args.id.clone(),
-        provider: args.provider,
-        endpoint: args.endpoint,
-        model_name: args.model_name,
-        is_default: args.is_default,
-        enabled: true,
-        created_at: String::new(),
-    };
-    db::models::insert(&mut conn, &row)?;
-    if let Some(key) = args.api_key.as_deref() {
-        if key.trim().is_empty() {
-            anyhow::bail!("api_key must not be empty");
-        }
-        db::settings::secret_set(&conn, &key_name(&args.id), key)?;
-    }
-    Ok(ModelCreateOutput { id: args.id })
-}
-
-#[derive::orca_struct(args, no_clone, no_debug, no_default)]
-pub struct ModelUpdateArgs {
-    pub id: String,
-    #[arg(long)]
-    pub provider: Option<String>,
-    #[arg(long)]
-    pub endpoint: Option<String>,
-    #[arg(long)]
-    pub model_name: Option<String>,
-    #[arg(long)]
-    pub is_default: Option<bool>,
-    #[arg(long)]
-    pub enabled: Option<bool>,
-    #[arg(long)]
-    #[orca(description = "Replace the stored API key.")]
-    #[arg(help = "Replace the stored API key")]
-    #[schemars(extend("x-orca-secret" = true))]
-    pub api_key: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Drop the stored API key.")]
-    #[arg(help = "Drop the stored API key")]
-    pub clear_api_key: bool,
-}
-
-impl std::fmt::Debug for ModelUpdateArgs {
+impl std::fmt::Debug for ModelChanges {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ModelUpdateArgs")
-            .field("id", &self.id)
+        f.debug_struct("ModelChanges")
             .field("provider", &self.provider)
             .field("endpoint", &self.endpoint)
             .field("model_name", &self.model_name)
             .field("is_default", &self.is_default)
             .field("enabled", &self.enabled)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
-            .field("clear_api_key", &self.clear_api_key)
             .finish()
     }
 }
 
-#[orca_tool(
-    id = "ef20c0fe-ec0c-773d-bbcc-8347d4ffd2c2",
-    domain = "model",
-    verb = "update",
-    description = "Modify an existing model. Errors if `id` is unknown; use `model.create` to install one."
-)]
-fn model_update(args: ModelUpdateArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<ModelRow> {
-    let mut conn = db::open_default()?;
-    let mut row = db::models::get(&conn, &args.id)?.ok_or_else(|| {
-        anyhow::anyhow!("model '{}' not found; use model.create to install", args.id)
-    })?;
-    if let Some(p) = args.provider {
-        row.provider = p;
-    }
-    if let Some(e) = args.endpoint {
-        row.endpoint = if e.is_empty() { None } else { Some(e) };
-    }
-    if let Some(n) = args.model_name {
-        row.model_name = n;
-    }
-    if let Some(d) = args.is_default {
-        row.is_default = d;
-    }
-    if let Some(en) = args.enabled {
-        row.enabled = en;
-    }
-    validate_provider(&row.provider, row.endpoint.as_deref())?;
-    db::models::update(&mut conn, &row)?;
+tool_registry::orca_resource!(collection OrcaModel = "models", [list, get, create, patch, delete]);
 
-    if args.clear_api_key {
-        db::settings::secret_delete(&conn, &key_name(&args.id))?;
-    }
-    if let Some(key) = args.api_key.as_deref() {
-        if key.trim().is_empty() {
-            anyhow::bail!("api_key must not be empty");
-        }
-        db::settings::secret_set(&conn, &key_name(&args.id), key)?;
-    }
-    enrich(&conn, row)
+fn key_name(name: &str) -> String {
+    format!("model.{name}.api_key")
 }
 
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct ModelDeleteArgs {
-    pub id: String,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct ModelDeleteOutput {
-    pub id: String,
-    pub deleted: bool,
-}
-
-#[orca_tool(
-    id = "4a5a9710-c743-79d7-8c23-3e562624d9a0",
-    domain = "model",
-    verb = "delete",
-    description = "Remove a model row and its stored API key."
-)]
-fn model_delete(
-    args: ModelDeleteArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<ModelDeleteOutput> {
-    let conn = db::open_default()?;
-    let deleted = db::models::remove(&conn, &args.id)?;
-    if !deleted {
-        anyhow::bail!("model '{}' not found", args.id);
+fn validate(provider: ModelProvider, endpoint: Option<&str>) -> anyhow::Result<()> {
+    if provider == ModelProvider::Unknown {
+        return Err(OrcaError::invalid_field(
+            "provider",
+            "give one of anthropic, lmstudio, ollama, claude-code",
+        ));
     }
-    db::settings::secret_delete(&conn, &key_name(&args.id)).ok();
-    Ok(ModelDeleteOutput {
-        id: args.id,
-        deleted,
+    match (provider.takes_endpoint(), endpoint) {
+        (false, Some(_)) => Err(OrcaError::invalid_field(
+            "endpoint",
+            format!("provider `{}` takes no endpoint", provider.stored()),
+        )),
+        (true, None) => Err(OrcaError::invalid_field(
+            "endpoint",
+            format!("provider `{}` needs an endpoint URL", provider.stored()),
+        )),
+        (true, Some(endpoint)) => crate::backend::member::MemberEndpoint::parse(endpoint)
+            .transpose()
+            .map(|_| ())
+            .map_err(|e| OrcaError::invalid_field("endpoint", e.to_string())),
+        (false, None) => Ok(()),
+    }
+}
+
+fn nonblank_key(api_key: &str) -> anyhow::Result<&str> {
+    let trimmed = api_key.trim();
+    if trimmed.is_empty() {
+        return Err(OrcaError::invalid_field(
+            "apiKey",
+            "give an API key, or patch an empty one to remove it",
+        ));
+    }
+    Ok(trimmed)
+}
+
+fn health(provider: ModelProvider, api_key_masked: Option<&String>) -> Health {
+    if provider != ModelProvider::Anthropic || api_key_masked.is_some() {
+        return Health {
+            state: HealthState::Ok,
+            findings: Vec::new(),
+        };
+    }
+    Health {
+        state: HealthState::Degraded,
+        findings: vec![Finding {
+            id: "models.no_api_key".to_owned(),
+            cause: "An anthropic model has no API key, so agents using it cannot run.".to_owned(),
+            remediation: vec![
+                ManualSteps::new("Store an API key")
+                    .step(
+                        "Patch the key",
+                        "Run `orca models patch --id <id> --api-key <key>`.",
+                    )
+                    .into(),
+            ],
+            dismissed: false,
+        }],
+    }
+}
+
+fn item(conn: &rusqlite::Connection, row: db::models::Model) -> anyhow::Result<OrcaModel> {
+    let provider = ModelProvider::of_stored(&row.provider);
+    let api_key_masked =
+        db::settings::secret_get(conn, &key_name(&row.id))?.map(|key| db::settings::mask_key(&key));
+    Ok(OrcaModel {
+        id: row.uuid.parse()?,
+        health: health(provider, api_key_masked.as_ref()),
+        name: row.id,
+        provider,
+        endpoint: row.endpoint,
+        model_name: row.model_name,
+        is_default: row.is_default,
+        enabled: row.enabled,
+        api_key_masked,
+        created_at: row.created_at,
     })
+}
+
+fn all_in(conn: &rusqlite::Connection) -> anyhow::Result<Vec<OrcaModel>> {
+    db::models::list(conn)?
+        .into_iter()
+        .map(|row| item(conn, row))
+        .collect()
+}
+
+fn row_of(conn: &rusqlite::Connection, id: &Id) -> anyhow::Result<db::models::Model> {
+    db::models::list(conn)?
+        .into_iter()
+        .find(|row| row.uuid == id.as_str())
+        .ok_or_else(|| {
+            OrcaError::not_found(format!("no model has the id `{id}`"))
+                .with_code("models.not_found")
+                .into()
+        })
+}
+
+fn named(conn: &rusqlite::Connection, name: &str) -> anyhow::Result<OrcaModel> {
+    let row = db::models::get(conn, name)?
+        .ok_or_else(|| OrcaError::not_found(format!("no model named `{name}`")))?;
+    item(conn, row)
+}
+
+fn store_key(conn: &rusqlite::Connection, name: &str, api_key: Option<&str>) -> anyhow::Result<()> {
+    match api_key.map(str::trim) {
+        Some("") => db::settings::secret_delete(conn, &key_name(name)).map(|_| ()),
+        Some(key) => db::settings::secret_set(conn, &key_name(name), key),
+        None => Ok(()),
+    }
+}
+
+fn planned<T>(tool: &str, target: &str, summary: String, action: &str) -> Mutation<T> {
+    let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": target }).into()).detailed(
+        summary,
+        vec![PlannedChange::new(format!("models/{target}"), action)],
+    );
+    Mutation::Plan {
+        plan: Box::new(plan),
+    }
+}
+
+fn changed(mut row: db::models::Model, changes: &ModelChanges) -> db::models::Model {
+    if let Some(provider) = changes.provider {
+        provider.stored().clone_into(&mut row.provider);
+    }
+    if let Some(endpoint) = &changes.endpoint {
+        row.endpoint = Some(endpoint.trim())
+            .filter(|e| !e.is_empty())
+            .map(str::to_owned);
+    }
+    if let Some(model_name) = &changes.model_name {
+        row.model_name.clone_from(model_name);
+    }
+    if let Some(is_default) = changes.is_default {
+        row.is_default = is_default;
+    }
+    if let Some(enabled) = changes.enabled {
+        row.enabled = enabled;
+    }
+    row
+}
+
+impl ResourceStore<Self> for OrcaModel {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Listed<Self>>> {
+        Box::pin(async {
+            Ok((
+                db::pool::Db::process().read_async(all_in).await?,
+                Vec::new(),
+            ))
+        })
+    }
+}
+
+impl Resource for OrcaModel {
+    type Item = Self;
+    type Filter = ModelFilter;
+    type SortKey = ModelSortKey;
+    type Store = Self;
+    type Key = ModelKey;
+    type Draft = ModelDraft;
+    type Changes = ModelChanges;
+
+    fn check_bulk_changes(changes: &ModelChanges) -> anyhow::Result<()> {
+        if changes.api_key.is_some() {
+            return Err(OrcaError::invalid_field(
+                "apiKey",
+                "an API key is set by a PATCH of one model, never a bulk patch",
+            ));
+        }
+        Ok(())
+    }
+
+    fn get(key: ModelKey, _ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
+        Box::pin(async move {
+            db::pool::Db::process()
+                .read_async(move |conn| {
+                    let row = row_of(conn, &key.id)?;
+                    item(conn, row)
+                })
+                .await
+        })
+    }
+
+    fn create(draft: ModelDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let name = draft.name.trim().to_owned();
+            if name.is_empty() {
+                return Err(OrcaError::invalid_field("name", "give the model a name"));
+            }
+            validate(draft.provider, draft.endpoint.as_deref())?;
+            let api_key = draft.api_key.as_deref().map(nonblank_key).transpose()?;
+            let store = db::pool::Db::process();
+            if store.read(|conn| db::models::exists(conn, &name))? {
+                return Err(OrcaError::conflict(format!(
+                    "a model named `{name}` already exists; patch it instead"
+                ))
+                .into());
+            }
+            if ctx.dry_run() {
+                return Ok(planned(
+                    Self::TOOLS.create.name,
+                    &name,
+                    format!("model `{name}` would be created"),
+                    "create",
+                ));
+            }
+            let row = db::models::Model {
+                uuid: utils::id::new(),
+                id: name.clone(),
+                provider: draft.provider.stored().to_owned(),
+                endpoint: draft.endpoint,
+                model_name: draft.model_name,
+                is_default: draft.is_default,
+                enabled: true,
+                created_at: String::new(),
+            };
+            let value = store.tx(|tx| {
+                db::models::insert(tx, &row)?;
+                store_key(tx, &name, api_key)?;
+                named(tx, &name)
+            })?;
+            Ok(Mutation::Applied { value })
+        })
+    }
+
+    fn patch(
+        key: ModelKey,
+        changes: ModelChanges,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let store = db::pool::Db::process();
+            let row = changed(store.read(|conn| row_of(conn, &key.id))?, &changes);
+            validate(
+                ModelProvider::of_stored(&row.provider),
+                row.endpoint.as_deref(),
+            )?;
+            if ctx.dry_run() {
+                return Ok(planned(
+                    Self::TOOLS.patch.name,
+                    key.id.as_str(),
+                    format!("model `{}` would change as given", row.id),
+                    "set",
+                ));
+            }
+            let value = store.tx(|tx| {
+                db::models::update(tx, &row)?;
+                store_key(tx, &row.id, changes.api_key.as_deref())?;
+                named(tx, &row.id)
+            })?;
+            Ok(Mutation::Applied { value })
+        })
+    }
+
+    fn delete(key: ModelKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let store = db::pool::Db::process();
+            let current = store.read(|conn| {
+                let row = row_of(conn, &key.id)?;
+                item(conn, row)
+            })?;
+            if ctx.dry_run() {
+                return Ok(planned(
+                    Self::TOOLS.delete.name,
+                    key.id.as_str(),
+                    format!("model `{}` and its API key would be deleted", current.name),
+                    "delete",
+                ));
+            }
+            store.tx(|tx| {
+                db::models::remove(tx, &current.name)?;
+                db::settings::secret_delete(tx, &key_name(&current.name)).map(|_| ())
+            })?;
+            Ok(Mutation::Applied { value: current })
+        })
+    }
 }
 
 #[derive::orca_struct(
@@ -393,7 +516,7 @@ pub struct BackendsCheckArgs {}
 )]
 async fn model_backends_check(
     _args: BackendsCheckArgs,
-    ctx: &contract::ToolCtx,
+    ctx: &ToolCtx,
 ) -> anyhow::Result<BackendsCheckOutput> {
     Ok(backends_report(
         probe_endpoints(&ctx.config).await,
@@ -499,218 +622,6 @@ mod tests {
     }
 
     #[test]
-    fn key_name_wraps_id_in_secret_path() {
-        assert_eq!(key_name("claude-opus"), "model.claude-opus.api_key");
-        assert_eq!(key_name(""), "model..api_key");
-    }
-
-    #[test]
-    fn validate_provider_anthropic_rejects_endpoint() {
-        assert!(validate_provider("anthropic", None).is_ok());
-        let err = validate_provider("anthropic", Some("http://x"))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("does not take an endpoint"), "{err}");
-        assert!(err.contains("anthropic"), "{err}");
-    }
-
-    #[test]
-    fn validate_provider_claude_code_rejects_endpoint() {
-        assert!(validate_provider("claude-code", None).is_ok());
-        assert!(validate_provider("claude-code", Some("http://x")).is_err());
-    }
-
-    #[test]
-    fn validate_provider_ollama_requires_endpoint() {
-        assert!(validate_provider("ollama", Some("http://localhost:11434")).is_ok());
-        let err = validate_provider("ollama", None).unwrap_err().to_string();
-        assert!(err.contains("requires endpoint URL"), "{err}");
-        let err = validate_provider("ollama", Some(""))
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("requires endpoint URL"), "{err}");
-    }
-
-    #[test]
-    fn validate_provider_lmstudio_requires_endpoint() {
-        assert!(validate_provider("lmstudio", Some("http://localhost:1234")).is_ok());
-        assert!(validate_provider("lmstudio", None).is_err());
-        assert!(validate_provider("lmstudio", Some("")).is_err());
-    }
-
-    #[test]
-    fn validate_provider_unknown_reports_value_and_options() {
-        let err = validate_provider("gemini", None).unwrap_err().to_string();
-        assert!(err.contains("unknown provider 'gemini'"), "{err}");
-        assert!(
-            err.contains("anthropic|lmstudio|ollama|claude-code"),
-            "{err}"
-        );
-    }
-
-    fn full_row() -> ModelRow {
-        ModelRow {
-            id: "m1".into(),
-            provider: "anthropic".into(),
-            endpoint: Some("http://x".into()),
-            model_name: "claude".into(),
-            is_default: true,
-            enabled: true,
-            created_at: "2021-01-01T00:00:00Z".into(),
-            api_key_masked: Some("sk-…abcd".into()),
-        }
-    }
-
-    #[test]
-    fn model_row_serializes_camel_case_with_all_fields() {
-        let s = serde_json::to_string(&full_row()).unwrap();
-        assert!(s.contains("\"modelName\":\"claude\""), "{s}");
-        assert!(s.contains("\"isDefault\":true"), "{s}");
-        assert!(s.contains("\"createdAt\":\"2021-01-01T00:00:00Z\""), "{s}");
-        assert!(s.contains("\"apiKeyMasked\":\"sk-…abcd\""), "{s}");
-        assert!(s.contains("\"endpoint\":\"http://x\""), "{s}");
-    }
-
-    #[test]
-    fn model_row_omits_none_endpoint_and_masked_key() {
-        let row = ModelRow {
-            endpoint: None,
-            api_key_masked: None,
-            ..full_row()
-        };
-        let s = serde_json::to_string(&row).unwrap();
-        assert!(
-            !s.contains("endpoint"),
-            "None endpoint must be omitted: {s}"
-        );
-        assert!(
-            !s.contains("apiKeyMasked"),
-            "None masked key must be omitted: {s}"
-        );
-    }
-
-    #[test]
-    fn model_list_args_default_is_empty() {
-        let a = ModelListArgs::default();
-        assert!(a.provider.is_none());
-        assert!(!a.enabled_only);
-        assert!(a.limit.is_none());
-        assert!(a.cursor.is_none());
-    }
-
-    #[test]
-    fn model_list_args_empty_object_uses_defaults() {
-        let a: ModelListArgs = serde_json::from_str("{}").unwrap();
-        assert!(a.provider.is_none());
-        assert!(!a.enabled_only);
-    }
-
-    #[test]
-    fn model_list_args_parses_fields() {
-        let a: ModelListArgs = serde_json::from_str(
-            "{\"provider\":\"ollama\",\"enabledOnly\":true,\"limit\":10,\"cursor\":\"c\"}",
-        )
-        .unwrap();
-        assert_eq!(a.provider.as_deref(), Some("ollama"));
-        assert!(a.enabled_only);
-        assert_eq!(a.limit, Some(10));
-        assert_eq!(a.cursor.as_deref(), Some("c"));
-    }
-
-    #[test]
-    fn model_list_output_omits_none_cursor_and_total() {
-        let s = serde_json::to_string(&ModelListOutput {
-            models: vec![],
-            next_cursor: None,
-            total: None,
-        })
-        .unwrap();
-        assert_eq!(s, "{\"models\":[]}");
-    }
-
-    #[test]
-    fn model_list_output_includes_present_cursor_and_total() {
-        let s = serde_json::to_string(&ModelListOutput {
-            models: vec![],
-            next_cursor: Some("nc".into()),
-            total: Some(9),
-        })
-        .unwrap();
-        assert!(s.contains("\"nextCursor\":\"nc\""), "{s}");
-        assert!(s.contains("\"total\":9"), "{s}");
-    }
-
-    #[test]
-    fn model_create_args_minimal_option_fields_default_to_none() {
-        let a: ModelCreateArgs = serde_json::from_str(
-            "{\"id\":\"m1\",\"provider\":\"claude-code\",\"modelName\":\"\",\"isDefault\":false}",
-        )
-        .unwrap();
-        assert_eq!(a.id, "m1");
-        assert_eq!(a.provider, "claude-code");
-        assert_eq!(a.model_name, "");
-        assert!(!a.is_default);
-        assert!(a.endpoint.is_none());
-        assert!(a.api_key.is_none());
-    }
-
-    #[test]
-    fn model_create_args_camel_case_round_trip() {
-        let a: ModelCreateArgs = serde_json::from_str(
-            "{\"id\":\"m1\",\"provider\":\"ollama\",\"endpoint\":\"http://h\",\"modelName\":\"llama3\",\"isDefault\":true,\"apiKey\":\"k\"}",
-        )
-        .unwrap();
-        assert_eq!(a.model_name, "llama3");
-        assert!(a.is_default);
-        assert_eq!(a.endpoint.as_deref(), Some("http://h"));
-        assert_eq!(a.api_key.as_deref(), Some("k"));
-    }
-
-    #[test]
-    fn model_create_output_serializes_id() {
-        let s = serde_json::to_string(&ModelCreateOutput { id: "m1".into() }).unwrap();
-        assert_eq!(s, "{\"id\":\"m1\"}");
-    }
-
-    #[test]
-    fn model_update_args_all_optional() {
-        let a: ModelUpdateArgs =
-            serde_json::from_str("{\"id\":\"m1\",\"clearApiKey\":false}").unwrap();
-        assert_eq!(a.id, "m1");
-        assert!(a.provider.is_none());
-        assert!(a.endpoint.is_none());
-        assert!(a.model_name.is_none());
-        assert!(a.is_default.is_none());
-        assert!(a.enabled.is_none());
-        assert!(a.api_key.is_none());
-        assert!(!a.clear_api_key);
-    }
-
-    #[test]
-    fn model_update_args_camel_case_fields() {
-        let a: ModelUpdateArgs = serde_json::from_str(
-            "{\"id\":\"m1\",\"modelName\":\"n\",\"isDefault\":false,\"enabled\":true,\"clearApiKey\":true}",
-        )
-        .unwrap();
-        assert_eq!(a.model_name.as_deref(), Some("n"));
-        assert_eq!(a.is_default, Some(false));
-        assert_eq!(a.enabled, Some(true));
-        assert!(a.clear_api_key);
-    }
-
-    #[test]
-    fn model_delete_args_and_output_round_trip() {
-        let a: ModelDeleteArgs = serde_json::from_str("{\"id\":\"m1\"}").unwrap();
-        assert_eq!(a.id, "m1");
-        let s = serde_json::to_string(&ModelDeleteOutput {
-            id: "m1".into(),
-            deleted: true,
-        })
-        .unwrap();
-        assert_eq!(s, "{\"id\":\"m1\",\"deleted\":true}");
-    }
-
-    #[test]
     fn backend_status_serializes_all_fields() {
         let s = serde_json::to_string(&BackendStatus {
             backend: "ollama".into(),
@@ -753,14 +664,7 @@ mod tests {
 
     use std::sync::Arc;
 
-    fn err_str<T>(r: anyhow::Result<T>) -> String {
-        match r {
-            Ok(_) => panic!("expected an error, got Ok"),
-            Err(e) => e.to_string(),
-        }
-    }
-
-    fn test_ctx() -> contract::ToolCtx {
+    fn test_ctx() -> ToolCtx {
         use contract::config::{Config, Model};
         use std::path::PathBuf;
         let cfg = Config {
@@ -778,18 +682,54 @@ mod tests {
             env: contract::config::OrcaEnv::default(),
             dev_mode: DevMode::Off,
         };
-        contract::ToolCtx::new(Arc::new(cfg))
+        ToolCtx::new(Arc::new(cfg))
     }
 
-    fn create_args(id: &str, provider: &str, endpoint: Option<&str>) -> ModelCreateArgs {
-        ModelCreateArgs {
-            id: id.into(),
-            provider: provider.into(),
+    #[test]
+    fn key_name_wraps_the_name_in_a_secret_path() {
+        assert_eq!(key_name("claude-opus"), "model.claude-opus.api_key");
+    }
+
+    #[test]
+    fn providers_round_trip_their_stored_names() {
+        for provider in [
+            ModelProvider::Anthropic,
+            ModelProvider::Lmstudio,
+            ModelProvider::Ollama,
+            ModelProvider::ClaudeCode,
+        ] {
+            assert_eq!(ModelProvider::of_stored(provider.stored()), provider);
+        }
+        assert_eq!(ModelProvider::of_stored("gemini"), ModelProvider::Unknown);
+    }
+
+    #[test]
+    fn endpoints_are_required_only_by_local_providers() {
+        assert!(validate(ModelProvider::Anthropic, None).is_ok());
+        assert!(validate(ModelProvider::Anthropic, Some("http://x")).is_err());
+        assert!(validate(ModelProvider::ClaudeCode, Some("http://x")).is_err());
+        assert!(validate(ModelProvider::Ollama, Some("http://localhost:11434")).is_ok());
+        assert!(validate(ModelProvider::Ollama, None).is_err());
+        assert!(validate(ModelProvider::Lmstudio, None).is_err());
+        assert!(validate(ModelProvider::Unknown, None).is_err());
+    }
+
+    fn draft(name: &str, provider: ModelProvider, endpoint: Option<&str>) -> ModelDraft {
+        ModelDraft {
+            name: name.into(),
+            provider,
             endpoint: endpoint.map(String::from),
             model_name: "m".into(),
             is_default: false,
             api_key: None,
         }
+    }
+
+    fn applied(mutation: anyhow::Result<Mutation<OrcaModel>>) -> OrcaModel {
+        let Mutation::Applied { value } = mutation.unwrap() else {
+            panic!("expected an applied write");
+        };
+        value
     }
 
     async fn with_db<F, Fut, T>(f: F) -> T
@@ -803,243 +743,147 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_then_detail_and_list_roundtrip() {
+    async fn a_created_model_is_listed_and_got_by_its_id() {
         with_db(|| async {
             let ctx = test_ctx();
-            let out = model_create(create_args("m1", "ollama", Some("http://h")), &ctx).unwrap();
-            assert_eq!(out.id, "m1");
-
-            let row = model_detail(ModelDetailArgs { id: "m1".into() }, &ctx).unwrap();
-            assert_eq!(row.provider, "ollama");
-            assert_eq!(row.endpoint.as_deref(), Some("http://h"));
-            assert!(row.enabled);
-            assert!(row.api_key_masked.is_none());
-
-            let listed = model_list(ModelListArgs::default(), &ctx).unwrap();
-            assert_eq!(listed.models.len(), 1);
-            assert_eq!(listed.models[0].id, "m1");
-            assert_eq!(listed.total, Some(1));
+            let created = applied(
+                OrcaModel::create(draft("m1", ModelProvider::Ollama, Some("http://h")), &ctx).await,
+            );
+            assert!(utils::id::is_uuidv7(created.id.as_str()));
+            assert_eq!(created.name, "m1");
+            assert!(created.enabled);
+            let got = OrcaModel::get(
+                ModelKey {
+                    id: created.id.clone(),
+                },
+                &ctx,
+            )
+            .await
+            .unwrap();
+            assert_eq!(got.endpoint.as_deref(), Some("http://h"));
+            let (listed, _) = <OrcaModel as ResourceStore<OrcaModel>>::all(&ctx)
+                .await
+                .unwrap();
+            assert_eq!(listed.len(), 1);
         })
         .await;
     }
 
     #[tokio::test]
-    async fn create_rejects_duplicate_id() {
+    async fn a_second_model_with_the_same_name_is_refused() {
         with_db(|| async {
             let ctx = test_ctx();
-            model_create(create_args("dup", "ollama", Some("http://h")), &ctx).unwrap();
-            let err = err_str(model_create(
-                create_args("dup", "ollama", Some("http://h")),
-                &ctx,
-            ));
+            applied(OrcaModel::create(draft("dup", ModelProvider::ClaudeCode, None), &ctx).await);
+            let err = OrcaModel::create(draft("dup", ModelProvider::ClaudeCode, None), &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
             assert!(err.contains("already exists"), "{err}");
         })
         .await;
     }
 
     #[tokio::test]
-    async fn create_rejects_invalid_provider_before_db_write() {
+    async fn an_api_key_is_masked_and_an_empty_patch_removes_it() {
         with_db(|| async {
             let ctx = test_ctx();
-            let err = err_str(model_create(create_args("bad", "gemini", None), &ctx));
-            assert!(err.contains("unknown provider"), "{err}");
+            let created = applied(
+                OrcaModel::create(
+                    ModelDraft {
+                        api_key: Some("sk-supersecretvalue".into()),
+                        ..draft("ak", ModelProvider::Anthropic, None)
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            let masked = created.api_key_masked.clone().unwrap();
+            assert!(!masked.contains("supersecret"), "{masked}");
+            assert_eq!(created.health.state, HealthState::Ok);
+            let cleared = applied(
+                OrcaModel::patch(
+                    ModelKey { id: created.id },
+                    ModelChanges {
+                        api_key: Some(String::new()),
+                        ..ModelChanges::default()
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            assert!(cleared.api_key_masked.is_none());
+            assert_eq!(cleared.health.state, HealthState::Degraded);
         })
         .await;
     }
 
     #[tokio::test]
-    async fn create_with_empty_api_key_errors() {
+    async fn a_patch_changes_fields_and_clears_the_endpoint() {
         with_db(|| async {
             let ctx = test_ctx();
-            let mut args = create_args("k", "anthropic", None);
-            args.api_key = Some("   ".into());
-            let err = err_str(model_create(args, &ctx));
-            assert!(err.contains("api_key must not be empty"), "{err}");
+            let created = applied(
+                OrcaModel::create(draft("u", ModelProvider::Ollama, Some("http://old")), &ctx)
+                    .await,
+            );
+            let patched = applied(
+                OrcaModel::patch(
+                    ModelKey { id: created.id },
+                    ModelChanges {
+                        provider: Some(ModelProvider::Anthropic),
+                        endpoint: Some(String::new()),
+                        model_name: Some("claude".into()),
+                        is_default: Some(true),
+                        ..ModelChanges::default()
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            assert_eq!(patched.provider, ModelProvider::Anthropic);
+            assert!(patched.endpoint.is_none());
+            assert_eq!(patched.model_name, "claude");
+            assert!(patched.is_default);
         })
         .await;
     }
 
     #[tokio::test]
-    async fn create_with_api_key_marks_present_and_masked() {
+    async fn a_dry_run_create_writes_nothing() {
         with_db(|| async {
-            let ctx = test_ctx();
-            let mut args = create_args("ak", "anthropic", None);
-            args.api_key = Some("sk-supersecretvalue".into());
-            model_create(args, &ctx).unwrap();
-
-            let row = model_detail(ModelDetailArgs { id: "ak".into() }, &ctx).unwrap();
-            let masked = row.api_key_masked.unwrap();
-            assert!(!masked.contains("supersecret"), "key must be masked");
+            let mut ctx = test_ctx();
+            ctx.set_dry_run(true);
+            let planned = OrcaModel::create(draft("dry", ModelProvider::ClaudeCode, None), &ctx)
+                .await
+                .unwrap();
+            assert!(matches!(planned, Mutation::Plan { .. }));
+            let (listed, _) = <OrcaModel as ResourceStore<OrcaModel>>::all(&ctx)
+                .await
+                .unwrap();
+            assert!(listed.is_empty());
         })
         .await;
     }
 
     #[tokio::test]
-    async fn detail_unknown_id_errors() {
+    async fn a_deleted_model_is_gone() {
         with_db(|| async {
             let ctx = test_ctx();
-            let err = err_str(model_detail(ModelDetailArgs { id: "nope".into() }, &ctx));
-            assert!(err.contains("not found"), "{err}");
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn list_filters_by_provider_and_enabled() {
-        with_db(|| async {
-            let ctx = test_ctx();
-            model_create(create_args("a", "ollama", Some("http://h")), &ctx).unwrap();
-            model_create(create_args("b", "anthropic", None), &ctx).unwrap();
-            model_update(
-                ModelUpdateArgs {
-                    id: "b".into(),
-                    provider: None,
-                    endpoint: None,
-                    model_name: None,
-                    is_default: None,
-                    enabled: Some(false),
-                    api_key: None,
-                    clear_api_key: false,
-                },
-                &ctx,
-            )
-            .unwrap();
-
-            let only_ollama = model_list(
-                ModelListArgs {
-                    provider: Some("ollama".into()),
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .unwrap();
-            assert_eq!(only_ollama.models.len(), 1);
-            assert_eq!(only_ollama.models[0].id, "a");
-
-            let enabled = model_list(
-                ModelListArgs {
-                    enabled_only: true,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .unwrap();
-            assert_eq!(enabled.models.len(), 1);
-            assert_eq!(enabled.models[0].id, "a");
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn update_unknown_id_errors() {
-        with_db(|| async {
-            let ctx = test_ctx();
-            let err = err_str(model_update(
-                ModelUpdateArgs {
-                    id: "ghost".into(),
-                    provider: None,
-                    endpoint: None,
-                    model_name: None,
-                    is_default: None,
-                    enabled: None,
-                    api_key: None,
-                    clear_api_key: false,
-                },
-                &ctx,
-            ));
-            assert!(err.contains("not found"), "{err}");
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn update_changes_fields_and_clears_endpoint() {
-        with_db(|| async {
-            let ctx = test_ctx();
-            model_create(create_args("u", "ollama", Some("http://old")), &ctx).unwrap();
-            let row = model_update(
-                ModelUpdateArgs {
-                    id: "u".into(),
-                    provider: Some("anthropic".into()),
-                    endpoint: Some(String::new()),
-                    model_name: Some("claude".into()),
-                    is_default: Some(true),
-                    enabled: Some(true),
-                    api_key: None,
-                    clear_api_key: false,
-                },
-                &ctx,
-            )
-            .unwrap();
-            assert_eq!(row.provider, "anthropic");
-            assert!(row.endpoint.is_none());
-            assert_eq!(row.model_name, "claude");
-            assert!(row.is_default);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn update_empty_api_key_errors() {
-        with_db(|| async {
-            let ctx = test_ctx();
-            model_create(create_args("uk", "anthropic", None), &ctx).unwrap();
-            let err = err_str(model_update(
-                ModelUpdateArgs {
-                    id: "uk".into(),
-                    provider: None,
-                    endpoint: None,
-                    model_name: None,
-                    is_default: None,
-                    enabled: None,
-                    api_key: Some("  ".into()),
-                    clear_api_key: false,
-                },
-                &ctx,
-            ));
-            assert!(err.contains("api_key must not be empty"), "{err}");
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn update_clear_api_key_drops_stored_key() {
-        with_db(|| async {
-            let ctx = test_ctx();
-            let mut args = create_args("ck", "anthropic", None);
-            args.api_key = Some("sk-value".into());
-            model_create(args, &ctx).unwrap();
-
-            let row = model_update(
-                ModelUpdateArgs {
-                    id: "ck".into(),
-                    provider: None,
-                    endpoint: None,
-                    model_name: None,
-                    is_default: None,
-                    enabled: None,
-                    api_key: None,
-                    clear_api_key: true,
-                },
-                &ctx,
-            )
-            .unwrap();
-            assert!(row.api_key_masked.is_none());
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn delete_removes_row_then_errors_on_missing() {
-        with_db(|| async {
-            let ctx = test_ctx();
-            model_create(create_args("d", "ollama", Some("http://h")), &ctx).unwrap();
-            let out = model_delete(ModelDeleteArgs { id: "d".into() }, &ctx).unwrap();
-            assert!(out.deleted);
-            assert_eq!(out.id, "d");
-
-            let err = err_str(model_delete(ModelDeleteArgs { id: "d".into() }, &ctx));
-            assert!(err.contains("not found"), "{err}");
+            let created =
+                applied(OrcaModel::create(draft("d", ModelProvider::ClaudeCode, None), &ctx).await);
+            applied(
+                OrcaModel::delete(
+                    ModelKey {
+                        id: created.id.clone(),
+                    },
+                    &ctx,
+                )
+                .await,
+            );
+            let err = OrcaModel::get(ModelKey { id: created.id }, &ctx)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("no model"), "{err}");
         })
         .await;
     }
