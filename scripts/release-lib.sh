@@ -82,8 +82,71 @@ release_cargo_jobs() {
 }
 
 release_version() {
-  [ -n "${ORCA_RELEASE_VERSION:-}" ] || die "ORCA_RELEASE_VERSION not set; the release version comes from the tag"
-  echo "${ORCA_RELEASE_VERSION#v}"
+  local version
+  version="$(sed -n 's/^version = "\(.*\)"$/\1/p' "$REPO_ROOT/Cargo.toml" | head -1)"
+  [ -n "$version" ] || die "no workspace version in Cargo.toml"
+  echo "$version"
+}
+
+require_release_version() {
+  local want="${1#v}" mode="${2:-}" have
+  have="$(release_version)"
+  [ "$have" = "$want" ] && return 0
+  if [ "$have" = "0.0.0" ] && [ "$mode" = "rebuild" ]; then
+    git ls-remote --exit-code --tags origin "refs/tags/$1" >/dev/null || die "rebuild of $1: no such tag"
+    log "rebuilding $1, cut before workspace versions; the build writes $want"
+    return 0
+  fi
+  die "workspace version $have != release $want; the merge to main sets the version"
+}
+
+require_plain_tag() {
+  [[ "${1#v}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "release tag '$1' is not a plain X.Y.Z (release tags are plain vX.Y.Z)"
+}
+
+next_patch_version() {
+  require_plain_tag "$1"
+  local major minor patch
+  IFS=. read -r major minor patch <<< "${1#v}"
+  echo "${major}.${minor}.$((patch + 1))"
+}
+
+latest_release_tag() {
+  git tag -l 'v[0-9]*' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1 || true
+}
+
+release_next_version() {
+  local version latest
+  version="$(release_version)"
+  [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "workspace version $version is a prerelease; set a plain X.Y.Z"
+  git fetch --tags --quiet
+  latest="$(latest_release_tag)"
+  if [ -z "$latest" ] || { [ "$version" != "${latest#v}" ] && version_at_least "$version" "${latest#v}"; }; then
+    echo "$version"
+    return 0
+  fi
+  version_at_least "$version" "${latest#v}" \
+    || log "workspace version $version is behind the latest release $latest; raising it" >&2
+  next_patch_version "$latest"
+}
+
+version_at_least() {
+  [ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -1)" = "$1" ]
+}
+
+release_draft_tag() {
+  local version latest
+  version="$(release_version)"
+  require_plain_tag "v$version"
+  git fetch --tags --quiet
+  if git rev-parse -q --verify "refs/tags/v$version" >/dev/null; then
+    log "v$version is already released" >&2
+    return 0
+  fi
+  latest="$(latest_release_tag)"
+  [ -z "$latest" ] || version_at_least "$version" "${latest#v}" \
+    || die "workspace version $version is behind the latest release $latest"
+  echo "v$version"
 }
 
 cargo_build_target() {

@@ -1,7 +1,7 @@
 [package]
 name = "orca-utils"
 version.workspace = true
-publish = ["gitea"]
+publish = false
 edition.workspace = true
 license.workspace = true
 
@@ -17,6 +17,7 @@ sqlite = ["dep:rusqlite", "plugin-abi/sqlite"]
 
 [dependencies]
 anyhow = { workspace = true }
+build_env = { workspace = true }
 clap = { workspace = true }
 orca-macros = { workspace = true }
 plugin-abi = { workspace = true }

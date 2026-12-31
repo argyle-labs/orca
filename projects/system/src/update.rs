@@ -3,7 +3,7 @@ use contract::config::APP_NAME;
 use std::path::PathBuf;
 use utils::mime::ContentType;
 
-use crate::update_state::{Channel, is_dev_build, is_newer_full};
+use crate::update_state::{Channel, base_version, is_newer_full};
 
 #[must_use]
 pub fn resolve_github_token(env: &contract::config::OrcaEnv) -> String {
@@ -243,7 +243,7 @@ async fn check_for_update_from(
 
     let latest = release.tag_name.trim_start_matches('v');
     let running = utils::build_info::version();
-    if is_dev_build(running) || !is_newer_full(latest, running) {
+    if !is_newer_full(latest, base_version(running)) {
         return Ok(None);
     }
 
