@@ -50,7 +50,7 @@ fn targets(
         anyhow::ensure!(
             capable(&b),
             "`{name}` does not advertise `{}` for `{}`",
-            caps.first().map_or("", MediaCapability::as_str),
+            caps.first().copied().map_or("", MediaCapability::as_str),
             ty.as_str()
         );
         return Ok(vec![b]);

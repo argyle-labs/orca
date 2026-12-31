@@ -115,7 +115,7 @@ pub(crate) fn share(
         .resolve_spec(&conn, &me, spec)?
         .ok_or_else(|| anyhow!("namespace not found: {spec}"))?;
     let role_enum = Role::parse(role)
-        .ok_or_else(|| anyhow!("invalid role: {role} (want viewer|collaborator)"))?;
+        .map_err(|_| anyhow!("invalid role: {role} (want viewer|collaborator)"))?;
     mgr.share(
         &conn,
         &p.id,

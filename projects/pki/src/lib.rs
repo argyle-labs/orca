@@ -222,33 +222,6 @@ pub enum Capability {
     Sensitive,
 }
 
-impl Capability {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::General => "general",
-            Self::Sensitive => "sensitive",
-        }
-    }
-}
-
-impl std::fmt::Display for Capability {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl std::str::FromStr for Capability {
-    type Err = anyhow::Error;
-    fn from_str(s: &str) -> Result<Self> {
-        match s {
-            "general" => Ok(Self::General),
-            "sensitive" => Ok(Self::Sensitive),
-            other => anyhow::bail!("unknown capability: {other}"),
-        }
-    }
-}
-
 #[derive(Clone)]
 pub struct NodeBundle {
     pub cert_pem: String,

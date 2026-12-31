@@ -24,29 +24,6 @@ pub enum RuntimeKind {
     Nspawn,
 }
 
-impl RuntimeKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Docker => "docker",
-            Self::Lxc => "lxc",
-            Self::Podman => "podman",
-            Self::Nspawn => "nspawn",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "docker" => Some(Self::Docker),
-            "lxc" => Some(Self::Lxc),
-            "podman" => Some(Self::Podman),
-            "nspawn" => Some(Self::Nspawn),
-            _ => None,
-        }
-    }
-}
-
 #[derive::orca_struct(
     copy,
     eq,
@@ -444,7 +421,7 @@ pub trait RuntimeAdapter: Send + Sync {
     copy,
     eq,
     default,
-    rename_all = "lowercase",
+    rename_all = "snake_case",
     description = "Liveness observation produced by [`RuntimeAdapter::probe_liveness`].\n\nSibling to [`ContainerState`] — kept separate so \"runtime says running\" and \"userspace responded\" remain distinguishable. The reconciler keys auto-recovery off the `Wedged` value (see the `wedge` module).\n\nLives in a side observation (not on `Container`) so existing adapters don't have to learn a new field, and so the value isn't stamped into wire payloads that don't need it."
 )]
 pub enum Liveness {
@@ -461,18 +438,6 @@ pub enum Liveness {
         description = "Probe failed for a non-timeout reason (spawn error, non-zero exit, container vanished during the probe). Treated as \"do not act\" by the reconciler — we don't escalate on a transient adapter glitch."
     )]
     Unknown,
-}
-
-impl Liveness {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::NotApplicable => "not_applicable",
-            Self::Live => "live",
-            Self::Wedged => "wedged",
-            Self::Unknown => "unknown",
-        }
-    }
 }
 
 #[derive::orca_seam(
@@ -504,7 +469,7 @@ pub mod seam_proxy {
     pub(crate) fn runtime_kind(binding: &SeamBinding<'_>) -> contract::seam::Result<RuntimeKind> {
         let kind = &binding.def.kind;
         RuntimeKind::parse(kind)
-            .ok_or_else(|| anyhow::anyhow!("unknown container runtime kind '{kind}'"))
+            .map_err(|_| anyhow::anyhow!("unknown container runtime kind '{kind}'"))
     }
 
     pub(crate) fn capabilities(binding: &SeamBinding<'_>) -> Vec<String> {
@@ -734,10 +699,10 @@ mod tests {
             RuntimeKind::Podman,
             RuntimeKind::Nspawn,
         ] {
-            assert_eq!(RuntimeKind::parse(k.as_str()), Some(k));
+            assert_eq!(RuntimeKind::parse(k.as_str()), Ok(k));
         }
-        assert_eq!(RuntimeKind::parse("qemu"), None);
-        assert_eq!(RuntimeKind::parse(""), None);
+        assert!(RuntimeKind::parse("qemu").is_err());
+        assert!(RuntimeKind::parse("").is_err());
     }
 
     #[test]

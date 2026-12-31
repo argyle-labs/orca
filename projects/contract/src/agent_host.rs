@@ -41,18 +41,6 @@ pub enum ModelTier {
     Deep,
 }
 
-impl ModelTier {
-    #[must_use]
-    pub fn parse(tier: &str) -> Self {
-        match tier.trim() {
-            "fast" => Self::Fast,
-            "balanced" => Self::Balanced,
-            "deep" => Self::Deep,
-            _ => Self::Inherit,
-        }
-    }
-}
-
 #[derive::orca_struct(eq, description = "One agent in the roster an agent host offers.")]
 pub struct AgentRole {
     #[orca(description = "kebab-case agent name.")]
@@ -489,8 +477,8 @@ mod tests {
 
     #[test]
     fn model_tier_parses_known_words_and_inherits_otherwise() {
-        assert_eq!(ModelTier::parse("deep"), ModelTier::Deep);
-        assert_eq!(ModelTier::parse(" fast "), ModelTier::Fast);
-        assert_eq!(ModelTier::parse("whatever"), ModelTier::Inherit);
+        assert_eq!(ModelTier::parse("deep"), Ok(ModelTier::Deep));
+        assert_eq!(ModelTier::parse("fast"), Ok(ModelTier::Fast));
+        assert!(ModelTier::parse("whatever").is_err());
     }
 }

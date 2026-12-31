@@ -30,16 +30,6 @@ pub enum RemediationPolicy {
 
 impl RemediationPolicy {
     #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::AutoFix => "auto_fix",
-            Self::AutoFixNotify => "auto_fix_notify",
-            Self::Notify => "notify",
-            Self::Disabled => "disabled",
-        }
-    }
-
-    #[must_use]
     pub const fn acts(&self) -> bool {
         matches!(self, Self::AutoFix | Self::AutoFixNotify)
     }
@@ -47,19 +37,6 @@ impl RemediationPolicy {
     #[must_use]
     pub const fn notifies(&self) -> bool {
         matches!(self, Self::Notify | Self::AutoFixNotify)
-    }
-}
-
-impl std::str::FromStr for RemediationPolicy {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "auto_fix" => Ok(Self::AutoFix),
-            "auto_fix_notify" => Ok(Self::AutoFixNotify),
-            "notify" => Ok(Self::Notify),
-            "disabled" => Ok(Self::Disabled),
-            other => Err(format!("unknown remediation policy `{other}`")),
-        }
     }
 }
 

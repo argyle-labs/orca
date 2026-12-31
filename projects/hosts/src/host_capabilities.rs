@@ -1,31 +1,11 @@
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum CapabilityState {
     Available,
     Absent,
     Disabled,
-}
-
-impl CapabilityState {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Available => "available",
-            Self::Absent => "absent",
-            Self::Disabled => "disabled",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self> {
-        match s {
-            "available" => Ok(Self::Available),
-            "absent" => Ok(Self::Absent),
-            "disabled" => Ok(Self::Disabled),
-            other => Err(anyhow!("unknown capability state `{other}`")),
-        }
-    }
 }
 
 #[derive(Debug, Clone)]

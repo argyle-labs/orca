@@ -37,18 +37,6 @@ pub enum Runtime {
     Vm,
 }
 
-impl Runtime {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Docker => "docker",
-            Self::Podman => "podman",
-            Self::Lxc => "lxc",
-            Self::Vm => "vm",
-        }
-    }
-}
-
 #[derive::orca_struct(
     copy,
     eq,
@@ -69,19 +57,6 @@ pub enum TargetKind {
     Proxmox,
     #[orca(description = "A systemd/podman quadlet unit.")]
     Quadlet,
-}
-
-impl TargetKind {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Cli => "cli",
-            Self::Dockge => "dockge",
-            Self::Compose => "compose",
-            Self::Proxmox => "proxmox",
-            Self::Quadlet => "quadlet",
-        }
-    }
 }
 
 #[derive::orca_struct(
@@ -122,26 +97,6 @@ pub enum DeployCapability {
     Adopt,
     #[orca(description = "Report an instance's lifecycle state without mutating it (`status`).")]
     Status,
-}
-
-impl DeployCapability {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Launch => "launch",
-            Self::Stop => "stop",
-            Self::Restart => "restart",
-            Self::Logs => "logs",
-            Self::Shell => "shell",
-            Self::Metrics => "metrics",
-            Self::Snapshot => "snapshot",
-            Self::Migrate => "migrate",
-            Self::Provision => "provision",
-            Self::Destroy => "destroy",
-            Self::Adopt => "adopt",
-            Self::Status => "status",
-        }
-    }
 }
 
 #[derive::orca_struct(

@@ -741,18 +741,16 @@ impl PluginLoadFailure {
                 plugin_loader::HandshakeReason::CrashedOnStart => Self::CrashedOnStart,
             })
     }
-}
 
-impl std::fmt::Display for PluginLoadFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
+    const fn summary(self) -> &'static str {
+        match self {
             Self::BackendNameRefused => "backend name not allowed",
             Self::ProtocolMismatch => "protocol mismatch",
             Self::IdMismatch => "plugin id mismatch",
             Self::SchemaInvalid => "invalid schema declaration",
             Self::CrashedOnStart => "plugin exited before completing the handshake",
             Self::SpawnFailed => "plugin could not be started",
-        })
+        }
     }
 }
 
@@ -777,7 +775,7 @@ impl PluginLoadError {
 
 impl std::fmt::Display for PluginLoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.reason, self.message)
+        write!(f, "{}: {}", self.reason.summary(), self.message)
     }
 }
 
@@ -862,7 +860,7 @@ fn note_load_failure(path: &Path, software: &str, e: &anyhow::Error) {
     let error = PluginLoadError::of(e);
     tracing::warn!(
         path = %path.display(),
-        reason = %error.reason,
+        reason = error.reason.summary(),
         error = %error.message,
         "skipping failed subprocess plugin on startup"
     );

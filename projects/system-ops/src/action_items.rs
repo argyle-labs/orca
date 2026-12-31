@@ -187,7 +187,7 @@ fn action_list(args: ActionListArgs, _ctx: &contract::ToolCtx) -> anyhow::Result
     let state = match state.as_deref() {
         None => Some(ActionState::Pending),
         Some("all") => None,
-        Some(s) => Some(ActionState::parse(s).ok_or_else(|| {
+        Some(s) => Some(ActionState::parse(s).map_err(|_| {
             OrcaError::invalid(format!(
                 "state must be pending | running | completed | dismissed | all, got '{s}'"
             ))

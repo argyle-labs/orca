@@ -244,7 +244,7 @@ pub fn list_releases(conn: &Connection) -> Result<Vec<ReleaseWatchRow>> {
         let (artifact, channel, latest, error, checked_at) = row?;
         let (Some(artifact), Some(channel)) = (
             Artifact::parse_key(&artifact),
-            system::update_state::Channel::parse(&channel),
+            system::update_state::Channel::parse(&channel).ok(),
         ) else {
             continue;
         };

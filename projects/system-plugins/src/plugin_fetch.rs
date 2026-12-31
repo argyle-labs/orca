@@ -36,7 +36,7 @@ pub struct FetchedPlugin {
 
 pub const SIGNATURE_POLICY_KEY: &str = "plugin_signature_policy";
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, no_schema, ignore_case, rename_all = "lowercase")]
 pub enum SignaturePolicy {
     Enforce,
     Warn,
@@ -44,29 +44,12 @@ pub enum SignaturePolicy {
 
 impl SignaturePolicy {
     #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "enforce" => Some(Self::Enforce),
-            "warn" => Some(Self::Warn),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Enforce => "enforce",
-            Self::Warn => "warn",
-        }
-    }
-
-    #[must_use]
     pub fn current() -> Self {
         db::pool::Db::process()
             .read(|conn| db::settings::get(conn, SIGNATURE_POLICY_KEY))
             .ok()
             .flatten()
-            .and_then(|v| Self::parse(&v))
+            .and_then(|v| Self::parse(v.trim()).ok())
             .unwrap_or(Self::Warn)
     }
 }
@@ -942,13 +925,13 @@ mod tests {
     #[test]
     fn signature_policy_parses_and_defaults_to_warn() {
         assert_eq!(
-            SignaturePolicy::parse(" Enforce "),
-            Some(SignaturePolicy::Enforce)
+            SignaturePolicy::parse("Enforce"),
+            Ok(SignaturePolicy::Enforce)
         );
-        assert_eq!(SignaturePolicy::parse("warn"), Some(SignaturePolicy::Warn));
-        assert_eq!(SignaturePolicy::parse("off"), None);
+        assert_eq!(SignaturePolicy::parse("warn"), Ok(SignaturePolicy::Warn));
+        assert!(SignaturePolicy::parse("off").is_err());
         for p in [SignaturePolicy::Enforce, SignaturePolicy::Warn] {
-            assert_eq!(SignaturePolicy::parse(p.as_str()), Some(p));
+            assert_eq!(SignaturePolicy::parse(p.as_str()), Ok(p));
         }
     }
 

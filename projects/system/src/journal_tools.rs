@@ -26,19 +26,6 @@ pub enum Priority {
 }
 
 impl Priority {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Emerg => "emerg",
-            Self::Alert => "alert",
-            Self::Crit => "crit",
-            Self::Err => "err",
-            Self::Warning => "warning",
-            Self::Notice => "notice",
-            Self::Info => "info",
-            Self::Debug => "debug",
-        }
-    }
-
     fn from_level(level: &str) -> Option<Self> {
         Some(match level {
             "0" => Self::Emerg,

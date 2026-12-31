@@ -325,29 +325,6 @@ pub enum ActionState {
     Dismissed,
 }
 
-impl ActionState {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Running => "running",
-            Self::Completed => "completed",
-            Self::Dismissed => "dismissed",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "pending" => Some(Self::Pending),
-            "running" => Some(Self::Running),
-            "completed" => Some(Self::Completed),
-            "dismissed" => Some(Self::Dismissed),
-            _ => None,
-        }
-    }
-}
-
 #[derive::orca_struct(
     eq,
     description = "A persisted [`ManualSteps`] the operator still has to carry out."

@@ -57,7 +57,7 @@ pub fn read_channel_marker_at(path: &Path) -> Option<Channel> {
     if trimmed.is_empty() {
         return None;
     }
-    Channel::parse(trimmed)
+    Channel::parse(trimmed).ok()
 }
 
 pub fn write_channel_marker(ch: &Channel) -> Result<()> {
@@ -88,7 +88,7 @@ pub fn resolve_channel_at(marker: Option<&Path>, explicit: &str) -> Result<Chann
     let explicit = explicit.trim();
     if !explicit.is_empty() {
         return Channel::parse(explicit)
-            .ok_or_else(|| format!("unknown update channel `{explicit}` (want stable or beta)"));
+            .map_err(|_| format!("unknown update channel `{explicit}` (want stable or beta)"));
     }
     Ok(marker
         .and_then(read_channel_marker_at)
@@ -198,28 +198,28 @@ mod tests {
 
     #[test]
     fn channel_from_str_known() {
-        assert_eq!(Channel::parse("stable"), Some(Channel::Stable));
-        assert_eq!(Channel::parse("beta"), Some(Channel::Beta));
+        assert_eq!(Channel::parse("stable"), Ok(Channel::Stable));
+        assert_eq!(Channel::parse("beta"), Ok(Channel::Beta));
     }
 
     #[test]
     fn an_unknown_channel_is_refused_not_defaulted() {
-        assert_eq!(Channel::parse(""), None);
-        assert_eq!(Channel::parse("nightly"), None);
-        assert_eq!(Channel::parse("STABLE"), None);
+        assert!(Channel::parse("").is_err());
+        assert!(Channel::parse("nightly").is_err());
+        assert!(Channel::parse("STABLE").is_err());
     }
 
     #[test]
     fn channel_parses_legacy_markers_as_beta() {
-        assert_eq!(Channel::parse("prerelease"), Some(Channel::Beta));
-        assert_eq!(Channel::parse("rc"), Some(Channel::Beta));
-        assert_eq!(Channel::parse("dev"), Some(Channel::Stable));
+        assert_eq!(Channel::parse("prerelease"), Ok(Channel::Beta));
+        assert_eq!(Channel::parse("rc"), Ok(Channel::Beta));
+        assert_eq!(Channel::parse("dev"), Ok(Channel::Stable));
     }
 
     #[test]
     fn channel_as_marker_round_trips() {
         for ch in [Channel::Stable, Channel::Beta] {
-            assert_eq!(Channel::parse(ch.as_marker()), Some(ch));
+            assert_eq!(Channel::parse(ch.as_marker()), Ok(ch));
         }
     }
 

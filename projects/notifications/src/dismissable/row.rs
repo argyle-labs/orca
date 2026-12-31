@@ -1,68 +1,37 @@
-use anyhow::{Result, bail};
+use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive::orca_struct(
     copy,
     eq,
     ord,
+    ignore_case,
     rename_all = "lowercase",
     description = "Severity ladder. Ordered so `>= Error` is meaningful for audience routing."
 )]
 #[schemars(rename = "NotificationSeverity")]
 pub enum Severity {
     Info,
+    #[orca(alias = "warning")]
     Warn,
     Error,
+    #[orca(alias = "crit", alias = "alert")]
     Critical,
 }
 
-impl Severity {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Warn => "warn",
-            Self::Error => "error",
-            Self::Critical => "critical",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self> {
-        Ok(match s.to_ascii_lowercase().as_str() {
-            "info" => Self::Info,
-            "warn" | "warning" => Self::Warn,
-            "error" => Self::Error,
-            "critical" | "crit" | "alert" => Self::Critical,
-            other => bail!("unknown severity `{other}`"),
-        })
-    }
-}
-
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[derive::orca_struct(no_schema, copy, eq, ignore_case, rename_all = "lowercase")]
 pub enum Audience {
     User,
     System,
 }
 
-impl Audience {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::System => "system",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self> {
-        Ok(match s.to_ascii_lowercase().as_str() {
-            "user" => Self::User,
-            "system" => Self::System,
-            other => bail!("unknown audience `{other}`"),
-        })
-    }
-}
-
-#[derive::orca_struct(copy, eq, rename_all = "lowercase", description = "Lifecycle state.")]
+#[derive::orca_struct(
+    copy,
+    eq,
+    ignore_case,
+    rename_all = "lowercase",
+    description = "Lifecycle state."
+)]
 #[schemars(rename = "NotificationState")]
 pub enum State {
     #[orca(description = "Live and (if user-audience) shown to the user.")]
@@ -71,26 +40,6 @@ pub enum State {
     Dismissed,
     #[orca(description = "\"Ignore permanently\" — a later re-raise is a no-op.")]
     Suppressed,
-}
-
-impl State {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Active => "active",
-            Self::Dismissed => "dismissed",
-            Self::Suppressed => "suppressed",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self> {
-        Ok(match s.to_ascii_lowercase().as_str() {
-            "active" => Self::Active,
-            "dismissed" => Self::Dismissed,
-            "suppressed" => Self::Suppressed,
-            other => bail!("unknown state `{other}`"),
-        })
-    }
 }
 
 #[derive::orca_struct(omit_empty, no_schema, eq, default, rename_all = "camelCase")]

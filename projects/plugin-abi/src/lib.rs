@@ -1,5 +1,7 @@
 use schemars::Schema;
 
+pub mod enum_str;
+
 fn present<'de, D, T>(d: D) -> Result<Option<T>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -22,25 +24,6 @@ pub enum ToolRole {
     Read,
     Admin,
     SuperAdmin,
-}
-
-impl ToolRole {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Any => "any",
-            Self::Read => "read",
-            Self::Admin => "admin",
-            Self::SuperAdmin => "super-admin",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(role: &str) -> Option<Self> {
-        [Self::Any, Self::Read, Self::Admin, Self::SuperAdmin]
-            .into_iter()
-            .find(|r| r.as_str() == role)
-    }
 }
 
 #[derive::orca_struct(no_schema, verbatim)]

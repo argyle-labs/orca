@@ -4,6 +4,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use thiserror::Error;
 #[cfg(feature = "in-process")]
 use tokio::process::Command;
+use utils::enum_str::UnknownVariant;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
 use utils::sync::RwLockExt;
 
@@ -28,34 +29,13 @@ pub enum ServiceCapability {
     Status,
 }
 
-impl ServiceCapability {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Deploy => "deploy",
-            Self::Backup => "backup",
-            Self::Restore => "restore",
-            Self::Configure => "configure",
-            Self::Status => "status",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self, ServiceError> {
-        match s {
-            "deploy" => Ok(Self::Deploy),
-            "backup" => Ok(Self::Backup),
-            "restore" => Ok(Self::Restore),
-            "configure" => Ok(Self::Configure),
-            "status" => Ok(Self::Status),
-            other => Err(ServiceError::Other(format!(
-                "unknown service capability `{other}` — this plugin declares a capability \
-             orca {orca} does not implement, which normally means it was built \
-             against a newer orca than this host runs. Install a plugin release built \
-             for this orca, or update orca first (#605).",
-                orca = utils::build_info::version()
-            ))),
-        }
-    }
+fn unsupported_capability(unknown: &UnknownVariant) -> ServiceError {
+    ServiceError::Other(format!(
+        "{unknown} — this plugin declares a capability orca {orca} does not implement, which \
+         normally means it was built against a newer orca than this host runs. Install a plugin \
+         release built for this orca, or update orca first (#605).",
+        orca = utils::build_info::version()
+    ))
 }
 
 pub fn parse_runtime(s: &str) -> Result<Runtime, ServiceError> {
@@ -385,7 +365,7 @@ pub fn register_from_def(spec: ServiceSpec<'_>, invoke: InvokeThunk) -> Result<(
     let capabilities = spec
         .capabilities
         .iter()
-        .map(|c| ServiceCapability::parse(c))
+        .map(|c| ServiceCapability::parse(c).map_err(|e| unsupported_capability(&e)))
         .collect::<Result<Vec<_>, _>>()?;
     register_backend(Arc::new(ServiceProxy {
         name: spec.name,

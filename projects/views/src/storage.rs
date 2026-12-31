@@ -142,7 +142,7 @@ pub(crate) fn mount_summary(
                 rank,
                 server: system_ref(roster, &r.value),
                 kind_label: utils::route::RouteKind::parse(&r.kind)
-                    .map_or_else(|| r.kind.clone(), |k| k.label().to_owned()),
+                    .map_or_else(|_| r.kind.clone(), |k| k.label().to_owned()),
                 path: r.path.clone().unwrap_or_default(),
                 status: match (r.enabled, r.active.as_ref()) {
                     (false, _) => status("turned off", Tone::Neutral),

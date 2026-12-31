@@ -63,26 +63,13 @@ impl Method {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum HttpMethod {
     Get,
     Post,
     Patch,
     Delete,
     Any,
-}
-
-impl HttpMethod {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Get => "get",
-            Self::Post => "post",
-            Self::Patch => "patch",
-            Self::Delete => "delete",
-            Self::Any => "any",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -572,29 +559,11 @@ pub struct SubResourceAudit {
     pub at_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum RevealOutcome {
     Allowed,
     Denied,
     Error,
-}
-
-impl RevealOutcome {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Allowed => "allowed",
-            Self::Denied => "denied",
-            Self::Error => "error",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(stored: &str) -> Option<Self> {
-        [Self::Allowed, Self::Denied, Self::Error]
-            .into_iter()
-            .find(|outcome| outcome.as_str() == stored)
-    }
 }
 
 fn missing<R: ResourceDecl>(method: Method) -> anyhow::Error {

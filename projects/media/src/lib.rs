@@ -82,21 +82,6 @@ pub enum MediaType {
     Comics,
 }
 
-impl MediaType {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Movies => "movies",
-            Self::Tv => "tv",
-            Self::Music => "music",
-            Self::Podcasts => "podcasts",
-            Self::Audiobooks => "audiobooks",
-            Self::Ebooks => "ebooks",
-            Self::Comics => "comics",
-        }
-    }
-}
-
 #[derive::orca_struct(
     copy,
     eq,
@@ -109,16 +94,6 @@ pub enum MediaRole {
     DownloadedBy,
     #[orca(description = "Server/player-backend: serves/streams this media type to devices.")]
     ServedBy,
-}
-
-impl MediaRole {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::DownloadedBy => "downloaded_by",
-            Self::ServedBy => "served_by",
-        }
-    }
 }
 
 #[derive::orca_struct(
@@ -186,40 +161,6 @@ pub enum MediaCapability {
 }
 
 pub type Capability = MediaCapability;
-
-impl MediaCapability {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::DownloadedBy => "downloaded_by",
-            Self::ServedBy => "served_by",
-            Self::Url => "url",
-            Self::Credentials => "credentials",
-            Self::List => "list",
-            Self::Search => "search",
-            Self::LibraryAdd => "library_add",
-            Self::LibraryRemove => "library_remove",
-            Self::FixMatch => "fix_match",
-            Self::Status => "status",
-            Self::Units => "units",
-            Self::Rescan => "rescan",
-            Self::Scan => "scan",
-            Self::Collections => "collections",
-            Self::Metadata => "metadata",
-            Self::LibraryState => "library_state",
-            Self::Want => "want",
-            Self::Skip => "skip",
-            Self::WantedList => "wanted_list",
-            Self::WantedSearch => "wanted_search",
-            Self::ImportTrigger => "import_trigger",
-            Self::Blocklist => "blocklist",
-            Self::SeriesAudit => "series_audit",
-            Self::Dedupe => "dedupe",
-            Self::Renumber => "renumber",
-            Self::Parity => "parity",
-        }
-    }
-}
 
 #[derive::snake_aliases]
 #[derive::orca_struct(
@@ -340,18 +281,6 @@ pub enum PathChange {
     Deleted,
     #[orca(description = "New file with no predecessor (a fresh import).")]
     Added,
-}
-
-impl PathChange {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Replaced => "replaced",
-            Self::Renamed => "renamed",
-            Self::Deleted => "deleted",
-            Self::Added => "added",
-        }
-    }
 }
 
 #[derive::camel_aliases]

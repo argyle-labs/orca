@@ -16,29 +16,6 @@ pub enum Factor {
     Oidc,
 }
 
-impl Factor {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::Totp => "totp",
-            Self::Webauthn => "webauthn",
-            Self::Oidc => "oidc",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "none" => Some(Self::None),
-            "totp" => Some(Self::Totp),
-            "webauthn" => Some(Self::Webauthn),
-            "oidc" => Some(Self::Oidc),
-            _ => None,
-        }
-    }
-}
-
 #[derive::orca_struct(
     copy,
     eq,
@@ -413,7 +390,7 @@ mod tests {
             "\"step_up_high\""
         );
         for f in [Factor::None, Factor::Totp, Factor::Webauthn, Factor::Oidc] {
-            assert_eq!(Factor::parse(f.as_str()), Some(f));
+            assert_eq!(Factor::parse(f.as_str()), Ok(f));
         }
     }
 }

@@ -58,7 +58,7 @@ fn severity_parser() -> clap::builder::PossibleValuesParser {
 }
 
 fn parse_severity(raw: Option<String>) -> anyhow::Result<Option<Severity>> {
-    raw.map(|s| s.parse::<Severity>().map_err(|e| anyhow::anyhow!(e)))
+    raw.map(|s| s.parse::<Severity>().map_err(anyhow::Error::from))
         .transpose()
 }
 

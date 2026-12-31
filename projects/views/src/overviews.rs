@@ -256,6 +256,7 @@ pub(crate) fn media_apps(list: &[media::MediaProvider]) -> SeamPage {
                         txt(&p
                             .roles
                             .iter()
+                            .copied()
                             .map(media::MediaRole::as_str)
                             .collect::<Vec<_>>()
                             .join(", ")),

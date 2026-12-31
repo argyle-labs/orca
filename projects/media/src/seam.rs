@@ -75,23 +75,6 @@ pub enum RequestState {
     Unknown,
 }
 
-impl RequestState {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Wanted => "wanted",
-            Self::Searching => "searching",
-            Self::Snatched => "snatched",
-            Self::Downloading => "downloading",
-            Self::Imported => "imported",
-            Self::Failed => "failed",
-            Self::Skipped => "skipped",
-            Self::Unmonitored => "unmonitored",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
 #[derive::snake_aliases]
 #[derive::orca_struct(
     eq,

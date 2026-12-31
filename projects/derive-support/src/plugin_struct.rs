@@ -22,6 +22,7 @@ pub enum OrcaStructFlag {
     DeserializeOnly,
     NoSchema,
     OmitEmpty,
+    IgnoreCase,
 }
 
 #[derive(Debug, Default)]
@@ -37,7 +38,7 @@ pub struct PluginStructAttr {
     pub settings: Option<crate::listing::ListType>,
 }
 
-const FLAGS: &str = "args|output|no_default|eq|partial_eq|ord|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema|omit_empty";
+const FLAGS: &str = "args|output|no_default|eq|partial_eq|ord|hash|copy|default|verbatim|no_clone|no_debug|serialize_only|deserialize_only|no_schema|omit_empty|ignore_case";
 
 impl PluginStructAttr {
     #[must_use]
@@ -62,6 +63,7 @@ impl PluginStructAttr {
             "deserialize_only" => OrcaStructFlag::DeserializeOnly,
             "no_schema" => OrcaStructFlag::NoSchema,
             "omit_empty" => OrcaStructFlag::OmitEmpty,
+            "ignore_case" => OrcaStructFlag::IgnoreCase,
             "output" => return Ok(()),
             other => {
                 return Err(syn::Error::new(
@@ -714,8 +716,9 @@ fn companions(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<To
     let listing = crate::listing::generate(attr, item)?;
     let patching = crate::patching::generate(attr, item)?;
     let defaults = literal_defaults(attr, item)?;
+    let strings = crate::enum_strings::generate(attr, item)?;
     prepare_item(attr, item)?;
-    Ok(quote! { #listing #patching #defaults })
+    Ok(quote! { #listing #patching #defaults #strings })
 }
 
 #[must_use]

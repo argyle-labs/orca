@@ -236,16 +236,6 @@ impl WorkloadKind {
     const ALL: [Self; 4] = [Self::Vm, Self::Lxc, Self::Container, Self::Stack];
 
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Vm => "vm",
-            Self::Lxc => "lxc",
-            Self::Container => "container",
-            Self::Stack => "stack",
-        }
-    }
-
-    #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
             Self::Vm => "VM",

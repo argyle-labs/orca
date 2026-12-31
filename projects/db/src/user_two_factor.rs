@@ -25,7 +25,7 @@ pub fn get(conn: &Connection, user_id: &str) -> Result<UserTwoFactor> {
     };
     Ok(UserTwoFactor {
         enrolled,
-        step_up_from_risk: from_risk.as_deref().and_then(Risk::parse),
+        step_up_from_risk: from_risk.as_deref().and_then(|r| Risk::parse(r).ok()),
         step_up_tools: serde_json::from_str::<BTreeSet<String>>(&tools)?,
     })
 }

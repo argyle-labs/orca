@@ -948,7 +948,7 @@ fn apply_release_source(raw: &str, log: &mut UpdateLog) {
 
 fn apply_plugin_signatures(raw: &str, log: &mut UpdateLog) {
     use system_plugins::plugin_fetch::{SIGNATURE_POLICY_KEY, SignaturePolicy};
-    let Some(policy) = SignaturePolicy::parse(raw) else {
+    let Ok(policy) = SignaturePolicy::parse(raw.trim()) else {
         log.errors.push(format!(
             "plugin_signatures must be `enforce` or `warn`, got `{raw}`"
         ));

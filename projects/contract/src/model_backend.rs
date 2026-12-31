@@ -16,31 +16,6 @@ pub enum TaskKind {
     Chat,
 }
 
-impl TaskKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Coding => "coding",
-            Self::Reasoning => "reasoning",
-            Self::ToolUse => "tool_use",
-            Self::Analysis => "analysis",
-            Self::Chat => "chat",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "coding" => Some(Self::Coding),
-            "reasoning" => Some(Self::Reasoning),
-            "tool_use" => Some(Self::ToolUse),
-            "analysis" => Some(Self::Analysis),
-            "chat" => Some(Self::Chat),
-            _ => None,
-        }
-    }
-}
-
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct ModelOffer {
     pub id: String,
@@ -244,8 +219,8 @@ mod tests {
             "mb-select"
         );
         assert!(deregister_backend("mb-select"));
-        assert_eq!(TaskKind::parse("tool_use"), Some(TaskKind::ToolUse));
+        assert_eq!(TaskKind::parse("tool_use"), Ok(TaskKind::ToolUse));
         assert_eq!(TaskKind::ToolUse.as_str(), "tool_use");
-        assert_eq!(TaskKind::parse("x"), None);
+        assert!(TaskKind::parse("x").is_err());
     }
 }

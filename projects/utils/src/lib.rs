@@ -1,3 +1,4 @@
+pub use plugin_abi::{enum_str, sql_text_enum};
 pub use schemars;
 pub use serde;
 

@@ -107,7 +107,7 @@ const SYSTEMS_STREAM: &str = "/api/subscribe/systems";
 
 fn stream_role(path: &str) -> dispatch::tool_roles::ToolRole {
     super::middleware::extra_path_role(path)
-        .and_then(dispatch::tool_roles::ToolRole::parse)
+        .and_then(|role| dispatch::tool_roles::ToolRole::parse(role).ok())
         .unwrap_or(dispatch::tool_roles::ToolRole::Any)
 }
 

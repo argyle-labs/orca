@@ -554,7 +554,7 @@ fn read(
             name: used.name,
         })
         .collect();
-    match claim.kind.parse(&source) {
+    match claim.kind.decode(&source) {
         Ok(document) => {
             problems.extend(misplaced_dataset(
                 &file,

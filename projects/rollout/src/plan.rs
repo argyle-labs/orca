@@ -52,19 +52,6 @@ impl PlanState {
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Skipped | Self::Superseded)
     }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Scheduled => "scheduled",
-            Self::Rolling => "rolling",
-            Self::Paused => "paused",
-            Self::Halted => "halted",
-            Self::Completed => "completed",
-            Self::Skipped => "skipped",
-            Self::Superseded => "superseded",
-        }
-    }
 }
 
 #[derive::orca_struct(copy, eq, rename_all = "snake_case")]

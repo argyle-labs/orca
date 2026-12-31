@@ -384,7 +384,7 @@ fn assemble(instances: &[MeshInstance], settings: InheritedSettings) -> Vec<Work
             .get(inst.peer_id.as_str())
             .map(|p| (*p).to_owned());
         let overrides = Overrides {
-            channel: inst.channel.as_deref().and_then(Channel::parse),
+            channel: inst.channel.as_deref().and_then(|c| Channel::parse(c).ok()),
             ..Overrides::NONE
         };
         workload(member(inst, parent, &guest_kinds), overrides, settings)
