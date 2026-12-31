@@ -68,12 +68,10 @@ impl TargetScope {
     }
 }
 
-pub const ROLE_EXTENSION: &str = "x-orca-role";
-pub const RISK_EXTENSION: &str = "x-orca-risk";
-pub const SECOND_FACTOR_EXTENSION: &str = "x-orca-second-factor";
-pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
-pub const MUTATES_EXTENSION: &str = "x-orca-mutates";
-pub const LOCAL_ONLY_EXTENSION: &str = "x-orca-local-only";
+pub use utils::extension::{
+    LOCAL_ONLY_EXTENSION, MUTATES_EXTENSION, RISK_EXTENSION, ROLE_EXTENSION,
+    SECOND_FACTOR_EXTENSION, SENSITIVE_EXTENSION,
+};
 
 impl VerbMeta {
     #[must_use]
@@ -216,19 +214,16 @@ fn role_of(role: &str) -> ToolRole {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct PluginVerbDecl {
     pub name: String,
-    #[serde(default)]
     pub id: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub description: String,
-    #[serde(default = "object_schema")]
+    #[orca(default = serde_json::json!({ "type": "object" }))]
     pub input_schema: Value,
-    #[serde(default)]
     pub output_schema: Option<Value>,
     #[orca(default = ToolRole::Admin)]
     pub role: ToolRole,
-    #[serde(default)]
     pub risk: Option<Risk>,
-    #[serde(default)]
+    #[orca(default)]
     pub flags: Vec<ToolFlag>,
 }
 
@@ -249,10 +244,6 @@ impl PluginVerbDecl {
     pub fn has(&self, flag: ToolFlag) -> bool {
         self.flags.contains(&flag)
     }
-}
-
-fn object_schema() -> Value {
-    serde_json::json!({ "type": "object" })
 }
 
 pub(crate) fn schema_value<T: JsonSchema>() -> Value {
@@ -359,7 +350,7 @@ mod tests {
     fn a_secret_field_makes_a_plugin_verb_sensitive_and_never_read_only() {
         let meta = decl(&json!({
             "name": "gizmo.key.get",
-            "role": "admin",
+            "role": ToolRole::Admin.as_str(),
             "flags": ["ungated"],
             "output_schema": { "properties": { "key": { "type": "string", "x-orca-secret": true } } },
         }))
@@ -388,7 +379,7 @@ mod tests {
         let ext = decl(&json!({ "name": "gizmo.a", "role": "admin", "risk": "high" }))
             .meta()
             .openapi_extensions();
-        assert_eq!(ext[ROLE_EXTENSION], "admin");
+        assert_eq!(ext[ROLE_EXTENSION], ToolRole::Admin.as_str());
         assert_eq!(ext[RISK_EXTENSION], "high");
         assert_eq!(ext[MUTATES_EXTENSION], true);
         assert_eq!(ext[LOCAL_ONLY_EXTENSION], true);

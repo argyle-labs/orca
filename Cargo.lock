@@ -4574,6 +4574,7 @@ name = "orca-plugin-abi"
 version = "0.0.0"
 dependencies = [
  "orca-derive",
+ "rusqlite",
  "schemars 1.2.1",
  "serde",
  "serde_json",
@@ -5267,6 +5268,7 @@ dependencies = [
  "libc",
  "nix",
  "orca-derive",
+ "orca-plugin-abi",
  "rusqlite",
  "rustix",
  "schemars 1.2.1",

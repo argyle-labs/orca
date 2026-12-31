@@ -252,8 +252,7 @@ pub trait ProviderSeam: Send + Sync {
     type Item: ProviderWire;
     type Write: ProviderWire;
 
-    #[orca_seam(name)]
-    fn provider(&self) -> &str;
+    fn name(&self) -> &str;
 
     fn list(&self) -> BoxFuture<'_, Result<Vec<Self::Item>>>;
 
@@ -311,7 +310,7 @@ fn deregister_rule(name: &str) -> bool {
 
 impl<I: ProviderWire, W: ProviderWire> NamedProvider for dyn ProviderSeam<Item = I, Write = W> {
     fn provider_name(&self) -> &str {
-        self.provider()
+        self.name()
     }
 }
 

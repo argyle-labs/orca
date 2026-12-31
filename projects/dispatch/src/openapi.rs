@@ -4,6 +4,7 @@
 )]
 
 use serde_json::{Map, Value, json};
+use utils::mime::ContentType;
 
 pub use tool_registry::OpenApiToolRegistration;
 
@@ -136,7 +137,7 @@ pub struct PushStream {
     pub frame: schemars::Schema,
 }
 
-const EVENTS_EXTENSION: &str = "x-orca-events";
+use utils::extension::EVENTS_EXTENSION;
 const SUBSCRIBE_TAG: &str = "subscribe";
 
 pub fn inject_event_streams(spec: &mut Value, streams: Vec<PushStream>) {
@@ -332,7 +333,7 @@ impl Surface {
                     "200": {
                         "description": op.responses.ok,
                         "content": {
-                            "application/json": { "schema": output_schema }
+                            ContentType::Json.as_str(): { "schema": output_schema }
                         }
                     },
                     "404": tool_error_response(op.responses.not_found),
@@ -399,7 +400,7 @@ fn request_body(schema: &Value) -> Value {
     json!({
         "required": true,
         "content": {
-            "application/json": { "schema": schema }
+            ContentType::Json.as_str(): { "schema": schema }
         }
     })
 }
@@ -548,7 +549,7 @@ fn dry_run_query_parameter() -> Value {
 
 const ERROR_SCHEMA: &str = "OrcaError";
 const PLAN_SCHEMA: &str = "ExecutionPlan";
-const DRY_RUN_EXTENSION: &str = "x-orca-dry-run";
+use utils::extension::DRY_RUN_EXTENSION;
 const ERROR_RESPONSE: &str = "The call failed; `kind` sets the status";
 
 fn component_ref(name: &str) -> String {
@@ -559,7 +560,7 @@ fn tool_error_response(desc: &str) -> Value {
     json!({
         "description": desc,
         "content": {
-            "application/json": {
+            ContentType::Json.as_str(): {
                 "schema": { "$ref": component_ref(ERROR_SCHEMA) }
             }
         }
@@ -820,6 +821,10 @@ pub fn operation_id_for(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use utils::extension::{
+        LOCAL_ONLY_EXTENSION, MUTATES_EXTENSION, RISK_EXTENSION, ROLE_EXTENSION,
+        SECOND_FACTOR_EXTENSION, SENSITIVE_EXTENSION,
+    };
 
     #[test]
     fn operation_id_camelcases_dotted_names() {
@@ -1058,26 +1063,26 @@ mod tests {
         let op = &spec["paths"]["/api/v1/gizmo.widget.get"]["post"];
         assert_eq!(op["tags"][0], "gizmo.widget");
         assert_eq!(op["description"], "Fetch a widget");
-        let body = &op["requestBody"]["content"]["application/json"]["schema"];
+        let body = &op["requestBody"]["content"][ContentType::Json.as_str()]["schema"];
         assert!(body["properties"]["id"].is_object());
-        let out = &op["responses"]["200"]["content"]["application/json"]["schema"]["anyOf"];
+        let out = &op["responses"]["200"]["content"][ContentType::Json.as_str()]["schema"]["anyOf"];
         assert_eq!(
             out[0]["properties"]["kind"]["$ref"],
             "#/components/schemas/gizmo.WidgetKind"
         );
         assert_eq!(out[1]["$ref"], "#/components/schemas/ExecutionPlan");
-        assert_eq!(op["x-orca-dry-run"], "plan");
+        assert_eq!(op[DRY_RUN_EXTENSION], "plan");
         assert!(spec["components"]["schemas"]["ExecutionPlan"]["properties"]["planId"].is_object());
         assert!(spec["components"]["schemas"]["gizmo.WidgetKind"].is_object());
         assert_eq!(op["parameters"][0]["in"], "query");
         assert_eq!(spec["tags"][0]["name"], "gizmo.widget");
         assert_eq!(spec["x-tagGroups"][0]["name"], "Gizmo");
-        assert_eq!(op["x-orca-role"], "admin");
-        assert_eq!(op["x-orca-risk"], "medium");
-        assert_eq!(op["x-orca-mutates"], true);
-        assert_eq!(op["x-orca-local-only"], true);
-        assert_eq!(op["x-orca-second-factor"], false);
-        assert_eq!(op["x-orca-sensitive"], false);
+        assert_eq!(op[ROLE_EXTENSION], "admin");
+        assert_eq!(op[RISK_EXTENSION], "medium");
+        assert_eq!(op[MUTATES_EXTENSION], true);
+        assert_eq!(op[LOCAL_ONLY_EXTENSION], true);
+        assert_eq!(op[SECOND_FACTOR_EXTENSION], false);
+        assert_eq!(op[SENSITIVE_EXTENSION], false);
     }
 
     #[test]
@@ -1101,10 +1106,10 @@ mod tests {
         );
         let op = &spec["paths"]["/api/subscribe/gizmo"]["get"];
         assert_eq!(
-            op["x-orca-events"]["$ref"],
+            op[EVENTS_EXTENSION]["$ref"],
             "#/components/schemas/GizmoFrame"
         );
-        assert_eq!(op["x-orca-role"], "admin");
+        assert_eq!(op[ROLE_EXTENSION], "admin");
         assert!(spec["components"]["schemas"]["GizmoFrame"]["properties"]["seq"].is_object());
     }
 
@@ -1115,7 +1120,7 @@ mod tests {
         let op = &spec["paths"]["/api/v1/gizmo.widget.get"]["post"];
         for status in ["404", "500", "default"] {
             assert_eq!(
-                op["responses"][status]["content"]["application/json"]["schema"]["$ref"],
+                op["responses"][status]["content"][ContentType::Json.as_str()]["schema"]["$ref"],
                 "#/components/schemas/OrcaError",
                 "{status}"
             );
@@ -1231,8 +1236,8 @@ mod tests {
         assert_eq!(schemas["alpha.Error"]["type"], "string");
         assert_eq!(schemas["beta.Error"]["type"], "integer");
         let out = |p: &str| {
-            spec["paths"][p]["post"]["responses"]["200"]["content"]["application/json"]["schema"]
-                ["anyOf"][0]["$ref"]
+            spec["paths"][p]["post"]["responses"]["200"]["content"]
+                [ContentType::Json.as_str()]["schema"]["anyOf"][0]["$ref"]
                 .clone()
         };
         assert_eq!(out("/api/v1/alpha.get"), "#/components/schemas/alpha.Error");
@@ -1264,11 +1269,11 @@ mod tests {
         assert!(conflicts[0].contains("without a name"), "{conflicts:?}");
         let post = &spec["paths"]["/api/v1/gizmo.bare"]["post"];
         assert_eq!(
-            post["requestBody"]["content"]["application/json"]["schema"],
+            post["requestBody"]["content"][ContentType::Json.as_str()]["schema"],
             json!({ "type": "object" })
         );
         assert_eq!(
-            post["responses"]["200"]["content"]["application/json"]["schema"]["anyOf"][0],
+            post["responses"]["200"]["content"][ContentType::Json.as_str()]["schema"]["anyOf"][0],
             json!({})
         );
         assert_eq!(spec["paths"].as_object().map(Map::len), Some(1));
@@ -1334,7 +1339,7 @@ mod tests {
         assert!(paths.contains_key("/api/v1/gizmo_oa.list"));
         let tune = &paths["/api/v1/gizmo_oa.tune"]["post"];
         assert_eq!(tune["tags"][0], "gizmo_oa");
-        let schema = &tune["requestBody"]["content"]["application/json"]["schema"];
+        let schema = &tune["requestBody"]["content"][ContentType::Json.as_str()]["schema"];
         assert!(schema["properties"]["id"].is_object());
 
         assert!(unit::deregister_provider("openapi-unit-test"));

@@ -90,10 +90,8 @@ impl From<crate::seam::SeamCallError> for RouteError {
     state(kinds: Vec<String> = binding_kinds)
 )]
 pub trait RouteRealizer: Send + Sync {
-    #[orca_seam(name)]
-    fn provider(&self) -> &str;
+    fn name(&self) -> &str;
 
-    #[orca_seam(field = kinds)]
     fn kinds(&self) -> Vec<String>;
 
     fn handles(&self, route: &Route) -> bool {
@@ -113,7 +111,7 @@ pub static REALIZERS: ProviderRegistry<dyn RouteRealizer> = ProviderRegistry::em
 
 impl NamedProvider for dyn RouteRealizer {
     fn provider_name(&self) -> &str {
-        self.provider()
+        self.name()
     }
 }
 
@@ -122,7 +120,7 @@ pub fn capabilities() -> RouteCapabilities {
     let mut kinds: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for r in REALIZERS.providers() {
         for k in r.kinds() {
-            kinds.entry(k).or_default().push(r.provider().to_owned());
+            kinds.entry(k).or_default().push(r.name().to_owned());
         }
     }
     for providers in kinds.values_mut() {
@@ -168,7 +166,7 @@ fn outcome_of<E: std::fmt::Display>(
     result: Result<(), E>,
 ) -> RealizeOutcome {
     RealizeOutcome {
-        provider: realizer.provider().to_owned(),
+        provider: realizer.name().to_owned(),
         ok: result.is_ok(),
         detail: result.err().map(|e| e.to_string()).unwrap_or_default(),
     }
@@ -233,7 +231,7 @@ mod tests {
     async fn isolate() -> tokio::sync::MutexGuard<'static, ()> {
         let g = LOCK.lock().await;
         for r in REALIZERS.providers() {
-            REALIZERS.deregister(r.provider());
+            REALIZERS.deregister(r.name());
         }
         g
     }
@@ -255,7 +253,7 @@ mod tests {
     }
 
     impl RouteRealizer for MockRealizer {
-        fn provider(&self) -> &str {
+        fn name(&self) -> &str {
             self.name
         }
         fn kinds(&self) -> Vec<String> {

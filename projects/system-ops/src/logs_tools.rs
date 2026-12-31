@@ -5,9 +5,9 @@ const DEFAULT_TAIL: usize = 200;
 const MIN_TAIL: usize = 1;
 const MAX_TAIL: usize = 5_000;
 
-const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const DEFAULT_MAX_BYTES: u64 = 4 * utils::bytes::MIB;
 const MIN_MAX_BYTES: u64 = 64 * 1024;
-const MAX_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_MAX_BYTES: u64 = 64 * utils::bytes::MIB;
 
 const CHUNK: usize = 64 * 1024;
 

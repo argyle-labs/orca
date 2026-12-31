@@ -148,7 +148,6 @@ mod native_support {
     pub(super) struct ScheduleRow {
         pub job: String,
         pub cron: String,
-        #[serde(default)]
         pub args: Option<JsonAny>,
     }
 

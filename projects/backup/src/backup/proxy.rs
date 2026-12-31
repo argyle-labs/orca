@@ -197,7 +197,7 @@ mod tests {
         r.insert(OP_INSTANCES, serde_json::json!(["a", "b"]));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let p = kind_proxy("vm", "vm", r, seen);
-        assert_eq!(p.kind(), "vm");
+        assert_eq!(p.name(), "vm");
         assert_eq!(p.instances().unwrap(), vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(
             p.layout("100"),
@@ -495,7 +495,7 @@ mod tests {
             HashMap::default(),
             Arc::new(Mutex::new(Vec::new())),
         );
-        assert_eq!(p.kind(), "nfs");
+        assert_eq!(p.name(), "nfs");
         assert_eq!(p.title(), "NFS Share");
     }
 

@@ -13,7 +13,7 @@ pub const MAX_RECOVERY_ATTEMPTS: u32 = 3;
 pub const MIN_BACKOFF_BETWEEN_ATTEMPTS_SECS: i64 = 60;
 
 #[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
-#[serde(tag = "kind")]
+#[orca(tag = "kind")]
 pub enum RecoveryOutcome {
     Succeeded,
     Failed { error: String },

@@ -24,7 +24,7 @@ const DEFAULT_FLOOR_PCT: u8 = 15;
 const MAX_FLOOR_PCT: u8 = 90;
 const MAX_LEASE_SECS: u64 = 30 * 24 * 3600;
 const DEFAULT_FLOOR_MIN_AGE_SECS: u64 = 6 * 3600;
-const DEFAULT_FLOOR_MAX_BYTES: u64 = 50 * 1024 * 1024 * 1024;
+const DEFAULT_FLOOR_MAX_BYTES: u64 = 50 * 1024 * utils::bytes::MIB;
 const DEFAULT_FLOOR_MAX_UNITS: u32 = 20;
 const TICK_INTERVAL: Duration = Duration::from_mins(30);
 const LIST_TTL: Duration = Duration::from_mins(1);
@@ -39,7 +39,7 @@ const TOMBSTONE_PREFIX: &str = ".orca-evicting-";
 const ENFORCE_LOCK_FILE: &str = "storage-quota.lock";
 const CARGO_MARKERS: &[&str] = &["CACHEDIR.TAG", ".rustc_info.json"];
 const SCCACHE_DIR_NAMES: &[&str] = &["sccache", "Mozilla.sccache"];
-const GIB: u64 = 1024 * 1024 * 1024;
+const GIB: u64 = 1024 * utils::bytes::MIB;
 const DAY_SECS: u64 = 86_400;
 const DOCKER_DATA_ROOT: &str = "/var/lib/docker";
 pub(crate) const SYSTEM_DIRS: &[&str] = &[
@@ -1652,13 +1652,13 @@ fn parse_stored(scope: &str, raw: &str, local: &str) -> anyhow::Result<QuotaConf
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
-#[serde(default)]
+#[orca(default)]
 struct LegacyBudgetMembers {
     budgets: Vec<LegacyBudgetMember>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
-#[serde(default)]
+#[orca(default)]
 struct LegacyBudgetMember {
     member: Option<String>,
 }

@@ -37,7 +37,8 @@ pub mod blocklist;
 pub use blocklist::{BlocklistPolicy, BlocklistRecommendation, FailureRow, recommend_blocklist};
 pub mod search_driver;
 pub use search_driver::{
-    Budget, MIN_REQUEST_PACE, RateState, SearchDecision, SearchPolicy, WaitReason, plan_search,
+    Budget, MIN_REQUEST_PACE, RateState, RequestPace, SearchDecision, SearchPolicy, WaitReason,
+    plan_search,
 };
 pub mod editions;
 pub use editions::{EditionGap, EditionPolicy, compute_edition_gaps};
@@ -84,21 +85,6 @@ pub enum MediaType {
     Comics,
 }
 
-impl MediaType {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Movies => "movies",
-            Self::Tv => "tv",
-            Self::Music => "music",
-            Self::Podcasts => "podcasts",
-            Self::Audiobooks => "audiobooks",
-            Self::Ebooks => "ebooks",
-            Self::Comics => "comics",
-        }
-    }
-}
-
 #[derive::orca_struct(
     copy,
     eq,
@@ -111,16 +97,6 @@ pub enum MediaRole {
     DownloadedBy,
     #[orca(description = "Server/player-backend: serves/streams this media type to devices.")]
     ServedBy,
-}
-
-impl MediaRole {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::DownloadedBy => "downloaded_by",
-            Self::ServedBy => "served_by",
-        }
-    }
 }
 
 #[derive::orca_struct(
@@ -189,40 +165,6 @@ pub enum MediaCapability {
 
 pub type Capability = MediaCapability;
 
-impl MediaCapability {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::DownloadedBy => "downloaded_by",
-            Self::ServedBy => "served_by",
-            Self::Url => "url",
-            Self::Credentials => "credentials",
-            Self::List => "list",
-            Self::Search => "search",
-            Self::LibraryAdd => "library_add",
-            Self::LibraryRemove => "library_remove",
-            Self::FixMatch => "fix_match",
-            Self::Status => "status",
-            Self::Units => "units",
-            Self::Rescan => "rescan",
-            Self::Scan => "scan",
-            Self::Collections => "collections",
-            Self::Metadata => "metadata",
-            Self::LibraryState => "library_state",
-            Self::Want => "want",
-            Self::Skip => "skip",
-            Self::WantedList => "wanted_list",
-            Self::WantedSearch => "wanted_search",
-            Self::ImportTrigger => "import_trigger",
-            Self::Blocklist => "blocklist",
-            Self::SeriesAudit => "series_audit",
-            Self::Dedupe => "dedupe",
-            Self::Renumber => "renumber",
-            Self::Parity => "parity",
-        }
-    }
-}
-
 #[derive::snake_aliases]
 #[derive::orca_struct(
     eq,
@@ -284,7 +226,6 @@ pub struct MediaCredentials {
     #[orca(description = "The username orca manages for this user on this backend.")]
     pub username: String,
     #[orca(
-        default,
         description = "Reference to the password secret (resolved via the secrets domain), if the backend uses a password. Never a plaintext value on the wire."
     )]
     pub password_ref: Option<SecretRef>,
@@ -305,7 +246,6 @@ pub struct MediaItem {
     #[orca(description = "Display title.")]
     pub title: String,
     #[orca(
-        default,
         description = "Owning-backend-defined status (`downloaded`/`wanted`/`missing`/…), free text."
     )]
     pub status: Option<String>,
@@ -323,7 +263,6 @@ pub struct MediaItem {
 )]
 pub struct MediaMutation {
     pub ok: bool,
-    #[orca(default)]
     pub message: Option<String>,
 }
 
@@ -344,18 +283,6 @@ pub enum PathChange {
     Added,
 }
 
-impl PathChange {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Replaced => "replaced",
-            Self::Renamed => "renamed",
-            Self::Deleted => "deleted",
-            Self::Added => "added",
-        }
-    }
-}
-
 #[derive::camel_aliases]
 #[derive::orca_struct(
     eq,
@@ -371,17 +298,12 @@ pub struct RescanTarget {
     )]
     pub external_ids: Vec<ExternalId>,
     #[orca(
-        default,
         description = "Path locator, pre-mutation. Present for `Replaced`/`Renamed`/`Deleted` — this is the string a stale library row still holds, so it is what a path-keyed backend matches on."
     )]
     pub old_path: Option<String>,
-    #[orca(
-        default,
-        description = "Path locator, post-mutation. Present for `Replaced`/`Renamed`/`Added`."
-    )]
+    #[orca(description = "Path locator, post-mutation. Present for `Replaced`/`Renamed`/`Added`.")]
     pub new_path: Option<String>,
     #[orca(
-        default,
         description = "Human-readable title, for logs and for backends that can only fuzzy-match. Never a locator on its own."
     )]
     pub title: Option<String>,
@@ -430,7 +352,6 @@ pub struct ExternalId {
 )]
 pub struct SeriesRef {
     pub name: String,
-    #[orca(default)]
     pub sequence: Option<String>,
 }
 
@@ -441,17 +362,13 @@ pub struct SeriesRef {
 )]
 pub struct MediaIdentity {
     pub title: String,
-    #[orca(default)]
     pub year: Option<u16>,
     #[orca(
         default,
         description = "Canonical external ids — the cross-server/\u{200B}cross-format merge keys."
     )]
     pub external_ids: Vec<ExternalId>,
-    #[orca(
-        default,
-        description = "Series/sequence position, when part of a series."
-    )]
+    #[orca(description = "Series/sequence position, when part of a series.")]
     pub series: Option<SeriesRef>,
 }
 
@@ -475,20 +392,14 @@ pub enum TrackKind {
 )]
 pub struct Track {
     pub kind: TrackKind,
-    #[orca(
-        default,
-        description = "BCP-47/ISO language tag when known (`en`, `es`)."
-    )]
+    #[orca(description = "BCP-47/ISO language tag when known (`en`, `es`).")]
     pub language: Option<String>,
     #[orca(
         default,
         description = "Embedded in the container vs a sidecar file (e.g. an external `.srt`)."
     )]
     pub embedded: bool,
-    #[orca(
-        default,
-        description = "Sidecar file location, when the track is a separate file."
-    )]
+    #[orca(description = "Sidecar file location, when the track is a separate file.")]
     pub location: Option<Location>,
 }
 
@@ -499,11 +410,10 @@ pub struct Track {
 )]
 pub struct Location {
     #[orca(
-        default,
         description = "Storage-domain provider name backing this path (`nfs` / `smb`), when known."
     )]
     pub storage_backend: Option<String>,
-    #[orca(default, description = "Host the path is realized on, when known.")]
+    #[orca(description = "Host the path is realized on, when known.")]
     pub host: Option<String>,
     #[orca(description = "Absolute path to the file on that storage.")]
     pub path: String,
@@ -515,12 +425,9 @@ pub struct Location {
     description = "One concrete manifestation of a unit: a quality/format variant plus its tracks and where it lives. A 4K copy and a 1080p copy are two variants of one unit."
 )]
 pub struct Variant {
-    #[orca(
-        default,
-        description = "Quality/edition marker (`2160p` / `1080p` / `FLAC` / `epub` / `cbz`)."
-    )]
+    #[orca(description = "Quality/edition marker (`2160p` / `1080p` / `FLAC` / `epub` / `cbz`).")]
     pub quality: Option<String>,
-    #[orca(default, description = "Container/format (`mkv` / `m4b` / `epub`).")]
+    #[orca(description = "Container/format (`mkv` / `m4b` / `epub`).")]
     pub container: Option<String>,
     #[orca(
         default,
@@ -560,7 +467,6 @@ pub struct Source {
     )]
     pub by: String,
     #[orca(
-        default,
         description = "Stream URL or share URL (`smb://host/share/path`, `nfs://host:/export/path`)."
     )]
     pub url: Option<String>,

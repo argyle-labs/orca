@@ -38,7 +38,7 @@ pub fn list(conn: &Connection, secret_name: &str) -> Result<Vec<SubResourceAudit
 }
 
 fn outcome(stored: &str) -> rusqlite::Result<RevealOutcome> {
-    RevealOutcome::parse(stored).ok_or_else(|| {
+    RevealOutcome::parse(stored).map_err(|_| {
         rusqlite::Error::FromSqlConversionFailure(
             4,
             rusqlite::types::Type::Text,

@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use utils::mime::ContentType;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -35,7 +36,7 @@ impl Channels {
         let request = Request::builder()
             .method(method)
             .uri(uri)
-            .header("content-type", "application/json")
+            .header(axum::http::header::CONTENT_TYPE, ContentType::Json.as_str())
             .body(Body::from(body.to_owned()))
             .unwrap();
         let response = dispatch::v1::router(
@@ -241,7 +242,7 @@ fn the_spec_names_the_settings_schemas() {
     let ops = &spec.paths["/v1/settings"];
     let reply = serde_json::to_value(&ops["get"].responses["200"]).unwrap();
     assert_eq!(
-        reply["content"]["application/json"]["schema"]["$ref"],
+        reply["content"][ContentType::Json.as_str()]["schema"]["$ref"],
         "#/components/schemas/Settings"
     );
     let settings = serde_json::to_value(&spec.components.schemas["Settings"]).unwrap();

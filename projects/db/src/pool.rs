@@ -348,7 +348,9 @@ impl Db {
 }
 
 fn checkout_default() -> Result<PooledConnection> {
-    checkout(&crate::default_target(utils::env::var("ORCA_DB_PATH"))?)
+    checkout(&crate::default_target(utils::env::var(
+        utils::home::ENV_ORCA_DB_PATH,
+    ))?)
 }
 
 fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {

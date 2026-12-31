@@ -29,7 +29,7 @@ pub struct TelemetrySnapshots(pub Vec<TelemetrySnapshotRow>);
 #[orca(default)]
 pub struct SystemTelemetryListArgs {
     #[orca(default, alias = "peer_id")]
-    #[serde(deserialize_with = "refuse_peer_id", skip_serializing)]
+    #[orca(deserialize_with = "refuse_peer_id", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
     #[orca(

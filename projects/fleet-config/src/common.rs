@@ -7,7 +7,7 @@ use crate::by_type::{ByTomlType, deserialize_by_toml_type};
 macro_rules! validated_text {
     ($name:ident, $description:tt, $check:path) => {
         #[derive::orca_struct(eq, verbatim, description = $description)]
-        #[serde(try_from = "String", into = "String")]
+        #[orca(try_from = "String", into = "String")]
         pub struct $name(String);
 
         impl $name {

@@ -29,7 +29,6 @@ impl HostFacts {
 #[derive::orca_seam(domain = "host_facts", register = register_provider, deregister = deregister_provider)]
 #[async_trait::async_trait]
 pub trait HostFactsProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     async fn get_facts(&self) -> Result<HostFacts>;

@@ -79,6 +79,7 @@ pub use ::serde_json;
 pub use ::thiserror;
 #[cfg(feature = "jemalloc")]
 pub use ::tikv_jemallocator;
+pub use ::utils;
 pub use ::utils::json;
 
 #[cfg(feature = "tools")]

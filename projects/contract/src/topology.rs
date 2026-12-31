@@ -190,7 +190,6 @@ fn normalize_path_key(path: &str) -> String {
 #[derive::orca_seam(domain = "topology", register = register_collector, deregister = deregister_collector)]
 #[async_trait::async_trait]
 pub trait TopologyCollector: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     async fn collect_claims(&self) -> Result<Vec<TopologyClaim>>;
@@ -237,20 +236,10 @@ pub async fn dispatch_op(
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive::orca_struct(copy, eq, hash, no_schema, rename_all = "snake_case")]
 pub enum AddrKind {
     LanV4,
     LanV6,
-}
-
-impl AddrKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::LanV4 => "lan_v4",
-            Self::LanV6 => "lan_v6",
-        }
-    }
 }
 
 #[must_use]

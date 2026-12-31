@@ -107,7 +107,7 @@ const SYSTEMS_STREAM: &str = "/api/subscribe/systems";
 
 fn stream_role(path: &str) -> dispatch::tool_roles::ToolRole {
     super::middleware::extra_path_role(path)
-        .and_then(dispatch::tool_roles::ToolRole::parse)
+        .and_then(|role| dispatch::tool_roles::ToolRole::parse(role).ok())
         .unwrap_or(dispatch::tool_roles::ToolRole::Any)
 }
 
@@ -132,7 +132,7 @@ fn event_streams() -> Vec<dispatch::openapi::PushStream> {
     ]
 }
 
-#[derive::orca_route(GET, "/docs.json", auth = Session)]
+#[derive::orca_route("/docs.json", auth = Session)]
 pub async fn openapi_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> impl axum::response::IntoResponse {
@@ -299,7 +299,10 @@ impl RenderedCatalog {
 pub(super) fn json_body(body: String) -> axum::response::Response {
     use axum::response::IntoResponse;
     (
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        [(
+            axum::http::header::CONTENT_TYPE,
+            utils::mime::ContentType::Json.as_str(),
+        )],
         body,
     )
         .into_response()
@@ -308,7 +311,7 @@ pub(super) fn json_body(body: String) -> axum::response::Response {
 static UNIT_CATALOG: contract::catalog_generation::GenerationCache<RenderedCatalog> =
     contract::catalog_generation::GenerationCache::new();
 
-#[derive::orca_route(GET, "/api/catalog", auth = Session)]
+#[derive::orca_route("/api/catalog", auth = Session)]
 pub async fn unit_catalog_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> axum::response::Response {
@@ -319,7 +322,7 @@ pub async fn unit_catalog_handler(
     json_body(catalog.allowed_json_array(auth.as_deref()))
 }
 
-#[derive::orca_route(GET, "/api/catalog/version", auth = Session)]
+#[derive::orca_route("/api/catalog/version", auth = Session)]
 pub async fn catalog_version_handler(
     auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
 ) -> axum::Json<dispatch::catalog_cache::CatalogVersion> {
@@ -374,7 +377,7 @@ mod tests {
             .collect();
         let catalog = RenderedCatalog::render(&entries);
         let reader = caller("read");
-        let admin = caller("admin");
+        let admin = caller(ToolRole::Admin.as_str());
         let read_listing: OpenApiDoc =
             serde_json::from_str(&catalog.allowed_json_array(Some(&reader))).unwrap();
         assert_eq!(read_listing.as_array().map(Vec::len), Some(1000));
@@ -473,7 +476,12 @@ mod tests {
     fn an_admin_caller_sees_every_plugin_tool() {
         let mut spec = spec_with_plugin_tools();
         let before = spec.clone();
-        retain_paths_for_caller(&mut spec, Some("admin"), false, &plugin_tools());
+        retain_paths_for_caller(
+            &mut spec,
+            Some(ToolRole::Admin.as_str()),
+            false,
+            &plugin_tools(),
+        );
         assert_eq!(spec, before);
     }
 }

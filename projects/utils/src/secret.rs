@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize, Serializer};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 #[derive::orca_struct(serialize_only, eq, hash, verbatim)]
-#[serde(transparent)]
+#[orca(transparent)]
 #[schemars(extend("x-orca-ref" = "secret"))]
 pub struct SecretRef(String);
 
@@ -219,7 +219,7 @@ mod tests {
     fn serialize_requires_opt_in() {
         #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Wire {
-            #[serde(serialize_with = "Secret::serialize_exposed")]
+            #[orca(serialize_with = "Secret::serialize_exposed")]
             v: Secret<String>,
         }
         let w = Wire {

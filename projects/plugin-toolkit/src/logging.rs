@@ -101,7 +101,7 @@ pub struct LogInit<'a> {
     pub tee_keep: Option<u8>,
 }
 
-pub const DEFAULT_TEE_MAX_BYTES: u64 = 32 * 1024 * 1024;
+pub const DEFAULT_TEE_MAX_BYTES: u64 = 32 * utils::bytes::MIB;
 
 pub const DEFAULT_TEE_KEEP: u8 = 5;
 

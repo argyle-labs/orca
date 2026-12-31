@@ -73,9 +73,9 @@ pub struct SpecEntry {
     pub project: String,
     pub description: Option<String>,
     pub source: String,
-    #[serde(rename = "baseUrl")]
+    #[orca(rename = "baseUrl")]
     pub base_url: Option<String>,
-    #[serde(rename = "capturedAt")]
+    #[orca(rename = "capturedAt")]
     pub captured_at: Option<String>,
 }
 
@@ -132,7 +132,7 @@ pub mod scaffold {
     pub struct OpenApiScaffold {
         pub openapi: &'static str,
         pub info: ScaffoldInfo,
-        #[serde(rename = "x-orca")]
+        #[orca(rename = "x-orca")]
         pub x_orca: ScaffoldOrigin,
         pub servers: Vec<ScaffoldServer>,
         pub paths: EmptyObject,
@@ -240,13 +240,10 @@ mod ops {
 
     #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct RegistryMeta {
-        #[serde(default)]
         repo: Option<String>,
-        #[serde(default)]
         project: Option<String>,
-        #[serde(default, rename = "baseUrl")]
+        #[orca(rename = "baseUrl")]
         base_url: Option<String>,
-        #[serde(default)]
         source: Option<String>,
     }
 

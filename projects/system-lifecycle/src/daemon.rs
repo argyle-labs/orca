@@ -311,7 +311,7 @@ fn warn_about_the_orphaned_legacy_log(logs_dir: &str) {
     let Ok(meta) = std::fs::metadata(&legacy) else {
         return;
     };
-    let mb = meta.len() / (1024 * 1024);
+    let mb = meta.len() / (utils::bytes::MIB);
     crate::console::say!(
         "  note: {} ({} MB) is from before the log split and is no longer written.\n        Safe to delete.",
         legacy.display(),

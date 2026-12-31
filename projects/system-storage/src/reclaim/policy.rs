@@ -8,7 +8,7 @@ pub const CONFIG_NOUN: &str = "host.reclaim";
 
 const HOUR_SECS: i64 = 3_600;
 const DAY_SECS: i64 = 86_400;
-const GIB: u64 = 1024 * 1024 * 1024;
+const GIB: u64 = 1024 * utils::bytes::MIB;
 const DEFAULT_NEVER_STARTED_HOURS: u64 = 24;
 const DEFAULT_UNUSED_CONTAINER_DAYS: u64 = 14;
 const DEFAULT_UNUSED_IMAGE_DAYS: u64 = 30;

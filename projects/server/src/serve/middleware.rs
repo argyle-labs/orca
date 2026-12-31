@@ -853,7 +853,7 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
 const TOOL_BODY_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
-#[serde(untagged)]
+#[orca(untagged)]
 enum TopLevelField {
     Text(String),
     Other(serde::de::IgnoredAny),
@@ -1957,7 +1957,10 @@ mod tests {
         let req = AxumReq::builder()
             .method("POST")
             .uri("/api/echo")
-            .header("content-type", "application/json")
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                utils::mime::ContentType::Json.as_str(),
+            )
             .body(Body::from(r#"{"x":1}"#))
             .unwrap();
         let resp = log_router().oneshot(req).await.unwrap();
@@ -2005,7 +2008,10 @@ mod tests {
         let req = AxumReq::builder()
             .method("POST")
             .uri("/api/echo")
-            .header("content-type", "application/json")
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                utils::mime::ContentType::Json.as_str(),
+            )
             .body(Body::from(r#"{"key":"value"}"#))
             .unwrap();
         let resp = log_router().oneshot(req).await.unwrap();
@@ -2156,7 +2162,7 @@ mod tests {
 
         let req = AxumReq::builder()
             .uri("/api/agents")
-            .header("authorization", format!("Bearer {token}"))
+            .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
@@ -2214,7 +2220,7 @@ mod tests {
             let mut req = AxumReq::builder()
                 .method("POST")
                 .uri(&gated)
-                .header("authorization", format!("Bearer {token}"))
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
                 .body(Body::empty())
                 .unwrap();
             req.extensions_mut()
@@ -2293,7 +2299,7 @@ mod tests {
         auth::loopback_token::set_for_tests("x-lb-fixture".into());
         let req = AxumReq::builder()
             .uri("/api/agents")
-            .header("authorization", "Bearer x-lb-fixture")
+            .header(axum::http::header::AUTHORIZATION, "Bearer x-lb-fixture")
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();

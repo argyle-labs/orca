@@ -11,22 +11,18 @@ use utils::json::GraphqlValue;
 
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct GraphQlResponse {
-    #[serde(default)]
+    #[orca(default)]
     pub data: GraphqlValue,
-    #[serde(default)]
+    #[orca(default)]
     pub errors: Vec<GraphQlError>,
-    #[serde(default)]
     pub extensions: Option<GraphqlValue>,
 }
 
 #[derive::orca_struct(no_schema, verbatim)]
 pub struct GraphQlError {
     pub message: String,
-    #[serde(default)]
     pub path: Option<GraphqlValue>,
-    #[serde(default)]
     pub locations: Option<GraphqlValue>,
-    #[serde(default)]
     pub extensions: Option<GraphqlValue>,
 }
 
@@ -252,7 +248,10 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("POST"))
             .and(path("/graphql"))
-            .and(header("Content-Type", "application/json"))
+            .and(header(
+                "Content-Type",
+                utils::mime::ContentType::Json.as_str(),
+            ))
             .respond_with(ResponseTemplate::new(200).set_body_json(json!({"data": {"ok": true}})))
             .mount(&server)
             .await;

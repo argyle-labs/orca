@@ -29,16 +29,12 @@ pub struct PeerDetail {
     pub version: String,
     pub target: String,
     pub frontend: String,
-    #[serde(default)]
     pub mode: Option<String>,
-    #[serde(default)]
     pub channel: Option<String>,
-    #[serde(default)]
     pub pinned_to: Option<String>,
     pub topology: system::system_info_types::TopologyFacts,
-    #[serde(default)]
     pub disk: Option<system::host::DiskPressure>,
-    #[serde(default)]
+    #[orca(default)]
     pub alerts: u32,
     pub daemon: PeerDaemon,
 }
@@ -47,7 +43,6 @@ pub struct PeerDetail {
 #[derive::orca_struct(deserialize_only, no_schema, copy, verbatim)]
 pub struct PeerDaemon {
     pub running: bool,
-    #[serde(default)]
     pub uptime_seconds: Option<i64>,
 }
 

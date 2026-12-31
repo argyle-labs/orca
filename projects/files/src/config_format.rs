@@ -1,24 +1,12 @@
 use anyhow::{Context, Result, anyhow, bail};
 use std::path::Path;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum ConfigFormat {
     Json,
     Yaml,
     Toml,
     Xml,
-}
-
-impl ConfigFormat {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Json => "json",
-            Self::Yaml => "yaml",
-            Self::Toml => "toml",
-            Self::Xml => "xml",
-        }
-    }
 }
 
 #[must_use]

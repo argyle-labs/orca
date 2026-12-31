@@ -8,7 +8,7 @@ use utils::id::Id;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(copy, eq, default, ord, rename_all = "lowercase")]
+#[derive::orca_struct(copy, eq, default, ord, ignore_case, rename_all = "lowercase")]
 pub enum Severity {
     #[default]
     Unknown,
@@ -26,28 +26,6 @@ impl Severity {
         Self::High,
         Self::Critical,
     ];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Unknown => "unknown",
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-            Self::Critical => "critical",
-        }
-    }
-}
-
-impl std::str::FromStr for Severity {
-    type Err = String;
-
-    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
-        Self::ALL
-            .into_iter()
-            .find(|v| v.as_str().eq_ignore_ascii_case(s))
-            .ok_or_else(|| format!("unknown severity `{s}`"))
-    }
 }
 
 #[derive::orca_struct(
@@ -88,7 +66,6 @@ pub struct ScanRequest {
 
 #[derive::orca_seam(domain = "security", register = register_scanner, deregister = deregister_scanner, scope = Namespaced)]
 pub trait SecurityScanner: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn scan(&self, request: ScanRequest) -> BoxFuture<'_, Result<ScanReport>>;

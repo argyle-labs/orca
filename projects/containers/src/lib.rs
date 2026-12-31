@@ -139,25 +139,24 @@ pub struct ContainersListArgs {
     )]
     pub all_systems: Option<bool>,
     #[orca(default)]
-    #[serde(deserialize_with = "refuse_list_id", skip_serializing)]
+    #[orca(deserialize_with = "refuse_list_id", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
     #[orca(
         description = "Refused unless null. These args carry no `deny_unknown_fields`, so an ignored `id`, `peerId`, `peer` or `systemId` would answer with THIS system's containers when the caller meant another system's."
     )]
     pub id: Option<()>,
-    #[orca(default, alias = "peer_id")]
-    #[serde(deserialize_with = "refuse_peer_id", skip_serializing)]
+    #[orca(alias = "peer_id")]
+    #[orca(deserialize_with = "refuse_peer_id", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
     pub peer_id: Option<()>,
-    #[orca(default)]
-    #[serde(deserialize_with = "refuse_peer", skip_serializing)]
+    #[orca(deserialize_with = "refuse_peer", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
     pub peer: Option<()>,
-    #[orca(default, alias = "system_id")]
-    #[serde(deserialize_with = "refuse_system_id", skip_serializing)]
+    #[orca(alias = "system_id")]
+    #[orca(deserialize_with = "refuse_system_id", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
     pub system_id: Option<()>,
@@ -690,19 +689,18 @@ pub struct ContainerDetailArgs {
         description = "The system this container lives on, by id or display name. Optional: orca finds the owner itself when this is omitted. Pass it to skip the search, or to disambiguate an id that exists on more than one system.\n\nNaming the system is addressing the container precisely, not choosing where to run (#647)."
     )]
     pub system: Option<String>,
-    #[orca(default, alias = "peer_id")]
-    #[serde(deserialize_with = "refuse_peer_id", skip_serializing)]
+    #[orca(alias = "peer_id")]
+    #[orca(deserialize_with = "refuse_peer_id", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
     #[orca(description = "Refused unless null, for the same reason as on `container.list`.")]
     pub peer_id: Option<()>,
-    #[orca(default)]
-    #[serde(deserialize_with = "refuse_peer", skip_serializing)]
+    #[orca(deserialize_with = "refuse_peer", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
     pub peer: Option<()>,
-    #[orca(default, alias = "system_id")]
-    #[serde(deserialize_with = "refuse_system_id", skip_serializing)]
+    #[orca(alias = "system_id")]
+    #[orca(deserialize_with = "refuse_system_id", skip_serializing)]
     #[schemars(skip)]
     #[arg(skip)]
     pub system_id: Option<()>,

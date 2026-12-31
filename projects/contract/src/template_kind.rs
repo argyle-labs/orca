@@ -10,7 +10,7 @@ use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 pub enum TemplateLayer {
     Workload,
     Host,
-    #[serde(other)]
+    #[orca(other)]
     Unknown,
 }
 
@@ -19,7 +19,6 @@ pub struct TemplateKindDecl {
     pub kind: String,
     #[orca(default)]
     pub layers: Vec<TemplateLayer>,
-    #[orca(default)]
     pub params_schema: Option<JsonRpcValue>,
     #[orca(default)]
     pub unsupported_fields: Vec<String>,
@@ -31,7 +30,6 @@ pub struct TemplateKindDecl {
 pub struct TargetDescriptor {
     pub id: String,
     pub runtime: String,
-    #[orca(default)]
     pub host_id: Option<String>,
 }
 
@@ -120,7 +118,6 @@ pub struct DestroyRequest {
 
 #[derive::orca_seam(domain = "template_kind", register = register_provider, deregister = deregister_provider)]
 pub trait TemplateKindProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn decl(&self) -> BoxFuture<'_, Result<TemplateKindDecl>>;

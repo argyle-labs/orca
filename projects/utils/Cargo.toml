@@ -13,11 +13,12 @@ path = "src/lib.rs"
 reactor = ["dep:tokio"]
 rt = ["reactor", "dep:tokio-util"]
 test-scope = ["reactor"]
-sqlite = ["dep:rusqlite"]
+sqlite = ["dep:rusqlite", "plugin-abi/sqlite"]
 
 [dependencies]
 anyhow = { workspace = true }
 derive = { workspace = true }
+plugin-abi = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 sha2 = { workspace = true }

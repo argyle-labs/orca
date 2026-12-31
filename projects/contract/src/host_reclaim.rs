@@ -209,7 +209,6 @@ pub struct BuildCachePruneResult {
 
 #[derive::orca_seam(domain = "host_reclaim", register = register_provider, deregister = deregister_provider)]
 pub trait HostReclaimProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn inventory(&self) -> BoxFuture<'_, Result<HostInventory>>;

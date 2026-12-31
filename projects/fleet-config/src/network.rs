@@ -386,11 +386,11 @@ pub struct Wifi {
 
 #[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
 pub enum RadioBand {
-    #[serde(rename = "2.4ghz")]
+    #[orca(rename = "2.4ghz")]
     Band2g4,
-    #[serde(rename = "5ghz")]
+    #[orca(rename = "5ghz")]
     Band5g,
-    #[serde(rename = "6ghz")]
+    #[orca(rename = "6ghz")]
     Band6g,
 }
 
@@ -490,7 +490,7 @@ pub enum ClientKind {
     Thermostat,
     Light,
     Plug,
-    #[serde(alias = "iot")]
+    #[orca(alias = "iot")]
     Sensor,
     Hub,
     Appliance,

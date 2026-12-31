@@ -29,17 +29,17 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<ApprovalRequest> {
         tool: r.get(2)?,
         action: r.get(3)?,
         args_hash: r.get(4)?,
-        risk: Risk::parse(&risk).ok_or_else(|| bad("risk", &risk))?,
+        risk: Risk::parse(&risk).map_err(|_| bad("risk", &risk))?,
         requester_user_id: r.get(6)?,
         target_summary: r.get(7)?,
         plan_summary: r.get(8)?,
-        state: ApprovalState::parse(&state).ok_or_else(|| bad("state", &state))?,
+        state: ApprovalState::parse(&state).map_err(|_| bad("state", &state))?,
         created_at: r.get(10)?,
         expires_at: r.get(11)?,
         decided_by: r.get(12)?,
         decided_at: r.get(13)?,
         decided_factor: factor
-            .map(|f| Factor::parse(&f).ok_or_else(|| bad("factor", &f)))
+            .map(|f| Factor::parse(&f).map_err(|_| bad("factor", &f)))
             .transpose()?,
     })
 }

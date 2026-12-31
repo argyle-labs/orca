@@ -11,7 +11,7 @@ pub const DEFAULT_POLL_SECS: u64 = 300;
 pub const DEFAULT_CREDENTIAL_USERNAME: &str = "git";
 const POLL_RANGE: std::ops::RangeInclusive<u64> = 30..=86_400;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum Scheme {
     Https,
     Ssh,

@@ -45,17 +45,6 @@ pub enum ProfileAccess {
     Unknown,
 }
 
-impl ProfileAccess {
-    fn of_stored(stored: &str) -> Self {
-        match stored {
-            "owner" => Self::Owner,
-            "collaborator" => Self::Collaborator,
-            "viewer" => Self::Viewer,
-            _ => Self::Unknown,
-        }
-    }
-}
-
 #[derive::orca_struct(eq, description = "A profile the user owns or was given access to.")]
 pub struct UserProfile {
     pub profile_id: String,
@@ -309,7 +298,7 @@ fn tokens_of(rows: &[crate::api_tokens::ApiToken], user_id: &str) -> Vec<UserTok
         .map(|row| UserToken {
             id: StoredId::stored(row.id.clone()),
             name: row.name.clone(),
-            role: RoleName::of_stored(&row.role).unwrap_or(RoleName::Read),
+            role: RoleName::parse(&row.role).unwrap_or(RoleName::Read),
             created_at: row.created_at.clone(),
             last_used_at: row.last_used_at.clone(),
             expires_at: row.expires_at.clone(),
@@ -323,7 +312,9 @@ fn profiles_of(conn: &Connection, user_id: &str) -> anyhow::Result<Vec<UserProfi
         .into_iter()
         .map(|row| {
             let access = namespace::profiles::role_for_user(conn, &row.id, user_id)?
-                .map_or(ProfileAccess::Unknown, |r| ProfileAccess::of_stored(&r));
+                .map_or(ProfileAccess::Unknown, |r| {
+                    ProfileAccess::parse(&r).unwrap_or(ProfileAccess::Unknown)
+                });
             Ok(UserProfile {
                 profile_id: row.id,
                 name: row.name,
@@ -335,7 +326,7 @@ fn profiles_of(conn: &Connection, user_id: &str) -> anyhow::Result<Vec<UserProfi
 
 fn invited(row: crate::invites::InviteRow) -> anyhow::Result<OrcaUser> {
     let role = crate::invites::role_of(&row.grants)
-        .and_then(RoleName::of_stored)
+        .and_then(|role| RoleName::parse(role).ok())
         .unwrap_or(RoleName::Read);
     Ok(OrcaUser {
         id: row.id.parse()?,
@@ -390,7 +381,7 @@ fn all_in(conn: &Connection) -> anyhow::Result<Listed<OrcaUser>> {
         users.push(OrcaUser {
             tokens: tokens_of(&tokens, &user.id),
             profiles: profiles_of(conn, &user.id)?,
-            role: RoleName::of_stored(&user.role).unwrap_or(RoleName::Read),
+            role: RoleName::parse(&user.role).unwrap_or(RoleName::Read),
             state: if user.disabled {
                 UserState::Disabled
             } else {

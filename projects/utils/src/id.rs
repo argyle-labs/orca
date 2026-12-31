@@ -229,7 +229,7 @@ impl<R: IdRule> schemars::JsonSchema for Id<R> {
             schemars::json_schema!({ "type": "string" })
         };
         if let Some(reference) = R::REF {
-            schema.insert("x-orca-ref".into(), reference.into());
+            schema.insert(crate::extension::REF_EXTENSION.into(), reference.into());
         }
         schema
     }
@@ -452,7 +452,9 @@ mod tests {
         assert_eq!(err.to_string(), "expected a lowercase word, got `Harlo`");
         let schema = schemars::schema_for!(Id<Lower>);
         assert_eq!(
-            schema.get("x-orca-ref").and_then(|r| r.as_str()),
+            schema
+                .get(crate::extension::REF_EXTENSION)
+                .and_then(|r| r.as_str()),
             Some("word")
         );
         assert!(schema.get("format").is_none());

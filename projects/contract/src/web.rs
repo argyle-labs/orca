@@ -214,10 +214,8 @@ impl WebResponse {
     state(route: WebRoute = binding_route)
 )]
 pub trait WebProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
-    #[orca_seam(field = route)]
     fn route(&self) -> &WebRoute;
 
     fn render(&self, req: WebRequest) -> BoxFuture<'_, Result<WebResponse>>;
@@ -706,7 +704,7 @@ mod tests {
             assert_eq!(args["path"], "/hello");
             Ok(serde_json::json!({
                 "status": 200,
-                "headers": [["content-type", "text/plain"]],
+                "headers": [["content-type", utils::mime::ContentType::Text.as_str()]],
                 "body_b64": "aGk="
             }))
         });

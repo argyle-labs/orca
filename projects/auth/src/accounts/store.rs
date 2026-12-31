@@ -10,15 +10,6 @@ pub enum AccountState {
     Active,
 }
 
-impl AccountState {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Active => "active",
-        }
-    }
-}
-
 #[derive::snake_aliases]
 #[derive::orca_struct(eq)]
 pub struct Account {

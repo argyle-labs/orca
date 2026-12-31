@@ -384,7 +384,7 @@ async fn release_placements(share_id: &str) {
     let targets: Vec<String> = placements.into_iter().map(|m| m.target).collect();
     let op = crate::autofs::PrivilegedOp::Unmount { targets };
     crate::autofs::run_privileged(&op).await;
-    tokio::time::sleep(std::time::Duration::from_secs(u64::from(drain.settle_secs))).await;
+    tokio::time::sleep(drain.settle).await;
     let forced = crate::autofs::run_privileged(&op).await;
     if !forced.errors.is_empty() {
         tracing::warn!("[shares] releasing drained placements: {:?}", forced.errors);

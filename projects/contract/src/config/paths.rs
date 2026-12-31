@@ -3,9 +3,7 @@ use std::path::PathBuf;
 
 use super::consts;
 
-pub use utils::home::ENV_ORCA_HOME;
-
-pub const ENV_ORCA_DB_PATH: &str = "ORCA_DB_PATH";
+pub use utils::home::{ENV_ORCA_DB_PATH, ENV_ORCA_HOME};
 
 #[cfg(test)]
 use utils::home::test_sandbox_home;

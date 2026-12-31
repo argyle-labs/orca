@@ -77,9 +77,9 @@ pub struct DaemonRestart {
 #[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct AttemptLedger {
     pub attempts: Vec<Attempt>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[orca(default, skip_if = "BTreeMap::is_empty")]
     pub restarts: BTreeMap<String, DaemonRestart>,
-    #[serde(skip)]
+    #[orca(skip)]
     pub corrupt: Option<PathBuf>,
 }
 

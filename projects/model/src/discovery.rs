@@ -492,13 +492,13 @@ mod tests {
             TaskKind::Analysis,
             TaskKind::Chat,
         ] {
-            assert_eq!(TaskKind::parse(kind.as_str()), Some(kind));
+            assert_eq!(TaskKind::parse(kind.as_str()), Ok(kind));
         }
     }
 
     #[test]
     fn task_kind_parse_unknown_returns_none() {
-        assert_eq!(TaskKind::parse("unknown_task"), None);
+        assert!(TaskKind::parse("unknown_task").is_err());
     }
 
     #[test]

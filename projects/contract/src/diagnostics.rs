@@ -134,7 +134,6 @@ pub struct RepairArgs {
 
 #[derive::orca_seam(domain = "diagnostics", register = register_provider, deregister = deregister_provider)]
 pub trait DiagnosticsProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>>;

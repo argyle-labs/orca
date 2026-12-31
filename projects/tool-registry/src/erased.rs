@@ -949,7 +949,7 @@ mod tests {
         }
         #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
         struct Outer {
-            #[serde(flatten)]
+            #[orca(flatten)]
             inner: Inner,
             nested: Option<Inner>,
         }
@@ -981,7 +981,7 @@ mod tests {
         #[derive::orca_struct(deserialize_only, verbatim, no_clone, no_debug)]
         struct WithMap {
             n: i64,
-            #[serde(flatten)]
+            #[orca(flatten)]
             rest: std::collections::HashMap<String, Value>,
         }
         assert!(keys_of(&schemars::schema_for!(WithMap).to_value()).is_none());
@@ -1164,7 +1164,7 @@ mod tests {
     #[derive::orca_struct(verbatim, no_clone, no_debug)]
     struct FlattenArgs {
         target: String,
-        #[serde(flatten)]
+        #[orca(flatten)]
         rest: std::collections::HashMap<String, Value>,
     }
 

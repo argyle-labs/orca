@@ -20,8 +20,8 @@ const DEFAULT_MAX_RESULTS: u32 = 200;
 const MAX_CONTEXT_LINES: u8 = 10;
 const PREVIEW_CHARS: usize = 400;
 const HEAP_LIMIT_BYTES: usize = 8 * 1024 * 1024;
-pub const DEFAULT_MAX_FILE_SIZE: u64 = 16 * 1024 * 1024;
-pub const MAX_FILE_SIZE_CEILING: u64 = 256 * 1024 * 1024;
+pub const DEFAULT_MAX_FILE_SIZE: u64 = 16 * utils::bytes::MIB;
+pub const MAX_FILE_SIZE_CEILING: u64 = 256 * utils::bytes::MIB;
 
 #[derive::orca_struct(
     args,

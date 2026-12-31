@@ -47,9 +47,7 @@ fn add_aliases(fields: &mut Fields, case: Case) {
         if leaves_alone(field, &alias) {
             continue;
         }
-        field
-            .attrs
-            .push(syn::parse_quote!(#[serde(alias = #alias)]));
+        field.attrs.push(syn::parse_quote!(#[orca(alias = #alias)]));
     }
 }
 

@@ -30,7 +30,7 @@ macro_rules! file_kinds {
         impl TreeFileKind {
             pub const ALL: &[Self] = &[$(Self::$kind,)+];
 
-            pub fn parse(self, source: &str) -> Result<Document, toml::de::Error> {
+            pub fn decode(self, source: &str) -> Result<Document, toml::de::Error> {
                 match self {
                     $(Self::$kind => decode(source, Document::$kind),)+
                 }

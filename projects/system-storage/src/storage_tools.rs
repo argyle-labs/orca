@@ -1312,7 +1312,7 @@ async fn storage_mount_detail(
 #[derive::orca_struct(args, no_clone, no_default)]
 pub struct StorageMountCreateArgs {
     #[arg(long)]
-    #[serde(deserialize_with = "non_blank")]
+    #[orca(deserialize_with = "non_blank")]
     #[orca(description = "Per-host `name` label for the placement (unique per `host`).")]
     #[arg(help = "Per-host `name` label for the placement (unique per `host`)")]
     pub name: String,
@@ -1327,7 +1327,7 @@ pub struct StorageMountCreateArgs {
     #[arg(help = "Target host (system id) — the host whose convergence loop materializes it")]
     pub host: SystemId,
     #[arg(long)]
-    #[serde(deserialize_with = "non_blank")]
+    #[orca(deserialize_with = "non_blank")]
     #[orca(description = "Absolute mountpoint on `host`.")]
     #[arg(help = "Absolute mountpoint on `host`")]
     pub target: String,
@@ -1340,7 +1340,7 @@ pub struct StorageMountCreateArgs {
         default,
         description = "Apply this placement INSIDE a guest (an LXC vmid or VM name) hosted on `host`, rather than mounting on the host filesystem. When set, `host`'s convergence loop hands the placement to a `GuestMountApplier` (e.g. the proxmox plugin renders an `lxc.mount.entry` so an unprivileged guest gets the share mounted, lifecycle-tied to the guest). Omit for a host mount."
     )]
-    #[serde(deserialize_with = "opt_non_blank")]
+    #[orca(deserialize_with = "opt_non_blank")]
     #[arg(
         help = "Apply this placement INSIDE a guest (an LXC vmid or VM name) hosted on `host`, rather than mounting on the host filesystem. When set, `host`'s convergence loop hands the placement to a `GuestMountApplier` (e.g. the proxmox plugin renders an `lxc.mount.entry` so an unprivileged guest gets the share mounted, lifecycle-tied to the guest). Omit for a host mount."
     )]

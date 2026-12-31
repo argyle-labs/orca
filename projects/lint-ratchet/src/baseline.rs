@@ -16,7 +16,7 @@ pub(crate) struct Baseline {
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
-#[serde(untagged)]
+#[orca(untagged)]
 enum Layout<T> {
     Flat(T),
     PerOs(BTreeMap<String, T>),
@@ -31,7 +31,7 @@ pub(crate) struct BaselineChange {
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
-#[serde(untagged)]
+#[orca(untagged)]
 enum Recorded {
     Count(u64),
     Sites(BTreeMap<String, u64>),

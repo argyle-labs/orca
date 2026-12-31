@@ -2,6 +2,7 @@ use proc_macro2::{Span, TokenStream as TokenStream2};
 use quote::quote;
 use syn::{Expr, ExprLit, Lit, LitStr};
 
+pub mod enum_strings;
 pub mod listing;
 pub mod orca_error;
 pub mod orca_route;
@@ -121,12 +122,12 @@ const DATA_ANCHORS: [(&str, &str, &[&str]); 3] = [
     (
         "orca-plugin-toolkit",
         TOOLKIT_LIB,
-        &["serde", "schemars", "clap"],
+        &["serde", "schemars", "clap", "utils"],
     ),
     (
         "orca-macro-runtime",
         "macro_runtime",
-        &["serde", "schemars", "clap"],
+        &["serde", "schemars", "clap", "utils"],
     ),
     ("orca-utils", "utils", &["serde", "schemars"]),
 ];
@@ -193,6 +194,36 @@ fn data_path_in(manifest: &toml::Table, crate_name: Option<&str>, dependency: &s
         None if direct => DataPath::Direct,
         None => DataPath::Reexport(TOOLKIT_LIB.to_owned()),
     }
+}
+
+#[must_use]
+pub fn enum_str_home() -> Option<syn::Path> {
+    let caller = calling_crate()?;
+    let package = caller
+        .manifest
+        .get("package")
+        .and_then(|p| p.get("name"))
+        .and_then(toml::Value::as_str);
+    if package == Some("orca-plugin-abi") {
+        return Some(if caller.crate_name.as_deref() == Some("plugin_abi") {
+            syn::parse_quote!(crate)
+        } else {
+            syn::parse_quote!(::plugin_abi)
+        });
+    }
+    let dependencies = unconditional_dependencies(&caller.manifest);
+    let key_of = |anchor: &str| {
+        dependencies
+            .iter()
+            .find(|(key, spec)| depends_on(key, spec, anchor))
+            .map(|(key, _)| key.replace('-', "_"))
+    };
+    let reaches_utils = ["orca-utils", "orca-macro-runtime", "orca-plugin-toolkit"]
+        .iter()
+        .any(|anchor| key_of(anchor).is_some());
+    let abi = key_of("orca-plugin-abi").filter(|_| !reaches_utils)?;
+    let ident = syn::Ident::new(&abi, Span::call_site());
+    Some(syn::parse_quote!(::#ident))
 }
 
 fn normal_dependencies(manifest: &toml::Table) -> Vec<(&String, &toml::Value)> {

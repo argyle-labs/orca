@@ -253,7 +253,7 @@ async fn system_serve_release(
 
 async fn channel_latest_version(channel: Option<&str>, token: &str) -> Result<String> {
     let ch_name = channel.unwrap_or("stable");
-    let channel = Channel::parse(ch_name)
+    let channel = Channel::from_marker(ch_name)
         .with_context(|| format!("unknown update channel `{ch_name}` (want stable or beta)"))?;
     let info = check_for_update(channel, token).await?.with_context(|| {
         format!("channel `{ch_name}` has no release newer than this peer to serve")
@@ -846,10 +846,10 @@ async fn run_system_update(
 
     Ok(SystemUpdateOutput {
         current_version: utils::build_info::version().to_owned(),
-        channel: ch_marker.as_marker().to_owned(),
+        channel: ch_marker.as_str().to_owned(),
         channels: Channel::all()
             .iter()
-            .map(|c| c.as_marker().to_owned())
+            .map(|c| c.as_str().to_owned())
             .collect(),
         pinned_to: crate::update_pin::pin_for(local_id)?,
         available_versions: listing.page,
@@ -906,11 +906,11 @@ fn apply_channel(raw: &str, log: &mut UpdateLog) -> Result<()> {
         return Ok(());
     }
     let prior = read_channel_marker().unwrap_or(Channel::Stable);
-    let ch = Channel::parse(raw)
+    let ch = Channel::from_marker(raw)
         .with_context(|| format!("unknown update channel `{raw}` (want stable or beta)"))?;
     write_channel_marker(&ch).context("write channel marker")?;
     if ch != prior {
-        log.notes.push(format!("channel set to {}", ch.as_marker()));
+        log.notes.push(format!("channel set to {}", ch.as_str()));
     }
     Ok(())
 }
@@ -948,7 +948,7 @@ fn apply_release_source(raw: &str, log: &mut UpdateLog) {
 
 fn apply_plugin_signatures(raw: &str, log: &mut UpdateLog) {
     use system_plugins::plugin_fetch::{SIGNATURE_POLICY_KEY, SignaturePolicy};
-    let Some(policy) = SignaturePolicy::parse(raw) else {
+    let Ok(policy) = SignaturePolicy::parse(raw.trim()) else {
         log.errors.push(format!(
             "plugin_signatures must be `enforce` or `warn`, got `{raw}`"
         ));
@@ -1206,7 +1206,7 @@ async fn apply_channel_latest(
         },
         Ok(None) => {
             log.notes
-                .push(format!("already up to date on {}", ch_marker.as_marker()));
+                .push(format!("already up to date on {}", ch_marker.as_str()));
             None
         }
         Err(e) if can_delegate(token) => {
@@ -1379,7 +1379,7 @@ async fn delegate_fetch_and_apply(
         let args = FetchReleaseAssetArgs {
             version: pinned.clone(),
             target: target.clone(),
-            channel: Some(channel.as_marker().to_owned()),
+            channel: Some(channel.as_str().to_owned()),
         };
         let peered = ctx.clone().with_peer(peer.peer_id.clone());
         let out = match system_serve_release(args, &peered).await {
@@ -1691,7 +1691,7 @@ pub async fn startup_update_check(env: contract::config::OrcaEnv) {
         crate::console::say!(
             "[orca] update available: v{} on '{}' — run `orca system update` to upgrade",
             info.version,
-            channel.as_marker()
+            channel.as_str()
         );
     }
 }

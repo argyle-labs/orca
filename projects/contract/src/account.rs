@@ -17,7 +17,7 @@ pub enum AccountKind {
     ApiKey,
     ServiceToken,
     SshKey,
-    #[serde(other)]
+    #[orca(other)]
     Unknown,
 }
 
@@ -187,7 +187,7 @@ impl std::fmt::Display for ConsumerDiscoveryFailed {
 impl std::error::Error for ConsumerDiscoveryFailed {}
 
 #[derive::orca_struct(serialize_only, no_schema, eq, hash, verbatim)]
-#[serde(transparent)]
+#[orca(transparent)]
 pub struct NonEmpty(String);
 
 impl JsonSchema for NonEmpty {
@@ -283,7 +283,7 @@ pub struct CreateRequest {
     #[orca(default)]
     pub roles: Vec<String>,
     #[orca(optional)]
-    #[serde(serialize_with = "utils::secret::serialize_exposed")]
+    #[orca(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub secret: Option<Secret<String>>,
     #[orca(default, rename = "dryRun")]
@@ -293,9 +293,7 @@ pub struct CreateRequest {
 #[derive::orca_struct(eq, verbatim)]
 pub struct UpdateRequest {
     pub account: AccountRef,
-    #[orca(default)]
     pub roles: Option<Vec<String>>,
-    #[orca(default)]
     pub enabled: Option<bool>,
     #[orca(default, rename = "dryRun")]
     pub dry_run: bool,
@@ -312,7 +310,7 @@ pub struct DeleteRequest {
 pub struct SetSecretRequest {
     pub account: AccountRef,
     #[orca(optional)]
-    #[serde(serialize_with = "utils::secret::serialize_exposed")]
+    #[orca(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub secret: Option<Secret<String>>,
     #[orca(default, rename = "dryRun")]
@@ -324,7 +322,7 @@ pub struct SetSecretRequest {
 #[derive::orca_struct(verbatim)]
 pub struct VerifyRequest {
     pub account: AccountRef,
-    #[serde(serialize_with = "Secret::serialize_exposed")]
+    #[orca(serialize_with = "Secret::serialize_exposed")]
     #[schemars(with = "String")]
     pub secret: Secret<String>,
 }
@@ -372,7 +370,7 @@ pub struct ConsumersRequest {
 pub struct ConsumerApplyRequest {
     pub holding: ConsumerDecl,
     #[orca(optional)]
-    #[serde(serialize_with = "utils::secret::serialize_exposed")]
+    #[orca(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub secret: Option<Secret<String>>,
     #[orca(default, rename = "dryRun")]
@@ -384,7 +382,7 @@ pub struct ConsumerApplyRequest {
 #[derive::orca_struct(verbatim)]
 pub struct ConsumerVerifyRequest {
     pub holding: ConsumerDecl,
-    #[serde(serialize_with = "Secret::serialize_exposed")]
+    #[orca(serialize_with = "Secret::serialize_exposed")]
     #[schemars(with = "String")]
     pub secret: Secret<String>,
 }
@@ -423,7 +421,7 @@ pub struct AccountOutcome {
     #[orca(default)]
     pub detail: JsonRpcValue,
     #[orca(optional)]
-    #[serde(serialize_with = "utils::secret::serialize_exposed")]
+    #[orca(serialize_with = "utils::secret::serialize_exposed")]
     #[schemars(with = "Option<String>")]
     pub generated: Option<Secret<String>>,
     #[orca(optional)]
@@ -445,7 +443,6 @@ pub struct VerifyOutcome {
     reply = scrub_reply
 )]
 pub trait AccountProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     #[orca_seam(map_err = decl_error, after = validated_decl)]

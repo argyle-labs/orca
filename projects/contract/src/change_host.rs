@@ -47,7 +47,6 @@ pub struct ChangeRequest {
 
 #[derive::orca_seam(domain = "change_host", register = register_host, deregister = deregister_host)]
 pub trait ChangeHost: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn open(&self, proposal: ChangeProposal) -> BoxFuture<'_, Result<ChangeRequest>>;

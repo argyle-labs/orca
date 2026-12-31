@@ -150,10 +150,10 @@ pub(crate) async fn refresh() {
             Ok(reports) => observed.extend(
                 reports
                     .into_iter()
-                    .map(|report| (seam.provider().to_owned(), report)),
+                    .map(|report| (seam.name().to_owned(), report)),
             ),
             Err(error) => tracing::warn!(
-                provider = seam.provider(),
+                provider = seam.name(),
                 %error,
                 "a device provider could not list its devices"
             ),

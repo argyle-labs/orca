@@ -293,7 +293,7 @@ impl LeafPair {
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct RefreshCertParams<'a> {
-    #[serde(flatten)]
+    #[orca(flatten)]
     csrs: &'a crate::listener::RefreshCsrs,
     envelope: pki::SignedEnvelope,
 }

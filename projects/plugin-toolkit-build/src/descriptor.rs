@@ -1,6 +1,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 use utils::json::OpenApiDoc;
+use utils::mime::ContentType;
 
 use anyhow::{Context, Result};
 
@@ -118,7 +119,7 @@ fn build(
 
 fn role_for(op: &OpenApiDoc, mutation: bool) -> &'static str {
     let user_callable = op
-        .get("x-orca-user-callable")
+        .get(utils::extension::USER_CALLABLE_EXTENSION)
         .and_then(OpenApiDoc::as_bool)
         .unwrap_or(false);
     if !mutation || user_callable {
@@ -245,7 +246,7 @@ fn with_description(mut schema: OpenApiDoc, desc: Option<&OpenApiDoc>) -> OpenAp
 fn request_body_schema(op: &OpenApiDoc) -> Option<&OpenApiDoc> {
     op.get("requestBody")?
         .get("content")?
-        .get("application/json")?
+        .get(ContentType::Json.as_str())?
         .get("schema")
 }
 
@@ -257,7 +258,7 @@ fn response_schema(op: &OpenApiDoc) -> Option<OpenApiDoc> {
         .or_else(|| responses.iter().find(|(k, _)| *k == "default"))?;
     pick.1
         .get("content")
-        .and_then(|c| c.get("application/json"))
+        .and_then(|c| c.get(ContentType::Json.as_str()))
         .and_then(|j| j.get("schema"))
         .cloned()
 }
@@ -384,14 +385,14 @@ mod tests {
                         "operationId": "get_node_status",
                         "summary": "Node status",
                         "responses": {
-                            "200": { "content": { "application/json": { "schema": { "$ref": "#/components/schemas/Status" } } } }
+                            "200": { "content": { ContentType::Json.as_str(): { "schema": { "$ref": "#/components/schemas/Status" } } } }
                         }
                     }
                 },
                 "/vms": {
                     "post": {
                         "operationId": "create_vm",
-                        "requestBody": { "content": { "application/json": { "schema": {
+                        "requestBody": { "content": { ContentType::Json.as_str(): { "schema": {
                             "type": "object", "required": ["vmid"],
                             "properties": { "vmid": { "type": "integer" }, "name": { "type": "string" } }
                         } } } },

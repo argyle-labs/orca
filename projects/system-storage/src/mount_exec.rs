@@ -34,13 +34,12 @@ pub struct SecretFile {
 }
 
 #[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct MountReq {
     pub source: String,
     pub target: String,
     pub fstype: String,
     pub options: String,
-    #[serde(default)]
     pub secret_file: Option<SecretFile>,
 }
 

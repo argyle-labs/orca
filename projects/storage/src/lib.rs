@@ -122,10 +122,7 @@ pub enum OptionSet {
     #[orca(
         description = "The raw comma string a backend rendered (or the declared string verbatim for an un-migrated backend). The only form core knows."
     )]
-    Raw {
-        #[orca(default)]
-        options: Option<String>,
-    },
+    Raw { options: Option<String> },
 }
 
 #[derive::orca_struct(
@@ -149,18 +146,13 @@ pub struct MountSpec {
         description = "Ordered failover sources (secondaries), tried after `source`."
     )]
     pub failover_sources: Vec<String>,
-    #[orca(
-        default,
-        description = "Raw option string as declared in the store (`vers=4.2,hard,_netdev`)."
-    )]
+    #[orca(description = "Raw option string as declared in the store (`vers=4.2,hard,_netdev`).")]
     pub options: Option<String>,
     #[orca(
-        default,
         description = "Credential reference the secrets domain resolves. Never a plaintext secret."
     )]
     pub credential: Option<SecretRef>,
     #[orca(
-        default,
         description = "Typed remount policy (the backend carries it through; core owns the engine)."
     )]
     pub remount_policy: Option<RemountPolicy>,
@@ -181,14 +173,11 @@ pub struct NormalizedSpec {
     pub failover_sources: Vec<String>,
     #[orca(description = "The validated, typed option set.")]
     pub options: OptionSet,
-    #[orca(default)]
     pub credential: Option<SecretRef>,
     #[orca(
-        default,
         description = "A root-owned secret-file the backend needs materialized before mounting (inline-SMB creds). The backend resolves its own [`SecretRef`] and renders `contents` here; core writes it 0600 and reaps it, never parsing it. `None` for NFS and file/guest-SMB."
     )]
     pub secret_file: Option<SecretFile>,
-    #[orca(default)]
     pub remount_policy: Option<RemountPolicy>,
     pub enabled: bool,
 }
@@ -299,10 +288,7 @@ pub struct Share {
         description = "Source as it would appear in a mount command / fstab (`host:/export`, `//server/share`, …)."
     )]
     pub source: String,
-    #[orca(
-        default,
-        description = "Where it is (or should be) mounted, when known."
-    )]
+    #[orca(description = "Where it is (or should be) mounted, when known.")]
     pub target: Option<String>,
     #[orca(description = "Filesystem / transport type (`nfs`, `nfs4`, `cifs`, `zfs`, `dir`, …).")]
     pub fstype: String,
@@ -314,7 +300,6 @@ pub struct Share {
     #[orca(default)]
     pub kind: ShareKind,
     #[orca(
-        default,
         description = "Path the share holds on the serving side (export path, folder root, bucket prefix), when known."
     )]
     pub path: Option<String>,
@@ -390,10 +375,7 @@ pub struct ExportEntry {
         description = "Export options as the server declares them (`rw,sync,no_subtree_check`, SMB share flags). Empty when none/unknown."
     )]
     pub options: Vec<String>,
-    #[orca(
-        default,
-        description = "NFS filesystem id (`fsid=`), when the backend knows it."
-    )]
+    #[orca(description = "NFS filesystem id (`fsid=`), when the backend knows it.")]
     pub fsid: Option<String>,
 }
 
@@ -406,7 +388,6 @@ pub struct MountOutcome {
     pub mounted: bool,
     #[orca(default)]
     pub recovered: bool,
-    #[orca(default)]
     pub detail: Option<String>,
 }
 
@@ -819,47 +800,27 @@ pub fn register_from_def_styled(
 
 #[cfg(feature = "in-process")]
 fn parse_mount_style(s: &str) -> Result<MountStyle, StorageError> {
-    match s {
-        "" | "kernel_mount" => Ok(MountStyle::KernelMount),
-        "userspace_process" => Ok(MountStyle::UserspaceProcess),
-        other => Err(StorageError::Other(format!(
-            "unknown storage mount_style `{other}`"
-        ))),
+    if s.is_empty() {
+        return Ok(MountStyle::KernelMount);
     }
+    MountStyle::parse(s).map_err(|e| StorageError::Other(e.to_string()))
 }
 
 #[cfg(feature = "in-process")]
 fn parse_kind(s: &str) -> Result<StorageKind, StorageError> {
-    match s {
-        "network_share" => Ok(StorageKind::NetworkShare),
-        "disk_storage" => Ok(StorageKind::DiskStorage),
-        "object" => Ok(StorageKind::Object),
-        other => Err(StorageError::Other(format!(
-            "unknown storage kind `{other}`"
-        ))),
-    }
+    StorageKind::parse(s).map_err(|e| StorageError::Other(e.to_string()))
 }
 
 #[cfg(feature = "in-process")]
 fn parse_capability(s: &str) -> Result<StorageCapability, StorageError> {
-    match s {
-        "list" => Ok(StorageCapability::List),
-        "exports" => Ok(StorageCapability::Exports),
-        "export_write" => Ok(StorageCapability::ExportWrite),
-        "mount" => Ok(StorageCapability::Mount),
-        "unmount" => Ok(StorageCapability::Unmount),
-        "usage" => Ok(StorageCapability::Usage),
-        "create" => Ok(StorageCapability::Create),
-        "remove" => Ok(StorageCapability::Remove),
-        "recover_stale" => Ok(StorageCapability::RecoverStale),
-        other => Err(StorageError::Other(format!(
-            "unknown storage capability `{other}` — this plugin declares a capability \
-             orca {orca} does not implement, which normally means it was built \
-             against a newer orca than this host runs. Install a plugin release built \
-             for this orca, or update orca first (#605).",
+    StorageCapability::parse(s).map_err(|unknown| {
+        StorageError::Other(format!(
+            "{unknown} — this plugin declares a capability orca {orca} does not implement, which \
+             normally means it was built against a newer orca than this host runs. Install a \
+             plugin release built for this orca, or update orca first (#605).",
             orca = utils::build_info::version()
-        ))),
-    }
+        ))
+    })
 }
 
 #[cfg(feature = "in-process")]
@@ -1018,7 +979,7 @@ struct UnmountArgs {
 #[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct UpsertExportArgs {
     entry: ExportEntry,
-    #[serde(default)]
+    #[orca(default)]
     allow_unsafe: bool,
 }
 

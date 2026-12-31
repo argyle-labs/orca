@@ -102,7 +102,15 @@ const fn filter(method: Method) -> axum::routing::MethodFilter {
 }
 
 fn json_reply(status: StatusCode, body: Vec<u8>) -> Response {
-    (status, [(header::CONTENT_TYPE, "application/json")], body).into_response()
+    (
+        status,
+        [(
+            header::CONTENT_TYPE,
+            utils::mime::ContentType::Json.as_str(),
+        )],
+        body,
+    )
+        .into_response()
 }
 
 fn error_reply(err: &anyhow::Error) -> Response {
@@ -273,7 +281,7 @@ fn declared_operation(entry: &crate::routes::RouteEntry) -> OpenApiOperation {
 
 const DECLARED_TAG: &str = "routes";
 
-#[derive::orca_route(GET, "/v1/openapi.json", auth = Session, mount = Rest, crate = crate)]
+#[derive::orca_route("/v1/openapi.json", auth = Session, mount = Rest, crate = crate)]
 async fn spec() -> Response {
     json_reply(
         StatusCode::OK,

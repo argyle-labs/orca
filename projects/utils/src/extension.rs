@@ -1,0 +1,16 @@
+pub const SECRET_EXTENSION: &str = "x-orca-secret";
+pub const REF_EXTENSION: &str = "x-orca-ref";
+pub const ROLE_EXTENSION: &str = "x-orca-role";
+pub const RISK_EXTENSION: &str = "x-orca-risk";
+pub const SECOND_FACTOR_EXTENSION: &str = "x-orca-second-factor";
+pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
+pub const MUTATES_EXTENSION: &str = "x-orca-mutates";
+pub const LOCAL_ONLY_EXTENSION: &str = "x-orca-local-only";
+pub const EVENTS_EXTENSION: &str = "x-orca-events";
+pub const DRY_RUN_EXTENSION: &str = "x-orca-dry-run";
+pub const SINCE_EXTENSION: &str = "x-orca-since";
+pub const USER_CALLABLE_EXTENSION: &str = "x-orca-user-callable";
+pub const NO_TOOL_EXTENSION: &str = "x-orca-no-tool";
+pub const ADMIN_EXTENSION: &str = "x-orca-admin";
+pub const DATA_MUTATION_EXTENSION: &str = "x-orca-data-mutation";
+pub const EXTENSION_PREFIX: &str = "x-orca-";

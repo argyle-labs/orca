@@ -10,43 +10,25 @@ use utils::url::WebUrl;
     copy,
     eq,
     ord,
+    ignore_case,
     rename_all = "lowercase",
     description = "Severity ladder. Ordered so `>= Error` is meaningful for audience routing."
 )]
 #[schemars(rename = "NotificationSeverity")]
 pub enum Severity {
     Info,
+    #[orca(alias = "warning")]
     Warn,
     Error,
+    #[orca(alias = "crit", alias = "alert")]
     Critical,
-}
-
-impl Severity {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Info => "info",
-            Self::Warn => "warn",
-            Self::Error => "error",
-            Self::Critical => "critical",
-        }
-    }
-
-    pub fn parse(s: &str) -> Result<Self> {
-        Ok(match s.to_ascii_lowercase().as_str() {
-            "info" => Self::Info,
-            "warn" | "warning" => Self::Warn,
-            "error" => Self::Error,
-            "critical" | "crit" | "alert" => Self::Critical,
-            other => anyhow::bail!("unknown severity `{other}`"),
-        })
-    }
 }
 
 #[derive::orca_struct(
     args,
     copy,
     eq,
+    ignore_case,
     rename_all = "lowercase",
     description = "Who an alert is for."
 )]
@@ -56,20 +38,11 @@ pub enum Audience {
     System,
 }
 
-impl Audience {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::User => "user",
-            Self::System => "system",
-        }
-    }
-}
-
 #[derive::orca_struct(
     args,
     copy,
     eq,
+    ignore_case,
     rename_all = "lowercase",
     description = "Lifecycle state."
 )]
@@ -105,9 +78,6 @@ pub struct Fix {
     pub action: Option<String>,
 }
 
-db::text_column!(Severity);
-db::text_column!(Audience);
-db::text_column!(State);
 db::json_column!(Fix);
 
 #[derive(derive::SqlRow)]

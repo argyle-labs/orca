@@ -10,13 +10,11 @@ use utils::time::{Deadline, Polled, Probe, poll_until};
 
 #[derive::orca_struct(no_schema, eq, default, verbatim)]
 pub struct SeriesView {
-    #[serde(default)]
     pub name: Option<String>,
-    #[serde(default)]
     pub expected: Option<usize>,
-    #[serde(default)]
+    #[orca(default)]
     pub items: Vec<MediaIdentity>,
-    #[serde(default)]
+    #[orca(default)]
     pub owned: Vec<MediaIdentity>,
 }
 
@@ -57,27 +55,17 @@ pub struct SeriesRow {
     pub id: String,
     pub already_listed: bool,
     pub added: bool,
-    #[serde(default)]
     pub series: Option<String>,
-    #[serde(default)]
     pub expected: Option<usize>,
-    #[serde(default)]
     pub loaded: Option<usize>,
-    #[serde(default)]
     pub settled: Option<bool>,
-    #[serde(default)]
     pub shortfall: Option<usize>,
-    #[serde(default)]
     pub wantable: Option<usize>,
-    #[serde(default)]
     pub selected: Option<usize>,
-    #[serde(default)]
     pub remaining: Option<usize>,
-    #[serde(default)]
+    #[orca(default)]
     pub actions: Vec<GapAction>,
-    #[serde(default)]
     pub error: Option<String>,
-    #[serde(default)]
     pub pending: Option<Pending>,
 }
 
@@ -651,7 +639,7 @@ mod tests {
             .views("2", vec![numbered("a", 2, Some(2))])
             .views("3", vec![numbered("b", 1, Some(1))]);
         let policy = SearchPolicy {
-            request_pace_ms: 30_000,
+            request_pace: crate::RequestPace::Patient,
             ..SearchPolicy::default()
         };
         let start = tokio::time::Instant::now();

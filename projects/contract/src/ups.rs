@@ -136,7 +136,6 @@ pub struct UpsConfigSetArgs {
 
 #[derive::orca_seam(domain = "ups", register = register_provider, deregister = deregister_provider)]
 pub trait UpsProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn state(&self, args: UpsQueryArgs) -> BoxFuture<'_, Result<Vec<UpsState>>>;

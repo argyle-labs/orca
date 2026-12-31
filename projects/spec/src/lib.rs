@@ -322,11 +322,9 @@ mod spec_update_args_mod {
         )]
         pub action: Option<SpecUpdateAction>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`action=refresh`: the registered spec name to re-fetch.")]
         pub name: Option<String>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`action=sync_mcp`: the MCP server to sync specs from.")]
         pub server: Option<String>,
         #[arg(long)]
@@ -336,15 +334,12 @@ mod spec_update_args_mod {
         )]
         pub repo: Option<String>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`format=graphql`: the Shopify shop domain.")]
         pub shop: Option<String>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`format=graphql`: the Shopify Admin API token.")]
         pub token: Option<String>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`format=graphql`: the GraphQL query to send.")]
         pub query: Option<String>,
         #[arg(skip)]
@@ -352,7 +347,6 @@ mod spec_update_args_mod {
         #[orca(description = "`format=graphql`: GraphQL variables (JSON object). MCP/REST only.")]
         pub variables: Option<Value>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`format=graphql`: the GraphQL operation name.")]
         pub operation_name: Option<String>,
     }

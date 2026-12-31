@@ -43,34 +43,12 @@ pub fn storage_backend_def(
     backend: &dyn crate::storage::StorageBackend,
     invoke_prefix: &str,
 ) -> crate::abi::BackendDef {
-    use crate::storage::{MountStyle, StorageCapability, StorageKind};
-
-    let kind = match backend.kind() {
-        StorageKind::NetworkShare => "network_share",
-        StorageKind::DiskStorage => "disk_storage",
-        StorageKind::Object => "object",
-    };
-    let mount_style = match backend.mount_style() {
-        MountStyle::KernelMount => "kernel_mount",
-        MountStyle::UserspaceProcess => "userspace_process",
-    };
+    let kind = backend.kind().as_str();
+    let mount_style = backend.mount_style().as_str();
     let capabilities = backend
         .capabilities()
         .into_iter()
-        .map(|c| {
-            match c {
-                StorageCapability::List => "list",
-                StorageCapability::Exports => "exports",
-                StorageCapability::ExportWrite => "export_write",
-                StorageCapability::Mount => "mount",
-                StorageCapability::Unmount => "unmount",
-                StorageCapability::Usage => "usage",
-                StorageCapability::Create => "create",
-                StorageCapability::Remove => "remove",
-                StorageCapability::RecoverStale => "recover_stale",
-            }
-            .to_owned()
-        })
+        .map(|c| c.as_str().to_owned())
         .collect();
 
     crate::abi::BackendDef {

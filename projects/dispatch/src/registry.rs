@@ -787,7 +787,7 @@ struct DispatchRequest {
 }
 
 #[cfg(feature = "server")]
-#[derive::orca_route(POST, "/{name}", auth = Session, mount = Tools, state = ToolHttpState, crate = crate)]
+#[derive::orca_route("/{name}", auth = Session, mount = Tools, crate = crate)]
 async fn http_dispatch(
     State(state): State<ToolHttpState>,
     request: DispatchRequest,
@@ -1937,7 +1937,10 @@ mod tests {
         let req = AxumReq::builder()
             .method("POST")
             .uri(format!("/{FAKE_PLUGIN_TOOL}"))
-            .header("content-type", "application/json")
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                utils::mime::ContentType::Json.as_str(),
+            )
             .body(Body::from(
                 json!({ "correlation_id": "abc", "x": 1 }).to_string(),
             ))
@@ -2266,7 +2269,10 @@ mod tests {
         let req = AxumReq::builder()
             .method("POST")
             .uri("/ghost.tool")
-            .header("content-type", "application/json")
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                utils::mime::ContentType::Json.as_str(),
+            )
             .body(Body::from("{}"))
             .unwrap();
         let resp = router.oneshot(req).await.unwrap();
@@ -2733,7 +2739,10 @@ mod tests {
         let req = AxumReq::builder()
             .method("POST")
             .uri(uri)
-            .header("content-type", "application/json")
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                utils::mime::ContentType::Json.as_str(),
+            )
             .body(Body::from(body.to_string()))
             .unwrap();
         let resp = router.oneshot(req).await.unwrap();
@@ -2763,7 +2772,10 @@ mod tests {
             let mut req = AxumReq::builder()
                 .method("POST")
                 .uri(format!("/{FAKE_PLUGIN_TOOL}"))
-                .header("content-type", "application/json");
+                .header(
+                    axum::http::header::CONTENT_TYPE,
+                    utils::mime::ContentType::Json.as_str(),
+                );
             if let Some(ip) = forwarded {
                 req = req.header("x-forwarded-for", ip).header("x-real-ip", ip);
             }
@@ -3099,7 +3111,10 @@ mod tests {
         let req = AxumReq::builder()
             .method("POST")
             .uri("/ghost.tool")
-            .header("content-type", "application/json")
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                utils::mime::ContentType::Json.as_str(),
+            )
             .body(Body::from(json!({ "systemId": REMOTE_ID }).to_string()))
             .unwrap();
         let resp = router.oneshot(req).await.unwrap();
@@ -3297,7 +3312,10 @@ mod tests {
             AxumReq::builder()
                 .method("POST")
                 .uri(format!("/{FAKE_PLUGIN_TOOL}"))
-                .header("content-type", "application/json")
+                .header(
+                    axum::http::header::CONTENT_TYPE,
+                    utils::mime::ContentType::Json.as_str(),
+                )
                 .body(Body::from("{}"))
                 .unwrap()
         };
@@ -3350,7 +3368,10 @@ mod tests {
             let mut req = AxumReq::builder()
                 .method("POST")
                 .uri("/proxmox.cluster_list")
-                .header("content-type", "application/json")
+                .header(
+                    axum::http::header::CONTENT_TYPE,
+                    utils::mime::ContentType::Json.as_str(),
+                )
                 .header(PEER_HEADER, "node-14")
                 .body(Body::from("{}"))
                 .unwrap();

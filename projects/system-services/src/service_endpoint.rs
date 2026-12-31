@@ -243,7 +243,7 @@ async fn on_origin<T: serde::de::DeserializeOwned>(
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ForwardedUpdate<'a> {
     id: &'a str,
-    #[serde(flatten)]
+    #[orca(flatten)]
     patch: &'a EndpointPatch<'a>,
 }
 
@@ -527,7 +527,6 @@ pub struct EndpointCreateArgs {
     #[arg(help = "Repeatable. `llm` marks the endpoint as an LLM provider.")]
     pub tags: Vec<String>,
     #[arg(long)]
-    #[orca(default)]
     pub label: Option<String>,
 }
 
@@ -572,20 +571,15 @@ pub struct EndpointUpdateArgs {
     #[arg(long)]
     pub id: Id,
     #[arg(long)]
-    #[orca(default)]
     pub url: Option<String>,
     #[arg(long)]
-    #[orca(default)]
     pub protocol: Option<String>,
     #[arg(long = "tag", action = clap::ArgAction::Append)]
-    #[orca(
-        default,
-        description = "Replaces the whole tag set. Repeatable; `tags: []` clears every tag."
-    )]
+    #[orca(description = "Replaces the whole tag set. Repeatable; `tags: []` clears every tag.")]
     #[arg(help = "Replaces the whole tag set. Repeatable; `tags: []` clears every tag.")]
     pub tags: Option<Vec<String>>,
     #[arg(long)]
-    #[orca(default, description = "Empty string clears the label.")]
+    #[orca(description = "Empty string clears the label.")]
     #[arg(help = "Empty string clears the label")]
     pub label: Option<String>,
 }

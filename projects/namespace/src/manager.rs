@@ -3,29 +3,10 @@ use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum Role {
     Viewer,
     Collaborator,
-}
-
-impl Role {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Viewer => "viewer",
-            Self::Collaborator => "collaborator",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "viewer" => Some(Self::Viewer),
-            "collaborator" => Some(Self::Collaborator),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -353,7 +334,7 @@ impl NamespaceManager {
         let mut out = Vec::with_capacity(rows.len());
         for row in rows {
             let role = Role::parse(&row.role)
-                .ok_or_else(|| NamespaceError::InvalidRole(row.role.clone()))?;
+                .map_err(|_| NamespaceError::InvalidRole(row.role.clone()))?;
             out.push((row.user_id, role));
         }
         Ok(out)

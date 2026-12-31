@@ -224,7 +224,7 @@ pub(crate) mod tests {
 
     pub(crate) fn reset() {
         for seam in NETWORKS.providers() {
-            NETWORKS.deregister(seam.provider());
+            NETWORKS.deregister(seam.name());
         }
         CACHE.forget();
     }
@@ -239,7 +239,7 @@ pub(crate) mod tests {
         type Item = NetworkSegment;
         type Write = NetworkSegment;
 
-        fn provider(&self) -> &str {
+        fn name(&self) -> &str {
             self.name
         }
 

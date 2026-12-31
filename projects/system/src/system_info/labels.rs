@@ -33,7 +33,7 @@ pub fn capability_label(c: &str) -> String {
 
 #[must_use]
 pub fn addr_kind_label(kind: &str) -> String {
-    utils::route::RouteKind::parse(kind).map_or_else(|| kind.to_owned(), |k| k.label().to_owned())
+    utils::route::RouteKind::parse(kind).map_or_else(|_| kind.to_owned(), |k| k.label().to_owned())
 }
 
 #[cfg(test)]

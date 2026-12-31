@@ -28,23 +28,6 @@ pub enum ModelProvider {
 }
 
 impl ModelProvider {
-    const fn stored(self) -> &'static str {
-        match self {
-            Self::Backend => "backend",
-            Self::Lmstudio => "lmstudio",
-            Self::Ollama => "ollama",
-            Self::AgentHost => "agent-host",
-            Self::Unknown => "unknown",
-        }
-    }
-
-    fn of_stored(stored: &str) -> Self {
-        [Self::Backend, Self::Lmstudio, Self::Ollama, Self::AgentHost]
-            .into_iter()
-            .find(|provider| provider.stored() == stored)
-            .unwrap_or_default()
-    }
-
     const fn takes_endpoint(self) -> bool {
         matches!(self, Self::Lmstudio | Self::Ollama | Self::Backend)
     }
@@ -204,11 +187,11 @@ fn validate(provider: ModelProvider, endpoint: Option<&str>) -> anyhow::Result<(
     match (provider.takes_endpoint(), endpoint) {
         (false, Some(_)) => Err(OrcaError::invalid_field(
             "endpoint",
-            format!("provider `{}` takes no endpoint", provider.stored()),
+            format!("provider `{}` takes no endpoint", provider.as_str()),
         )),
         (true, None) => Err(OrcaError::invalid_field(
             "endpoint",
-            format!("provider `{}` needs an endpoint URL", provider.stored()),
+            format!("provider `{}` needs an endpoint URL", provider.as_str()),
         )),
         (true, Some(backend)) if provider == ModelProvider::Backend => {
             if backend.trim().is_empty() {
@@ -273,7 +256,7 @@ fn finding(id: &str, cause: String, title: &str, step: &str) -> Finding {
 }
 
 fn health(row: &db::models::Model, api_key_masked: Option<&String>) -> Health {
-    let provider = ModelProvider::of_stored(&row.provider);
+    let provider = ModelProvider::parse(&row.provider).unwrap_or_default();
     let mut findings = Vec::new();
     if provider == ModelProvider::Backend && api_key_masked.is_none() {
         findings.push(finding(
@@ -322,7 +305,7 @@ fn masked_key(name: &str) -> anyhow::Result<Option<String>> {
 }
 
 fn item(row: db::models::Model) -> anyhow::Result<OrcaModel> {
-    let provider = ModelProvider::of_stored(&row.provider);
+    let provider = ModelProvider::parse(&row.provider).unwrap_or_default();
     let api_key_masked = masked_key(&row.id)?;
     Ok(OrcaModel {
         id: row.uuid.parse()?,
@@ -341,7 +324,7 @@ fn item(row: db::models::Model) -> anyhow::Result<OrcaModel> {
 #[must_use]
 pub fn backend_api_key(backend: &str, model: &str) -> Option<String> {
     let row = db::models::list().ok()?.into_iter().find(|row| {
-        row.provider == ModelProvider::Backend.stored()
+        row.provider == ModelProvider::Backend.as_str()
             && row.endpoint.as_deref() == Some(backend)
             && row.model_name == model
     })?;
@@ -386,7 +369,7 @@ fn forget_key(name: &str) -> anyhow::Result<()> {
 
 fn changed(mut row: db::models::Model, changes: &ModelChanges) -> db::models::Model {
     if let Some(provider) = changes.provider {
-        provider.stored().clone_into(&mut row.provider);
+        provider.as_str().clone_into(&mut row.provider);
     }
     if let Some(endpoint) = &changes.endpoint {
         row.endpoint = Some(endpoint.trim())
@@ -460,7 +443,7 @@ impl Resource for OrcaModel {
             let row = db::models::Model {
                 uuid: utils::id::new(),
                 id: name.clone(),
-                provider: draft.provider.stored().to_owned(),
+                provider: draft.provider.as_str().to_owned(),
                 endpoint: draft.endpoint,
                 model_name: draft.model_name,
                 is_default: draft.is_default,
@@ -482,7 +465,7 @@ impl Resource for OrcaModel {
         Box::pin(async move {
             let row = changed(row_of(&key.id)?, &changes);
             validate(
-                ModelProvider::of_stored(&row.provider),
+                ModelProvider::parse(&row.provider).unwrap_or_default(),
                 row.endpoint.as_deref(),
             )?;
             if ctx.dry_run() {
@@ -594,9 +577,15 @@ mod tests {
             ModelProvider::Ollama,
             ModelProvider::AgentHost,
         ] {
-            assert_eq!(ModelProvider::of_stored(provider.stored()), provider);
+            assert_eq!(
+                ModelProvider::parse(provider.as_str()).unwrap_or_default(),
+                provider
+            );
         }
-        assert_eq!(ModelProvider::of_stored("gemini"), ModelProvider::Unknown);
+        assert_eq!(
+            ModelProvider::parse("gemini").unwrap_or_default(),
+            ModelProvider::Unknown
+        );
     }
 
     #[test]

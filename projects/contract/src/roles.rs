@@ -9,36 +9,6 @@ pub enum RoleName {
     SuperAdmin,
 }
 
-impl RoleName {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Any => "any",
-            Self::Read => "read",
-            Self::ReadOnly => "read-only",
-            Self::Member => "member",
-            Self::User => "user",
-            Self::Admin => "admin",
-            Self::SuperAdmin => "super-admin",
-        }
-    }
-
-    #[must_use]
-    pub fn of_stored(stored: &str) -> Option<Self> {
-        [
-            Self::Any,
-            Self::Read,
-            Self::ReadOnly,
-            Self::Member,
-            Self::User,
-            Self::Admin,
-            Self::SuperAdmin,
-        ]
-        .into_iter()
-        .find(|role| role.as_str() == stored)
-    }
-}
-
 #[must_use]
 pub fn role_rank(role: &str) -> u8 {
     match role {

@@ -107,7 +107,7 @@ mod daemon_signal_tests {
             .env("HOME", home)
             .env("CARGO_TARGET_TMPDIR", env!("CARGO_TARGET_TMPDIR"))
             .env("ORCA_HOME", tmpdir.path().join(".orca"))
-            .env_remove("ORCA_DB_PATH")
+            .env_remove(utils::home::ENV_ORCA_DB_PATH)
             .env("ORCA_HTTPS_PORT", TEST_HTTPS_PORT.to_string())
             .args(["daemon", "--port", &TEST_HTTP_PORT.to_string()])
             .stdout(std::process::Stdio::null())

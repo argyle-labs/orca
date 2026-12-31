@@ -72,7 +72,7 @@ pub const MAX_LEASE_ID_LEN: usize = 64;
 pub struct LeaseParams {
     pub lease: String,
     pub what: String,
-    #[serde(default)]
+    #[orca(default)]
     pub release: bool,
 }
 

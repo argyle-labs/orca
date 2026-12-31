@@ -6,7 +6,7 @@ pub enum NumberKind {
     Volume,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive::orca_struct(copy, eq, no_schema, rename_all = "snake_case")]
 pub enum NumberEdge {
     Decimal,
     Suffixed,
@@ -17,18 +17,6 @@ pub enum NumberEdge {
 }
 
 impl NumberEdge {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Decimal => "decimal",
-            Self::Suffixed => "suffixed",
-            Self::Ambiguous => "ambiguous",
-            Self::Facsimile => "facsimile",
-            Self::Annual => "annual",
-            Self::SeriesNumber => "series_number",
-        }
-    }
-
     #[must_use]
     pub const fn pairs(self) -> bool {
         matches!(self, Self::Decimal | Self::Suffixed)

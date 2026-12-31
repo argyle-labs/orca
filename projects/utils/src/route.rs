@@ -120,7 +120,7 @@ impl Route {
 
     #[must_use]
     pub fn route_kind(&self) -> Option<RouteKind> {
-        RouteKind::parse(&self.kind)
+        RouteKind::parse(&self.kind).ok()
     }
 
     #[must_use]
@@ -175,25 +175,6 @@ impl RouteKind {
         Self::TailscaleV6,
         Self::Unix,
     ];
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Fqdn => "fqdn",
-            Self::PublicFqdn => "public_fqdn",
-            Self::TailscaleFqdn => "tailscale_fqdn",
-            Self::LanV4 => "lan_v4",
-            Self::LanV6 => "lan_v6",
-            Self::TailscaleV4 => "tailscale_v4",
-            Self::TailscaleV6 => "tailscale_v6",
-            Self::Unix => "unix",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(raw: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|k| k.as_str() == raw)
-    }
 
     #[must_use]
     pub const fn label(self) -> &'static str {

@@ -55,9 +55,9 @@ pub(crate) trait Paged: DeserializeOwned {
 
 #[derive::orca_struct(serialize_only, no_schema, rename_all = "camelCase")]
 struct PageRequest<'a, F> {
-    #[serde(flatten)]
+    #[orca(flatten)]
     filter: &'a F,
-    #[serde(flatten)]
+    #[orca(flatten)]
     page: contract::paging::PageParams,
 }
 

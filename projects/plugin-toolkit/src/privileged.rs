@@ -25,9 +25,7 @@ fn parse_caller_uid(raw: Option<&str>) -> Option<u32> {
 #[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 pub struct PrivilegedReply {
     pub ok: bool,
-    #[serde(default)]
     pub detail: Option<String>,
-    #[serde(default)]
     pub error: Option<String>,
 }
 
@@ -137,7 +135,7 @@ impl std::fmt::Debug for PrivilegedOps {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct Incoming {
     op: String,
-    #[serde(default)]
+    #[orca(default)]
     payload: JsonRpcValue,
 }
 

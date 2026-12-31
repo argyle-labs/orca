@@ -16,7 +16,6 @@ pub struct EnvVar {
 
 #[derive::orca_seam(domain = "subprocess_env", register = register_provider, deregister = deregister_provider)]
 pub trait EnvProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
     #[orca_seam(map_err = env_failed)]
     fn env(&self) -> Result<Vec<EnvVar>>;

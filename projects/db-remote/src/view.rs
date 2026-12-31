@@ -124,17 +124,17 @@ impl From<db::schema_databases::SchemaDbRow> for DbConfig {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_debug)]
 struct TomlDbConfig {
     name: String,
-    #[serde(default)]
+    #[orca(default)]
     host: String,
-    #[serde(default)]
+    #[orca(default)]
     port: u16,
     user: String,
     password: String,
     database: String,
     container: Option<String>,
-    #[serde(alias = "domainsFile")]
+    #[orca(alias = "domainsFile")]
     domains_file: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     tls: DbTls,
 }
 

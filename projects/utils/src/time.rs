@@ -227,6 +227,19 @@ fn is_signed_year_rfc3339(s: &str) -> bool {
         && OffsetDateTime::parse(&format!("2000{rest}"), &Rfc3339).is_ok()
 }
 
+pub mod whole_secs {
+    use serde::{Deserialize, Deserializer, Serializer};
+    use std::time::Duration;
+
+    pub fn serialize<S: Serializer>(duration: &Duration, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_u64(duration.as_secs())
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Duration, D::Error> {
+        u32::deserialize(d).map(|secs| Duration::from_secs(u64::from(secs)))
+    }
+}
+
 fn signed(dur: Duration) -> ::time::Duration {
     ::time::Duration::try_from(dur).unwrap_or(::time::Duration::MAX)
 }

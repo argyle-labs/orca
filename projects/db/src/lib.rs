@@ -396,7 +396,7 @@ where
 }
 
 pub fn open_default() -> Result<Connection> {
-    open_default_from(utils::env::var("ORCA_DB_PATH"))
+    open_default_from(utils::env::var(utils::home::ENV_ORCA_DB_PATH))
 }
 
 pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
@@ -421,7 +421,7 @@ fn unencrypted_override(env_db_path: Option<String>) -> Option<std::path::PathBu
 }
 
 pub fn default_db_path() -> Result<std::path::PathBuf> {
-    default_db_path_from(utils::env::var("ORCA_DB_PATH"))
+    default_db_path_from(utils::env::var(utils::home::ENV_ORCA_DB_PATH))
 }
 
 pub fn default_db_path_from(env_db_path: Option<String>) -> Result<std::path::PathBuf> {
@@ -475,7 +475,7 @@ pub(crate) fn canonicalize_existing_prefix(path: &Path) -> std::path::PathBuf {
 }
 
 pub fn ensure_rollback_journal() -> Result<()> {
-    let target = default_target(utils::env::var("ORCA_DB_PATH"))?;
+    let target = default_target(utils::env::var(utils::home::ENV_ORCA_DB_PATH))?;
     let conn = pool::checkout(&target)?;
     conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);").ok();
     let mode: String = conn

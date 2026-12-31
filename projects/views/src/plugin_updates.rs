@@ -43,7 +43,7 @@ struct ToolPluginReleaseCheck(ToolCtx);
 #[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct PluginDryRun<'a> {
     name: &'a str,
-    #[serde(rename = "dryRun")]
+    #[orca(rename = "dryRun")]
     dry_run: bool,
 }
 

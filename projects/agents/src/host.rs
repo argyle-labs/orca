@@ -15,7 +15,7 @@ pub fn role_of(agent: &AgentDef) -> AgentRole {
             .filter(|tool| !tool.is_empty())
             .map(str::to_owned)
             .collect(),
-        model_tier: ModelTier::parse(&field("tier")),
+        model_tier: ModelTier::parse(field("tier").trim()).unwrap_or_default(),
         prompt: strip_frontmatter(&agent.body),
     }
 }

@@ -625,7 +625,7 @@ mod tests {
     }
 
     impl RouteRealizer for FakeRealizer {
-        fn provider(&self) -> &str {
+        fn name(&self) -> &str {
             self.name
         }
 

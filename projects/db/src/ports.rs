@@ -40,11 +40,8 @@ fn with_env_overrides(base: Ports, env: &OrcaEnv) -> Result<Ports> {
 
 #[derive::orca_struct(omit_empty, no_schema, copy, default, verbatim)]
 pub struct PortsRow {
-    #[serde(default)]
     pub http: Option<u16>,
-    #[serde(default)]
     pub https: Option<u16>,
-    #[serde(default)]
     pub mesh: Option<u16>,
 }
 

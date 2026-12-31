@@ -382,12 +382,12 @@ fn holders(copies: &[HeldCopy<'_>]) -> BTreeSet<String> {
 async fn selected(args: &BackupSafetyArgs) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for p in provider::providers() {
-        if args.kind.as_deref().is_some_and(|k| k != p.kind()) {
+        if args.kind.as_deref().is_some_and(|k| k != p.name()) {
             continue;
         }
         for instance in instances_or_warn(&p).await {
             if args.instance.as_deref().is_none_or(|i| i == instance) {
-                out.push((p.kind().to_owned(), instance));
+                out.push((p.name().to_owned(), instance));
             }
         }
     }
@@ -396,7 +396,7 @@ async fn selected(args: &BackupSafetyArgs) -> Vec<(String, String)> {
 
 async fn instances_or_warn(p: &Arc<dyn BackupProvider>) -> Vec<String> {
     instances_of(p).await.unwrap_or_else(|e| {
-        tracing::warn!("[backup] {}: enumerate instances: {e:#}", p.kind());
+        tracing::warn!("[backup] {}: enumerate instances: {e:#}", p.name());
         Vec::new()
     })
 }

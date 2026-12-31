@@ -28,7 +28,10 @@ pub(crate) async fn mint_member_session_cookie(env: &IsolatedEnv) -> anyhow::Res
     let req = Request::builder()
         .method("POST")
         .uri("/api/auth/web/signin")
-        .header(axum::http::header::CONTENT_TYPE, "application/json")
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            utils::mime::ContentType::Json.as_str(),
+        )
         .body(Body::from(serde_json::to_vec(
             &serde_json::json!({"username": username, "password": password}),
         )?))?;

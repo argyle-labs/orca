@@ -5,7 +5,7 @@ use utils::json::UpstreamJson;
 use anyhow::{Context, Result, anyhow, bail};
 use contract::invocation_scope::{VerbGate, VerbGates};
 use contract::{CallerIdentity, ToolCtx};
-use openapi::surface::{ApiOp, ApiSurface, EndpointBinding, SurfaceKind};
+use openapi::surface::{ApiOp, ApiSurface, EndpointBinding, EndpointColumn, SurfaceKind};
 use plugin_abi::{DbOp, DbRow, DbValue, SecretOp, ToolRole};
 use utils::route::Route;
 
@@ -29,7 +29,7 @@ pub struct Plan {
 }
 
 #[derive::orca_struct(serialize_only, no_schema, eq, rename_all = "camelCase")]
-#[serde(tag = "mode", content = "result")]
+#[orca(tag = "mode", content = "result")]
 pub enum Outcome {
     Plan(Plan),
     Response(UpstreamJson),
@@ -555,13 +555,17 @@ fn resolve_endpoint(
 ) -> Result<EndpointTarget> {
     let row =
         utils::reactor::off_async_worker(|| endpoint_row(plugin, &surface.endpoint, endpoint))?;
-    let fields = &surface.endpoint.fields;
-    if row.get(&fields.enabled).is_some_and(|v| !truthy(v)) {
+    if row
+        .get(EndpointColumn::Enabled.as_str())
+        .is_some_and(|v| !truthy(v))
+    {
         bail!("{tool}: endpoint `{endpoint}` is disabled");
     }
     Ok(EndpointTarget {
-        insecure: row.get(&fields.insecure).is_some_and(truthy),
-        routes: routes_of(&row, &fields.routes)
+        insecure: row
+            .get(EndpointColumn::Insecure.as_str())
+            .is_some_and(truthy),
+        routes: routes_of(&row, EndpointColumn::Routes.as_str())
             .map_err(|e| anyhow!("{tool}: endpoint `{endpoint}`: {e:#}"))?,
         columns: auth_columns(surface, &row)
             .map_err(|e| anyhow!("{tool}: endpoint `{endpoint}`: {e:#}"))?,
@@ -956,7 +960,7 @@ mod tests {
         let k = SurfaceKind::Openapi;
         assert_eq!(required_role(k, &op("GET", "read", false)), ToolRole::Read);
         assert_eq!(
-            required_role(k, &op("get", "admin", false)),
+            required_role(k, &op("get", ToolRole::Admin.as_str(), false)),
             ToolRole::Admin
         );
         assert_eq!(required_role(k, &op("POST", "read", true)), ToolRole::Admin);
@@ -973,8 +977,8 @@ mod tests {
     #[test]
     fn gate_denies_by_default_for_flagged_ops() {
         let s = surface("g", "g.{endpoint}.token");
-        let admin = caller("admin", false);
-        let mut gated = op("POST", "admin", false);
+        let admin = caller(ToolRole::Admin.as_str(), false);
+        let mut gated = op("POST", ToolRole::Admin.as_str(), false);
         gated.policy.core_planned = true;
         assert!(gate(&s, &gated, &inv(&admin, false), RunMode::DryRun).is_ok());
         assert!(gate(&s, &gated, &inv(&admin, false), RunMode::Unconfirmed).is_err());
@@ -1012,7 +1016,7 @@ mod tests {
     #[test]
     fn local_only_and_role_refusals_look_the_same_to_a_remote_caller() {
         let s = surface("g", "g.{endpoint}.token");
-        let admin = caller("admin", false);
+        let admin = caller(ToolRole::Admin.as_str(), false);
         let remote = Invocation::from_ctx(&ctx(&admin, VerbGates::NONE)).unwrap();
         let mut local = op("GET", "read", false);
         local.policy.local_only = openapi::surface::Reach::LocalOnly;
@@ -1033,7 +1037,15 @@ mod tests {
         let sys = Invocation::system();
         assert!(sys.is_system());
         assert!(gate(&s, &op("GET", "read", false), &sys, RunMode::Unconfirmed).is_ok());
-        assert!(gate(&s, &op("GET", "admin", false), &sys, RunMode::Unconfirmed).is_err());
+        assert!(
+            gate(
+                &s,
+                &op("GET", ToolRole::Admin.as_str(), false),
+                &sys,
+                RunMode::Unconfirmed
+            )
+            .is_err()
+        );
         assert!(
             gate(
                 &s,
@@ -1077,9 +1089,9 @@ mod tests {
     #[test]
     fn writes_are_gated_whatever_the_table_says() {
         let s = surface("g", "g.{endpoint}.token");
-        let admin = caller("admin", false);
+        let admin = caller(ToolRole::Admin.as_str(), false);
         for method in ["POST", "PUT", "DELETE", "PATCH"] {
-            let write = op(method, "admin", false);
+            let write = op(method, ToolRole::Admin.as_str(), false);
             assert!(!write.policy.core_planned);
             assert!(gate(&s, &write, &inv(&admin, false), RunMode::Unconfirmed).is_err());
             assert!(gate(&s, &write, &inv(&admin, false), RunMode::Confirmed).is_ok());
@@ -1087,7 +1099,7 @@ mod tests {
         assert!(
             gate(
                 &s,
-                &op("GET", "admin", false),
+                &op("GET", ToolRole::Admin.as_str(), false),
                 &inv(&admin, false),
                 RunMode::Unconfirmed
             )
@@ -1095,12 +1107,12 @@ mod tests {
         );
         let mut g = s;
         g.kind = SurfaceKind::Graphql;
-        let mut mutation = op("POST", "admin", false);
+        let mut mutation = op("POST", ToolRole::Admin.as_str(), false);
         mutation.path = "mutation M { x }".into();
         assert!(gate(&g, &mutation, &inv(&admin, false), RunMode::Unconfirmed).is_err());
         mutation.path = "fragment F on X { y } mutation M { x }".into();
         assert!(gate(&g, &mutation, &inv(&admin, false), RunMode::Unconfirmed).is_err());
-        let mut query = op("POST", "admin", false);
+        let mut query = op("POST", ToolRole::Admin.as_str(), false);
         query.path = "query Q { x }".into();
         assert!(gate(&g, &query, &inv(&admin, false), RunMode::Unconfirmed).is_ok());
     }
@@ -1108,12 +1120,12 @@ mod tests {
     #[test]
     fn invocation_requires_verified_caller_and_defaults_closed() {
         let mut bare = ctx(
-            &caller("admin", false),
+            &caller(ToolRole::Admin.as_str(), false),
             VerbGates::NONE.local(true).second_factor(true),
         );
         bare.set_verified_caller(None);
         assert!(Invocation::from_ctx(&bare).is_err());
-        let mut fresh = ctx(&caller("admin", false), VerbGates::NONE);
+        let mut fresh = ctx(&caller(ToolRole::Admin.as_str(), false), VerbGates::NONE);
         fresh.set_local_transport(false);
         let inv = Invocation::from_ctx(&fresh).unwrap();
         assert!(!inv.local() && !inv.second_factor());
@@ -1365,7 +1377,7 @@ mod tests {
                 "uperr",
                 "uperr.item",
                 json!({"endpoint": "main", "id": 1}),
-                &inv(&caller("admin", false), false),
+                &inv(&caller(ToolRole::Admin.as_str(), false), false),
             )
             .await
         })
@@ -1391,7 +1403,7 @@ mod tests {
                 "dry",
                 "dry.create",
                 json!({"endpoint": "main", "name": "n", "password": "pw"}),
-                &inv(&caller("admin", false), true),
+                &inv(&caller(ToolRole::Admin.as_str(), false), true),
             )
             .await
         })
@@ -1457,28 +1469,28 @@ mod tests {
                 "own",
                 "own.item",
                 json!({"endpoint": "main", "id": 1}),
-                &inv(&caller("admin", false), false),
+                &inv(&caller(ToolRole::Admin.as_str(), false), false),
             )
             .await;
             let endpoint = execute(
                 "own",
                 "own.item",
                 json!({"endpoint": "missing", "id": 1}),
-                &inv(&caller("admin", false), false),
+                &inv(&caller(ToolRole::Admin.as_str(), false), false),
             )
             .await;
             let planned = execute(
                 "own",
                 "own.item",
                 json!({"endpoint": "main", "id": 1}),
-                &inv(&caller("admin", false), true),
+                &inv(&caller(ToolRole::Admin.as_str(), false), true),
             )
             .await;
             let bad_name = execute(
                 "own",
                 "own.item",
                 json!({"endpoint": "../x", "id": 1}),
-                &inv(&caller("admin", false), true),
+                &inv(&caller(ToolRole::Admin.as_str(), false), true),
             )
             .await;
             (secret, endpoint, planned, bad_name)
@@ -1510,7 +1522,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn rejects_missing_endpoint_and_unknown_args() {
         register("args", surface("args", "args.{endpoint}.token")).unwrap();
-        let c = caller("admin", false);
+        let c = caller(ToolRole::Admin.as_str(), false);
         let missing = execute("args", "args.item", json!({"id": 1}), &inv(&c, true)).await;
         assert!(
             missing
@@ -1578,12 +1590,17 @@ mod tests {
         let mut s = surface("gatep", "gatep.{endpoint}.token");
         s.ops[1].policy.core_planned = true;
         register("gatep", s).unwrap();
-        let admin = caller("admin", false);
+        let admin = caller(ToolRole::Admin.as_str(), false);
         let args = || json!({"name": "n"});
         let executing = json!({"applyConfirmed": true});
         let reach = vec!["gatep.create".to_owned()];
 
-        let plain = inv(&admin, false).for_plugin_invoke(false, "admin", &reach, &executing);
+        let plain = inv(&admin, false).for_plugin_invoke(
+            false,
+            ToolRole::Admin.as_str(),
+            &reach,
+            &executing,
+        );
         let err = call(gatep_target("gatep.create"), args(), &plain)
             .await
             .unwrap_err();
@@ -1595,7 +1612,12 @@ mod tests {
             .unwrap_err();
         assert!(err.downcast_ref::<Forbidden>().is_some(), "{err}");
 
-        let confirmed = inv(&admin, false).for_plugin_invoke(true, "admin", &reach, &executing);
+        let confirmed = inv(&admin, false).for_plugin_invoke(
+            true,
+            ToolRole::Admin.as_str(),
+            &reach,
+            &executing,
+        );
         let err = call(gatep_target("gatep.create"), args(), &confirmed)
             .await
             .unwrap_err();
@@ -1603,14 +1625,19 @@ mod tests {
 
         let dry = inv(&admin, false).for_plugin_invoke(
             true,
-            "admin",
+            ToolRole::Admin.as_str(),
             &reach,
             &json!({"applyConfirmed": true, "dryRun": true}),
         );
         assert!(dry.dry_run() && !dry.apply_confirmed);
 
         let outside = vec!["gatep.item".to_owned()];
-        let unreached = inv(&admin, false).for_plugin_invoke(true, "admin", &outside, &executing);
+        let unreached = inv(&admin, false).for_plugin_invoke(
+            true,
+            ToolRole::Admin.as_str(),
+            &outside,
+            &executing,
+        );
         let err = call(gatep_target("gatep.create"), args(), &unreached)
             .await
             .unwrap_err();
@@ -1630,10 +1657,10 @@ mod tests {
             contract::invocation_scope::VerbCaller {
                 user_id: "u".into(),
                 username: "u".into(),
-                role: "admin".into(),
+                role: ToolRole::Admin.as_str().into(),
                 can_mutate: true,
             },
-            "admin",
+            ToolRole::Admin.as_str(),
             VerbGates::NONE.local(true),
         );
         let s = surface("untg", "untg.{endpoint}.token");
@@ -1641,7 +1668,7 @@ mod tests {
         assert_eq!(untargeted.caller.role, "read");
         let err = gate(
             &s,
-            &op("GET", "admin", false),
+            &op("GET", ToolRole::Admin.as_str(), false),
             &untargeted,
             RunMode::Unconfirmed,
         )
@@ -1656,10 +1683,10 @@ mod tests {
         .unwrap();
 
         let targeted = Invocation::for_backend(&verb, true, &[]);
-        assert_eq!(targeted.caller.role, "admin");
+        assert_eq!(targeted.caller.role, ToolRole::Admin.as_str());
         gate(
             &s,
-            &op("GET", "admin", false),
+            &op("GET", ToolRole::Admin.as_str(), false),
             &targeted,
             RunMode::Unconfirmed,
         )
@@ -1696,7 +1723,7 @@ mod tests {
         let mut s = surface("callp", "callp.{endpoint}.token");
         s.ops[1].internal = true;
         register("callp", s).unwrap();
-        let admin = caller("admin", false);
+        let admin = caller(ToolRole::Admin.as_str(), false);
         let tool = execute(
             "callp",
             "callp.create",
@@ -1805,7 +1832,7 @@ mod tests {
         let admin = CallerIdentity {
             user_id: "u".into(),
             username: "u".into(),
-            role: "admin".into(),
+            role: ToolRole::Admin.as_str().into(),
             can_mutate: false,
         };
         let mut chained = ctx(&admin, VerbGates::NONE.local(true));
@@ -1827,10 +1854,10 @@ mod tests {
                 contract::invocation_scope::VerbCaller {
                     user_id: "u".into(),
                     username: "u".into(),
-                    role: "admin".into(),
+                    role: ToolRole::Admin.as_str().into(),
                     can_mutate: true,
                 },
-                "admin",
+                ToolRole::Admin.as_str(),
                 VerbGates::NONE.core_planned(true),
             );
             contract::invocation_scope::testing::chained(v, chain, budget)

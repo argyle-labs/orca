@@ -138,7 +138,6 @@ mod mcp_fed {
     pub struct RunMcpToolArgs {
         pub server: String,
         pub tool: String,
-        #[orca(default)]
         pub args: Option<serde_json::Map<String, Value>>,
     }
 

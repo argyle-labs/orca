@@ -7,13 +7,12 @@ use super::provider::{BackupOutcome, BackupProvider};
 
 #[derive::orca_struct(no_schema, default, verbatim)]
 pub struct HostBackupConfig {
-    #[serde(default)]
+    #[orca(default)]
     pub include: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub exclude: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub git_commit: bool,
-    #[serde(default)]
     pub target: Option<String>,
 }
 
@@ -59,7 +58,7 @@ impl HostBackupProvider {
 }
 
 impl BackupProvider for HostBackupProvider {
-    fn kind(&self) -> &'static str {
+    fn name(&self) -> &'static str {
         "host"
     }
 

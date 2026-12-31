@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 pub struct TreeNode {
     pub name: String,
     pub path: String,
-    #[serde(rename = "type")]
+    #[orca(rename = "type")]
     pub node_type: NodeType,
     pub order: Option<u32>,
     #[schema(no_recursion)]

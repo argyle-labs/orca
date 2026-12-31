@@ -108,7 +108,7 @@ pub mod plan;
 pub mod risk;
 pub use risk::Risk;
 
-pub const SECRET_EXTENSION: &str = "x-orca-secret";
+pub use utils::extension::*;
 pub mod approval;
 pub mod step_up;
 pub use json_any::JsonAny;

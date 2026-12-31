@@ -55,7 +55,7 @@ pub const HTTP_PIN_MISMATCH: &str = "http_pin_mismatch";
 pub const HTTP_BODY_TOO_LARGE: &str = "http_body_too_large";
 
 #[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca(deny_unknown_fields)]
 pub struct ApiCallPlan {
     pub method: String,
     pub url: String,
@@ -67,7 +67,6 @@ pub struct ApiCallPlan {
 
 #[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
 pub struct ApiCall {
-    #[serde(default)]
     pub surface: Option<String>,
     pub op: String,
     pub endpoint: String,
@@ -97,7 +96,7 @@ pub struct VerifiedCaller {
 }
 
 #[derive::orca_struct(no_schema, eq, rename_all = "snake_case")]
-#[serde(tag = "kind")]
+#[orca(tag = "kind")]
 pub enum Frame {
     Hello {
         protocol: String,
@@ -117,7 +116,7 @@ pub enum Frame {
         id: u64,
         tool: String,
         args: Value,
-        #[serde(deserialize_with = "present")]
+        #[orca(deserialize_with = "present")]
         caller: Option<VerifiedCaller>,
         call_chain: Vec<String>,
     },
@@ -125,25 +124,25 @@ pub enum Frame {
         id: u64,
         ok: bool,
         value: Value,
-        #[serde(deserialize_with = "present")]
+        #[orca(deserialize_with = "present")]
         error: Option<String>,
-        #[serde(deserialize_with = "present")]
+        #[orca(deserialize_with = "present")]
         error_kind: Option<String>,
     },
     Cap {
         id: u64,
         cap: String,
         args: Value,
-        #[serde(deserialize_with = "present")]
+        #[orca(deserialize_with = "present")]
         invoke: Option<u64>,
     },
     CapResult {
         id: u64,
         ok: bool,
         value: Value,
-        #[serde(deserialize_with = "present")]
+        #[orca(deserialize_with = "present")]
         error: Option<String>,
-        #[serde(deserialize_with = "present")]
+        #[orca(deserialize_with = "present")]
         error_kind: Option<String>,
     },
     CapStreamChunk {
@@ -154,7 +153,7 @@ pub enum Frame {
     CapStreamEnd {
         id: u64,
         ok: bool,
-        #[serde(deserialize_with = "present")]
+        #[orca(deserialize_with = "present")]
         error: Option<String>,
     },
     SurfaceGet {
@@ -165,7 +164,7 @@ pub enum Frame {
         id: u64,
         ok: bool,
         body: String,
-        #[serde(deserialize_with = "present")]
+        #[orca(deserialize_with = "present")]
         error: Option<String>,
     },
     Log {

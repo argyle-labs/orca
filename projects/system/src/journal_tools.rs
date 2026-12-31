@@ -25,19 +25,6 @@ pub enum Priority {
 }
 
 impl Priority {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Emerg => "emerg",
-            Self::Alert => "alert",
-            Self::Crit => "crit",
-            Self::Err => "err",
-            Self::Warning => "warning",
-            Self::Notice => "notice",
-            Self::Info => "info",
-            Self::Debug => "debug",
-        }
-    }
-
     fn from_level(level: &str) -> Option<Self> {
         Some(match level {
             "0" => Self::Emerg,
@@ -162,20 +149,20 @@ pub fn journalctl_args(args: &JournalReadArgs) -> anyhow::Result<Vec<String>> {
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ExportRecord {
-    #[serde(rename = "__REALTIME_TIMESTAMP")]
+    #[orca(rename = "__REALTIME_TIMESTAMP")]
     realtime: Option<String>,
-    #[serde(rename = "PRIORITY")]
+    #[orca(rename = "PRIORITY")]
     priority: Option<String>,
-    #[serde(rename = "_SYSTEMD_UNIT")]
+    #[orca(rename = "_SYSTEMD_UNIT")]
     unit: Option<String>,
-    #[serde(rename = "SYSLOG_IDENTIFIER")]
+    #[orca(rename = "SYSLOG_IDENTIFIER")]
     identifier: Option<String>,
-    #[serde(rename = "MESSAGE")]
+    #[orca(rename = "MESSAGE")]
     message: Option<ExportMessage>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
-#[serde(untagged)]
+#[orca(untagged)]
 enum ExportMessage {
     Text(String),
     Bytes(Vec<u8>),

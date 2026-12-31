@@ -4,12 +4,12 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 #[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
-#[serde(default)]
+#[orca(default)]
 pub struct LogRecord {
-    #[serde(rename = "type")]
+    #[orca(rename = "type")]
     pub kind: Option<String>,
     pub id: Option<String>,
-    #[serde(rename = "ref")]
+    #[orca(rename = "ref")]
     pub flagged_id: Option<String>,
     pub session: Option<String>,
     pub timestamp: Option<String>,

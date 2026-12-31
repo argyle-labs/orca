@@ -6,7 +6,7 @@ pub struct CallerIdentity {
     pub user_id: String,
     pub username: String,
     pub role: String,
-    #[serde(default)]
+    #[orca(default)]
     pub can_mutate: bool,
 }
 

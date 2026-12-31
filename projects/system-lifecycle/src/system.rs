@@ -777,7 +777,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
     let channel = Some(
         read_channel_marker()
             .unwrap_or(update_state::Channel::Stable)
-            .as_marker()
+            .as_str()
             .to_owned(),
     );
     let pinned_to: Option<String> = None;

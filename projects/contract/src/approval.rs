@@ -10,31 +10,6 @@ pub enum ApprovalState {
     Executed,
 }
 
-impl ApprovalState {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Approved => "approved",
-            Self::Denied => "denied",
-            Self::Expired => "expired",
-            Self::Executed => "executed",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "pending" => Some(Self::Pending),
-            "approved" => Some(Self::Approved),
-            "denied" => Some(Self::Denied),
-            "expired" => Some(Self::Expired),
-            "executed" => Some(Self::Executed),
-            _ => None,
-        }
-    }
-}
-
 #[derive::orca_struct(eq, description = "Timestamps are milliseconds since the Unix epoch.")]
 pub struct ApprovalRequest {
     #[orca(description = "UUIDv7.")]
@@ -319,8 +294,8 @@ mod tests {
     #[test]
     fn state_strings_round_trip() {
         for s in STATES {
-            assert_eq!(ApprovalState::parse(s.as_str()), Some(s));
+            assert_eq!(ApprovalState::parse(s.as_str()), Ok(s));
         }
-        assert_eq!(ApprovalState::parse("done"), None);
+        assert!(ApprovalState::parse("done").is_err());
     }
 }

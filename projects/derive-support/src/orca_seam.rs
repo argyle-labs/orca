@@ -1,5 +1,5 @@
 use proc_macro2::{Span, TokenStream as TokenStream2};
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::parse::{Parse, ParseStream, Parser};
 use syn::punctuated::Punctuated;
 use syn::token::Comma;
@@ -408,6 +408,7 @@ struct SeamCtx {
     hooks: TokenStream2,
     path: TokenStream2,
     map_err: Option<Expr>,
+    state: Vec<(Ident, Type)>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -454,9 +455,7 @@ impl MethodMarks {
         let name = matches!(self.naming, Naming::Name);
         let local = self.field.is_some() || self.with.is_some();
         if (name || local) && self.proxies() {
-            Some(
-                "#[orca_seam(name)], #[orca_seam(field)] and #[orca_seam(with)] cannot be combined with a proxy mark",
-            )
+            Some("#[orca_seam(field)] and #[orca_seam(with)] cannot be combined with a proxy mark")
         } else if self.with.is_some() && (name || self.field.is_some()) {
             Some("a seam method takes one of name, field or with")
         } else if name && self.field.is_some() {
@@ -518,6 +517,11 @@ fn expand_seam(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStrea
         hooks: attr.hooks()?,
         path: attr.path.clone(),
         map_err: attr.map_err.clone(),
+        state: attr
+            .state
+            .iter()
+            .map(|f| (f.ident.clone(), f.ty.clone()))
+            .collect(),
     };
     let (bodies, op_consts) = proxy_methods(&ctx, &mut seam)?;
     let vis = &seam.vis;
@@ -577,7 +581,7 @@ fn proxy_methods(
             }
         })
         .map(|f| {
-            let mode = take_mode(f)?;
+            let mode = take_mode(ctx, f)?;
             let keys = take_arg_keys(f)?;
             proxy_method(ctx, f, mode, &keys)
         })
@@ -737,7 +741,6 @@ fn state_name(value: &Expr) -> syn::Result<Ident> {
 
 fn apply_mark(marks: &mut MethodMarks, meta: &Meta) -> syn::Result<()> {
     match meta {
-        Meta::Path(p) if p.is_ident("name") => set_naming(&mut marks.naming, Naming::Name, meta),
         Meta::Path(p) if p.is_ident("proxy") => set_naming(&mut marks.naming, Naming::Proxy, meta),
         Meta::Path(p) if p.is_ident("named") => set_flag(&mut marks.named, meta),
         Meta::Path(p) if p.is_ident("or_default") => {
@@ -768,15 +771,31 @@ fn apply_mark(marks: &mut MethodMarks, meta: &Meta) -> syn::Result<()> {
         }
         Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => Err(syn::Error::new_spanned(
             meta,
-            "a seam method takes name, field, with, proxy, op, named, or_default, or_else, guard, after or map_err",
+            "a seam method takes field, with, proxy, op, named, or_default, or_else, guard, after or map_err; `fn name(&self) -> &str` and getters named after a state field are inferred",
         )),
     }
 }
 
-fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
+fn take_mode(ctx: &SeamCtx, f: &mut TraitItemFn) -> syn::Result<MethodMode> {
     let mut marks = MethodMarks::default();
     for meta in take_seam_marks(&mut f.attrs)? {
         apply_mark(&mut marks, &meta)?;
+    }
+    if marks.naming == Naming::Unmarked
+        && !marks.proxies()
+        && marks.field.is_none()
+        && marks.with.is_none()
+        && is_getter(&f.sig)
+    {
+        if f.sig.ident == "name" && returns(&f.sig, &syn::parse_quote!(&str)) {
+            marks.naming = Naming::Name;
+        } else if let Some((field, _)) = ctx
+            .state
+            .iter()
+            .find(|(field, ty)| f.sig.ident == *field && returns_field(&f.sig, ty))
+        {
+            marks.field = Some(field.clone());
+        }
     }
     if let Some(reason) = marks.conflict() {
         return Err(syn::Error::new_spanned(&f.sig, reason));
@@ -794,6 +813,42 @@ fn take_mode(f: &mut TraitItemFn) -> syn::Result<MethodMode> {
     } else {
         MethodMode::Proxied(Box::new(marks))
     })
+}
+
+fn is_getter(sig: &syn::Signature) -> bool {
+    sig.asyncness.is_none()
+        && sig.generics.params.is_empty()
+        && sig.inputs.len() == 1
+        && matches!(sig.inputs.first(), Some(FnArg::Receiver(r)) if r.reference.is_some() && r.mutability.is_none())
+}
+
+fn returns(sig: &syn::Signature, ty: &Type) -> bool {
+    matches!(&sig.output, ReturnType::Type(_, out) if same_type(out, ty))
+}
+
+fn same_type(a: &Type, b: &Type) -> bool {
+    a.to_token_stream().to_string() == b.to_token_stream().to_string()
+}
+
+fn returns_field(sig: &syn::Signature, field: &Type) -> bool {
+    let ReturnType::Type(_, out) = &sig.output else {
+        return false;
+    };
+    let Type::Reference(borrowed) = &**out else {
+        return same_type(out, field);
+    };
+    let inner = &*borrowed.elem;
+    let owned: Option<Type> = if let Type::Path(p) = inner
+        && p.path.is_ident("str")
+    {
+        Some(syn::parse_quote!(String))
+    } else if let Type::Slice(slice) = inner {
+        let elem = &slice.elem;
+        Some(syn::parse_quote!(Vec<#elem>))
+    } else {
+        None
+    };
+    same_type(inner, field) || owned.is_some_and(|owned| same_type(&owned, field))
 }
 
 fn take_arg_keys(f: &mut TraitItemFn) -> syn::Result<Vec<Option<LitStr>>> {

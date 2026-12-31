@@ -6,7 +6,6 @@ use super::target::{BackupTargetProvider, TargetLocation};
 
 #[derive::orca_struct(no_schema, default, verbatim)]
 pub struct LocalTargetConfig {
-    #[serde(default)]
     pub path: Option<String>,
 }
 
@@ -25,7 +24,7 @@ impl LocalTarget {
 }
 
 impl BackupTargetProvider for LocalTarget {
-    fn kind(&self) -> &'static str {
+    fn name(&self) -> &'static str {
         "local"
     }
 
@@ -105,7 +104,7 @@ mod tests {
     #[test]
     fn kind_and_title() {
         let t = LocalTarget::new();
-        assert_eq!(t.kind(), "local");
+        assert_eq!(t.name(), "local");
         assert_eq!(t.title(), "Local filesystem");
     }
 

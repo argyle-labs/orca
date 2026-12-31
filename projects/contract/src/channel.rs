@@ -9,20 +9,11 @@ pub enum Channel {
 }
 
 impl Channel {
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
+    pub fn from_marker(s: &str) -> Result<Self, utils::enum_str::UnknownVariant> {
         match s {
-            "stable" | "dev" => Some(Self::Stable),
-            "beta" | "rc" | "prerelease" => Some(Self::Beta),
-            _ => None,
-        }
-    }
-
-    #[must_use]
-    pub const fn as_marker(&self) -> &'static str {
-        match self {
-            Self::Stable => "stable",
-            Self::Beta => "beta",
+            "dev" => Ok(Self::Stable),
+            "rc" | "prerelease" => Ok(Self::Beta),
+            other => Self::parse(other),
         }
     }
 

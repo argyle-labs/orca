@@ -44,7 +44,6 @@ pub struct RunnerStatus {
 
 #[derive::orca_seam(domain = "runner_host", register = register_runner_host, deregister = deregister_runner_host)]
 pub trait RunnerHost: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     #[orca_seam(map_err = status_unreported)]

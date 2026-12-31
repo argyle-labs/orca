@@ -51,7 +51,6 @@ pub struct ServiceRegistration {
 
 #[derive::orca_seam(domain = "service_identity", register = register_backend, deregister = deregister_backend)]
 pub trait ServiceIdentityProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn list_registrations(&self) -> BoxFuture<'_, Result<Vec<ServiceRegistration>>>;

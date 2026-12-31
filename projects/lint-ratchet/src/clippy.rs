@@ -41,7 +41,7 @@ struct Span {
     line_start: u64,
     column_start: u64,
     is_primary: bool,
-    #[serde(default)]
+    #[orca(default)]
     text: Vec<SpanLine>,
     expansion: Option<Box<Expansion>>,
 }

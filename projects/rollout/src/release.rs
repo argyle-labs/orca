@@ -2,6 +2,7 @@ use anyhow::Context;
 use system::update::AssetDigest;
 use system::update_state::{Channel, is_newer_full};
 use system_plugins::release_targets::TARGET_TRIPLES;
+use utils::mime::ContentType;
 
 const RELEASES_PAGE: usize = 50;
 const TOOLKIT_PACKAGE: &str = "orca-plugin-toolkit";
@@ -142,24 +143,24 @@ pub trait ReleaseFeed: Send + Sync {
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct FeedRelease {
     pub tag_name: String,
-    #[serde(default)]
+    #[orca(default)]
     pub draft: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub prerelease: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub assets: Vec<FeedAsset>,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim)]
 pub struct FeedAsset {
     pub name: String,
-    #[serde(default)]
+    #[orca(default)]
     pub browser_download_url: String,
 }
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct CargoLock {
-    #[serde(default)]
+    #[orca(default)]
     package: Vec<CargoLockPackage>,
 }
 
@@ -317,7 +318,7 @@ impl RegistrySource {
                 let token = from.token(github_token);
                 let mut request = net::http::shared()
                     .get(format!("{}/releases/tags/v{version}", from.api()))
-                    .header("Accept", "application/json")
+                    .header("Accept", ContentType::Json.as_str())
                     .header(
                         "User-Agent",
                         format!("orca/{}", utils::build_info::version()),
@@ -417,7 +418,7 @@ async fn list_orca_releases() -> anyhow::Result<Vec<FeedRelease>> {
         .get(format!(
             "{api}/releases?limit={RELEASES_PAGE}&per_page={RELEASES_PAGE}"
         ))
-        .header("Accept", "application/json")
+        .header("Accept", ContentType::Json.as_str())
         .header(
             "User-Agent",
             format!("orca/{}", utils::build_info::version()),

@@ -83,7 +83,6 @@ fn orca_line(line: LogLine) -> WorkloadLog {
 
 #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
 struct LineTime {
-    #[serde(default)]
     timestamp: Option<String>,
 }
 

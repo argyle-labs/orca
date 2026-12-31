@@ -339,7 +339,7 @@ mod tests {
         type Item = TrafficRule;
         type Write = ResolvedTrafficRule;
 
-        fn provider(&self) -> &str {
+        fn name(&self) -> &str {
             self.name
         }
 
@@ -362,7 +362,7 @@ mod tests {
     fn reset() {
         crate::networks::tests::reset();
         for seam in RULES.providers() {
-            RULES.deregister(seam.provider());
+            RULES.deregister(seam.name());
         }
         CACHE.forget();
     }

@@ -71,7 +71,8 @@ mod openapi_emit_tests {
         let spec = spec_of(&emit(dir.path(), &[&path]));
         let op = &spec["paths"]["/api/v1/emitgizmo.widget.get"]["post"];
         assert_eq!(
-            op["requestBody"]["content"]["application/json"]["schema"]["properties"]["kind"]["$ref"],
+            op["requestBody"]["content"][utils::mime::ContentType::Json.as_str()]["schema"]["properties"]
+                ["kind"]["$ref"],
             "#/components/schemas/emitgizmo.Kind"
         );
         assert!(spec["components"]["schemas"]["emitgizmo.Kind"].is_object());

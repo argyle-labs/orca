@@ -53,7 +53,6 @@ pub struct AppLogLevelOutcome {
 
 #[derive::orca_seam(domain = "app_logs", register = register_provider, deregister = deregister_provider)]
 pub trait AppLogProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn sources(&self) -> BoxFuture<'_, Result<Vec<AppLogSource>>>;

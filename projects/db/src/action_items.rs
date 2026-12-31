@@ -23,7 +23,7 @@ fn from_row(r: &Row<'_>) -> rusqlite::Result<ActionItem> {
         detail: r.get(4)?,
         steps: serde_json::from_str::<ManualSteps>(&steps)
             .map_err(|e| bad("steps", e.to_string()))?,
-        state: ActionState::parse(&state).ok_or_else(|| bad("state", state.clone()))?,
+        state: ActionState::parse(&state).map_err(|_| bad("state", state.clone()))?,
         outcome: r.get(7)?,
         created_at: r.get(8)?,
         updated_at: r.get(9)?,
@@ -103,7 +103,7 @@ pub fn list(conn: &Connection, state: Option<ActionState>) -> Result<Vec<ActionI
     let mut stmt = conn.prepare(&format!(
         "SELECT {COLUMNS} FROM action_items WHERE ?1 IS NULL OR state = ?1 ORDER BY updated_at DESC"
     ))?;
-    let rows = stmt.query_map(params![state.map(|s| s.as_str())], from_row)?;
+    let rows = stmt.query_map(params![state.map(ActionState::as_str)], from_row)?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
 }
 

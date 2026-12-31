@@ -44,7 +44,7 @@ pub struct OwnedCredentialList {
 pub struct RevealedCredential {
     pub account_id: Id,
     pub username: String,
-    #[serde(serialize_with = "Secret::serialize_exposed")]
+    #[orca(serialize_with = "Secret::serialize_exposed")]
     #[schemars(with = "String")]
     pub value: Secret<String>,
 }

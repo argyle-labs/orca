@@ -29,15 +29,6 @@ pub enum RequiredAuthority {
 
 impl RequiredAuthority {
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Admin => "admin",
-            Self::Elevated => "elevated",
-            Self::Billable => "billable",
-        }
-    }
-
-    #[must_use]
     pub fn declared(value: Option<&str>) -> Self {
         match value {
             Some("admin") => Self::Admin,

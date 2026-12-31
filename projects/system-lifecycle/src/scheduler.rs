@@ -15,7 +15,6 @@ const TICK_INTERVAL: Duration = Duration::from_mins(1);
 struct ScheduleRow {
     job: String,
     cron: String,
-    #[serde(default)]
     args: Option<JsonAny>,
 }
 

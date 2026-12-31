@@ -55,14 +55,10 @@ pub struct QuickItemRequest {
     #[orca(default)]
     pub subtitle: String,
     pub status: HealthLevel,
-    #[orca(default)]
     pub badge: Option<u32>,
     #[orca(default)]
     pub offers: Vec<QuickOfferRequest>,
-    #[orca(
-        default,
-        description = "The least role that sees this item; absent means everyone."
-    )]
+    #[orca(description = "The least role that sees this item; absent means everyone.")]
     pub role: Option<String>,
 }
 
