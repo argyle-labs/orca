@@ -18,7 +18,7 @@ static CACHE: ProvidedCache<NetworkSegment> = ProvidedCache::empty();
     description = "A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through every registered network provider, and each provider decides where it lands.",
     filter(name = NetworkFilter, description = "Which networks a list returns."),
     sort(name = NetworkSortKey, description = "What a network list is ordered by."),
-    resource = "network",
+    resource = "networks",
     verbs(list, get, create, patch, delete),
 )]
 pub struct NetworkItem {

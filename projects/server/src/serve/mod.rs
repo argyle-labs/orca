@@ -2013,8 +2013,7 @@ fn assemble_router(
         &config.as_ref().map(|c| c.env.clone()).unwrap_or_default(),
     ));
 
-    let (api, spec) = openapi::openapi_router().split_for_parts();
-    openapi::install_spec(spec);
+    let (api, _) = openapi::openapi_router().split_for_parts();
     write_orca_spec_to_disk(specs_dir);
 
     verify_routes()?;

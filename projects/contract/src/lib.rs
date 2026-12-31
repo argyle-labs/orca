@@ -2,6 +2,8 @@ pub mod config;
 
 pub use utils::BoxFuture;
 
+pub const API_VERSION: &str = "1";
+
 #[expect(
     clippy::disallowed_types,
     reason = "the backend error wire carries untyped JSON from plugins"

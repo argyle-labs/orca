@@ -6,7 +6,7 @@ use std::time::Duration;
 use utils::sync::RwLockExt;
 
 pub const TXT_VERSION: u8 = 2;
-pub const API_VERSION: &str = "1";
+pub use contract::API_VERSION;
 pub const SIGNIN_PATH: &str = "/signin";
 pub const MESH_NAME_SETTING: &str = "mesh.name";
 pub const UNJOINED_STATE: &str = "unjoined";

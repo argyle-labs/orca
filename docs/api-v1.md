@@ -15,8 +15,8 @@ For a resource named `<r>` and a verb `<v>`:
 | Surface | Form |
 |---|---|
 | REST | `/v1/<r>` (list, create, bulk patch) and `/v1/<r>/{id}` (get, patch, delete); a singleton is `/v1/<r>` only |
-| MCP | `<r>_<v>`, e.g. `network_list`, `secrets_reveals_create` |
-| CLI | `orca <r> <v>`, e.g. `orca network list`, `orca rule patch --id iot-out` |
+| MCP | `<r>_<v>`, e.g. `networks_list`, `secrets_reveals_create` |
+| CLI | `orca <r> <v>`, e.g. `orca networks list`, `orca rules patch --id iot-out` |
 
 HTTP methods: list and get are `GET`, create is `POST`, patch and bulk patch
 are `PATCH`, delete is `DELETE`. The spec is served at `/v1/openapi.json`.
@@ -134,8 +134,8 @@ Another member's logs are read on that member. Reading logs needs `admin`.
 
 ## Route
 
-Collection `route`, keyed by the workload id: `/v1/route`, `route_<verb>`,
-`orca route <verb>`; list, get, create, patch, bulk patch, delete.
+Collection `routes`, keyed by the workload id: `/v1/routes`, `routes_<verb>`,
+`orca routes <verb>`; list, get, create, patch, bulk patch, delete.
 
 | Field | Meaning |
 |---|---|
@@ -157,7 +157,7 @@ route. Filters: `target`, `fqdn` (suffix match), `public`, `health`.
 
 ## Network
 
-Collection `network`: `/v1/network`, `network_<verb>`, `orca network <verb>`;
+Collection `networks`: `/v1/networks`, `networks_<verb>`, `orca networks <verb>`;
 list, get, create, patch, bulk patch, delete.
 
 | Field | Meaning |
@@ -175,7 +175,7 @@ rules.
 
 ## Rule
 
-Collection `rule`: `/v1/rule`, `rule_<verb>`, `orca rule <verb>`; list, get,
+Collection `rules`: `/v1/rules`, `rules_<verb>`, `orca rules <verb>`; list, get,
 create, patch, bulk patch, delete.
 
 | Field | Meaning |

@@ -79,7 +79,7 @@ pub struct RouteProxy {
         description = "A new route: the workload it publishes, its names and its LAN address.",
         no_default
     ),
-    resource = "route",
+    resource = "routes",
     verbs(list, get, create, patch, delete, watch),
 )]
 pub struct WorkloadRoute {
@@ -535,7 +535,7 @@ impl WorkloadRoute {
                 ManualSteps::new("orca does not know where this workload listens")
                     .step(
                         "Set the LAN address",
-                        format!("orca route patch --id {} --lan HOST", self.id),
+                        format!("orca routes patch --id {} --lan HOST", self.id),
                     )
                     .into(),
             ],
@@ -553,7 +553,7 @@ impl WorkloadRoute {
                 ManualSteps::new("The realizer refused the change")
                     .step(
                         "Retry the route",
-                        format!("orca route patch --id {} --dry-run", self.id),
+                        format!("orca routes patch --id {} --dry-run", self.id),
                     )
                     .into(),
             ],

@@ -21,7 +21,7 @@ static CACHE: ProvidedCache<TrafficRule> = ProvidedCache::empty();
     description = "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides.",
     filter(name = RuleFilter, description = "Which rules a list returns."),
     sort(name = RuleSortKey, description = "What a rule list is ordered by."),
-    resource = "rule",
+    resource = "rules",
     verbs(list, get, create, patch, delete),
 )]
 pub struct RuleItem {

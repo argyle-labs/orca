@@ -42,7 +42,6 @@ mod mesh_relay_ambient_caller;
 mod mesh_relay_caller;
 mod mesh_tier_gate;
 mod mutation_docs;
-mod openapi_surface;
 mod peer_forward_execute;
 mod registry_sets;
 mod rollout_surface;

@@ -1176,7 +1176,7 @@ pub fn openapi() -> OpenApiDocument {
         openapi: "3.1.0".to_owned(),
         info: OpenApiInfo {
             title: "orca".to_owned(),
-            version: utils::build_info::version().to_owned(),
+            version: contract::API_VERSION.to_owned(),
         },
         paths,
         components: OpenApiComponents { schemas },

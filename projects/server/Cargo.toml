@@ -83,9 +83,6 @@ serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 
 
-schemars = { workspace = true }
-
-
 anyhow = { workspace = true }
 moka = { workspace = true }
 subtle = { workspace = true }
