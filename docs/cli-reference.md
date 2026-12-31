@@ -1,96 +1,20 @@
 # CLI reference
 
-`orca` is the command-line surface. Everything is one of two shapes:
+`orca` is the command-line surface. Every resource command is generated from the
+same declaration that drives REST and MCP, so the generated
+[CLI reference](cli/index.md) is the authoritative list of commands and flags.
+`orca --help` and `orca <command> --help` show the same thing for the running
+build.
 
-1. **Tool nouns** — `orca <noun> <verb>`. `dispatch` projects every
-   `#[orca::tool]` in a domain crate to a clap subcommand, and the same tool
-   definition drives the REST and MCP surfaces.
-2. **Built-in commands** — a small curated set (`serve`, `run`, `daemon`, …)
-   that are process entrypoints rather than tools.
-
-Run `orca --help` for the build-current top level, and `orca <noun> --help`
-for a noun's verbs — those are always authoritative. This page is the map.
+A few built-in commands are process entrypoints rather than resources: the
+server, the MCP stdio bridge, the daemon, dev mode, Claude Code hooks, the
+OpenAPI emitter and local-only admin recovery. They are listed in the generated
+reference too. Plugins add no CLI commands.
 
 ## Remote dispatch
 
-A verb that takes a system id runs on the system that id names, over the mTLS
-mesh; that system enforces the same role checks as a local call. Ids are the
-UUIDs in the `id` column of `orca system list`. To run a non-`local_only` verb
-with no id argument on another system, address it with the interim selector,
-`--peer <system-id>`, until verbs address systems by id themselves (orca#815).
-Example: `orca config list --peer <system-id>`.
+A command that takes a system id runs on the system that id names, over the mTLS
+mesh; that system enforces the same role checks as a local call.
 
----
-
-## Tool nouns by area
-
-Core domains (always present). Verbs shown are representative — use
-`orca <noun> --help` for the full, current list. Backup, files, db, disk,
-reclaim, notify, media and security operations have no v1 command yet; see
-[api-cutover-gaps/storage.md](dev/api-cutover-gaps/storage.md).
-
-### Config & data
-| Noun | Verbs | What |
-|---|---|---|
-| `config` | list, detail, upsert, delete | declarative config rows (host-owned, mesh-routed) |
-| `schema` | list, detail, create, delete | JSON schemas for config nouns |
-| `spec` | list, detail, create, update, delete | OpenAPI / GraphQL spec registry |
-| `models` | list, get, create, patch, bulk-patch, delete | the models agents talk to (backends themselves ship in plugins) |
-
-### Identity & secrets
-| Noun | Verbs | What |
-|---|---|---|
-| `secrets` | list, detail, upsert, delete | encrypted secret store |
-| `users` | list, get, create, patch, bulk-patch, delete, tokens create | users, invites, their roles, profiles and API tokens |
-| `sessions` | create, delete | sign this host's CLI in and out (`$ORCA_HOME/session`) |
-
-### Fleet & mesh
-| Noun | Verbs | What |
-|---|---|---|
-| `system` | list, join, mesh.update, mesh.delete, topology | the systems in the mesh, and membership |
-| `areas` | list, get, create, patch, bulk-patch, delete | homes, floors and rooms, filled from area providers such as Home Assistant |
-| `automations` | list, get, create, patch, bulk-patch, delete | automations kept by automation providers such as Home Assistant |
-| `devices` | list, get, patch, bulk-patch | every device the providers and workloads report, merged by identity |
-
-There is no `pod` noun. A peer is just another **system**, reached locally or
-over a route, and membership lives on `system join` / `system mesh update` /
-`system mesh delete` — see [`mesh.md`](mesh.md) for the full pairing and trust
-model.
-
-### Lifecycle & ops
-| Noun | Verbs | What |
-|---|---|---|
-| `system` | detail, health, install, uninstall, update, build, serve_release, logs | host + orca lifecycle (capabilities/retention are `detail`/`update` views + actions). `system health` reports on EVERY system in the mesh; `--id <id>` on one. |
-| `schedule` | list, detail, create | cron / periodic jobs |
-| `service` | list, detail, create, update, health | managed services |
-| `alerts` | list, get, create, patch, bulk-patch | everything orca and external sources raised; `patch --state dismissed\|suppressed\|active` |
-| `titles` | list, get, create, patch, bulk-patch, delete | media titles across every media backend; create requests one |
-| `shares` | list, get, create, patch, bulk-patch, delete | shares mounts fail over between; `patch` sets `placements` (mounts) and `exported`; `list` filters on `exported`; `patch --repair <uuid>` repairs permission drift |
-| `activities` | list, get, patch, bulk-patch | what waits on a person: actions a blocked call raised ([plugin rules](plugin-authoring/action-required.md)) and the caller's recorded plans; `patch --state completed` completes an action or applies a plan, `--state dismissed` drops it |
-
-### Extend
-| Noun | Verbs | What |
-|---|---|---|
-| `plugin` | list, update | plugin registry (see `plugin-loading.md`) |
-| `agent` | list, detail, create | registered agents (rosters supplied by plugins) |
-
----
-
-## Built-in commands
-
-Process entrypoints, not tools:
-
-| Command | What |
-|---|---|
-| `orca` | print help |
-| `orca serve` | web UI + REST + MCP-over-HTTP on `:12000` / `:12443` |
-| `orca mcp-serve` | MCP stdio server (register with Claude Code) |
-| `orca daemon` | run the orca daemon in the foreground (SIGUSR1 park / SIGUSR2 reclaim) |
-| `orca dev` | isolated dev daemon from the working checkout |
-| `orca dev-serve` | serve a locally built linux binary for fleet hot-reload |
-| `orca hook` | handlers invoked by Claude Code hooks |
-| `orca openapi emit` | print orca's OpenAPI 3 spec to stdout |
-| `orca admin` | local-only user recovery and privileged appliers (never exposed over REST/MCP) |
-
-An unknown first argument fails with `unknown command '<name>'`. Plugins add no
-CLI commands.
+Operations removed in the v1 cutover and not yet rebuilt are tracked in
+[api-cutover-gaps](dev/api-cutover-gaps/README.md).
