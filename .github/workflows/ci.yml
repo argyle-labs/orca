@@ -601,7 +601,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build the dependency image
-        uses: argyle-labs/.github/.github/actions/image-build@ci/faster-builds
+        uses: argyle-labs/.github/.github/actions/image-build@main
         with:
           name: argyle-labs/orca-ci-deps
           tag: ${{ needs.deps-image.outputs.tag }}
