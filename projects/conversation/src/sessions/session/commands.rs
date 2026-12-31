@@ -798,7 +798,7 @@ mod tests {
         }
         fn chat(
             &self,
-            _request: contract::model_backend::ChatRequest,
+            _request: contract::model_backend::PromptRequest,
         ) -> contract::BoxFuture<'_, Result<contract::model_backend::ChatReply>> {
             Box::pin(async { Ok(contract::model_backend::ChatReply::default()) })
         }

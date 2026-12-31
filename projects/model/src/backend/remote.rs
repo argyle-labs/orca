@@ -1,7 +1,7 @@
 use super::{BoxFuture, ModelBackend, OutputSink, Prompt, sink_writeln};
 use crate::types::{BackendResponse, Message, StopReason};
 use anyhow::Result;
-use contract::model_backend::{ChatMessage, ChatRequest, ChatStop, select_backend};
+use contract::model_backend::{ChatStop, PromptMessage, PromptRequest, select_backend};
 use tokio_util::sync::CancellationToken;
 
 #[derive(Debug)]
@@ -25,16 +25,16 @@ impl RemoteBackend {
     }
 }
 
-fn wire_message(message: &Message) -> ChatMessage {
+fn wire_message(message: &Message) -> PromptMessage {
     match message {
-        Message::User { content } => ChatMessage::User {
+        Message::User { content } => PromptMessage::User {
             content: content.clone(),
         },
-        Message::Assistant { text, tool_calls } => ChatMessage::Assistant {
+        Message::Assistant { text, tool_calls } => PromptMessage::Assistant {
             text: text.clone(),
             tool_calls: tool_calls.clone(),
         },
-        Message::ToolResults(results) => ChatMessage::ToolResults {
+        Message::ToolResults(results) => PromptMessage::ToolResults {
             results: results.clone(),
         },
     }
@@ -69,7 +69,7 @@ impl ModelBackend for RemoteBackend {
     ) -> BoxFuture<'a, Result<BackendResponse>> {
         Box::pin(async move {
             let backend = select_backend(Some(&self.backend))?;
-            let request = ChatRequest {
+            let request = PromptRequest {
                 model: self.model.clone(),
                 api_key: self.api_key.clone(),
                 system: prompt.system.to_owned(),
@@ -115,7 +115,7 @@ mod tests {
             Box::pin(async { Ok(Vec::new()) })
         }
 
-        fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatReply>> {
+        fn chat(&self, request: PromptRequest) -> BoxFuture<'_, Result<ChatReply>> {
             Box::pin(async move {
                 Ok(ChatReply {
                     text: format!("{}:{}", request.model, request.messages.len()),

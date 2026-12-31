@@ -56,7 +56,7 @@ pub struct CatalogQuery {}
 
 #[derive::orca_struct(no_schema, rename_all = "snake_case")]
 #[serde(tag = "role")]
-pub enum ChatMessage {
+pub enum PromptMessage {
     User {
         content: String,
     },
@@ -70,17 +70,17 @@ pub enum ChatMessage {
 }
 
 #[derive::orca_struct(no_schema, verbatim, no_debug)]
-pub struct ChatRequest {
+pub struct PromptRequest {
     pub model: String,
     pub api_key: Option<String>,
     pub system: String,
-    pub messages: Vec<ChatMessage>,
+    pub messages: Vec<PromptMessage>,
     pub tools: Vec<ToolDef>,
 }
 
-impl std::fmt::Debug for ChatRequest {
+impl std::fmt::Debug for PromptRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ChatRequest")
+        f.debug_struct("PromptRequest")
             .field("model", &self.model)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
             .field("messages", &self.messages.len())
@@ -113,7 +113,7 @@ pub trait ModelBackendProvider: Send + Sync {
 
     fn catalog(&self, query: CatalogQuery) -> BoxFuture<'_, Result<Vec<ModelOffer>>>;
 
-    fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatReply>>;
+    fn chat(&self, request: PromptRequest) -> BoxFuture<'_, Result<ChatReply>>;
 }
 
 impl crate::host_registry::Named for dyn ModelBackendProvider {
@@ -156,7 +156,7 @@ pub async fn dispatch_op(
             encode_reply(&backend.catalog(query).await.map_err(op_failed)?)
         }
         ModelBackendProviderOp::CHAT => {
-            let request: ChatRequest = serde_json::from_value(args).map_err(decode_err)?;
+            let request: PromptRequest = serde_json::from_value(args).map_err(decode_err)?;
             encode_reply(&backend.chat(request).await.map_err(op_failed)?)
         }
         other => Err(op_error(format!("unknown model_backend op: {other}"))),
@@ -187,7 +187,7 @@ mod tests {
             })
         }
 
-        fn chat(&self, request: ChatRequest) -> BoxFuture<'_, Result<ChatReply>> {
+        fn chat(&self, request: PromptRequest) -> BoxFuture<'_, Result<ChatReply>> {
             Box::pin(async move {
                 Ok(ChatReply {
                     text: request.model,
