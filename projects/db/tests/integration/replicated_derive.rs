@@ -1,13 +1,11 @@
-extern crate macro_runtime as plugin_toolkit;
-
 use derive_resource::Replicated;
 
 #[derive::orca_struct(no_schema, verbatim, no_clone)]
 #[derive(Replicated)]
 #[replicate(table = "replicated_derive_probe", lww = "updated_at")]
-pub struct ReplicatedDeriveProbe {
-    pub id: String,
-    pub updated_at: String,
+pub(crate) struct ReplicatedDeriveProbe {
+    pub(crate) id: String,
+    pub(crate) updated_at: String,
 }
 
 #[test]
