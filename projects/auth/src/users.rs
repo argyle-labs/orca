@@ -292,17 +292,22 @@ fn not_found(id: &str) -> anyhow::Error {
         .into()
 }
 
-fn tokens_of(rows: &[crate::api_tokens::ApiToken], user_id: &str) -> Vec<UserToken> {
+fn tokens_of(
+    rows: &[crate::api_tokens::ApiToken],
+    user_id: &str,
+) -> anyhow::Result<Vec<UserToken>> {
     rows.iter()
         .filter(|row| row.user_id.as_deref() == Some(user_id))
-        .map(|row| UserToken {
-            id: StoredId::stored(row.id.clone()),
-            name: row.name.clone(),
-            role: RoleName::parse(&row.role).unwrap_or(RoleName::Read),
-            created_at: row.created_at.clone(),
-            last_used_at: row.last_used_at.clone(),
-            expires_at: row.expires_at.clone(),
-            can_mutate: row.can_mutate,
+        .map(|row| {
+            Ok(UserToken {
+                id: StoredId::stored(row.id.clone()),
+                name: row.name.clone(),
+                role: RoleName::parse(&row.role)?,
+                created_at: row.created_at.clone(),
+                last_used_at: row.last_used_at.clone(),
+                expires_at: row.expires_at.clone(),
+                can_mutate: row.can_mutate,
+            })
         })
         .collect()
 }
@@ -325,9 +330,9 @@ fn profiles_of(conn: &Connection, user_id: &str) -> anyhow::Result<Vec<UserProfi
 }
 
 fn invited(row: crate::invites::InviteRow) -> anyhow::Result<OrcaUser> {
-    let role = crate::invites::role_of(&row.grants)
-        .and_then(|role| RoleName::parse(role).ok())
-        .unwrap_or(RoleName::Read);
+    let granted = crate::invites::role_of(&row.grants)
+        .ok_or_else(|| OrcaError::invalid(format!("invite `{}` grants no role", row.id)))?;
+    let role = RoleName::parse(granted)?;
     Ok(OrcaUser {
         id: row.id.parse()?,
         username: String::new(),
@@ -379,9 +384,9 @@ fn all_in(conn: &Connection) -> anyhow::Result<Listed<OrcaUser>> {
             continue;
         };
         users.push(OrcaUser {
-            tokens: tokens_of(&tokens, &user.id),
+            tokens: tokens_of(&tokens, &user.id)?,
             profiles: profiles_of(conn, &user.id)?,
-            role: RoleName::parse(&user.role).unwrap_or(RoleName::Read),
+            role: RoleName::parse(&user.role)?,
             state: if user.disabled {
                 UserState::Disabled
             } else {
@@ -425,8 +430,9 @@ fn token_minter(ctx: &ToolCtx) -> anyhow::Result<Option<CallerIdentity>> {
     match caller_of(ctx) {
         Ok(caller) => Ok(Some(caller)),
         Err(refused) => {
-            let first_token = db::pool::Db::process().read(crate::api_tokens::count)? == 0;
-            if first_token { Ok(None) } else { Err(refused) }
+            let first_run = ctx.local_transport()
+                && db::pool::Db::process().read(crate::api_tokens::count)? == 0;
+            if first_run { Ok(None) } else { Err(refused) }
         }
     }
 }
@@ -436,6 +442,17 @@ fn within(tool: &str, role: RoleName, ceiling: &str) -> anyhow::Result<()> {
         return Err(OrcaError::forbidden(contract::refusal::deny(
             tool,
             &format!("role `{}` outranks `{ceiling}`", role.as_str()),
+        ))
+        .into());
+    }
+    Ok(())
+}
+
+fn outranked(tool: &str, target: &OrcaUser, caller: &CallerIdentity) -> anyhow::Result<()> {
+    if role_rank(target.role.as_str()) > role_rank(&caller.role) {
+        return Err(OrcaError::forbidden(contract::refusal::deny(
+            tool,
+            &format!("user `{}` outranks role `{}`", target.username, caller.role),
         ))
         .into());
     }
@@ -685,6 +702,7 @@ impl Resource for OrcaUser {
                 within(Self::TOOLS.patch.name, role, &caller.role)?;
             }
             let current = load(&key.id)?;
+            outranked(Self::TOOLS.patch.name, &current, &caller)?;
             if current.state == UserState::Invited {
                 return Err(OrcaError::invalid(
                     "an invite is not patched; delete it and invite again",
@@ -712,6 +730,7 @@ impl Resource for OrcaUser {
         Box::pin(async move {
             let caller = caller_of(ctx)?;
             let current = load(&key.id)?;
+            outranked(Self::TOOLS.delete.name, &current, &caller)?;
             if ctx.dry_run() {
                 return Ok(plan(
                     Self::TOOLS.delete.name,
@@ -750,6 +769,7 @@ impl SubResource for UserTokenSecret {
     type Of = OrcaUser;
     type Body = UserTokenBody;
     type Output = Self;
+    const SENSITIVE: bool = true;
 
     fn post(
         key: UserKey,
@@ -772,6 +792,14 @@ impl SubResource for UserTokenSecret {
                 return Err(OrcaError::invalid("only an active user gets a token").into());
             }
             if let Some(caller) = &caller {
+                let outranks = role_rank(&caller.role) > role_rank(user.role.as_str());
+                if caller.user_id != key.id.as_str() && !outranks {
+                    return Err(OrcaError::forbidden(contract::refusal::deny(
+                        Self::TOOL.name,
+                        "a token is minted for yourself or for a user you outrank",
+                    ))
+                    .into());
+                }
                 within(Self::TOOL.name, body.role, &caller.role)?;
             }
             within(Self::TOOL.name, body.role, user.role.as_str())?;
@@ -1021,6 +1049,116 @@ mod tests {
                 })
                 .unwrap();
             assert!(matches!(outcome, crate::login::VerifyOutcome::Invalid));
+        })
+        .await;
+    }
+
+    async fn admin_of(ctx: &ToolCtx, username: &str) -> (OrcaUser, ToolCtx) {
+        let admin = applied(
+            OrcaUser::create(draft(RoleName::Admin, UserState::Active, username), ctx).await,
+        );
+        let as_admin = ctx_as(admin.id.as_str(), "admin");
+        (admin, as_admin)
+    }
+
+    fn token(name: &str, role: RoleName) -> UserTokenBody {
+        UserTokenBody {
+            name: name.into(),
+            role,
+            expires_in_days: Some(1),
+            can_mutate: false,
+        }
+    }
+
+    fn refused<T>(mutation: anyhow::Result<Mutation<T>>) -> String {
+        let Err(err) = mutation else {
+            panic!("expected a refusal");
+        };
+        err.to_string()
+    }
+
+    #[tokio::test]
+    async fn an_admin_cannot_demote_disable_revoke_or_delete_a_super_admin() {
+        with_db(|| async {
+            let (root, ctx) = root().await;
+            let (_, as_admin) = admin_of(&ctx, "adam").await;
+            let attempts = [
+                UserChanges {
+                    role: Some(RoleName::Admin),
+                    ..UserChanges::default()
+                },
+                UserChanges {
+                    state: Some(UserState::Disabled),
+                    ..UserChanges::default()
+                },
+                UserChanges {
+                    tokens: Some(Vec::new()),
+                    ..UserChanges::default()
+                },
+            ];
+            for changes in attempts {
+                let key = UserKey {
+                    id: root.id.clone(),
+                };
+                let err = refused(OrcaUser::patch(key, changes, &as_admin).await);
+                assert!(err.contains("permission denied"), "{err}");
+            }
+            let key = UserKey {
+                id: root.id.clone(),
+            };
+            let err = refused(OrcaUser::delete(key, &as_admin).await);
+            assert!(err.contains("permission denied"), "{err}");
+            assert_eq!(load(&root.id).unwrap().role, RoleName::SuperAdmin);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_token_is_minted_only_for_yourself_or_a_user_you_outrank() {
+        with_db(|| async {
+            let (root, ctx) = root().await;
+            let (adam, as_adam) = admin_of(&ctx, "adam").await;
+            let (eve, _) = admin_of(&ctx, "eve").await;
+            for target in [&root, &eve] {
+                let key = UserKey {
+                    id: target.id.clone(),
+                };
+                let err = refused(
+                    UserTokenSecret::post(key, token("t1", RoleName::Read), &as_adam).await,
+                );
+                assert!(err.contains("permission denied"), "{err}");
+            }
+            let own = UserKey {
+                id: adam.id.clone(),
+            };
+            applied(UserTokenSecret::post(own, token("t2", RoleName::Read), &as_adam).await);
+            let outranked = UserKey { id: eve.id };
+            applied(UserTokenSecret::post(outranked, token("t3", RoleName::Admin), &ctx).await);
+            const { assert!(<UserTokenSecret as SubResource>::SENSITIVE) };
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_first_token_is_minted_without_a_caller_only_over_the_local_socket() {
+        with_db(|| async {
+            let (root, _) = root().await;
+            let mut anonymous = ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+                std::path::Path::new("/tmp"),
+            )));
+            let key = || UserKey {
+                id: root.id.clone(),
+            };
+            let err = refused(
+                UserTokenSecret::post(key(), token("t4", RoleName::Read), &anonymous).await,
+            );
+            assert!(err.contains("signed-in caller"), "{err}");
+            anonymous.set_local_transport(true);
+            applied(UserTokenSecret::post(key(), token("t5", RoleName::Read), &anonymous).await);
+            let err = refused(
+                UserTokenSecret::post(key(), token("t6", RoleName::Read), &anonymous).await,
+            );
+            assert!(err.contains("signed-in caller"), "{err}");
         })
         .await;
     }

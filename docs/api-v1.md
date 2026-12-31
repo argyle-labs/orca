@@ -6,6 +6,8 @@ REST route, an MCP tool and a CLI command with the same arguments and output.
 Installing a plugin never adds an operation: plugins implement the seams below
 and their data appears in these resources.
 
+The plan for the resource model is in [the resource model](dev/resource-model.md).
+
 ## Surfaces
 
 For a resource named `<r>` and a verb `<v>`:
@@ -38,6 +40,12 @@ order. It returns a `Page`:
 | `nextCursor` | pass back for the next page; absent on the last page |
 | `total` | rows across all pages, when cheap to count |
 | `findings` | findings about the collection as a whole; absent when empty |
+
+The cursor is opaque. It holds the sort key, the direction and the last row's
+sort value and id, and the next page starts strictly after that row, so rows
+inserted or deleted between pages never cause duplicates or skips. Send it with
+the same `sort` it came from; a cursor from another key or direction, or one
+that does not parse, fails with `invalid_field` on `cursor`.
 
 ### Bulk PATCH
 
@@ -414,7 +422,8 @@ generated `Filter` and `SortKey` and run in SQL: each filter field is a bound
 is the `ORDER BY` with `id` breaking ties, and the cursor is a keyset on
 (sort key, id), so a page reads only its own rows and stays stable while rows
 are inserted. A filter on a sub-field or through `with`, or a sort over several
-fields, cannot map to a column, and such a resource pages in memory.
+fields, cannot map to a column, and such a resource pages in memory with the
+same keyset cursor.
 
 ## Audits
 

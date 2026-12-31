@@ -141,8 +141,56 @@ pub fn admits<R: Resource>(query: &Query<R>, item: &R::Item) -> bool {
     query.filter.matches(item) && search.matches(<R::Filter as Filterable<R::Item>>::searched(item))
 }
 
+#[derive::orca_struct(eq, no_schema, verbatim)]
+#[orca(transparent)]
+pub struct SortValue(utils::json::CursorJson);
+
+#[derive::orca_struct(eq, no_schema)]
+pub struct PageCursor {
+    pub key: Option<String>,
+    pub dir: SortDir,
+    pub after: Vec<SortValue>,
+    pub id: SortValue,
+}
+
+impl PageCursor {
+    #[must_use]
+    pub fn encode(&self) -> String {
+        utils::encoding::base64url_encode(
+            serde_json::to_string(self).unwrap_or_default().as_bytes(),
+        )
+    }
+
+    pub fn decode(cursor: &str, key: Option<&str>, dir: SortDir) -> anyhow::Result<Self> {
+        let bad = || crate::OrcaError::invalid_field("cursor", "this cursor is not from this list");
+        let raw = utils::encoding::base64url_decode(cursor).map_err(|_| bad())?;
+        let decoded: Self = serde_json::from_slice(&raw).map_err(|_| bad())?;
+        if decoded.key.as_deref() != key || decoded.dir != dir {
+            return Err(bad());
+        }
+        Ok(decoded)
+    }
+}
+
+pub fn sort_key_name<S: serde::Serialize>(key: Option<S>) -> anyhow::Result<Option<String>> {
+    key.map(|key| serde_json::to_string(&key))
+        .transpose()
+        .map_err(Into::into)
+}
+
+pub fn sort_value<V: serde::Serialize>(value: &V) -> anyhow::Result<SortValue> {
+    Ok(SortValue(serde_json::to_value(value)?))
+}
+
 #[must_use]
-pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::Item> {
+pub fn sort_field<V: serde::de::DeserializeOwned>(values: &[SortValue], at: usize) -> Option<V> {
+    serde_json::from_value(values.get(at)?.0.clone()).ok()
+}
+
+pub fn paged<R: Resource>(
+    mut items: Vec<R::Item>,
+    query: &Query<R>,
+) -> anyhow::Result<Page<R::Item>> {
     items.retain(|item| admits::<R>(query, item));
     let (key, dir) = query.sort.as_ref().map_or(
         (<R::SortKey as Sortable<R::Item>>::DEFAULT, SortDir::Asc),
@@ -154,16 +202,61 @@ pub fn paged<R: Resource>(mut items: Vec<R::Item>, query: &Query<R>) -> Page<R::
             |key| key.compare(a, b),
         ))
     });
-    Page::from_slice(items, &query.page_params())
+    let total = u64::try_from(items.len()).unwrap_or(u64::MAX);
+    let name = sort_key_name(key)?;
+    if let Some(cursor) = &query.cursor {
+        let cursor = PageCursor::decode(cursor, name.as_deref(), dir)?;
+        let position = |item: &R::Item| {
+            let by_id = <R::SortKey as Sortable<R::Item>>::compare_id(item, &cursor.id)?;
+            let ordering = match key {
+                Some(key) => key.compare_values(item, &cursor.after)?.then(by_id),
+                None => by_id,
+            };
+            Some(dir.apply(ordering))
+        };
+        let mut kept = Vec::with_capacity(items.len());
+        for item in items {
+            match position(&item) {
+                Some(std::cmp::Ordering::Greater) => kept.push(item),
+                Some(_) => {}
+                None => {
+                    return Err(crate::OrcaError::invalid_field(
+                        "cursor",
+                        "this cursor is not from this list",
+                    ));
+                }
+            }
+        }
+        items = kept;
+    }
+    let limit = query.page_params().effective_limit();
+    let more = items.len() > limit;
+    items.truncate(limit);
+    let next_cursor = match items.last().filter(|_| more) {
+        Some(last) => Some(
+            PageCursor {
+                key: name,
+                dir,
+                after: key
+                    .map(|key| key.sort_values(last))
+                    .transpose()?
+                    .unwrap_or_default(),
+                id: <R::SortKey as Sortable<R::Item>>::id_value(last)?,
+            }
+            .encode(),
+        ),
+        None => None,
+    };
+    Ok(Page::keyset(items, next_cursor, Some(total)))
 }
 
 #[must_use]
-pub fn encode_offset_cursor(offset: usize) -> String {
+fn encode_offset_cursor(offset: usize) -> String {
     utils::encoding::base64url_encode(format!("off:{offset}").as_bytes())
 }
 
 #[must_use]
-pub fn decode_offset_cursor(cursor: &str) -> Option<usize> {
+fn decode_offset_cursor(cursor: &str) -> Option<usize> {
     let raw = utils::encoding::base64url_decode(cursor).ok()?;
     let s = std::str::from_utf8(&raw).ok()?;
     s.strip_prefix("off:")?.parse::<usize>().ok()

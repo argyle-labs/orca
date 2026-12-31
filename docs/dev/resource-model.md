@@ -1,0 +1,330 @@
+# How orca resources work
+
+A resource is one declaration on a type. From it orca generates the table, migrations, queries, store, API verbs, watch streams and views. You write only validation and side effects.
+
+## Start here
+
+Four Rust ideas you need:
+
+- **struct**: a record with named fields. **enum**: a value that is exactly one of several named choices.
+- **Attribute `#[...]`**: a note above code. A *macro* attribute is a compiler plugin that writes extra code next to yours at compile time.
+- **trait**: a list of functions a type promises to provide. `impl Trait for Type { ... }` keeps the promise.
+- **`Option<T>`** is "a T or nothing" (SQL NULL). **`Result<T>`** is "a T or an error".
+
+The path a request takes:
+
+1. **Declaration**: `#[orca::object(...)]` on the struct.
+2. **Table**: generated from the fields, changed only through generated migrations.
+3. **Store**: an in-memory copy of the table, updated in the same step as every write.
+4. **Query**: filter, search, sort and paging run in SQL with a keyset cursor.
+5. **Verbs**: list, get, create, patch, bulk patch, delete. You add validation and side effects.
+6. **Surfaces**: REST, MCP, CLI, OpenAPI, watch and views, all generated.
+
+## One declaration
+
+```rust
+use orca::prelude::*;
+
+#[orca::object(
+    description = "A model orca can talk to.",
+    table = "models",
+    resource = "models",
+    verbs(list, get, create, patch, delete, watch),
+    nav = "agents",
+    icon = "model",
+)]
+pub struct Model {
+    #[orca(key)]
+    pub id: Id,
+    #[orca(filter, sort(default), search, unique, primary, create)]
+    pub name: String,
+    #[orca(filter, sort, create, patch)]
+    pub provider: ModelProvider,
+    #[orca(optional, create, patch)]
+    pub endpoint: Option<Url>,
+    #[orca(secret, create, patch)]
+    pub api_key: Option<SecretRef>,
+    #[orca(filter, patch, default = false)]
+    pub is_default: bool,
+    #[orca(badge, computed)]
+    pub health: Health,
+    pub created_at: Timestamp,
+}
+
+impl Validate for Model {
+    fn validate(&self, ctx: &ToolCtx) -> Result<()> { ... }
+}
+```
+
+| Item key | Means |
+| --- | --- |
+| `description` | Help text for the schema, OpenAPI, MCP, CLI and views |
+| `table = "x"` | Stored in SQLite table `x`; migrations generated |
+| `resource = "x"` | Served at `/v1/x` |
+| `verbs(...)` | Which of list, get, create, patch, delete, watch exist. `patch` also gives bulk patch |
+| `replicate(lww = field)` | Synced across members, last writer wins |
+| `sub(name = Type)` | A sub-resource at `/v1/x/{id}/name` (list and/or action) |
+| `nav`, `icon`, `breakdown = [field]` | Where the resource sits in nav, its icon, and what list pages count by |
+| `aliases = snake` | Also accept snake_case input |
+| `error` | On an enum: it is an error type (`Display`, `Error`, `From`) |
+
+| Field key | Means |
+| --- | --- |
+| `key` | The id. Always a UUIDv7 |
+| `filter`, `sort`, `sort(default)`, `search` | Clients may filter, sort, default-sort or `q`-search on it |
+| `create`, `patch` | Accepted in the create body (Draft) or patch body (Changes). Draft, Changes and Key types are generated |
+| `optional`, `default = v` | May be missing; default value |
+| `clear` | An `Option` field a patch may set back to null |
+| `sticky` | An `Option` field that may start empty, but once set can change and never go back to null |
+| `immutable` | Set at create, never changed by a patch |
+| `unique`, `index`, `references = Type` | Database constraints |
+| `secret` | Masked in output, marked secret in the schema, redacted in `Debug` |
+| `computed` | Not stored; filled by `Computed::compute` when read |
+| `primary`, `badge`, `hidden`, `column = N`, `group` | View hints |
+| `was = "old"`, `drop`, `backfill = "<sql>"` | Migration hints for ambiguous changes |
+
+Field types decide wire format and display: `Bytes`, `Duration`, `Timestamp`, `Url`, enums (chips), `Health` (state with findings and remedies).
+
+You write only:
+
+- `impl Validate`: refuse bad input with `invalid_field`, `conflict` or `not_found`.
+- `impl Effects` (optional): side effects in the same transaction, such as storing a secret on create and forgetting it on delete.
+- `impl Computed` (optional): fields derived at read time, such as health.
+
+## Database
+
+- **Columns follow field types.** `String` becomes `TEXT NOT NULL`, `Option<T>` becomes nullable, `bool` becomes `INTEGER`, enums become `TEXT`, `Timestamp` becomes RFC3339 `TEXT`, and `Id` becomes `TEXT PRIMARY KEY` holding a UUIDv7.
+- **`schema.lock`** is committed and holds every table's declared schema.
+- **`orca db migrate`** diffs the declarations against `schema.lock`, writes `projects/db/migrations/<YYYYMMDDHHMMSS>__<name>.up.sql` and `.down.sql`, and updates the lock. You review and commit them.
+- **The drift gate**: pre-push and CI fail when a declaration and `schema.lock` differ.
+- **Ambiguous changes need a key**: `was` for a rename, `drop` to remove a column, `default` or `backfill` for a new required column. Data reshapes are written by hand as a migration next to the generated ones.
+- **At startup** each database runs pending migrations once, records them in `schema_migrations`, and rolls back any that fail.
+
+## Store and caching
+
+- **Write-through.** Each resource keeps its rows in memory. Every create, patch, delete and replication merge updates SQLite and memory in one step. Reads come from memory: no TTL, never stale.
+- **One change feed.** The same step emits a `Change` frame. Watch streams, the cache and views all read this feed.
+- **External data.** Plugin and remote data (backups, Plex, Proxmox) is refreshed in the background, on a schedule or on events, into the same store. Requests never call a plugin or host.
+- **Bounded.** Each table has a memory budget and leak tests.
+
+## Queries and paging
+
+- Filter, search and sort compile to SQL `WHERE` and `ORDER BY`.
+- **Keyset cursor.** The cursor is an opaque token holding the sort key, direction, last sort value and last id. The next page is `(value, id) > (last value, last id)`. New rows never shift a page. A cursor reused with a different sort is refused.
+- The default limit is 50 and the maximum is 200.
+
+## Verbs
+
+**Patching nullable fields.** A patch field has three states, generated as `Patch<T>`:
+
+| JSON | CLI | Means |
+| --- | --- | --- |
+| field missing | flag absent | Keep the current value |
+| `"field": null` | `--clear field` | Clear it. Only allowed on `clear` fields; otherwise `invalid_field` |
+| `"field": value` | `--field value` | Set it |
+
+A `sticky` field refuses `null` once it has a value. An `immutable` field refuses any change after create.
+
+
+| Verb | Request | Returns |
+| --- | --- | --- |
+| list | `GET /v1/x?q=&<filter>=&sort=&limit=&cursor=` | `Page { items, nextCursor, total, findings }` |
+| get | `GET /v1/x/{id}` | The item, or `not_found` |
+| create | `POST /v1/x` with Draft; `?dryRun=true` | `Applied { value }` or `Plan { plan }` |
+| patch | `PATCH /v1/x/{id}` with Changes | `Applied` or `Plan` |
+| bulk patch | `PATCH /v1/x` with `{filter, changes}`, then `{planId}` | A plan, then the result per row |
+| delete | `DELETE /v1/x/{id}` | The deleted row, or a plan |
+
+Every verb checks the caller's role (reads `any`, writes `admin` unless declared otherwise). A caller can never change a user ranked above them. Sensitive verbs need step-up approval. Bulk patch refuses an empty filter unless `filter.all=true`.
+
+## Surfaces
+
+| Surface | Result |
+| --- | --- |
+| REST | `/v1/x` and `/v1/x/{id}`; plugin APIs under `/v1/plugins/{plugin}/...` |
+| MCP | `x_list`, `x_get`, `x_create`, `x_patch`, `x_bulk_patch`, `x_delete` |
+| CLI | `orca x list --provider ollama`, `orca x patch --id <id> --enabled false` |
+| OpenAPI | `/v1/openapi.json`, the only contract for clients |
+| Watch | `?watch=true` on list and get |
+
+**Watch** is opt-in through the `watch` verb. It streams `Change { cursor, op, value }` frames:
+
+- `upsert`: the item is new or changed (a get watch starts with one);
+- `delete`: the item is gone (a get watch then closes);
+- `leave`: the caller lost access (a get watch then closes);
+- `resync`: the server cannot vouch for continuity; re-read.
+
+Access is checked before the upgrade and on every refresh.
+
+**Cross-member reads** come from the synced store (openraft and SQLite). Any member answers from its own copy.
+
+## Views
+
+Each resource gets an `x-orca-view` object in `openapi.json`, built at compile time. Clients (peacock, iOS, Android) render it generically.
+
+- **List**: columns (primary, badge, then filter fields, at most 6), filters, sort, search, paging, row actions, counts by `breakdown`.
+- **Detail**: one section per nested struct, plus sub-resource tabs.
+- **Forms**: create from Draft, edit from Changes. `secret` fields are masked inputs; dry runs preview as a plan.
+- **Bulk patch**: filter, changes, then a plan confirm.
+- **Nav**: every readable resource, filtered by role, placed by `nav`.
+- **Live**: watch frames update open lists and details.
+- **Problems**: `health.findings` show their cause and remedy actions.
+
+**Plugin APIs.** Core `/v1` stays seams only, and installing a plugin never changes it. Each plugin gets its own API under `/v1/plugins/{plugin}/...`:
+- It is generated by the same macros from the plugin's `#[orca::object]` types and tools, with the same verbs, auth, watch and views.
+- It appears in the OpenAPI spec while the plugin is installed, versioned with the plugin.
+- Orca manages plugins themselves (install, configure, enable, update, remove) through the core `plugins` resource.
+
+**Plugin views.** A plugin declares views with the same generics as core:
+
+- Its own `#[orca::object]` types get `x-orca-view` like any core resource.
+- It can expose **components**: compositions of the generic blocks (rows, facts, stages, breakdowns, series, actions, forms), filled with its own data.
+- Each component declares a **placement**: the view it appears on and the slot, such as `workloads` detail tab, `home` section, or a resource's row actions. For example `placement(view = "workloads.detail", slot = "tab", when = "runtime = docker")`.
+- When a plugin loads, its view spec merges into the server's catalog. When it unloads, its components disappear.
+
+Apps are compiled statically and contain only the generic renderers. A plugin view is data that those renderers draw, so no plugin code ever runs in a client, and a new plugin never needs an app release.
+
+Seam data still lands in core resources first; a plugin component is for what a core view cannot show. Home, quick and topology are composite pages with slots that core and plugins fill.
+
+## Rules that keep it correct
+
+**Data tiers.** Every object declares `tier`:
+
+| Tier | Stored in | Use for |
+| --- | --- | --- |
+| `durable` | Local SQLite | Per-member state |
+| `replicated` | SQLite, synced across members | Shared config and inventory |
+| `ephemeral` | Memory only, synced by an in-memory raft group, with quotas | Presence, live status |
+| `object` | The storage seam (garage, B2); the row holds a pointer | Media, logs, history, large blobs |
+
+**Cache policy.** `cache = full | lru(N) | none`. Small tables are `full`. Large or append-only tables are `none` and are answered from SQL. Over budget, a table falls back to SQL and raises an alert. Startup load has a time budget.
+
+**One writer.** Every write goes through the store's writer: create, patch, delete, replication merges, migrations and the CLI. SQLite (or the raft log for `replicated`) is the source of truth. Memory is updated only after commit. A write from outside the writer is detected through `PRAGMA data_version` and triggers a `resync`.
+
+**One query evaluator.** A list is answered from memory when the table is cached, and from SQL otherwise, with the same semantics either way. A `computed` field cannot carry `filter` or `sort` unless the refresher stores it. The compiler rejects that combination.
+
+**Keyset details.**
+- The id tiebreaker follows the sort direction.
+- NULLs sort last, with an explicit predicate for them.
+- Sort on more than one field is not supported.
+- A row updated across the cursor boundary can move between pages.
+- `total` is returned only on request (`?count=true`).
+
+**Migrations.**
+- Any change SQLite cannot do in place is generated as a table rebuild: copy, swap, recreate indexes, `foreign_key_check`.
+- Generated migrations are always atomic and never declare tolerance.
+- A field that disappears without `drop` or `was` is a compile error.
+- `was` stays for 3 releases.
+- Destructive migrations are marked irreversible and take a backup first. Their down step restores from that backup.
+- CI runs up, down, up on a copy of real data.
+
+**Rolling upgrades.**
+- Expand, then contract: a column is added in one release and dropped in a later one.
+- Replication frames carry the schema version. A member refuses frames from a newer schema until it upgrades.
+- `was` and `drop` on replicated tables need a release in between.
+
+**`schema.lock` merges.** The lock is sorted, one entry per table. The drift gate rebuilds it from the declarations after merging main, and fails when a new migration's timestamp is older than main's newest.
+
+**Tool ids.**
+- Derived ids are namespaced: core `domain.verb`, plugins `<plugin>.domain.verb`.
+- A collision fails the build, or the plugin load.
+- A rename keeps `was = "old.id"` as an alias for 3 releases.
+
+**Watch.**
+- Each connection has a bounded queue. Overflow sends `resync`.
+- Role changes and token revokes are events on the change feed, so `leave` is immediate.
+- A restart resumes from the client's cursor instead of resyncing everyone.
+- Clients re-read with jitter.
+
+**Authz.**
+- Verbs declare `role = ...` and `step_up`.
+- `purchase` marks an op that requires super admin and step-up every time, and forbids bulk, agent and token callers.
+- A caller can never change a user ranked above them.
+- Secrets are `{source, path}` refs. The serializer masks them on every surface: responses, watch frames, plans, dry-run diffs, audit entries and logs.
+
+**Plugin views and tables.**
+- Plugin tables live in the plugin's private store, prefixed `plugin_<id>_`, with their own migration tracking. Uninstall keeps the data until it is purged explicitly.
+- Plugin actions may only call that plugin's own ops or seam ops. The server checks the target op's role and step-up.
+- Plugin content carries a provenance badge. Core-only slots are reserved.
+- `when` is a closed grammar (`field op literal`), validated at load.
+- `x-orca-view` is versioned. Renderers skip unknown blocks and show a placeholder.
+
+**Bulk patch.** A plan records each row's version. Applying it refuses rows changed since planning, and a plan expires after 15 minutes.
+
+**Also in scope**, each as an object key:
+- `backup` (every resource backs up and restores);
+- `audit` (every mutation is logged);
+- `search = fts` (FTS5 with generated triggers);
+- bulk delete;
+- `singleton`;
+- `expand = field` for references;
+- `rate = N/min`.
+
+## Macros
+
+Four macros, all from `use orca::prelude::*;` and one `orca-macros` crate.
+
+| Macro | Put it on | Generates |
+| --- | --- | --- |
+| `#[orca::object]` | struct or enum | Types, schema, table, migrations, store, queries, verbs, watch, views, replication, error impls |
+| `#[orca::tool]` | fn | One non-resource tool with its CLI, MCP and OpenAPI entries. `endpoint = Client` resolves a plugin endpoint client. Its id is derived from `domain.verb` |
+| `#[orca::seam]` | trait | The op names, the plugin proxy, the registration, and boxing for `dyn` use |
+| `#[orca::route]` | async axum handler | A raw HTTP route (streaming, downloads). `auth` is required |
+
+Registration is collected at compile time and `link_all()` is generated; nothing is listed by hand. Every field and member key uses `#[orca(...)]`.
+
+## Recipes
+
+**Add a resource**
+
+1. Declare `#[orca::object(table, resource, verbs(...))]` on the struct and mark its fields.
+2. Write `impl Validate` (and `Effects` or `Computed` if needed).
+3. Run `orca db migrate` and commit the migration and `schema.lock`.
+
+**Add a field**: add it with its keys, then run `orca db migrate`.
+
+**Add a filter or sort**: add `filter` or `sort` to the field.
+
+**Rename a field**: rename it, add `was = "old"`, run `orca db migrate`.
+
+**Add a sub-resource**: add `sub(name = Type)` to the parent and declare `Type`.
+
+**Add a raw route**: `#[orca::route("/path", auth = Session)]` on an async handler.
+
+**Expose plugin data**: implement the seam in the plugin. The rows appear in the core resource.
+
+## Delivery
+
+All of this ships as one PR from `refactor/v1-combined`, built in rounds:
+
+| Round | Work |
+| --- | --- |
+| 0 | Keyset cursor; review fixes (user role ranks, token minting, bootstrap mint, error codes, role parsing) |
+| 1 | 4 macros and `orca::prelude`; call-site rewrite; derived tool ids; generated `link_all()` |
+| 2 | `table`, `schema.lock`, `orca db migrate`, drift gate; generated SQL and pushdown; write-through store; detail watch |
+| 3 | `Bytes`/`Duration`/`Timestamp` types; view builder and keys; `x-orca-view`; generated nav; watch in the spec |
+| 4 | Docs rewrite, fleet e2e run, final independent review, PR with `Closes #N` |
+
+Each round ends with a green commit and its own independent review. The call-site rewrite is a separate mechanical commit, so it can be checked on its own.
+
+Real versions in `Cargo.toml` ship as a separate PR.
+
+## Glossary
+
+| Term | Meaning |
+| --- | --- |
+| Resource | One typed thing the API exposes, such as `models` |
+| Verb | list, get, create, patch, bulk patch or delete |
+| Draft | The create body, generated from `create` fields |
+| Changes | The patch body, generated from `patch` fields; a missing field means keep |
+| Mutation | A write's result: `Applied` (done) or `Plan` (what would happen) |
+| Plan | A description of changes; bulk patch saves one under a `planId` you confirm |
+| Page | One slice of a list, with `nextCursor` |
+| Keyset cursor | A cursor holding the last item's sort value and id |
+| Store | The in-memory copy of a table, updated by every write |
+| Change feed | The stream of upsert, delete, leave and resync events |
+| Migration | A numbered SQL file applied once per database |
+| `schema.lock` | The committed snapshot of declared tables |
+| Seam | A trait plugins implement so their data appears in core resources |
+| Raft | The protocol members use to agree on shared state |
+| Watch | A streaming list or get that pushes changes |

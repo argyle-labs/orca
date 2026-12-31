@@ -638,6 +638,10 @@ mod tests {
         }
     }
 
+    fn listed(all: Vec<Workload>, query: &Query<Workload>) -> Page<Workload> {
+        paged::<Workload>(all, query).expect("a page")
+    }
+
     fn ids(page: &Page<Workload>) -> Vec<&str> {
         page.items.iter().map(|w| w.id.0.as_str()).collect()
     }
@@ -723,7 +727,7 @@ mod tests {
     #[test]
     fn list_filters_searches_sorts_and_pages() {
         let all = assemble(&fleet(), settings());
-        let members = paged::<Workload>(
+        let members = listed(
             all.clone(),
             &query(WorkloadFilter {
                 member: Some(true),
@@ -732,7 +736,7 @@ mod tests {
         );
         assert_eq!(ids(&members), ["freyr", "loki", "thor"]);
 
-        let children = paged::<Workload>(
+        let children = listed(
             all.clone(),
             &query(WorkloadFilter {
                 parent: Some("thor".into()),
@@ -743,7 +747,7 @@ mod tests {
 
         let mut searched = query(WorkloadFilter::default());
         searched.q = Some("ADG".into());
-        assert_eq!(ids(&paged::<Workload>(all.clone(), &searched)), [APP_UUID]);
+        assert_eq!(ids(&listed(all.clone(), &searched)), [APP_UUID]);
 
         let mut by_update = query(WorkloadFilter {
             member: Some(true),
@@ -754,11 +758,86 @@ mod tests {
             dir: SortDir::Desc,
         });
         by_update.limit = Some(1);
-        let first = paged::<Workload>(all.clone(), &by_update);
+        let first = listed(all.clone(), &by_update);
         assert_eq!(ids(&first), ["loki"]);
         assert_eq!(first.total, Some(3));
         by_update.cursor = first.next_cursor;
-        assert_eq!(ids(&paged::<Workload>(all, &by_update)).len(), 1);
+        assert_eq!(ids(&listed(all, &by_update)).len(), 1);
+    }
+
+    #[test]
+    fn every_sort_pages_through_inserts_without_duplicates_or_skips() {
+        use clap::ValueEnum;
+        for key in WorkloadSortKey::value_variants() {
+            for dir in [SortDir::Asc, SortDir::Desc] {
+                let mut all = assemble(&fleet(), settings());
+                let original: Vec<String> =
+                    all.iter().map(|w| w.id.0.as_str().to_owned()).collect();
+                let mut walking = query(WorkloadFilter::default());
+                walking.sort = Some(Sort { key: *key, dir });
+                walking.limit = Some(1);
+                let mut seen = Vec::new();
+                loop {
+                    let page = listed(all.clone(), &walking);
+                    seen.extend(ids(&page).into_iter().map(str::to_owned));
+                    let mut inserted = all[0].clone();
+                    inserted.id = WorkloadId(StoredId::stored(format!("inserted-{}", seen.len())));
+                    all.push(inserted);
+                    match page.next_cursor {
+                        Some(next) => walking.cursor = Some(next),
+                        None => break,
+                    }
+                }
+                let mut unique = seen.clone();
+                unique.sort();
+                unique.dedup();
+                assert_eq!(unique.len(), seen.len(), "{key:?} {dir:?}: {seen:?}");
+                assert!(
+                    original.iter().all(|id| seen.contains(id)),
+                    "{key:?} {dir:?}: {seen:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cursor_from_another_order_or_garbage_is_an_invalid_cursor() {
+        let all = assemble(&fleet(), settings());
+        let mut by_name = query(WorkloadFilter::default());
+        by_name.limit = Some(1);
+        let cursor = listed(all.clone(), &by_name).next_cursor;
+        let rejected = |cursor: Option<String>, sort: Option<Sort<WorkloadSortKey>>| {
+            let mut asked = query(WorkloadFilter::default());
+            asked.cursor = cursor;
+            asked.sort = sort;
+            paged::<Workload>(all.clone(), &asked).err().and_then(|e| {
+                e.downcast_ref::<contract::OrcaError>()
+                    .and_then(|e| e.field.clone())
+            })
+        };
+        let cursor_field = Some("cursor".to_owned());
+        assert_eq!(
+            rejected(
+                cursor.clone(),
+                Some(Sort {
+                    key: WorkloadSortKey::UpdatedAt,
+                    dir: SortDir::Asc
+                })
+            ),
+            cursor_field
+        );
+        assert_eq!(
+            rejected(
+                cursor.clone(),
+                Some(Sort {
+                    key: WorkloadSortKey::Name,
+                    dir: SortDir::Desc
+                })
+            ),
+            cursor_field
+        );
+        assert_eq!(rejected(Some("garbage".to_owned()), None), cursor_field);
+        assert_eq!(rejected(cursor, None), None);
     }
 
     #[test]

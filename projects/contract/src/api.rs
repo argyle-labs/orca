@@ -338,6 +338,26 @@ impl<T> crate::resource::Sortable<T> for NoSortKey {
     fn id_of(_item: &T) -> String {
         String::new()
     }
+
+    fn sort_values(self, _item: &T) -> anyhow::Result<Vec<crate::paging::SortValue>> {
+        match self {}
+    }
+
+    fn compare_values(
+        self,
+        _item: &T,
+        _values: &[crate::paging::SortValue],
+    ) -> Option<std::cmp::Ordering> {
+        match self {}
+    }
+
+    fn id_value(_item: &T) -> anyhow::Result<crate::paging::SortValue> {
+        crate::paging::sort_value(&())
+    }
+
+    fn compare_id(_item: &T, _id: &crate::paging::SortValue) -> Option<std::cmp::Ordering> {
+        Some(std::cmp::Ordering::Equal)
+    }
 }
 
 #[derive::orca_struct(

@@ -22,6 +22,8 @@ pub type ReplicaObject = serde_json::Map<String, ReplicaJson>;
 
 pub type ConfigJson = DynamicJson;
 
+pub type CursorJson = DynamicJson;
+
 pub fn write_pretty<T: serde::Serialize + ?Sized>(
     path: &std::path::Path,
     value: &T,

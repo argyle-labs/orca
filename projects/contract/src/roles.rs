@@ -1,4 +1,4 @@
-#[derive::orca_struct(args, copy, eq, ord, rename_all = "kebab-case")]
+#[derive::orca_struct(args, copy, eq, ord, ignore_case, rename_all = "kebab-case")]
 pub enum RoleName {
     Any,
     Read,

@@ -2,7 +2,7 @@ use std::marker::PhantomData;
 
 use anyhow::Result;
 use contract::api::SortDir;
-use contract::paging::Page;
+use contract::paging::{Page, PageCursor, sort_field, sort_value};
 use contract::resource::{
     ColumnMatch, ColumnValue, Filterable, Query, Resource, SortColumn, Sortable,
 };
@@ -227,6 +227,7 @@ pub struct Listing {
     pub search: Option<(&'static [&'static str], String)>,
     pub order: Option<SortColumn>,
     pub dir: SortDir,
+    pub key: Option<String>,
     pub cursor: Option<String>,
     pub limit: usize,
 }
@@ -255,6 +256,7 @@ impl Listing {
             search,
             order,
             dir,
+            key: contract::paging::sort_key_name(key).ok()?,
             cursor: query.cursor.clone(),
             limit: usize::try_from(query.effective_limit()).unwrap_or(usize::MAX),
         })
@@ -314,11 +316,28 @@ fn escaped(needle: &str) -> String {
     out
 }
 
-fn cursor_of(cursor: &str) -> Result<(Value, Value)> {
+fn cursor_of(listing: &Listing, cursor: &str) -> Result<(Value, Value)> {
     let bad = || contract::OrcaError::invalid_field("cursor", "this cursor is not from this list");
-    let raw = utils::encoding::base64url_decode(cursor).map_err(|_| bad())?;
-    let (key, id): (ColumnValue, ColumnValue) = serde_json::from_slice(&raw).map_err(|_| bad())?;
+    let cursor = PageCursor::decode(cursor, listing.key.as_deref(), listing.dir)?;
+    let key = match listing.order {
+        Some(_) => sort_field::<ColumnValue>(&cursor.after, 0).ok_or_else(bad)?,
+        None => ColumnValue::Null,
+    };
+    let id = sort_field::<ColumnValue>(std::slice::from_ref(&cursor.id), 0).ok_or_else(bad)?;
     Ok((sql_of(&key), sql_of(&id)))
+}
+
+fn next_cursor(listing: &Listing, key: Value, id: Value) -> Result<String> {
+    Ok(PageCursor {
+        key: listing.key.clone(),
+        dir: listing.dir,
+        after: match listing.order {
+            Some(_) => vec![sort_value(&column_of(key)?)?],
+            None => Vec::new(),
+        },
+        id: sort_value(&column_of(id)?)?,
+    }
+    .encode())
 }
 
 fn after(clauses: &mut Clauses, order: &str, desc: bool, key: Value, id: Value) {
@@ -382,7 +401,7 @@ impl<R: TableRow> Table<R> {
         };
         let desc = listing.dir == SortDir::Desc;
         if let Some(cursor) = &listing.cursor {
-            let (key, id) = cursor_of(cursor)?;
+            let (key, id) = cursor_of(listing, cursor)?;
             after(&mut clauses, &order, desc, key, id);
         }
         let way = if desc { "DESC" } else { "ASC" };
@@ -420,9 +439,7 @@ impl<R: TableRow> Table<R> {
             last = Some((key, id));
         }
         let next = match last.filter(|_| more) {
-            Some((key, id)) => Some(utils::encoding::base64url_encode(
-                serde_json::to_string(&(column_of(key)?, column_of(id)?))?.as_bytes(),
-            )),
+            Some((key, id)) => Some(next_cursor(listing, key, id)?),
             None => None,
         };
         Ok(Page::keyset(items, next, u64::try_from(total).ok()))
@@ -431,7 +448,7 @@ impl<R: TableRow> Table<R> {
     pub fn list<Q: Resource<Item = R>>(query: &Query<Q>) -> Result<Page<R>> {
         match Listing::of::<Q>(query) {
             Some(listing) => Self::page(&listing),
-            None => Ok(contract::paging::paged::<Q>(Self::all()?, query)),
+            None => contract::paging::paged::<Q>(Self::all()?, query),
         }
     }
 }
@@ -551,6 +568,12 @@ mod tests {
                 .all(|r| (r.rank, &r.id) < (last.rank, &last.id))
         );
         assert!(second.items.iter().all(|r| r.id.as_str() < "010000"));
+        let flipped = Listing {
+            dir: SortDir::Asc,
+            ..by_rank(first.next_cursor.clone(), 50)
+        };
+        assert!(Table::<Row>::page(&flipped).is_err());
+        assert!(Table::<Row>::page(&by_rank(Some("garbage".into()), 50)).is_err());
 
         let mut seen = 0;
         let mut cursor = None;

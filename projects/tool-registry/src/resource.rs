@@ -1461,7 +1461,7 @@ mod tests {
                     id: "a".to_owned(),
                     on: true,
                 }];
-                Ok(contract::paging::paged::<Self>(lamps, &query))
+                contract::paging::paged::<Self>(lamps, &query)
             })
         }
 

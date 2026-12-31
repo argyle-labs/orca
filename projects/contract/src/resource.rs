@@ -204,6 +204,14 @@ pub trait Sortable<T>: Copy {
     fn by_id(a: &T, b: &T) -> Ordering;
 
     fn id_of(item: &T) -> String;
+
+    fn sort_values(self, item: &T) -> Result<Vec<crate::paging::SortValue>>;
+
+    fn compare_values(self, item: &T, values: &[crate::paging::SortValue]) -> Option<Ordering>;
+
+    fn id_value(item: &T) -> Result<crate::paging::SortValue>;
+
+    fn compare_id(item: &T, id: &crate::paging::SortValue) -> Option<Ordering>;
 }
 
 pub trait FilterField<V> {
@@ -261,7 +269,7 @@ pub trait ResourceStore<T>: Send + Sync + 'static {
     ) -> BoxFuture<'_, Result<Page<T>>> {
         Box::pin(async move {
             let (items, findings) = Self::all(ctx).await?;
-            Ok(crate::paging::paged::<R>(items, &query).with_findings(findings))
+            Ok(crate::paging::paged::<R>(items, &query)?.with_findings(findings))
         })
     }
 }

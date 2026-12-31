@@ -157,7 +157,7 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     Ok(OrcaSession {
         user_id: row.id,
         username: row.username,
-        role: RoleName::parse(&row.role).unwrap_or(RoleName::Read),
+        role: RoleName::parse(&row.role)?,
         expires_at: exp.to_rfc3339(),
     })
 }
@@ -176,7 +176,7 @@ fn sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     Ok(OrcaSession {
         user_id: active.user_id,
         username: active.username,
-        role: RoleName::parse(&active.role).unwrap_or(RoleName::Read),
+        role: RoleName::parse(&active.role)?,
         expires_at: active.expires_at,
     })
 }

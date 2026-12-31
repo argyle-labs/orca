@@ -554,6 +554,65 @@ fn sort_column_fn(specs: &Specs, krate: &TokenStream2) -> Option<TokenStream2> {
         })
 }
 
+fn keyset_fns(owner: &Ident, specs: &Specs, krate: &TokenStream2) -> TokenStream2 {
+    let valued = specs.sorts.iter().map(|s| {
+        let variant = &s.name;
+        let on = &s.on;
+        quote! {
+            Self::#variant => ::std::vec![ #( #krate::paging::sort_value(&item #on)? ),* ]
+        }
+    });
+    let measured = specs.sorts.iter().map(|s| {
+        let variant = &s.name;
+        let mut keys = s.on.iter().enumerate().map(|(at, on)| {
+            if s.ci {
+                quote! {{
+                    let wanted: ::std::string::String = #krate::paging::sort_field(values, #at)?;
+                    item #on.chars().flat_map(char::to_lowercase)
+                        .cmp(wanted.chars().flat_map(char::to_lowercase))
+                }}
+            } else {
+                quote! { item #on.cmp(&#krate::paging::sort_field(values, #at)?) }
+            }
+        });
+        let first = keys.next().unwrap_or_default();
+        quote! { Self::#variant => #first #( .then(#keys) )* }
+    });
+    quote! {
+            fn sort_values(
+                self,
+                item: &#owner,
+            ) -> ::anyhow::Result<::std::vec::Vec<#krate::paging::SortValue>> {
+                ::core::result::Result::Ok(match self {
+                    #( #valued, )*
+                })
+            }
+
+            fn compare_values(
+                self,
+                item: &#owner,
+                values: &[#krate::paging::SortValue],
+            ) -> ::core::option::Option<::core::cmp::Ordering> {
+                ::core::option::Option::Some(match self {
+                    #( #measured, )*
+                })
+            }
+
+            fn id_value(item: &#owner) -> ::anyhow::Result<#krate::paging::SortValue> {
+                #krate::paging::sort_value(&item.id)
+            }
+
+            fn compare_id(
+                item: &#owner,
+                id: &#krate::paging::SortValue,
+            ) -> ::core::option::Option<::core::cmp::Ordering> {
+                ::core::option::Option::Some(
+                    item.id.cmp(&#krate::paging::sort_field(::core::slice::from_ref(id), 0)?),
+                )
+            }
+    }
+}
+
 fn sort_items(
     attr: &PluginStructAttr,
     owner: &Ident,
@@ -618,6 +677,7 @@ fn sort_items(
         let first = keys.next().unwrap_or_default();
         quote! { Self::#variant => #first #( .then_with(|| #keys) )* }
     });
+    let keyset = keyset_fns(owner, specs, krate);
     let column = sort_column_fn(specs, krate);
     Ok(quote! {
         #declared
@@ -641,6 +701,8 @@ fn sort_items(
             fn id_of(item: &#owner) -> ::std::string::String {
                 #krate::resource::SearchText::search_text(&item.id).to_owned()
             }
+
+            #keyset
         }
     })
 }

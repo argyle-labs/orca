@@ -406,7 +406,7 @@ async fn title(id: &Id) -> anyhow::Result<TitleItem> {
         .cloned()
         .ok_or_else(|| {
             OrcaError::not_found(format!("no title has the id `{id}`"))
-                .with_code("titles.not_found")
+                .with_code(contract::ErrorCode::TitlesNotFound)
                 .into()
         })
 }

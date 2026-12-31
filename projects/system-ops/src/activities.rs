@@ -227,7 +227,7 @@ fn find(id: &Id, ctx: &ToolCtx) -> anyhow::Result<ActivityItem> {
         .find(|a| a.id == *id)
         .ok_or_else(|| {
             OrcaError::not_found(format!("no activity has the id `{id}`"))
-                .with_code("activities.not_found")
+                .with_code(contract::ErrorCode::ActivitiesNotFound)
                 .into()
         })
 }

@@ -20,7 +20,7 @@ fn by_id(id: &Id) -> Result<Notification> {
         .next()
         .ok_or_else(|| {
             OrcaError::not_found(format!("no alert has the id `{id}`"))
-                .with_code("alerts.not_found")
+                .with_code(contract::ErrorCode::AlertsNotFound)
                 .into()
         })
 }

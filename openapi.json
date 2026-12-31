@@ -9885,6 +9885,8 @@
             "description": "Stable error code for client matching (e.g. `\"secrets.backend_missing\"`). `kind` is the broad bucket; `code` is the specific reason.",
             "examples": [
               "action.unknown",
+              "activities.not_found",
+              "alerts.not_found",
               "args.conflict",
               "args.invalid",
               "args.switch_spelling",
@@ -9912,6 +9914,7 @@
               "secrets.ref_forbidden",
               "secrets.resolver_missing",
               "shares.not_found",
+              "titles.not_found",
               "tool.local_only",
               "tool.unknown",
               "users.not_found",

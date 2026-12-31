@@ -1,6 +1,8 @@
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ErrorCode {
     ActionUnknown,
+    ActivitiesNotFound,
+    AlertsNotFound,
     ArgsConflict,
     ArgsInvalid,
     ArgsSwitchSpelling,
@@ -28,6 +30,7 @@ pub enum ErrorCode {
     SecretsRefForbidden,
     SecretsResolverMissing,
     SharesNotFound,
+    TitlesNotFound,
     ToolLocalOnly,
     ToolUnknown,
     UsersNotFound,
@@ -36,8 +39,10 @@ pub enum ErrorCode {
     Other(String),
 }
 
-static KNOWN: [ErrorCode; 33] = [
+static KNOWN: [ErrorCode; 36] = [
     ErrorCode::ActionUnknown,
+    ErrorCode::ActivitiesNotFound,
+    ErrorCode::AlertsNotFound,
     ErrorCode::ArgsConflict,
     ErrorCode::ArgsInvalid,
     ErrorCode::ArgsSwitchSpelling,
@@ -65,6 +70,7 @@ static KNOWN: [ErrorCode; 33] = [
     ErrorCode::SecretsRefForbidden,
     ErrorCode::SecretsResolverMissing,
     ErrorCode::SharesNotFound,
+    ErrorCode::TitlesNotFound,
     ErrorCode::ToolLocalOnly,
     ErrorCode::ToolUnknown,
     ErrorCode::UsersNotFound,
@@ -77,6 +83,8 @@ impl ErrorCode {
     pub fn as_str(&self) -> &str {
         match self {
             Self::ActionUnknown => "action.unknown",
+            Self::ActivitiesNotFound => "activities.not_found",
+            Self::AlertsNotFound => "alerts.not_found",
             Self::ArgsConflict => "args.conflict",
             Self::ArgsInvalid => "args.invalid",
             Self::ArgsSwitchSpelling => "args.switch_spelling",
@@ -104,6 +112,7 @@ impl ErrorCode {
             Self::SecretsRefForbidden => "secrets.ref_forbidden",
             Self::SecretsResolverMissing => "secrets.resolver_missing",
             Self::SharesNotFound => "shares.not_found",
+            Self::TitlesNotFound => "titles.not_found",
             Self::ToolLocalOnly => "tool.local_only",
             Self::ToolUnknown => "tool.unknown",
             Self::UsersNotFound => "users.not_found",
