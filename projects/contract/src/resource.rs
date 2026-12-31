@@ -161,8 +161,8 @@ pub struct StdinField {
     pub flag: &'static str,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, serde::Deserialize)]
-#[serde(untagged)]
+#[derive::orca_struct(partial_eq, no_schema, verbatim)]
+#[orca(untagged)]
 pub enum ColumnValue {
     Null,
     Bool(bool),
