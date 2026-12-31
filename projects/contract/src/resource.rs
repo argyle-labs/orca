@@ -161,16 +161,56 @@ pub struct StdinField {
     pub flag: &'static str,
 }
 
+#[derive::orca_struct(partial_eq, no_schema, verbatim)]
+#[orca(untagged)]
+pub enum ColumnValue {
+    Null,
+    Bool(bool),
+    Integer(i64),
+    Real(f64),
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColumnMatch {
+    Equals(ColumnValue),
+    Present(bool),
+}
+
+impl ColumnMatch {
+    #[must_use]
+    pub fn equals<V: Serialize>(wanted: &V) -> Option<Self> {
+        let text = serde_json::to_string(wanted).ok()?;
+        serde_json::from_str(&text).ok().map(Self::Equals)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SortColumn {
+    pub name: &'static str,
+    pub folded: bool,
+}
+
 pub trait Filterable<T> {
+    const SEARCH_COLUMNS: Option<&'static [&'static str]> = None;
+
     fn matches(&self, item: &T) -> bool;
 
     fn searched(_item: &T) -> Vec<&str> {
         Vec::new()
     }
+
+    fn columns(&self) -> Option<Vec<(&'static str, ColumnMatch)>> {
+        None
+    }
 }
 
 pub trait Sortable<T>: Copy {
     const DEFAULT: Option<Self> = None;
+
+    fn column(self) -> Option<SortColumn> {
+        None
+    }
 
     fn compare(self, a: &T, b: &T) -> Ordering;
 
@@ -227,6 +267,16 @@ pub type Listed<T> = (Vec<T>, Vec<Finding>);
 
 pub trait ResourceStore<T>: Send + Sync + 'static {
     fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<T>>>;
+
+    fn page<R: Resource<Item = T>>(
+        query: Query<R>,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Page<T>>> {
+        Box::pin(async move {
+            let (items, findings) = Self::all(ctx).await?;
+            Ok(crate::paging::paged::<R>(items, &query).with_findings(findings))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -404,8 +454,7 @@ pub trait Resource: ResourceDecl {
     fn list(query: Query<Self>, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
         Box::pin(async move {
             Self::require(Method::List)?;
-            let (items, findings) = <Self::Store as ResourceStore<Self::Item>>::all(ctx).await?;
-            Ok(crate::paging::paged::<Self>(items, &query).with_findings(findings))
+            <Self::Store as ResourceStore<Self::Item>>::page::<Self>(query, ctx).await
         })
     }
 
@@ -477,6 +526,18 @@ pub trait SubResource: SubResourceDecl {
         body: Self::Body,
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self::Output>>>;
+}
+
+pub trait SubList: SubResourceDecl {
+    type Of: Resource;
+    type Item: ResourceData;
+    const READ_ROLE: &'static str = "admin";
+
+    fn list(
+        key: <Self::Of as Resource>::Key,
+        page: crate::paging::PageParams,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Page<Self::Item>>>;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

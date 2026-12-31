@@ -29,20 +29,8 @@ const DESIRED_SQL: &str = "CREATE TABLE IF NOT EXISTS provided_desired (
     PRIMARY KEY (kind, name)
 )";
 
-const IDS_SQL: &str = "CREATE TABLE IF NOT EXISTS provided_ids (
-    kind TEXT NOT NULL,
-    id TEXT NOT NULL,
-    name TEXT NOT NULL,
-    PRIMARY KEY (kind, id),
-    UNIQUE (kind, name)
-)";
-
 inventory::submit! {
     macro_runtime::SchemaFragment { name: "provided_desired", sql: DESIRED_SQL }
-}
-
-inventory::submit! {
-    macro_runtime::SchemaFragment { name: "provided_ids", sql: IDS_SQL }
 }
 
 pub(crate) struct ProvidedCache<T> {
@@ -301,42 +289,10 @@ fn record<P: Provided>(name: &str, next: Option<&P::Spec>) -> Result<()> {
     })
 }
 
-fn known_ids<P: Provided>() -> Result<HashMap<String, Id>> {
-    db::pool::Db::process().read(|conn| {
-        let mut stmt = conn.prepare("SELECT name, id FROM provided_ids WHERE kind = ?1")?;
-        let rows = stmt
-            .query_map([P::NAME], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter()
-            .map(|(name, id)| Ok((name, id.parse()?)))
-            .collect()
-    })
-}
-
 fn identified<'a, P: Provided>(
     names: impl IntoIterator<Item = &'a str>,
 ) -> Result<HashMap<String, Id>> {
-    let known = known_ids::<P>()?;
-    let unseen: Vec<&str> = names
-        .into_iter()
-        .filter(|name| !known.contains_key(*name))
-        .collect();
-    if unseen.is_empty() {
-        return Ok(known);
-    }
-    db::pool::Db::process().write(|conn| {
-        for name in &unseen {
-            conn.execute(
-                "INSERT INTO provided_ids (kind, id, name) VALUES (?1, ?2, ?3) \
-                 ON CONFLICT(kind, name) DO NOTHING",
-                params![P::NAME, Id::mint().as_str(), name],
-            )?;
-        }
-        Ok(())
-    })?;
-    known_ids::<P>()
+    db::stable_ids::identified(P::NAME, names)
 }
 
 fn id_for<P: Provided>(name: &str) -> Result<Id> {
@@ -346,34 +302,15 @@ fn id_for<P: Provided>(name: &str) -> Result<Id> {
 }
 
 pub(crate) fn name_of<P: Provided>(id: &Id) -> Result<String> {
-    known_ids::<P>()?
-        .into_iter()
-        .find_map(|(name, known)| (known == *id).then_some(name))
-        .ok_or_else(|| not_found::<P>(id))
+    db::stable_ids::name_of(P::NAME, id)?.ok_or_else(|| not_found::<P>(id))
 }
 
 fn renamed<P: Provided>(from: &str, to: &str) -> Result<()> {
-    db::pool::Db::process().write(|conn| {
-        conn.execute(
-            "DELETE FROM provided_ids WHERE kind = ?1 AND name = ?2",
-            params![P::NAME, to],
-        )?;
-        conn.execute(
-            "UPDATE provided_ids SET name = ?3 WHERE kind = ?1 AND name = ?2",
-            params![P::NAME, from, to],
-        )?;
-        Ok(())
-    })
+    db::stable_ids::rename(P::NAME, from, to)
 }
 
 fn forgotten<P: Provided>(name: &str) -> Result<()> {
-    db::pool::Db::process().write(|conn| {
-        conn.execute(
-            "DELETE FROM provided_ids WHERE kind = ?1 AND name = ?2",
-            params![P::NAME, name],
-        )?;
-        Ok(())
-    })
+    db::stable_ids::forget(P::NAME, name)
 }
 
 fn served<P: Provided>(

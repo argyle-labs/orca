@@ -1851,7 +1851,7 @@ impl MeshInstance {
 }
 
 fn may_read_alerts(ctx: &contract::ToolCtx) -> bool {
-    let required = dispatch::required_role("notify.list").unwrap_or("super-admin");
+    let required = dispatch::required_role("alerts.list").unwrap_or("super-admin");
     ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies(required))
 }
 
@@ -4132,7 +4132,7 @@ mod mesh_snapshot_tests {
                 },
             )
         };
-        let required = dispatch::required_role("notify.list").unwrap_or("super-admin");
+        let required = dispatch::required_role("alerts.list").unwrap_or("super-admin");
         for role in ["read-only", "user", "admin", "super-admin"] {
             let admitted = contract::CallerIdentity {
                 user_id: format!("u-{role}"),

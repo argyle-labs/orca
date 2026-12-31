@@ -16,10 +16,10 @@ const fn map_severity(s: SourceSeverity) -> NotifySeverity {
 
 fn map_fix(f: FixLink) -> Fix {
     Fix {
-        url: f.url,
+        url: f.url.and_then(|u| u.parse().ok()),
         provider: f.provider,
         repair_id: f.repair_id,
-        unit: f.unit,
+        unit: f.unit.as_deref().and_then(contract::unit::UnitId::of_path),
         action: f.action,
     }
 }
@@ -94,9 +94,9 @@ fn ingest_one(source: &str, polled: Result<Vec<Ingested>>) -> Result<SourceInges
         out.raised.push(key);
     }
 
-    let active = store::list(store::ListFilter {
+    let active = store::list(&store::AlertFilter {
         state: Some(State::Active),
-        audience: None,
+        ..store::AlertFilter::default()
     })?;
     let stale: Vec<String> = active
         .into_iter()

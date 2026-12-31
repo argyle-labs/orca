@@ -216,7 +216,7 @@ gate wired into the reconcile (1.1) and reboot (1.2) paths.
 mesh-wide **share/mount desired-state model landed** (rc.47, orca #187): two
 replicated entities — Share (defined once, mesh-wide) and Mount (per-host desired
 placement) — plus a convergence loop that materializes each host's own mounts.
-Surface is `storage.share.*` / `storage.mount.*`, wired via
+Surface is the `shares` resource and `storage.mount.*`, wired via
 `#[endpoint_resource]` in `projects/system/src/{shares,mounts}.rs` (the mount
 imperatives fold onto `storage.mount.update{action=apply|unmount|recover}` and
 capacity onto `storage.detail{view=usage}` in `storage_tools.rs`); the

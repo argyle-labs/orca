@@ -34,7 +34,6 @@ fn system_surface_is_collapsed() {
         "system.uninstall",
         "system.build",
         "system.serve_release",
-        "system.logs",
         "system.history",
     ] {
         assert!(names.contains(&present), "missing `{present}`: {names:?}");
@@ -50,6 +49,7 @@ fn system_surface_is_collapsed() {
         "system.create",
         "system.delete",
         "system.kill",
+        "system.logs",
         "setting.plan",
     ] {
         assert!(!names.contains(&gone), "`{gone}` should be gone: {names:?}");
@@ -83,8 +83,8 @@ fn service_surface_is_collapsed() {
 }
 
 #[test]
-fn notify_list_is_registered_so_roster_alerts_have_a_gate() {
-    assert!(dispatch::required_role("notify.list").is_some());
+fn alerts_list_is_registered_so_roster_alerts_have_a_gate() {
+    assert!(dispatch::required_role("alerts.list").is_some());
 }
 
 #[test]
@@ -136,9 +136,8 @@ fn storage_surface_is_collapsed() {
     assert!(names.contains(&"storage.detail"), "{names:?}");
     assert!(names.contains(&"storage.mount.create"), "{names:?}");
     assert!(names.contains(&"storage.mount.update"), "{names:?}");
-    assert!(names.contains(&"storage.share.list"), "{names:?}");
-    assert!(names.contains(&"storage.share.create"), "{names:?}");
-    assert!(names.contains(&"storage.share.update"), "{names:?}");
+    assert!(names.contains(&"shares.list"), "{names:?}");
+    assert!(names.contains(&"shares.patch"), "{names:?}");
     for gone in [
         "storage.shares",
         "storage.usage",
@@ -148,6 +147,8 @@ fn storage_surface_is_collapsed() {
         "storage_mount.list",
         "storage_mount.create",
         "storage_share.list",
+        "storage.share.list",
+        "storage.share.update",
         "mount.list",
         "mount.create",
     ] {
@@ -162,7 +163,7 @@ fn phase5_service_ish_domains_are_collapsed() {
         .map(|e| e.name)
         .collect();
     for present in [
-        "notify.list",
+        "alerts.list",
         "notify.create",
         "notify.update",
         "db.detail",
@@ -187,6 +188,7 @@ fn phase5_service_ish_domains_are_collapsed() {
         "notify.dismiss",
         "notify.suppress",
         "notify.sync_diagnostics",
+        "notify.list",
         "db.stats",
         "db.compact",
         "db.sweep",

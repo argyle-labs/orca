@@ -7,13 +7,13 @@ about the runner through the `runner_host` seam.
 
 ```sh
 orca ci runner env set --set KEY=VALUE --unset OTHER --endpoint <forge-endpoint> --dry-run
-orca plan apply --plan-id <id>
+orca activities patch --id <planId> --state completed
 ```
 
 `--set` and `--unset` repeat. `--dry-run` returns a plan: one change per key
 (`set`, `changed` or `unset`) and the restart. Without it the verb applies.
 Values never appear in the plan, its recorded inputs or the report; only the
-key and the kind of change do. `plan.apply` replays the original call through
+key and the kind of change do. `activities.patch` replays the original call through
 the tool registry, so `ci.runner.env.set`'s own `admin` role check runs again,
 and only the user who made the plan may apply it.
 

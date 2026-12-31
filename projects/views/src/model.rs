@@ -301,29 +301,6 @@ pub struct PlanView {
     pub expires_at: i64,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
-pub enum LogLevel {
-    Info,
-    Warn,
-    Error,
-}
-
-#[derive::orca_struct(eq)]
-#[orca(deny_unknown)]
-pub struct LogEntry {
-    pub at: i64,
-    pub level: Option<LogLevel>,
-    pub text: RichText,
-}
-
-#[derive::orca_struct(eq)]
-#[orca(deny_unknown)]
-pub struct LogView {
-    pub subject: Ref,
-    pub title: RichText,
-    pub lines: Vec<LogEntry>,
-}
-
 #[derive::orca_struct(partial_eq)]
 #[orca(deny_unknown)]
 pub struct Progress {

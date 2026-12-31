@@ -39,7 +39,7 @@ impl PlannedChange {
 #[derive::orca_struct(
     eq,
     default,
-    description = "What the operator must do before `plan.apply` runs the plan."
+    description = "What the operator must do before `activities.patch` runs the plan."
 )]
 #[orca(tag = "kind")]
 pub enum Confirmation {
@@ -47,14 +47,14 @@ pub enum Confirmation {
     #[orca(description = "A plain confirm.")]
     Click,
     #[orca(
-        description = "Type `phrase` exactly and pass it to `plan.apply` as `confirmation`. The server compares; a client never does. `plan.apply` enforces it, and refusals; calling the verb directly without `dryRun` does not."
+        description = "Type `phrase` exactly and pass it to `activities.patch` as `confirmation`. The server compares; a client never does. `activities.patch` enforces it, and refusals; calling the verb directly without `dryRun` does not."
     )]
     Typed { phrase: String },
 }
 
 #[derive::orca_struct(
     eq,
-    description = "Why part of a plan cannot be applied. A plan with refusals can be shown but `plan.apply` refuses it."
+    description = "Why part of a plan cannot be applied. A plan with refusals can be shown but `activities.patch` refuses it."
 )]
 pub struct PlanRefusal {
     #[orca(description = "The target the refusal is about.")]
@@ -90,7 +90,7 @@ pub struct ExecutionPlan {
     pub how_to_execute: String,
     #[orca(
         optional,
-        description = "Pass to `plan.apply` to run exactly this plan. Absent when the plan was not recorded, e.g. on a nested call."
+        description = "Pass to `activities.patch` to run exactly this plan. Absent when the plan was not recorded, e.g. on a nested call."
     )]
     pub plan_id: Option<utils::id::Id>,
     #[orca(default)]
@@ -99,7 +99,7 @@ pub struct ExecutionPlan {
     pub confirmation: Confirmation,
     #[orca(
         optional,
-        description = "Unix milliseconds after which `plan.apply` answers `plan_expired`."
+        description = "Unix milliseconds after which `activities.patch` answers `plan_expired`."
     )]
     pub expires_at_ms: Option<i64>,
     #[orca(default)]
@@ -111,7 +111,7 @@ pub struct ExecutionPlan {
     pub reaches: Vec<String>,
     #[orca(
         optional,
-        description = "The exact args `plan.apply` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args."
+        description = "The exact args `activities.patch` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args."
     )]
     pub replay: Option<JsonAny>,
 }
@@ -127,7 +127,7 @@ impl ExecutionPlan {
             detailed: false,
             inputs: scrub::redact_json(inputs.0).into(),
             how_to_execute: format!(
-                "pass `planId` to `plan.apply`, or re-invoke {tool} without `dryRun`"
+                "pass `planId` to `activities.patch`, or re-invoke {tool} without `dryRun`"
             ),
             plan_id: None,
             risk: Risk::default(),
@@ -314,7 +314,7 @@ mod tests {
                 { "path": "/mnt/b", "nested": { "refresh_token": "CANARY-VALUE-12345" } },
             ],
         });
-        let p = ExecutionPlan::generic("storage.share.create", inputs.into());
+        let p = ExecutionPlan::generic("shares.create", inputs.into());
         let text = serde_json::to_string(&p).expect("serialize plan");
         assert!(
             !text.contains("CANARY-VALUE-12345"),
@@ -353,7 +353,7 @@ mod tests {
 
     #[test]
     fn plan_round_trips_and_keeps_dry_run_visible() {
-        let p = ExecutionPlan::generic("storage.share.delete", JsonAny::default());
+        let p = ExecutionPlan::generic("shares.delete", JsonAny::default());
         let json = serde_json::to_string(&p).unwrap();
         assert!(json.contains("\"dryRun\":true"), "got {json}");
         let back: ExecutionPlan = serde_json::from_str(&json).unwrap();

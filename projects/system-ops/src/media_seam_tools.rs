@@ -2,11 +2,9 @@ use std::sync::Arc;
 
 use derive_tool::orca_tool;
 use plugin_toolkit::media::{
-    self, AddRequest, BlocklistRequest, Collection, CollectionKind, CollectionQuery, CollectionSet,
-    DedupeRequest, ImportRequest, LibraryState, MaintenanceReport, MediaBackend, MediaCapability,
-    MediaError, MediaIdentity, MediaMutation, MediaScanRequest, Metadata, MetadataSet, ParityEntry,
-    ParityRequest, QualityPolicy, ReleaseRef, RenumberRequest, RequestStatus, Scope,
-    SeriesAuditRequest, SeriesGapReport, SkipRequest, WantedSearchRequest,
+    self, DedupeRequest, LibraryState, MaintenanceReport, MediaBackend, MediaCapability,
+    MediaError, MediaIdentity, MediaMutation, MediaScanRequest, ParityEntry, ParityRequest,
+    RenumberRequest, Scope, SeriesAuditRequest,
 };
 
 use crate::media_tools::{parse_external_id, parse_media_type};
@@ -119,17 +117,6 @@ fn scope(
     })
 }
 
-fn parse_kind(s: &str) -> anyhow::Result<CollectionKind> {
-    match s {
-        "collection" => Ok(CollectionKind::Collection),
-        "series" => Ok(CollectionKind::Series),
-        "readlist" => Ok(CollectionKind::Readlist),
-        other => Err(anyhow::anyhow!(
-            "unknown collection kind `{other}` (expected one of: collection, series, readlist)"
-        )),
-    }
-}
-
 #[derive::orca_struct(args, no_clone)]
 #[orca(default)]
 pub struct MediaScopeArgs {
@@ -203,371 +190,6 @@ async fn media_library_dedupe(
 
 #[derive::orca_struct(args, no_clone)]
 #[orca(default)]
-pub struct MediaCollectionListArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose servers are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Return only this backend-local collection. Omit to list.")]
-    pub collection: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Only this kind: `collection`, `series` or `readlist`.")]
-    pub kind: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9aac-77e2-b420-1243f2d8320e",
-    domain = "media.collection",
-    verb = "list",
-    description = "Collections, series and reading lists each server holds, with identity-keyed ordered members."
-)]
-async fn media_collection_list(
-    args: MediaCollectionListArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<Vec<Collection>>> {
-    let query = CollectionQuery {
-        id: args.collection,
-        kind: args.kind.as_deref().map(parse_kind).transpose()?,
-    };
-    fan_out!(args, [Collections], |b| b.collection_get(&query))
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaCollectionSetArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose servers are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Write only to this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Backend-local collection to update. Omit to create.")]
-    pub collection: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Collection display name.")]
-    pub name: String,
-    #[arg(long)]
-    #[orca(description = "`collection`, `series` or `readlist`.")]
-    pub kind: String,
-    #[arg(long = "member")]
-    #[orca(
-        description = "Member by external id `<source>:<id>`, in order. Repeatable; the full ordered membership."
-    )]
-    pub member: Vec<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9aad-792e-83d1-46faf3f5ece5",
-    domain = "media.collection",
-    verb = "set",
-    description = "Create or replace a collection, series or reading list: its name, kind and full ordered membership, keyed by external id so it survives a re-scan."
-)]
-async fn media_collection_set(
-    args: MediaCollectionSetArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<MediaMutation>> {
-    let items = args
-        .member
-        .iter()
-        .map(|m| identity(std::slice::from_ref(m), None))
-        .collect::<anyhow::Result<_>>()?;
-    let req = CollectionSet {
-        collection: Collection {
-            id: args.collection.unwrap_or_default(),
-            name: args.name,
-            kind: parse_kind(&args.kind)?,
-            items,
-        },
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args, [Collections], |b| b.collection_set(&req))
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaItemArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose backends are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long = "id")]
-    #[orca(description = "External id `<source>:<id>` of the item. Repeatable.")]
-    pub ids: Vec<String>,
-    #[arg(long)]
-    #[orca(description = "Title of the item.")]
-    pub title: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9aae-7c6d-a6a2-50c35c3ff837",
-    domain = "media.metadata",
-    verb = "get",
-    description = "An item's generic key/value metadata as each server holds it."
-)]
-async fn media_metadata_get(
-    args: MediaItemArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<Metadata>> {
-    let who = identity(&args.ids, args.title)?;
-    fan_out!(args, [Metadata], |b| b.metadata_get(&who))
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaMetadataSetArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose servers are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Write only to this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long = "id")]
-    #[orca(description = "External id `<source>:<id>` of the item. Repeatable.")]
-    pub ids: Vec<String>,
-    #[arg(long)]
-    #[orca(description = "Title of the item.")]
-    pub title: Option<String>,
-    #[arg(long = "field")]
-    #[orca(
-        description = "Metadata field as `key=value` (`title`, `sort_title`, `series`, `series_index`, `summary`, …). Repeatable."
-    )]
-    pub field: Vec<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9aaf-7020-a981-108f507730ae",
-    domain = "media.metadata",
-    verb = "set",
-    description = "Set generic key/value metadata fields on an item; each server maps the keys onto its own fields."
-)]
-async fn media_metadata_set(
-    args: MediaMetadataSetArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<MediaMutation>> {
-    let fields = args
-        .field
-        .iter()
-        .map(|f| {
-            f.split_once('=')
-                .map(|(k, v)| (k.trim().to_owned(), v.to_owned()))
-                .ok_or_else(|| anyhow::anyhow!("`--field` must be `key=value`, got `{f}`"))
-        })
-        .collect::<anyhow::Result<_>>()?;
-    let req = MetadataSet {
-        metadata: Metadata {
-            identity: identity(&args.ids, args.title)?,
-            fields,
-        },
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args, [Metadata], |b| b.metadata_set(&req))
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaWantArgs {
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub item: MediaItemArgs,
-    #[arg(long)]
-    #[orca(description = "Search immediately instead of only monitoring.")]
-    pub search_now: bool,
-    #[arg(long = "prefer")]
-    #[orca(description = "Preferred quality/format token, best first. Repeatable.")]
-    pub prefer: Vec<String>,
-    #[arg(long = "reject")]
-    #[orca(description = "Quality/format token never to grab. Repeatable.")]
-    pub reject: Vec<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9ab0-72dc-af2c-bc20781d0206",
-    domain = "media.unit",
-    verb = "want",
-    description = "Mark an item wanted on every acquirer of the media type (or `--backend` only), under a quality/format policy. Returns each acquirer's edition-normalized status."
-)]
-async fn media_unit_want(
-    args: MediaWantArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<RequestStatus>> {
-    let req = AddRequest {
-        identity: identity(&args.item.ids, args.item.title)?,
-        quality: QualityPolicy {
-            preferred: args.prefer,
-            reject: args.reject,
-            upgrade_until_met: false,
-        },
-        search_now: args.search_now,
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args.item, [Want], |b| b.want(&req))
-}
-
-#[orca_tool(
-    id = "01a2ae58-9ab1-7a22-9aa9-360e8ea8460f",
-    domain = "media.unit",
-    verb = "skip",
-    description = "Stop wanting an item on every acquirer of the media type (or `--backend` only). Already-held copies are kept."
-)]
-async fn media_unit_skip(
-    args: MediaItemArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<RequestStatus>> {
-    let req = SkipRequest {
-        identity: identity(&args.ids, args.title)?,
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args, [Skip], |b| b.skip(&req))
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaOptionalItemArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose acquirers are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long = "id")]
-    #[orca(description = "External id `<source>:<id>` of the item. Repeatable. Omit for all.")]
-    pub ids: Vec<String>,
-    #[arg(long)]
-    #[orca(description = "Title of the item. Omit for all.")]
-    pub title: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9ab2-7038-8c38-278d74a58ecd",
-    domain = "media.unit",
-    verb = "import",
-    description = "Import completed-but-unimported downloads on every acquirer of the media type (or `--backend` only), for one item or all."
-)]
-async fn media_unit_import(
-    args: MediaOptionalItemArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<MediaMutation>> {
-    let req = ImportRequest {
-        identity: if args.ids.is_empty() && args.title.is_none() {
-            None
-        } else {
-            Some(identity(&args.ids, args.title)?)
-        },
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args, [ImportTrigger], |b| b.import_trigger(&req))
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaBlocklistArgs {
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub item: MediaItemArgs,
-    #[arg(long)]
-    #[orca(description = "Acquirer-local id of the bad release.")]
-    pub release: String,
-    #[arg(long)]
-    #[orca(description = "Release title, when known.")]
-    pub release_title: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Indexer/source of the release, when known.")]
-    pub release_source: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9ab3-7d97-afb0-c9578fe2478e",
-    domain = "media.unit",
-    verb = "blocklist",
-    description = "Blocklist a bad release for an item so it is never grabbed again, then re-search."
-)]
-async fn media_unit_blocklist(
-    args: MediaBlocklistArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<RequestStatus>> {
-    let req = BlocklistRequest {
-        identity: identity(&args.item.ids, args.item.title)?,
-        release: ReleaseRef {
-            id: args.release,
-            title: args.release_title,
-            source: args.release_source,
-        },
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args.item, [Blocklist], |b| b.blocklist(&req))
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaTypeArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose backends are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9ab4-718b-99d1-441fdfaac686",
-    domain = "media.wanted",
-    verb = "list",
-    description = "Every item each acquirer of the media type currently wants, with its edition-normalized status."
-)]
-async fn media_wanted_list(
-    args: MediaTypeArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<Vec<RequestStatus>>> {
-    fan_out!(args, [WantedList], |b| b.wanted_list())
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaWantedSearchArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose acquirers are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long = "id")]
-    #[orca(
-        description = "Search only this item, by external id `<source>:<id>`. Repeatable, one item each. Omit for everything wanted."
-    )]
-    pub ids: Vec<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9ab5-78b2-9a66-38e247c691fc",
-    domain = "media.wanted",
-    verb = "search",
-    role = "admin",
-    core_planned = true,
-    description = "Run a search for wanted items on every acquirer of the media type (or `--backend` only): the listed items, or everything wanted."
-)]
-async fn media_wanted_search(
-    args: MediaWantedSearchArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<MediaMutation>> {
-    let req = WantedSearchRequest {
-        identities: args
-            .ids
-            .iter()
-            .map(|i| identity(std::slice::from_ref(i), None))
-            .collect::<anyhow::Result<_>>()?,
-        dry_run: ctx.dry_run(),
-    };
-    fan_out!(args, [WantedSearch], |b| b.wanted_search(&req))
-}
-
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
 pub struct MediaSeriesArgs {
     #[arg(long)]
     #[orca(description = "Media type whose backends are asked.")]
@@ -576,24 +198,8 @@ pub struct MediaSeriesArgs {
     #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
     pub backend: Option<String>,
     #[arg(long)]
-    #[orca(description = "Series name (case-insensitive). Omit to audit every series.")]
+    #[orca(description = "Series name (case-insensitive).")]
     pub series: Option<String>,
-}
-
-#[orca_tool(
-    id = "01a2ae58-9ab6-77d3-861a-5f1b8098707c",
-    domain = "media.series",
-    verb = "audit",
-    description = "Sequence gaps per series as each backend holds it: missing numbers, unnumbered entries, completeness. Any backend that contributes units is audited from them unless it supplies its own audit."
-)]
-async fn media_series_audit(
-    args: MediaSeriesArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<Vec<SeriesGapReport>>> {
-    let req = SeriesAuditRequest {
-        series: args.series,
-    };
-    fan_out!(args, [SeriesAudit, Units], |b| b.series_audit(&req))
 }
 
 #[orca_tool(
@@ -615,36 +221,90 @@ async fn media_series_renumber(
     fan_out!(args, [Renumber], |b| b.renumber(&req))
 }
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct MediaParityArgs {
-    #[arg(long)]
-    #[orca(description = "Media type whose backends are asked.")]
-    pub media_type: String,
-    #[arg(long)]
-    #[orca(description = "Ask only this backend. Omit to fan out to every capable backend.")]
-    pub backend: Option<String>,
-    #[arg(long = "format")]
-    #[orca(
-        description = "Format/quality token every item should exist in (`epub`, `m4b`, `1080p`). Repeatable. Omit for the backend's own full set."
-    )]
-    pub format: Vec<String>,
+pub const SERIES_AUDIT: &str = contract::diagnostics::audits::MEDIA_SERIES;
+pub const PARITY_AUDIT: &str = contract::diagnostics::audits::MEDIA_PARITY;
+
+fn capable(caps: &[MediaCapability]) -> Vec<Arc<dyn MediaBackend>> {
+    media::backends()
+        .into_iter()
+        .filter(|b| caps.iter().any(|c| b.supports(*c)))
+        .collect()
 }
 
-#[orca_tool(
-    id = "01a2ae58-9ab8-7704-b270-7e7f51a56098",
-    domain = "media.parity",
-    verb = "audit",
-    description = "Cross-format availability: per item, which formats each backend holds and which requested formats are missing."
-)]
-async fn media_parity_audit(
-    args: MediaParityArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<MediaFanOut<Vec<ParityEntry>>> {
-    let req = ParityRequest {
-        formats: args.format,
-    };
-    fan_out!(args, [Parity], |b| b.parity(&req))
+#[must_use]
+pub fn identity_key(id: &media::ExternalId) -> String {
+    format!("{}:{}", id.source, id.id)
+}
+
+fn series_findings()
+-> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let req = SeriesAuditRequest { series: None };
+        let mut out = Vec::new();
+        for b in capable(&[MediaCapability::SeriesAudit, MediaCapability::Units]) {
+            let reports = b
+                .series_audit(&req)
+                .await
+                .map_err(|e| anyhow::anyhow!("{}: {e}", b.name()))?;
+            out.extend(reports.into_iter().filter(|r| !r.complete).map(|r| {
+                contract::diagnostics::finding(
+                    SERIES_AUDIT,
+                    format!("{}/{}", r.series.to_lowercase(), b.name()),
+                    contract::diagnostics::Severity::Warn,
+                    format!(
+                        "{} misses {} entries on {}",
+                        r.series,
+                        r.missing_count,
+                        b.name()
+                    ),
+                    format!("{} held, {} unnumbered", r.entries, r.unnumbered.len()),
+                )
+            }));
+        }
+        Ok(out)
+    })
+}
+
+fn parity_findings()
+-> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let req = ParityRequest {
+            formats: Vec::new(),
+        };
+        let mut out = Vec::new();
+        for b in capable(&[MediaCapability::Parity]) {
+            let entries: Vec<ParityEntry> = b
+                .parity(&req)
+                .await
+                .map_err(|e| anyhow::anyhow!("{}: {e}", b.name()))?;
+            out.extend(
+                entries
+                    .into_iter()
+                    .filter(|e| !e.missing.is_empty())
+                    .filter_map(|e| {
+                        let key = e.identity.external_ids.first().map(identity_key)?;
+                        Some(contract::diagnostics::finding(
+                            PARITY_AUDIT,
+                            format!("{key}/{}", b.name()),
+                            contract::diagnostics::Severity::Warn,
+                            format!(
+                                "{} lacks {} on {}",
+                                e.identity.title,
+                                e.missing.join(", "),
+                                b.name()
+                            ),
+                            format!("held: {}", e.held.join(", ")),
+                        ))
+                    }),
+            );
+        }
+        Ok(out)
+    })
+}
+
+pub fn register_audits() {
+    contract::diagnostics::register_audit(SERIES_AUDIT, series_findings);
+    contract::diagnostics::register_audit(PARITY_AUDIT, parity_findings);
 }
 
 #[cfg(test)]
@@ -674,17 +334,5 @@ mod tests {
         assert!(identity(&[], None).is_err());
         assert!(identity(&["bad".into()], None).is_err());
         assert_eq!(identity(&[], Some("T".into())).unwrap().title, "T");
-    }
-
-    #[test]
-    fn collection_kinds_parse() {
-        for (s, k) in [
-            ("collection", CollectionKind::Collection),
-            ("series", CollectionKind::Series),
-            ("readlist", CollectionKind::Readlist),
-        ] {
-            assert_eq!(parse_kind(s).unwrap(), k);
-        }
-        assert!(parse_kind("shelf").is_err());
     }
 }

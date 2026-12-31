@@ -171,7 +171,7 @@ async fn account_credential_reveal(
     risk = "medium",
     core_planned = true,
     data_mutation = false,
-    description = "Rotate one app account's credential: a new value is stored, applied in the app, and verified. Its owner, signed in themselves, or an admin may rotate it. The new value is returned once, in this answer, and is never kept in a plan. dryRun returns the plan to pass to plan.apply."
+    description = "Rotate one app account's credential: a new value is stored, applied in the app, and verified. Its owner, signed in themselves, or an admin may rotate it. The new value is returned once, in this answer, and is never kept in a plan. dryRun returns the plan to pass to activities.patch."
 )]
 async fn account_credential_rotate(
     args: AccountCredentialArgs,

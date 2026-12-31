@@ -300,10 +300,6 @@ async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
             "plugin.update",
             serde_json::json!({ "name": "docker", "dryRun": true }),
         ),
-        (
-            "storage.share.repair-permissions",
-            serde_json::json!({ "path": "/mnt/none", "apply": true, "dryRun": true }),
-        ),
     ];
     for (tool, args) in cases {
         let (ctx, spy) = peered_ctx(serde_json::json!({}));

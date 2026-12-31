@@ -95,7 +95,7 @@ pub fn remedies(s: &LatencySnapshot, budget: &LatencyBudget) -> Vec<contract::Re
                         "Find the busy loop",
                         "Repeated warnings in this system's log name the sync, plugin, or audit work that is holding the database lock.",
                     )
-                    .command("orca system logs")
+                    .command("orca workloads logs list --id <this system>")
                     .step(
                         "Check plugin restarts",
                         "A plugin that keeps restarting shows its load error here; update or remove it.",

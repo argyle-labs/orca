@@ -1,4 +1,3 @@
-use derive_tool::orca_tool;
 use plugin_toolkit::process::{Command, Output};
 use std::time::Duration;
 
@@ -287,20 +286,6 @@ async fn run_journalctl(
     into_output(&output, cap)
 }
 
-#[orca_tool(
-    id = "0a094309-eb39-7e5d-8eda-18dacab568dc",
-    domain = "system.journal",
-    verb = "read",
-    role = "admin",
-    description = "Read this host's systemd journal (or a peer's via `--peer`), filtered by unit, time window, priority, and a message pattern. Returns at most 1000 entries, oldest first, with secrets redacted."
-)]
-async fn system_journal_read(
-    args: JournalReadArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<JournalReadOutput> {
-    read(&args).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -320,26 +305,6 @@ mod tests {
             stdout: stdout.as_bytes().to_vec(),
             stderr: stderr.as_bytes().to_vec(),
         }
-    }
-
-    #[test]
-    fn journal_read_requires_the_admin_role() {
-        assert_eq!(
-            dispatch::required_role("system.journal.read"),
-            Some("admin")
-        );
-    }
-
-    #[tokio::test]
-    async fn a_read_caller_is_refused_without_naming_the_role() {
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = crate::test_caller::ctx_as(dir.path(), "read");
-        let err = dispatch::dispatch("system.journal.read", serde_json::json!({}), &ctx)
-            .await
-            .unwrap_err()
-            .to_string();
-        assert!(err.contains("permission denied"), "{err}");
-        assert!(!err.contains("admin"), "{err}");
     }
 
     #[test]

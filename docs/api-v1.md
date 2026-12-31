@@ -61,6 +61,14 @@ and `findings`. A finding has an `id`, a `cause` and `remediation` (the steps
 or actions that resolve it). A finding about one item sits on that item; a
 finding about the whole collection sits on the page's `findings`.
 
+An item's health also carries every open alert an [audit](#audits) raised about
+it, read from the local alert table: shares from `storage-replication` (by the
+share's `replication`), titles from `media-series` (by series name) and
+`media-parity` (by external id), and workloads from `container-publish` and
+`backup-safety` (by workload name) and `disk-logs` (by member name). An open
+alert turns an `ok` item `degraded`; the alert clears on the audit pass after
+its cause is fixed.
+
 ### Watch
 
 `Change<T>` (`cursor`, `op`: `upsert`/`delete`/`leave`/`resync`, `value`) is the
@@ -103,6 +111,18 @@ machines, guests, containers, cloud and external services. Fields: `id`,
 their resolved `effective*` values, `areaId`, `routes`, `mounts`, `disks`,
 `hardware`, `passthrough` and `updatedAt`. Filters: `parent`, `kind`,
 `member`, `plugin`, `state`, `health`, `areaId`.
+
+`GET /v1/workloads/{id}/logs` (`workloads_logs_list`, `orca workloads logs
+list --id <id>`) pages a member's logs newest first: the orca daemon log, then
+the system journal, each line with its `source`, `level`, `unit` and `at`.
+Another member's logs are read on that member. Reading logs needs `admin`.
+
+### Sub-resource lists
+
+`tool_registry::orca_sublist!(T = "<r>" / "<sub>")` with a
+`contract::resource::SubList` impl gives `GET /v1/<r>/{id}/<sub>`, the MCP tool
+`<r>_<sub>_list` and `orca <r> <sub> list --id <id>`, taking `cursor` and
+`limit` and returning a `Page`.
 
 ## Route
 
@@ -238,6 +258,178 @@ list, get, create, patch, bulk patch, delete.
 with an empty `apiKey` removes the stored key. An `anthropic` model without a
 key carries the finding `models.no_api_key`. Filters: `name`, `provider`,
 `isDefault`, `enabled`, `health`.
+
+## Share
+
+Collection `shares`: `/v1/shares`, `shares_<verb>`, `orca shares <verb>`;
+list, get, create, patch, bulk patch, delete.
+
+| Field | Meaning |
+|---|---|
+| `id` | the share's UUID; a mount references it |
+| `name` | the share's unique name |
+| `backend`, `fstype`, `options` | the storage backend and how a mount mounts it |
+| `credentialMasked` | the stored credential, masked |
+| `replication` | the replication whose observed health gates failover |
+| `syncTargets` | where the share is synced to |
+| `exported` | the share is exported to every system of the fleet |
+| `routes` | the routes a mount fails over between, in order |
+| `mounts` | every placement of the share: `id`, `host`, `target`, `enabled` |
+| `enabled` | a disabled share is not mounted |
+| `repaired` | the token of the last permission repair |
+
+`credential` is write-only; a patch with an empty one removes it. A patch that
+turns a route off drains it: convergence fails clients off it and, when the
+placement's remount policy drains, this system's placements are released.
+
+`PATCH {"repair": <uuid>}` repairs permission drift on every route path served
+by the system that receives it, applying the mode and owner sibling shares
+carry. Sending a token that already ran changes nothing. A placement on this
+system whose writes are denied leaves the finding `shares.write_denied:<target>`
+on the share. A share with placements cannot be deleted. Filters: `name`,
+`backend`, `fstype`, `replication`, `exported`, `enabled`, `health`.
+
+## Title
+
+Collection `titles`: `/v1/titles`, `titles_<verb>`, `orca titles <verb>`;
+list, get, create, patch, bulk patch, delete.
+
+A title is one work merged across every media backend that contributes units,
+wanted lists or collections. Its id is stable: it is kept per media type and
+canonical external id (or title and year when it has none).
+
+| Field | Meaning |
+|---|---|
+| `id` | the title's UUID |
+| `mediaType` | `movies`, `tv`, `music`, `podcasts`, `audiobooks`, `ebooks` or `comics` |
+| `title`, `year`, `series` | what the title is |
+| `externalIds` | the canonical external ids it merges on |
+| `variants`, `sources` | the copies held and how each is served |
+| `downloadedBy`, `servedBy` | the acquirers that got it and the servers that hold it |
+| `wanted` | where the request stands across acquirers; absent when nothing wants it |
+| `collections` | the collections, series and reading lists that hold it |
+
+The list is served from a cache refreshed every 5 minutes; a write refreshes
+it. A backend that does not answer leaves `titles.backend_failed:<backend>` on
+every title.
+
+Creating a title requests it: every acquirer of its media type is asked to
+want it (`externalIds` or `title`, `prefer`, `reject`, `searchNow`). Deleting a
+title stops every acquirer wanting it; held copies are kept.
+
+A patch takes:
+
+| Change | Effect |
+|---|---|
+| `wanted` | `true` wants the title under `prefer`/`reject`, `false` stops wanting it |
+| `rescan`, `search`, `import` | a UUID token: re-read the title on every server, search every acquirer, import completed downloads. A token already run changes nothing |
+| `blocklist` | an acquirer-local release id never to grab again |
+| `metadata` | `key`/`value` fields each server maps onto its own |
+| `collections` | the names of the collections that hold the title; it joins the end of each new one, and a name no server holds is created |
+
+A failed request carries `titles.request_failed`. Filters: `mediaType`,
+`wanted`, `health`.
+
+## Activity
+
+Collection `activities`: `/v1/activities`, `activities_<verb>`, `orca
+activities <verb>`; list, get, patch, bulk patch. Reads and writes need `any`;
+`action` activities are listed and patched only by admins.
+
+An activity is something waiting on a person:
+
+- `action`: steps orca needs carried out before it retries a blocked call
+  (`steps`, `code`, `principal`, `outcome`). A pending one carries the finding
+  `activities.waiting`.
+- `plan`: a plan a dry run recorded for the caller (`changes`, `refusals`,
+  `confirmation`, `expiresAt`). Plans belong to the user who made them, expire
+  after 10 minutes and are not kept across restarts.
+
+Fields common to both: `id` (an action's id, or a plan's `planId`), `kind`,
+`state` (`pending`, `running`, `completed`, `dismissed`), `tool`, `detail`,
+`createdAt`, `updatedAt`.
+
+`PATCH {"state": "completed"}` completes an action, with `values` and
+`secretValues` as `name=value`, or applies a plan, with `confirmation` when it
+is `typed`; the reply's `result` is the output of the call that ran. A plan is
+planned again first and refused as `plan_stale` when it would now do something
+else, `plan_expired` when unknown, expired or applied, `plan_refused` with
+refusals, and `confirmation_mismatch` on a wrong phrase. `PATCH {"state":
+"dismissed"}` drops either without running anything. Filters: `kind`, `state`,
+`tool`, `health`.
+
+## Alert
+
+Collection `alerts`: `/v1/alerts`, `alerts_<verb>`, `orca alerts <verb>`;
+list, get, create, patch, bulk patch.
+
+| Field | Meaning |
+|---|---|
+| `id` | the alert's UUID |
+| `key` | a stable dedup id, e.g. `unraid:<host>:<src_id>`, `diag:<provider>:<id>`, `security:<unit>:<scanner>:<id>:<package>` |
+| `source`, `sourceRef` | where it came from, and the source's own id for dismissing it there |
+| `severity` | `info`, `warn`, `error` or `critical` |
+| `actionable`, `fix` | the user can act on it; `fix` is a `url`, a diagnostics `provider`/`repairId`, or an `action` on a `unit` |
+| `title`, `body` | what happened |
+| `audience` | `user` when it is actionable or at least `error`, else `system` |
+| `state` | `active`, `dismissed` or `suppressed` |
+| `userId` | the user it is aimed at |
+| `createdAt`, `updatedAt` | RFC 3339 times |
+
+Creating an alert raises it, keyed by `key`: raising a key again updates the
+alert and reactivates a dismissed one, and a suppressed key stays suppressed.
+A raised user alert is also sent through the notification backends.
+`PATCH {"state": "dismissed"}` acknowledges it, and dismisses it at its source
+when the source can; `suppressed` ignores it for good; `active` reactivates
+it. Security scans raise each open finding as an alert and dismiss it once
+resolved, and the diagnostics reconcile raises every open audit finding as
+an alert keyed `diag:<provider>:<id>` and dismisses it once it clears; see
+[Audits](#audits). Filters:
+`key`, `source`, `severity`, `actionable`, `audience`, `state`, `userId`.
+
+The rows live in `dismissable_notifications`, declared as a `db::table::TableRow`
+with `#[derive(SqlRow)]`; see [Table-backed resources](#table-backed-resources).
+
+## Table-backed resources
+
+A row type declares its table once:
+
+```rust
+#[derive(derive::SqlRow)]
+#[sql(table = "models", key = "id")]
+pub struct Model { ... }
+```
+
+`db::table::Table<R>` then gives `get`, `matching`, `all`, `insert`,
+`upsert`, `update`, `set` and `delete`; no caller writes SQL or holds a
+connection. Each field maps through its `ToSql`/`FromSql`; `db::text_column!`
+stores a string enum and `db::json_column!` a JSON value. `#[sql(read_only)]`
+marks a column the database fills. `#[sql(resource)]` also implements the
+resource's `ResourceStore`, so its list, filter, sort and paging come from the
+generated `Filter` and `SortKey` and run in SQL: each filter field is a bound
+`WHERE` term, `q` is a `LIKE` over the `#[orca(search)]` columns, the sort key
+is the `ORDER BY` with `id` breaking ties, and the cursor is a keyset on
+(sort key, id), so a page reads only its own rows and stays stable while rows
+are inserted. A filter on a sub-field or through `with`, or a sort over several
+fields, cannot map to a column, and such a resource pages in memory.
+
+## Audits
+
+An audit is a diagnostics provider registered with
+`contract::diagnostics::register_audit`. The diagnostics reconcile runs every
+audit every 15 minutes and raises each finding as an alert; an audit that needs
+a `ToolCtx` builds one with `contract::diagnostics::system_ctx()`, which the
+daemon sets at startup, so the `DiagnosticsProvider` seam stays the same for
+plugins.
+
+| Provider | Finding id | Raised when |
+|---|---|---|
+| `storage-replication` | the relationship id | a replication relationship fails its declared mode |
+| `backup-safety` | `<kind>:<instance>` | a backup fails shared storage, replication, checksum, test restore or 3-2-1 |
+| `container-publish` | `<host>:<container>:<port>/<proto>` | a container port is published on every interface, or its bind is unknown |
+| `disk-logs` | `<host>:disk.logs.<kind>:<subject>` | a log or disk-growth problem is found on the system |
+| `media-series` | `<series>/<backend>` | a series misses sequence numbers |
+| `media-parity` | `<source>:<id>/<backend>` | a title lacks one of its backend's formats |
 
 ## Seams
 

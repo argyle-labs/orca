@@ -23,38 +23,13 @@ fn destructive_backup_verbs_are_gated() {
 }
 
 #[test]
-fn profile_is_a_gated_admin_write_and_privilege_audit_is_a_read() {
+fn profile_is_a_gated_admin_write() {
     let gated = dispatch::core_planned_names();
     let mutations = dispatch::data_mutation_names();
 
     assert!(gated.contains(&"system.profile"), "gated set = {gated:?}");
     assert!(!mutations.contains(&"system.profile"));
     assert_eq!(dispatch::required_role("system.profile"), Some("admin"));
-
-    assert!(!gated.contains(&"identity.privilege.audit"));
-    assert!(!mutations.contains(&"identity.privilege.audit"));
-    assert_eq!(
-        dispatch::required_role("identity.privilege.audit"),
-        Some("read")
-    );
-}
-
-#[test]
-fn publish_audit_is_an_ungated_read() {
-    let tool = "container.publish.audit";
-    assert!(!dispatch::core_planned_names().contains(&tool));
-    assert!(!dispatch::data_mutation_names().contains(&tool));
-    assert_eq!(dispatch::required_role(tool), Some("read"));
-}
-
-#[test]
-fn service_instance_audit_is_an_ungated_read() {
-    let tool = "service.instance.audit";
-    assert!(!dispatch::core_planned_names().contains(&tool));
-    assert!(!dispatch::data_mutation_names().contains(&tool));
-    for peer in ["service.instance.list", "service.instance.detail"] {
-        assert_eq!(dispatch::required_role(tool), dispatch::required_role(peer));
-    }
 }
 
 #[test]
@@ -100,7 +75,6 @@ const ALLOWED_DATA_MUTATIONS: &[&str] = &[
     "backup.restore",
     "backup.run",
     "backup.sync",
-    "storage.share.repair-permissions",
 ];
 
 #[test]

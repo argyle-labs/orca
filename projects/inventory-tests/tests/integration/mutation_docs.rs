@@ -55,7 +55,8 @@ fn every_verb_carrying_a_secret_is_sensitive() {
         "secrets.create",
         "secrets.patch",
         "secrets.reveals.create",
-        "storage.share.update",
+        "shares.create",
+        "shares.patch",
     ] {
         assert!(sensitive(name), "{name} handles secret material");
     }

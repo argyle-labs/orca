@@ -2,7 +2,6 @@ use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Duration;
 use utils::sync::RwLockExt;
 
-use contract::remediation::{ActionItem, ActionState};
 use contract::{JsonAny, ToolCtx};
 use derive_tool::orca_tool;
 use serde::Serialize;
@@ -78,7 +77,7 @@ pub struct QuickContribution {
 #[derive(Debug, Default)]
 pub(crate) struct QuickInputs {
     pub(crate) members: Vec<Member>,
-    pub(crate) waiting: Vec<ActionItem>,
+    pub(crate) waiting: Vec<system_ops::activities::ActivityItem>,
     pub(crate) held: Option<String>,
     pub(crate) instances: Vec<ServiceInstanceView>,
     pub(crate) contributions: Vec<(String, QuickContribution)>,
@@ -143,7 +142,7 @@ async fn auto_pending() -> Option<config_source::propose::Proposal> {
 async fn gather(ctx: &ToolCtx) -> anyhow::Result<QuickInputs> {
     let (members, waiting, config, instances) = tokio::try_join!(
         crate::source::roster(ctx),
-        fetch::<_, system_ops::action_items::ActionListOutput>("action.list", &NoFilter {}, ctx),
+        crate::source::waiting(ctx),
         fetch::<_, config_source::tools::StatusOutput>("config.source.status", &NoFilter {}, ctx),
         fetch_all::<_, system_services::service_instance::ServiceInstanceListOutput>(
             "service.instance.list",
@@ -153,11 +152,7 @@ async fn gather(ctx: &ToolCtx) -> anyhow::Result<QuickInputs> {
     )?;
     Ok(QuickInputs {
         members,
-        waiting: waiting
-            .items
-            .into_iter()
-            .filter(|i| i.state == ActionState::Pending)
-            .collect(),
+        waiting,
         held: config.held.map(|h| h.plan.commit),
         instances,
         contributions: contributed(ctx, CONTRIBUTE_SUFFIX).await,
@@ -224,7 +219,7 @@ fn attention_section(ctx: &ToolCtx, inputs: &QuickInputs) -> QuickSection {
         .waiting
         .iter()
         .map(|item| {
-            let key = ItemKey::of(&["attention", &item.id]);
+            let key = ItemKey::of(&["attention", item.id.as_str()]);
             QuickItem {
                 offers: vec![link_offer(
                     key.under("open"),

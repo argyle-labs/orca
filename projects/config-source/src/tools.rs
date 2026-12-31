@@ -92,7 +92,7 @@ pub struct ObjectListOutput {
 #[derive::orca_struct(
     verbatim,
     no_clone,
-    description = "The run's report, or under `dryRun` the plan `plan.apply` runs by `planId`."
+    description = "The run's report, or under `dryRun` the plan `activities.patch` runs by `planId`."
 )]
 #[orca(untagged)]
 pub enum ApplyOutput {
@@ -512,7 +512,7 @@ mod tests {
         assert_eq!(
             held.refusals.len(),
             1,
-            "a held plan is refused by plan.apply"
+            "a held plan is refused by activities.patch"
         );
     }
 }

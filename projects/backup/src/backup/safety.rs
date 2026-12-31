@@ -50,7 +50,7 @@ pub struct BackupVerifyOutput {
     role = "admin",
     core_planned = false,
     local_only = true,
-    description = "Test-restore the newest backup of every kind/instance on THIS host: copy its payload from each configured target into scratch, compare the copy's digest with the `payloadDigest` recorded at commit, record the result beside the backup and remove the scratch copy. Live state is never touched. Schedule it with a `schedule` row whose job is `backup.verify`; `backup.audit` reports the last result."
+    description = "Test-restore the newest backup of every kind/instance on THIS host: copy its payload from each configured target into scratch, compare the copy's digest with the `payloadDigest` recorded at commit, record the result beside the backup and remove the scratch copy. Live state is never touched. Schedule it with a `schedule` row whose job is `backup.verify`; the backup-safety audit raises an alert when it fails."
 )]
 async fn backup_verify(
     args: BackupSafetyArgs,
@@ -145,7 +145,7 @@ pub struct BackupAuditEntry {
     #[orca(description = "A backup sits on a target marked shared storage.")]
     pub shared_storage: SafetyCheck,
     #[orca(
-        description = "The shared target lies under a mounted share whose replication relationship passes `storage.replication.audit`."
+        description = "The shared target lies under a mounted share whose replication relationship passes the replication audit."
     )]
     pub replicated: SafetyCheck,
     #[orca(description = "The newest backup recorded a payload digest at commit.")]
@@ -164,22 +164,12 @@ pub struct BackupAuditEntry {
     pub passed: bool,
 }
 
-#[derive::orca_struct(default, no_clone)]
-pub struct BackupAuditOutput {
-    pub entries: Vec<BackupAuditEntry>,
-}
+pub const SAFETY_AUDIT: &str = contract::diagnostics::audits::BACKUP_SAFETY;
 
-#[orca_tool(
-    id = "01a2bb38-2d43-7acc-814b-ab9447c33d53",
-    domain = "backup",
-    verb = "audit",
-    role = "admin",
-    core_planned = false,
-    data_mutation = false,
-    local_only = true,
-    description = "Audit backup safety for every kind/instance on THIS host: on shared storage, replication healthy (via `storage.replication.audit`), checksum recorded, last test restore passed, and 3-2-1 (3 copies, 2 storage members, 1 offsite). Offsite is reported as a `gap` until an offsite storage provider exists."
-)]
-async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<BackupAuditOutput> {
+async fn audit_entries(
+    args: &BackupSafetyArgs,
+    ctx: &ToolCtx,
+) -> anyhow::Result<Vec<BackupAuditEntry>> {
     let mut held = Vec::new();
     for (r, store) in open_targets(&configured_target_refs(), ctx, false).await {
         let replication =
@@ -198,7 +188,7 @@ async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<B
     }
     let held = Arc::new(held);
     let mut entries = Vec::new();
-    for (kind, instance) in selected(&args).await {
+    for (kind, instance) in selected(args).await {
         let held = Arc::clone(&held);
         entries.push(
             utils::task::blocking(
@@ -208,7 +198,47 @@ async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<B
             .await?,
         );
     }
-    Ok(BackupAuditOutput { entries })
+    Ok(entries)
+}
+
+fn failures(entry: &BackupAuditEntry) -> Vec<String> {
+    [
+        ("shared storage", &entry.shared_storage),
+        ("replicated", &entry.replicated),
+        ("checksum", &entry.checksum),
+        ("test restore", &entry.test_restore),
+        ("copies", &entry.copies),
+        ("media", &entry.media),
+    ]
+    .iter()
+    .filter(|(_, c)| c.state == SafetyState::Fail)
+    .map(|(name, c)| format!("{name}: {}", c.detail.as_deref().unwrap_or_default()))
+    .collect()
+}
+
+fn safety_findings()
+-> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let ctx = contract::diagnostics::system_ctx()?;
+        let entries = audit_entries(&BackupSafetyArgs::default(), &ctx).await?;
+        Ok(entries
+            .iter()
+            .filter(|e| !e.passed)
+            .map(|e| {
+                contract::diagnostics::finding(
+                    SAFETY_AUDIT,
+                    format!("{}:{}", e.kind, e.instance),
+                    contract::diagnostics::Severity::Warn,
+                    format!("backups of {} {} are not safe", e.kind, e.instance),
+                    failures(e).join("; "),
+                )
+            })
+            .collect())
+    })
+}
+
+pub fn register_audit() {
+    contract::diagnostics::register_audit(SAFETY_AUDIT, safety_findings);
 }
 
 struct HeldTarget {

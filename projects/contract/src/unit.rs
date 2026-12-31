@@ -44,6 +44,18 @@ impl UnitId {
     pub fn manager_base(&self) -> &str {
         self.manager_scope().0
     }
+
+    #[must_use]
+    pub fn of_path(path: &str) -> Option<Self> {
+        let mut parts = path.splitn(3, '/');
+        let (manager, kind, id) = (parts.next()?, parts.next()?, parts.next()?);
+        (!manager.is_empty() && !kind.is_empty() && !id.is_empty()).then(|| Self {
+            manager: manager.to_owned(),
+            kind: kind.to_owned(),
+            id: id.to_owned(),
+            name: String::new(),
+        })
+    }
 }
 
 #[derive::orca_struct(

@@ -17,6 +17,7 @@ plugin-loader = { workspace = true }
 contract = { workspace = true }
 derive = { workspace = true }
 derive-tool = { workspace = true }
+tool-registry = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -49,3 +50,6 @@ db = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["clap"]

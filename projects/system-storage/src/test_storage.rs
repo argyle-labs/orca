@@ -51,6 +51,7 @@ pub(crate) fn nfs_share_row(
         replication: None,
         sync_targets: "[]".to_owned(),
         fleet_export: false,
+        repaired: None,
         routes: plugin_toolkit::route::Routes::from(routes),
         enabled: true,
     }

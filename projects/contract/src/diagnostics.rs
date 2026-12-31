@@ -142,6 +142,83 @@ pub trait DiagnosticsProvider: Send + Sync {
     fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>>;
 }
 
+pub type AuditRun = fn() -> BoxFuture<'static, Result<Vec<Finding>>>;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Audit {
+    pub name: &'static str,
+    pub run: AuditRun,
+}
+
+impl DiagnosticsProvider for Audit {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
+        (self.run)()
+    }
+
+    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+        let name = self.name.to_owned();
+        Box::pin(async move {
+            Ok(RepairOutcome {
+                id: args.repair_id,
+                provider: name,
+                ok: false,
+                message: "this audit has no repair of its own; follow the finding's detail"
+                    .to_owned(),
+            })
+        })
+    }
+}
+
+static SYSTEM_CTX: std::sync::OnceLock<fn() -> Result<crate::ToolCtx>> = std::sync::OnceLock::new();
+
+pub fn set_system_ctx(make: fn() -> Result<crate::ToolCtx>) {
+    if SYSTEM_CTX.set(make).is_err() {
+        tracing::warn!("the audit system context is already set");
+    }
+}
+
+pub fn system_ctx() -> Result<crate::ToolCtx> {
+    SYSTEM_CTX
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("audits run inside the daemon, which sets their context"))
+        .and_then(|make| make())
+}
+
+pub mod audits {
+    pub const STORAGE_REPLICATION: &str = "storage-replication";
+    pub const BACKUP_SAFETY: &str = "backup-safety";
+    pub const CONTAINER_PUBLISH: &str = "container-publish";
+    pub const DISK_LOGS: &str = "disk-logs";
+    pub const MEDIA_SERIES: &str = "media-series";
+    pub const MEDIA_PARITY: &str = "media-parity";
+}
+
+pub fn register_audit(name: &'static str, run: AuditRun) {
+    register_provider(Arc::new(Audit { name, run }));
+}
+
+#[must_use]
+pub fn finding(
+    provider: &str,
+    id: impl Into<String>,
+    severity: Severity,
+    title: impl Into<String>,
+    detail: impl Into<String>,
+) -> Finding {
+    Finding {
+        id: id.into(),
+        provider: provider.to_owned(),
+        severity,
+        title: title.into(),
+        detail: detail.into(),
+        repair: None,
+    }
+}
+
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn DiagnosticsProvider>>>> =
     LazyLock::new(|| RwLock::new(Vec::new()));
 

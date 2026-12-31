@@ -14,6 +14,7 @@ path = "src/lib.rs"
 macro-runtime = { workspace = true }
 mesh = { workspace = true }
 db = { workspace = true, default-features = true }
+notifications = { workspace = true, default-features = true }
 inventory = { workspace = true }
 tool-registry = { workspace = true }
 contract = { workspace = true }

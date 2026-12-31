@@ -97,7 +97,7 @@ A noun is declared by registering its schema with `db::config_store::register_sc
    - The approval is refused unless the plan computed now has exactly the held plan's changes (object, action, authority and introducing commit).
    - It records an approval for each introducing commit, at the highest authority its held changes need, inside the apply transaction, so the same changes stay authorized under later commits. A later approval never lowers one already recorded.
    - `config.source.apply` without `dryRun` needs `commit` set to the reviewed head.
-   - `config.source.apply` with `dryRun` returns an `ExecutionPlan` with a `planId`. `plan.apply` runs exactly that plan, and refuses it when it is held or when the head or the changes have moved.
+   - `config.source.apply` with `dryRun` returns an `ExecutionPlan` with a `planId`. `activities.patch` runs exactly that plan, and refuses it when it is held or when the head or the changes have moved.
    - All git work (reading the tree, walking the history, reading signatures) runs before the database write lock is taken, once per commit however many changes there are. Under the lock the plan is computed again, and when the applied commit or the live rows have moved it is prepared again.
    - A head whose apply is refused is recorded as failed and is not retried until a new commit arrives.
    - A transient failure (a git process that cannot start, a busy database, or the live configuration moving between plan and apply) is not recorded against the head. The watcher retries it after 5 seconds, doubling up to the poll interval.

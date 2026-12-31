@@ -77,8 +77,8 @@ rendered wins) and then dropped. `v0.2.1-rc.38` and `rc.39` ran an earlier fold
 that copied rendered only when `options` was empty or JSON, so a share on those
 hosts that had both an authored `options` and a different `options_rendered` kept
 the authored string. No automatic repair exists, because the dropped column was the
-only copy. On a host that ran rc.38 or rc.39, compare `orca storage share list` with the
-live `mount -o` options and restore any lost options with `orca storage share update`
+only copy. On a host that ran rc.38 or rc.39, compare `orca shares list` with the
+live `mount -o` options and restore any lost options with `orca shares patch`
 (for example, `nosharesock`).
 
 ### `mounts`
@@ -143,5 +143,5 @@ Applying to the fleet is a separate, explicitly-gated step.
 2. Replicated `shares` + `mounts` tables (host_status_replica pattern, LWW).
 3. Convergence loop (grow storage_selfheal).
 4. Swap the root helper from autofs-write to native mount; retire autofs render.
-5. Surface (`storage.share.*`, `storage.mount.*`), OpenAPI.
+5. Surface (`shares`, `storage.mount.*`), OpenAPI.
 6. Migration tool (gated).

@@ -211,7 +211,7 @@ pub struct Remedy {
     #[orca(optional)]
     pub cause: Option<String>,
     #[orca(
-        description = "The fixes, best first. An `automatic` one runs `tool` with `args`: call it with `dryRun: true` for a plan, then `plan.apply`."
+        description = "The fixes, best first. An `automatic` one runs `tool` with `args`: call it with `dryRun: true` for a plan, then `activities.patch`."
     )]
     pub actions: Vec<Remediation>,
 }
@@ -302,7 +302,7 @@ impl fmt::Display for Remediation {
                 if let Some(id) = &m.action_id {
                     writeln!(
                         f,
-                        "Pending action {id}: `orca action complete --id {id}` when done"
+                        "Pending action {id}: `orca activities patch --id {id} --state completed` when done"
                     )?;
                 }
                 if let Some(u) = &m.unblocks {
@@ -316,10 +316,10 @@ impl fmt::Display for Remediation {
 
 pub const ACTION_REQUIRED_FIELD: &str = "actionRequired";
 
-#[derive::orca_struct(copy, eq)]
+#[derive::orca_struct(args, copy, eq)]
 pub enum ActionState {
     Pending,
-    #[orca(description = "Claimed by one `action.complete` while its check and retry run.")]
+    #[orca(description = "Claimed by one completing patch while its check and retry run.")]
     Running,
     Completed,
     Dismissed,

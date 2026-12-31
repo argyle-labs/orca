@@ -84,10 +84,12 @@ model.
 | `schedule` | list, detail, create | cron / periodic jobs |
 | `service` | list, detail, create, update, health | managed services |
 | `backup` | list, detail, run | service backup jobs |
-| `storage` | list, detail, exports | NFS / SMB client mounts (`storage mount` + `storage share` sub-nouns own mount/share CRUD) |
+| `alerts` | list, get, create, patch, bulk-patch | everything orca and external sources raised; `patch --state dismissed\|suppressed\|active` |
+| `titles` | list, get, create, patch, bulk-patch, delete | media titles across every media backend; create requests one |
+| `shares` | list, get, create, patch, bulk-patch, delete | shares mounts fail over between; `patch --repair <uuid>` repairs permission drift |
+| `storage` | list, detail, exports | NFS / SMB client mounts (`storage mount` owns mount CRUD; shares are the `shares` resource) |
 | `notify` | list, create, update | notification endpoint config |
-| `action` | list, complete, dismiss | pending operator actions: the steps a blocked call needs, retried on `complete` ([plugin rules](plugin-authoring/action-required.md)) |
-| `plan` | apply | apply exactly the plan a `--dry-run` returned, by its `planId`: refused when it expired (10 minutes) or was already applied, when its changes moved since review, when it carries refusals, or when a typed confirmation phrase does not match |
+| `activities` | list, get, patch, bulk-patch | what waits on a person: actions a blocked call raised ([plugin rules](plugin-authoring/action-required.md)) and the caller's recorded plans; `patch --state completed` completes an action or applies a plan, `--state dismissed` drops it |
 
 ### Extend
 | Noun | Verbs | What |

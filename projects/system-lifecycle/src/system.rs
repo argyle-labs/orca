@@ -133,7 +133,7 @@ impl std::fmt::Debug for SystemStatusReport {
     copy,
     eq,
     default,
-    description = "Which lean, read-only facet `system.detail` reports. All are cheap (local DB / on-disk state only) and never dial. The fat host snapshot stays on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history` — none of those fold in here. Host liveness moved out to its own first-class verb `system.health`."
+    description = "Which lean, read-only facet `system.detail` reports. All are cheap (local DB / on-disk state only) and never dial. The fat host snapshot stays on `system.info.detail`; the paginated logs stay on `workloads.logs.list` and metrics on `system.history` — none of those fold in here. Host liveness moved out to its own first-class verb `system.health`."
 )]
 pub enum SystemDetailView {
     #[default]
@@ -235,7 +235,7 @@ static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>
     id = "d695327a-7a78-7d97-94de-4877b011441e",
     domain = "system",
     verb = "detail",
-    description = "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, ~/.claude/CLAUDE.md, vault dir, agents symlink, PKI init, MCP registration, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy. Lean, peer-dispatchable host liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/ interfaces/history) and SVG chart projections live on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history`."
+    description = "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, ~/.claude/CLAUDE.md, vault dir, agents symlink, PKI init, MCP registration, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy. Lean, peer-dispatchable host liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/ interfaces/history) and SVG chart projections live on `system.info.detail`; the paginated logs stay on `workloads.logs.list` and metrics on `system.history`."
 )]
 async fn system_detail(
     args: SystemDetailArgs,
@@ -831,11 +831,12 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
 }
 
 fn active_user_alerts() -> u32 {
-    let filter = notifications::dismissable::ListFilter {
+    let filter = notifications::dismissable::AlertFilter {
         state: Some(notifications::dismissable::State::Active),
         audience: Some(notifications::dismissable::Audience::User),
+        ..notifications::dismissable::AlertFilter::default()
     };
-    notifications::dismissable::list(filter)
+    notifications::dismissable::list(&filter)
         .map_or(0, |rows| u32::try_from(rows.len()).unwrap_or(u32::MAX))
 }
 

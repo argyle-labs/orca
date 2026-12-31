@@ -28,7 +28,7 @@ titled `Disk low on <host>: <N> GB free`. Its cause names the volume, its free
 space and the thresholds. Its actions, best first:
 
 1. `disk.cleanup` for the safe classes (every class but `worktrees`), offered
-   as a plan: it runs as a dry run, and only `plan.apply` deletes;
+   as a plan: it runs as a dry run, and only `activities.patch` deletes;
 2. `system.disk_usage` on the volume;
 3. manual steps.
 
@@ -56,7 +56,7 @@ it reaches the warn floor. Its actions are `disk.logs.repair` and
 
 ## Runaway logs
 
-On Linux, `system.maintenance.logs` runs `disk.logs.audit` every 10 minutes.
+On Linux, `system.maintenance.logs` surveys runaway logs every 10 minutes, and the `disk-logs` audit raises each finding as an alert.
 The survey runs as root through `orca admin storage-apply` and changes nothing.
 Each finding is a `disk.logs.<kind>` remedy on `system.health` with its cause
 and the repairs that fix it, and the actionable notification
@@ -78,7 +78,7 @@ pushes one event; a finding that clears dismisses its notification.
 ### `disk.logs.repair`
 
 `orca disk logs repair --dry-run` audits and returns a plan that pins every
-repair. `orca plan apply --plan-id <id>` replays exactly those, in order:
+repair. `orca activities patch --id <planId> --state completed` replays exactly those, in order:
 engine defaults and the journal cap, the engine restart, then truncation,
 vacuum, logrotate, cache pruning and app levels, then container recreates,
 and the idle runner restart last. Root re-checks each one: a truncate must
@@ -119,7 +119,7 @@ exits on a full disk starts again once space is free.
    returns a plan. Each item is pinned with its class, kind, path, size and
    last use, and for a worktree its repository, branch and head SHA. Without
    pinned items the verb only plans, with or without `--dry-run`.
-2. `orca plan apply --plan-id <id>` replays exactly the pinned items. Each one
+2. `orca activities patch --id <planId> --state completed` replays exactly the pinned items. Each one
    is checked again first: it still exists and is still a directory; a build
    output is still eligible, unlocked and not used since the plan; a cache is
    still the configured cache directory; a worktree still passes every
@@ -194,5 +194,5 @@ whole). Every field is optional:
 | `fillHorizonHours` | 24 |
 | `autoLogRepair` | false |
 
-Each verb is the same on the CLI, REST (`/api/v1/disk.cleanup`, `/api/v1/disk.logs.audit`, `/api/v1/disk.logs.repair`,
+Each verb is the same on the CLI, REST (`/api/v1/disk.cleanup`, `/api/v1/disk.logs.repair`,
 `/api/v1/disk.guard.config.upsert`) and MCP.

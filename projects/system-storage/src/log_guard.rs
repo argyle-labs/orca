@@ -11,7 +11,6 @@ use container_runtime::{
 use crate::autofs::PrivilegedOp;
 use crate::disk_guard::DiskGuardConfig;
 
-pub const AUDIT_TOOL: &str = "disk.logs.audit";
 pub const REPAIR_TOOL: &str = "disk.logs.repair";
 pub const RUNNER_TASK_PREFIX: &str = "GITEA-ACTIONS-TASK-";
 
@@ -1007,22 +1006,34 @@ pub fn is_measured_filesystem(fs: &str, read_only: bool) -> bool {
     !read_only && !matches!(fs, "composefs" | "squashfs" | "erofs" | "iso9660")
 }
 
-#[derive::orca_struct(args, copy)]
-pub struct DiskLogsAuditArgs {}
+pub const LOGS_AUDIT: &str = contract::diagnostics::audits::DISK_LOGS;
 
-#[orca_tool(
-    id = "01a2b640-afa9-7812-be61-402aec2b5a80",
-    domain = "disk.logs",
-    verb = "audit",
-    role = "admin",
-    description = "Report runaway logs and disk growth on this system: container logs over `containerLogMaxMb` or created without a size bound and engines with no bounded log default, both as each container runtime adapter reports them (`engine_log_policy`, `container_log_files`), journald with no SystemMaxUse or over its cap, `/var/log` files no logrotate rule covers, app logs plugins declare through the `app_logs` seam (size and verbose levels), processes holding deleted files open (the gap between df and du), and act_runner cache entries older than `actCacheMaxAgeHours`. Each finding names its cause and the pinned repairs `disk.logs.repair` would plan. Host reads run as root through `orca admin storage-apply`; nothing changes."
-)]
-async fn disk_logs_audit(
-    _args: DiskLogsAuditArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<LogAudit> {
-    let cfg = tokio::task::spawn_blocking(crate::disk_guard::load).await?;
-    Ok(audit(&cfg).await)
+fn log_findings() -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>>
+{
+    Box::pin(async {
+        let cfg = tokio::task::spawn_blocking(crate::disk_guard::load).await?;
+        let found = audit(&cfg).await;
+        if let Some(e) = found.errors.first() {
+            anyhow::bail!("log survey failed: {e}");
+        }
+        Ok(found
+            .findings
+            .iter()
+            .map(|f| {
+                contract::diagnostics::finding(
+                    LOGS_AUDIT,
+                    format!("{}:{}", found.host, f.key()),
+                    contract::diagnostics::Severity::Warn,
+                    f.title.clone(),
+                    f.cause.clone(),
+                )
+            })
+            .collect())
+    })
+}
+
+pub fn register_audit() {
+    contract::diagnostics::register_audit(LOGS_AUDIT, log_findings);
 }
 
 #[derive::orca_struct(omit_empty, args, rename_all = "camelCase")]
@@ -1030,7 +1041,7 @@ async fn disk_logs_audit(
 pub struct DiskLogsRepairArgs {
     #[arg(long = "action", value_parser = parse_action)]
     #[orca(
-        description = "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `plan.apply` replays them."
+        description = "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `activities.patch` replays them."
     )]
     pub actions: Vec<LogAction>,
 }
@@ -1066,7 +1077,7 @@ fn plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
     role = "admin",
     core_planned = false,
     dry_run_aware = true,
-    description = "Plan, then apply, repairs for runaway logs on this system: set the engine's log default (`logMaxSizeMb` x `logMaxFiles`) and restart the engine through its runtime adapter, truncate oversized container logs in place without stopping the container, recreate containers through their runtime adapter so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `plan.apply` replays exactly the pinned actions, and host repairs are re-checked as root."
+    description = "Plan, then apply, repairs for runaway logs on this system: set the engine's log default (`logMaxSizeMb` x `logMaxFiles`) and restart the engine through its runtime adapter, truncate oversized container logs in place without stopping the container, recreate containers through their runtime adapter so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `activities.patch` replays exactly the pinned actions, and host repairs are re-checked as root."
 )]
 async fn disk_logs_repair(
     args: DiskLogsRepairArgs,

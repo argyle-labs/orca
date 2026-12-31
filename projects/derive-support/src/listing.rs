@@ -59,6 +59,8 @@ struct FilterSpec {
     on: TokenStream2,
     with: Option<Path>,
     description: Option<LitStr>,
+    column: Option<String>,
+    presence: bool,
 }
 
 struct SortSpec {
@@ -66,10 +68,12 @@ struct SortSpec {
     on: Vec<TokenStream2>,
     default: bool,
     ci: bool,
+    column: Option<String>,
 }
 
 enum SearchSpec {
     On(TokenStream2),
+    Column(Ident),
     With(Path),
 }
 
@@ -159,6 +163,10 @@ pub(crate) fn nested(list: &MetaList) -> syn::Result<Punctuated<Meta, Token![,]>
     list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
 }
 
+fn is_bool(ty: &Type) -> bool {
+    matches!(ty, Type::Path(path) if path.path.is_ident("bool"))
+}
+
 fn filter_spec(field: &Ident, field_ty: &Type, list: Option<&MetaList>) -> syn::Result<FilterSpec> {
     let mut spec = FilterSpec {
         name: field.clone(),
@@ -166,6 +174,8 @@ fn filter_spec(field: &Ident, field_ty: &Type, list: Option<&MetaList>) -> syn::
         on: quote! { .#field },
         with: None,
         description: None,
+        column: Some(field.to_string()),
+        presence: false,
     };
     let mut typed = false;
     let mut rooted = false;
@@ -208,6 +218,11 @@ fn filter_spec(field: &Ident, field_ty: &Type, list: Option<&MetaList>) -> syn::
             "a filter `on` a sub-field needs `ty`",
         ));
     }
+    if rooted || spec.with.is_some() {
+        spec.column = None;
+    }
+    spec.presence =
+        is_bool(&spec.ty) && option_inner(field_ty).is_some_and(|inner| !is_bool(inner));
     Ok(spec)
 }
 
@@ -217,6 +232,7 @@ fn sort_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SortSpec> {
         on: vec![quote! { .#field }],
         default: false,
         ci: false,
+        column: Some(field.to_string()),
     };
     let mut named = false;
     for meta in list.map(nested).transpose()?.unwrap_or_default() {
@@ -230,6 +246,7 @@ fn sort_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SortSpec> {
             Meta::NameValue(nv) if nv.path.is_ident("on") => {
                 let FieldPaths(paths) = syn::parse2(nv.value.to_token_stream())?;
                 spec.on = Vec::new();
+                spec.column = None;
                 for (index, path) in paths.into_iter().enumerate() {
                     if index == 0 && !named {
                         spec.name = pascal(&path.tail_field);
@@ -251,7 +268,7 @@ fn sort_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SortSpec> {
 
 fn search_spec(field: &Ident, list: Option<&MetaList>) -> syn::Result<SearchSpec> {
     let Some(list) = list else {
-        return Ok(SearchSpec::On(quote! { .#field }));
+        return Ok(SearchSpec::Column(field.clone()));
     };
     let metas = nested(list)?;
     if metas.len() == 1
@@ -392,6 +409,9 @@ fn searched_fn(owner: &Ident, specs: &Specs, krate: &TokenStream2) -> Option<Tok
             SearchSpec::On(on) => {
                 quote! { #krate::resource::SearchText::search_text(&item #on) }
             }
+            SearchSpec::Column(field) => {
+                quote! { #krate::resource::SearchText::search_text(&item.#field) }
+            }
             SearchSpec::With(with) => quote! { #with(item) },
         })
         .collect();
@@ -401,6 +421,51 @@ fn searched_fn(owner: &Ident, specs: &Specs, krate: &TokenStream2) -> Option<Tok
                 ::std::vec![ #( #texts ),* ]
             }
         }
+    })
+}
+
+fn columns_fn(specs: &Specs, krate: &TokenStream2) -> Option<TokenStream2> {
+    let pushed = specs
+        .filters
+        .iter()
+        .map(|f| {
+            let field = &f.name;
+            let column = f.column.as_ref()?;
+            let matched = if f.presence {
+                quote! { ::core::option::Option::Some(#krate::resource::ColumnMatch::Present(*wanted)) }
+            } else {
+                quote! { #krate::resource::ColumnMatch::equals(wanted) }
+            };
+            Some(quote! {
+                if let ::core::option::Option::Some(wanted) = &self.#field {
+                    columns.push((#column, #matched?));
+                }
+            })
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(quote! {
+        fn columns(
+            &self,
+        ) -> ::core::option::Option<::std::vec::Vec<(&'static str, #krate::resource::ColumnMatch)>> {
+            let mut columns = ::std::vec::Vec::new();
+            #( #pushed )*
+            ::core::option::Option::Some(columns)
+        }
+    })
+}
+
+fn search_columns(specs: &Specs) -> Option<TokenStream2> {
+    let columns = specs
+        .searches
+        .iter()
+        .map(|s| match s {
+            SearchSpec::Column(field) => Some(field.to_string()),
+            SearchSpec::On(_) | SearchSpec::With(_) => None,
+        })
+        .collect::<Option<Vec<_>>>()?;
+    Some(quote! {
+        const SEARCH_COLUMNS: ::core::option::Option<&'static [&'static str]> =
+            ::core::option::Option::Some(&[ #( #columns ),* ]);
     })
 }
 
@@ -440,6 +505,8 @@ fn filter_items(
     });
     let checks = filter_checks(specs, krate);
     let searched = searched_fn(owner, specs, krate);
+    let columns = columns_fn(specs, krate);
+    let search_columns = search_columns(specs);
     Ok(quote! {
         #declared
 
@@ -450,13 +517,41 @@ fn filter_items(
         }
 
         impl #krate::resource::Filterable<#owner> for #name {
+            #search_columns
+
             fn matches(&self, item: &#owner) -> bool {
                 #( #checks )&&*
             }
 
             #searched
+
+            #columns
         }
     })
+}
+
+fn sort_column_fn(specs: &Specs, krate: &TokenStream2) -> Option<TokenStream2> {
+    specs
+        .sorts
+        .iter()
+        .map(|s| {
+            let column = s.column.as_ref()?;
+            let variant = &s.name;
+            let folded = s.ci;
+            Some(quote! {
+                Self::#variant => #krate::resource::SortColumn { name: #column, folded: #folded }
+            })
+        })
+        .collect::<Option<Vec<_>>>()
+        .map(|arms| {
+            quote! {
+                fn column(self) -> ::core::option::Option<#krate::resource::SortColumn> {
+                    ::core::option::Option::Some(match self {
+                        #( #arms, )*
+                    })
+                }
+            }
+        })
 }
 
 fn sort_items(
@@ -523,11 +618,14 @@ fn sort_items(
         let first = keys.next().unwrap_or_default();
         quote! { Self::#variant => #first #( .then_with(|| #keys) )* }
     });
+    let column = sort_column_fn(specs, krate);
     Ok(quote! {
         #declared
 
         impl #krate::resource::Sortable<#owner> for #name {
             #defaulted
+
+            #column
 
             fn compare(self, a: &#owner, b: &#owner) -> ::core::cmp::Ordering {
                 match self {

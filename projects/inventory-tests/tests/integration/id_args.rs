@@ -33,15 +33,12 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
     ("guest.write_file", "id", "Proxmox vmid"),
     ("guest.read_packages", "id", "Proxmox vmid"),
     (
-        "media.unit.detail",
+        "titles.create",
         "id",
-        "external `<source>:<id>` (imdb, asin, …)",
+        "external `<source>:<id>` (tvdb, imdb, …)",
     ),
-    (
-        "media.unit.rescan",
-        "id",
-        "external `<source>:<id>` (tvdb, …)",
-    ),
+    ("alerts.create", "id", "a fix unit's manager-native id"),
+    ("alerts.create", "repairId", "provider-declared repair slug"),
     (
         "diagnostics.repair",
         "repair_id",
@@ -52,17 +49,11 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
         "id",
         "container runtime id of the container whose log is truncated or recreated",
     ),
-    ("notify.create", "repairId", "provider-declared repair slug"),
     ("pki.create", "pluginId", "plugin manifest id"),
     ("plugin.data.create", "instanceId", "plugin manifest id"),
     ("plugin.data.delete", "id", "plugin manifest id"),
     ("plugin.data.detail", "id", "plugin manifest id"),
     ("plugin.data.update", "id", "plugin manifest id"),
-    (
-        "security.findings.detail",
-        "id",
-        "security scanner: CVE or check id",
-    ),
     (
         "storage.detail",
         "id",

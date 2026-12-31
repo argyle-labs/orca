@@ -436,19 +436,6 @@ async fn gather_within(
     })
 }
 
-#[derive::orca_struct(args, no_clone, crate = ::macro_runtime)]
-#[orca(default)]
-pub struct ContainerPublishAuditArgs {
-    #[arg(long)]
-    #[orca(description = "Max findings to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
 #[derive::orca_struct(copy, eq, description = "How a flagged port is exposed.")]
 pub enum PublishExposure {
     #[orca(description = "Bound to `0.0.0.0` or `::`: every host interface.")]
@@ -476,39 +463,6 @@ pub struct PublishFinding {
     pub host_port: u16,
     pub container_port: u16,
     pub protocol: String,
-}
-
-#[derive::orca_struct(default, no_clone)]
-pub struct ContainerPublishAuditOutput {
-    #[orca(description = "One page of findings, wildcard and unknown binds together.")]
-    pub findings: Vec<PublishFinding>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page of findings, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(description = "Ports confirmed bound to every interface.")]
-    pub wildcard_count: usize,
-    #[orca(description = "Ports whose bind address the runtime did not report.")]
-    pub bind_unknown_count: usize,
-    #[orca(description = "Ports bound to an address outside the host's autodetected set.")]
-    pub address_unknown_count: usize,
-    #[orca(description = "Containers inspected across every system that answered.")]
-    pub containers_checked: usize,
-    #[orca(default, skip_if = "Vec::is_empty")]
-    pub adapter_errors: Vec<AdapterListError>,
-    #[orca(
-        default,
-        skip_if = "Vec::is_empty",
-        description = "Systems that could not be asked; their ports are unaudited."
-    )]
-    pub system_errors: Vec<String>,
-    #[orca(
-        default,
-        skip_if = "std::ops::Not::not",
-        description = "True when some system's answer was capped, so ports went unaudited."
-    )]
-    pub truncated: bool,
 }
 
 fn exposure(host_ip: Option<&str>, current: &[std::net::IpAddr]) -> Option<PublishExposure> {
@@ -560,44 +514,49 @@ fn exposed_publishes(
         .collect()
 }
 
-#[derive_tool::orca_tool(
-    id = "65760cf7-97ec-7838-afc1-95c5f2bfbf75",
-    domain = "container.publish",
-    verb = "audit",
-    role = "read",
-    crate = ::macro_runtime,
-    description = "Report every container port, on every system, published on all host interfaces (`0.0.0.0`, `::`), and separately every port whose bind address the runtime did not report. Read-only: it never rebinds anything.",
-)]
-async fn container_publish_audit(
-    args: ContainerPublishAuditArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<ContainerPublishAuditOutput> {
+pub const PUBLISH_AUDIT: &str = contract::diagnostics::audits::CONTAINER_PUBLISH;
+
+pub async fn publish_findings(ctx: &contract::ToolCtx) -> anyhow::Result<Vec<PublishFinding>> {
     let fleet = gather_every_system(&ContainersListArgs::default(), ctx).await?;
-    let findings = exposed_publishes(&fleet.rows, &fleet.row_systems, &fleet.host_addresses);
-    let count = |kind| findings.iter().filter(|f| f.exposure == kind).count();
-    let (wildcard_count, bind_unknown_count, address_unknown_count) = (
-        count(PublishExposure::Wildcard),
-        count(PublishExposure::BindUnknown),
-        count(PublishExposure::AddressUnknown),
-    );
-    let page = contract::paging::Page::from_slice(
-        findings,
-        &contract::paging::PageParams {
-            limit: args.limit,
-            cursor: args.cursor,
-        },
-    );
-    Ok(ContainerPublishAuditOutput {
-        wildcard_count,
-        bind_unknown_count,
-        address_unknown_count,
-        findings: page.items,
-        next_cursor: page.next_cursor,
-        containers_checked: fleet.rows.len(),
-        adapter_errors: fleet.adapter_errors,
-        truncated: fleet.truncated,
-        system_errors: fleet.system_errors,
+    Ok(exposed_publishes(
+        &fleet.rows,
+        &fleet.row_systems,
+        &fleet.host_addresses,
+    ))
+}
+
+fn publish_audit()
+-> contract::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let ctx = contract::diagnostics::system_ctx()?;
+        Ok(publish_findings(&ctx)
+            .await?
+            .into_iter()
+            .map(|f| {
+                let bind = f.host_ip.as_deref().unwrap_or("an unreported address");
+                contract::diagnostics::finding(
+                    PUBLISH_AUDIT,
+                    format!(
+                        "{}:{}:{}/{}",
+                        f.host, f.container_name, f.host_port, f.protocol
+                    ),
+                    contract::diagnostics::Severity::Warn,
+                    format!(
+                        "{} on {} publishes port {}",
+                        f.container_name, f.host, f.host_port
+                    ),
+                    format!(
+                        "{:?}: {}:{} is bound to {bind}",
+                        f.exposure, f.runtime, f.container_port
+                    ),
+                )
+            })
+            .collect())
     })
+}
+
+pub fn register_audit() {
+    contract::diagnostics::register_audit(PUBLISH_AUDIT, publish_audit);
 }
 
 async fn list_locally(args: ContainersListArgs) -> anyhow::Result<ContainersListOutput> {
@@ -1142,12 +1101,9 @@ pub(crate) mod tests {
     #[serial_test::serial(fleet_cache)]
     async fn the_publish_audit_reads_every_page_of_every_system() {
         let (remote, ctx) = paged_ctx(false);
-        let out = container_publish_audit(ContainerPublishAuditArgs::default(), &ctx)
-            .await
-            .unwrap();
+        let findings = publish_findings(&ctx).await.unwrap();
         assert_eq!(remote.calls.load(std::sync::atomic::Ordering::SeqCst), 2);
-        assert!(!out.truncated);
-        let ports: Vec<u16> = out.findings.iter().map(|f| f.host_port).collect();
+        let ports: Vec<u16> = findings.iter().map(|f| f.host_port).collect();
         assert_eq!(ports, vec![1, 2]);
     }
 
@@ -1155,18 +1111,14 @@ pub(crate) mod tests {
     #[serial_test::serial(fleet_cache)]
     async fn a_system_that_never_stops_paging_is_marked_truncated() {
         let (remote, ctx) = paged_ctx(true);
-        let out = container_publish_audit(ContainerPublishAuditArgs::default(), &ctx)
-            .await
-            .unwrap();
-        assert_eq!(
-            remote.calls.load(std::sync::atomic::Ordering::SeqCst),
-            owner::MAX_PAGES_PER_SYSTEM
-        );
-        assert!(out.truncated);
         let listed = list_every_system(ContainersListArgs::default(), &ctx)
             .await
             .unwrap();
         assert!(listed.truncated);
+        assert_eq!(
+            remote.calls.load(std::sync::atomic::Ordering::SeqCst),
+            owner::MAX_PAGES_PER_SYSTEM
+        );
     }
 
     struct Crowd {
@@ -1210,37 +1162,17 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
     #[serial_test::serial(fleet_cache)]
-    async fn the_fan_out_is_bounded_and_findings_are_paged() {
+    async fn the_fan_out_is_bounded() {
         let remote = Arc::new(Crowd {
             in_flight: std::sync::atomic::AtomicUsize::default(),
             peak: std::sync::atomic::AtomicUsize::default(),
         });
         let mut ctx = fleet_ctx();
         ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::<Crowd>::clone(&remote));
-        let first = container_publish_audit(
-            ContainerPublishAuditArgs {
-                limit: Some(20),
-                cursor: None,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap();
+        let findings = publish_findings(&ctx).await.unwrap();
         let peak = remote.peak.load(std::sync::atomic::Ordering::SeqCst);
         assert!((1..=FAN_OUT_CONCURRENCY).contains(&peak), "peak {peak}");
-        assert_eq!(first.findings.len(), 20);
-        assert_eq!(first.wildcard_count, 30);
-        let rest = container_publish_audit(
-            ContainerPublishAuditArgs {
-                limit: Some(20),
-                cursor: first.next_cursor,
-            },
-            &ctx,
-        )
-        .await
-        .unwrap();
-        assert_eq!(rest.findings.len(), 10);
-        assert!(rest.next_cursor.is_none());
+        assert_eq!(findings.len(), 30);
     }
 
     struct Recording(std::sync::Mutex<Vec<Option<String>>>);
