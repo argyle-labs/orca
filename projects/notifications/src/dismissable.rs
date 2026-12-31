@@ -213,7 +213,7 @@ pub struct AlertChanges {
     pub state: Option<State>,
 }
 
-type Alerts = Table<Notification>;
+type AlertRows = Table<Notification>;
 
 #[must_use]
 pub fn derive_audience(severity: Severity, actionable: bool) -> Audience {
@@ -246,12 +246,12 @@ pub fn raise(input: &RaiseInput) -> Result<Notification> {
         created_at: existing.as_ref().map_or(now, |n| n.created_at),
         updated_at: now,
     };
-    Alerts::upsert(&row)?;
+    AlertRows::upsert(&row)?;
     get(&input.key)?.ok_or_else(|| anyhow::anyhow!("alert `{}` vanished after raise", input.key))
 }
 
 pub fn set_state(key: &str, state: State) -> Result<Option<Notification>> {
-    Alerts::set(
+    AlertRows::set(
         &[
             ("state", db::table::value(&state)?),
             ("updated_at", db::table::value(&utils::time::now())?),
@@ -270,12 +270,12 @@ pub fn suppress(key: &str) -> Result<Option<Notification>> {
 }
 
 pub fn get(key: &str) -> Result<Option<Notification>> {
-    Alerts::get(&key)
+    AlertRows::get(&key)
 }
 
 pub fn list(filter: &AlertFilter) -> Result<Vec<Notification>> {
     use contract::resource::Filterable;
-    Ok(Alerts::all()?
+    Ok(AlertRows::all()?
         .into_iter()
         .filter(|n| filter.matches(n))
         .collect())
