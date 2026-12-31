@@ -209,7 +209,7 @@ fn capable(ty: Option<MediaType>, cap: MediaCapability) -> Vec<Arc<dyn MediaBack
         .collect()
 }
 
-struct Observed {
+struct BackendViews {
     partials: Vec<MediaUnit>,
     wanted: Vec<(MediaType, RequestStatus)>,
     collections: Vec<(MediaType, Collection)>,
@@ -235,8 +235,8 @@ fn unreachable(backend: &dyn MediaBackend, error: &MediaError) -> Finding {
     }
 }
 
-async fn observe() -> Observed {
-    let mut seen = Observed {
+async fn observe() -> BackendViews {
+    let mut seen = BackendViews {
         partials: Vec::new(),
         wanted: Vec::new(),
         collections: Vec::new(),
