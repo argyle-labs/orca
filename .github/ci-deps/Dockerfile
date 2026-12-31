@@ -34,6 +34,8 @@ RUN cargo chef cook --locked --all-features --tests --recipe-path /recipe.json
 
 FROM recipe AS release-cook
 ARG TRIPLE
+ENV HOME=/root \
+    XDG_CACHE_HOME=/root/.cache
 RUN set -eu; \
     rustup target add "$TRIPLE"; \
     builder=--zigbuild; \
@@ -48,6 +50,8 @@ RUN set -eu; \
 FROM ${COOK} AS cooked
 
 FROM ${BASE}
+ARG DEPS_TAG
 COPY --from=cooked /usr/local/cargo/registry /usr/local/cargo/registry
 COPY --from=cooked /opt/orca-deps-target /opt/orca-deps-target
+RUN printf '%s\n' "$DEPS_TAG" > /opt/orca-deps-target/.complete
 ENV CI_PREBUILT_TARGET=/opt/orca-deps-target

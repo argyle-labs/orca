@@ -596,6 +596,7 @@ jobs:
           file: .github/ci-deps/Dockerfile
           build-args: |
             BASE=${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+            DEPS_TAG=${{ needs.deps-image.outputs.tag }}
           registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
           registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
           username: ${{ secrets.CI_REGISTRY_USER }}

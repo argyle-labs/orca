@@ -40,44 +40,8 @@ jobs:
           . scripts/release-lib.sh
           require_release_version "$TAG" "$MODE"
 
-  deps-image:
-    needs: version
-    runs-on: ubuntu-latest
-    outputs:
-      key: ${{ steps.gnu.outputs.key }}
-      gnu: ${{ steps.gnu.outputs.image }}
-      musl: ${{ steps.musl.outputs.image }}
-      missing: ${{ steps.gnu.outputs.missing == 'true' || steps.musl.outputs.missing == 'true' }}
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ env.TAG }}
-      - name: x86_64-unknown-linux-gnu dependency image
-        id: gnu
-        uses: argyle-labs/.github/.github/actions/deps-image@main
-        with:
-          name: argyle-labs/orca-ci-deps
-          suffix: x86_64-unknown-linux-gnu
-          extra: ci-rust:1.95.0
-          registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
-          registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
-          username: ${{ secrets.CI_REGISTRY_USER }}
-          password: ${{ secrets.CI_REGISTRY_TOKEN }}
-      - name: x86_64-unknown-linux-musl dependency image
-        id: musl
-        uses: argyle-labs/.github/.github/actions/deps-image@main
-        with:
-          name: argyle-labs/orca-ci-deps
-          suffix: x86_64-unknown-linux-musl
-          extra: ci-rust:1.95.0
-          registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
-          registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
-          username: ${{ secrets.CI_REGISTRY_USER }}
-          password: ${{ secrets.CI_REGISTRY_TOKEN }}
-
   deps-image-build:
-    needs: deps-image
-    if: ${{ needs.deps-image.outputs.missing == 'true' }}
+    needs: version
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
@@ -88,27 +52,69 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ env.TAG }}
+      - name: Pick the ${{ matrix.triple }} dependency image
+        id: pick
+        uses: argyle-labs/.github/.github/actions/deps-image@main
+        with:
+          name: argyle-labs/orca-ci-deps
+          suffixes: ${{ matrix.triple }}
+          extra: ci-rust:1.95.0
+          registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
+          registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
+          username: ${{ secrets.CI_REGISTRY_USER }}
+          password: ${{ secrets.CI_REGISTRY_TOKEN }}
       - name: Build the ${{ matrix.triple }} dependency image
+        if: ${{ steps.pick.outputs.missing == 'true' }}
         uses: argyle-labs/.github/.github/actions/image-build@main
         with:
           name: argyle-labs/orca-ci-deps
-          tag: ${{ needs.deps-image.outputs.key }}-${{ matrix.triple }}
+          tag: ${{ steps.pick.outputs.tag }}
           file: .github/ci-deps/Dockerfile
           build-args: |
             BASE=${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
             COOK=release-cook
             TRIPLE=${{ matrix.triple }}
+            DEPS_TAG=${{ steps.pick.outputs.tag }}
+          registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
+          registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
+          username: ${{ secrets.CI_REGISTRY_USER }}
+          password: ${{ secrets.CI_REGISTRY_TOKEN }}
+
+  deps-image:
+    needs: deps-image-build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    outputs:
+      key: ${{ steps.pick.outputs.key }}
+      images: ${{ steps.pick.outputs.images }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - name: Published dependency images
+        id: pick
+        uses: argyle-labs/.github/.github/actions/deps-image@main
+        with:
+          name: argyle-labs/orca-ci-deps
+          suffixes: x86_64-unknown-linux-gnu x86_64-unknown-linux-musl
+          extra: ci-rust:1.95.0
           registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
           registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
           username: ${{ secrets.CI_REGISTRY_USER }}
           password: ${{ secrets.CI_REGISTRY_TOKEN }}
 
   build-x86_64-linux-gnu:
-    needs: [version, deps-image, deps-image-build]
-    if: ${{ !cancelled() && !failure() }}
+    needs: [version, deps-image]
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
     runs-on: ci-large
+    env:
+      CI_PREBUILT_KEY: ${{ needs.deps-image.outputs.key }}-x86_64-unknown-linux-gnu
+      CARGO_TARGET_CACHE_ENFORCE: >-
+        ${{ fromJSON(needs.deps-image.outputs.images || '{}')['x86_64-unknown-linux-gnu'] != '' }}
     container:
-      image: ${{ needs.deps-image.outputs.gnu }}
+      image: >-
+        ${{ fromJSON(needs.deps-image.outputs.images || '{}')['x86_64-unknown-linux-gnu']
+        || format('{0}/argyle-labs/ci-rust:1.95.0', vars.CI_REGISTRY || 'gitea.scottkey.me') }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
@@ -129,11 +135,17 @@ jobs:
           sccache-secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   build-x86_64-linux-musl:
-    needs: [version, deps-image, deps-image-build]
-    if: ${{ !cancelled() && !failure() }}
+    needs: [version, deps-image]
+    if: ${{ !cancelled() && needs.version.result == 'success' }}
     runs-on: ci-large
+    env:
+      CI_PREBUILT_KEY: ${{ needs.deps-image.outputs.key }}-x86_64-unknown-linux-musl
+      CARGO_TARGET_CACHE_ENFORCE: >-
+        ${{ fromJSON(needs.deps-image.outputs.images || '{}')['x86_64-unknown-linux-musl'] != '' }}
     container:
-      image: ${{ needs.deps-image.outputs.musl }}
+      image: >-
+        ${{ fromJSON(needs.deps-image.outputs.images || '{}')['x86_64-unknown-linux-musl']
+        || format('{0}/argyle-labs/ci-rust:1.95.0', vars.CI_REGISTRY || 'gitea.scottkey.me') }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
@@ -231,7 +243,12 @@ jobs:
 
   package:
     needs: [no-test-scope, build-x86_64-linux-gnu, build-x86_64-linux-musl, build-aarch64-apple-darwin]
-    if: ${{ !cancelled() && !failure() }}
+    if: >-
+      ${{ !cancelled()
+      && needs.no-test-scope.result == 'success'
+      && needs.build-x86_64-linux-gnu.result == 'success'
+      && needs.build-x86_64-linux-musl.result == 'success'
+      && needs.build-aarch64-apple-darwin.result == 'success' }}
     runs-on: ubuntu-latest
     steps:
       - name: Package deb/rpm/PKGBUILD/homebrew/plg
