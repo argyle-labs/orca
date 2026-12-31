@@ -4358,6 +4358,7 @@ dependencies = [
 name = "orca-media"
 version = "0.0.0"
 dependencies = [
+ "clap",
  "num-traits",
  "orca-derive",
  "orca-utils",
@@ -5092,6 +5093,7 @@ dependencies = [
  "orca-plugin-toolkit",
  "orca-secrets",
  "orca-system",
+ "orca-tool-registry",
  "orca-utils",
  "orca-workspace-hack",
  "schemars 1.2.1",

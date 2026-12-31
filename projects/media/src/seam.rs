@@ -49,6 +49,7 @@ pub struct ReleaseRef {
 }
 
 #[derive::orca_struct(
+    args,
     copy,
     eq,
     hash,

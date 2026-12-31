@@ -17,3 +17,4 @@ pub mod profile_tool;
 pub mod refusal_tools;
 pub mod security;
 pub mod telemetry_tools;
+pub mod titles;

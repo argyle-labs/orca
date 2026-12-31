@@ -48,10 +48,6 @@ const SNAKE_CASE_ORIGINS: &[(&str, &str)] = &[
         "a previous-release controller decodes camelCase as all-default",
     ),
     (
-        "media.unit.rescan output",
-        "carries `RescanTarget`, sent daemon -> plugin; older media plugins drop camelCase keys",
-    ),
-    (
         "service.create output",
         "carries `BackupArtifact`, sent daemon -> plugin on restore; older service plugins drop camelCase keys",
     ),
@@ -380,8 +376,6 @@ const RC11_CONTROLLER_LIMITS: &[&str] = &[
     "guest.exec",
     "media.detail",
     "media.list",
-    "media.unit.detail",
-    "media.unit.list",
     "model.backends_check",
     "namespace.access.list",
     "namespace.create",

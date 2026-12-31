@@ -33,14 +33,9 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
     ("guest.write_file", "id", "Proxmox vmid"),
     ("guest.read_packages", "id", "Proxmox vmid"),
     (
-        "media.unit.detail",
+        "titles.create",
         "id",
-        "external `<source>:<id>` (imdb, asin, …)",
-    ),
-    (
-        "media.unit.rescan",
-        "id",
-        "external `<source>:<id>` (tvdb, …)",
+        "external `<source>:<id>` (tvdb, imdb, …)",
     ),
     (
         "diagnostics.repair",

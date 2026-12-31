@@ -66,8 +66,10 @@ pub use sequence::{
 };
 
 #[derive::orca_struct(
+    args,
     copy,
     eq,
+    ord,
     hash,
     rename_all = "snake_case",
     description = "The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`)."

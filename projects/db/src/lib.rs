@@ -40,8 +40,10 @@ pub mod scheduler_runs;
 pub mod schema_databases;
 pub mod settings;
 pub mod snapshot;
+pub mod stable_ids;
 #[cfg(feature = "config")]
 pub mod startup;
+pub mod tokens;
 pub mod tool_mappings;
 pub mod user_two_factor;
 

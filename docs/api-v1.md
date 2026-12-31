@@ -269,6 +269,47 @@ system whose writes are denied leaves the finding `shares.write_denied:<target>`
 on the share. A share with placements cannot be deleted. Filters: `name`,
 `backend`, `fstype`, `replication`, `exported`, `enabled`, `health`.
 
+## Title
+
+Collection `titles`: `/v1/titles`, `titles_<verb>`, `orca titles <verb>`;
+list, get, create, patch, bulk patch, delete.
+
+A title is one work merged across every media backend that contributes units,
+wanted lists or collections. Its id is stable: it is kept per media type and
+canonical external id (or title and year when it has none).
+
+| Field | Meaning |
+|---|---|
+| `id` | the title's UUID |
+| `mediaType` | `movies`, `tv`, `music`, `podcasts`, `audiobooks`, `ebooks` or `comics` |
+| `title`, `year`, `series` | what the title is |
+| `externalIds` | the canonical external ids it merges on |
+| `variants`, `sources` | the copies held and how each is served |
+| `downloadedBy`, `servedBy` | the acquirers that got it and the servers that hold it |
+| `wanted` | where the request stands across acquirers; absent when nothing wants it |
+| `collections` | the collections, series and reading lists that hold it |
+
+The list is served from a cache refreshed every 5 minutes; a write refreshes
+it. A backend that does not answer leaves `titles.backend_failed:<backend>` on
+every title.
+
+Creating a title requests it: every acquirer of its media type is asked to
+want it (`externalIds` or `title`, `prefer`, `reject`, `searchNow`). Deleting a
+title stops every acquirer wanting it; held copies are kept.
+
+A patch takes:
+
+| Change | Effect |
+|---|---|
+| `wanted` | `true` wants the title under `prefer`/`reject`, `false` stops wanting it |
+| `rescan`, `search`, `import` | a UUID token: re-read the title on every server, search every acquirer, import completed downloads. A token already run changes nothing |
+| `blocklist` | an acquirer-local release id never to grab again |
+| `metadata` | `key`/`value` fields each server maps onto its own |
+| `collections` | the names of the collections that hold the title; it joins the end of each new one, and a name no server holds is created |
+
+A failed request carries `titles.request_failed`. Filters: `mediaType`,
+`wanted`, `health`.
+
 ## Seams
 
 Plugins feed these resources by implementing seams. Each seam is registered as
