@@ -1,3 +1,4 @@
+use contract::diagnostics::audits;
 use std::collections::HashMap;
 use std::sync::RwLock;
 use utils::sync::RwLockExt;
@@ -280,10 +281,33 @@ fn remember_placements(workloads: &[Workload]) {
     *PLACEMENTS.write_now() = Some(index);
 }
 
+fn audited(workload: &Workload, provider: &str, finding: &str) -> bool {
+    let mut parts = finding.split(':');
+    let (first, second) = (parts.next(), parts.next());
+    match provider {
+        audits::DISK_LOGS => workload.member && first == Some(workload.name.as_str()),
+        audits::BACKUP_SAFETY | audits::CONTAINER_PUBLISH => second == Some(workload.name.as_str()),
+        _ => false,
+    }
+}
+
 async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
     let settings = defaults(ctx).await?;
     let instances = mesh::collect_mesh_instances().await?.members;
-    let workloads = assemble(&instances, settings);
+    let audits = notifications::dismissable::OpenAudits::load(&[
+        audits::CONTAINER_PUBLISH,
+        audits::BACKUP_SAFETY,
+        audits::DISK_LOGS,
+    ])?;
+    let workloads: Vec<Workload> = assemble(&instances, settings)
+        .into_iter()
+        .map(|mut w| {
+            w.health = audits.health(std::mem::take(&mut w.health), |provider, finding| {
+                audited(&w, provider, finding)
+            });
+            w
+        })
+        .collect();
     remember_placements(&workloads);
     Ok(workloads)
 }

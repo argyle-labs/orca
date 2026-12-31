@@ -4240,6 +4240,7 @@ dependencies = [
  "orca-dispatch",
  "orca-macro-runtime",
  "orca-mesh",
+ "orca-notifications",
  "orca-scrub",
  "orca-system",
  "orca-tool-registry",

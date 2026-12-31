@@ -164,7 +164,7 @@ pub struct BackupAuditEntry {
     pub passed: bool,
 }
 
-pub const SAFETY_AUDIT: &str = "backup-safety";
+pub const SAFETY_AUDIT: &str = contract::diagnostics::audits::BACKUP_SAFETY;
 
 async fn audit_entries(
     args: &BackupSafetyArgs,

@@ -5,7 +5,7 @@ use notifications::dismissable::{
 };
 use std::collections::HashSet;
 
-const SOURCE_PREFIX: &str = "diagnostics:";
+use store::AUDIT_SOURCE as SOURCE_PREFIX;
 
 const fn map_severity(s: DiagSeverity) -> Option<NotifySeverity> {
     match s {

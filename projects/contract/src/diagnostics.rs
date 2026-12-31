@@ -188,6 +188,15 @@ pub fn system_ctx() -> Result<crate::ToolCtx> {
         .and_then(|make| make())
 }
 
+pub mod audits {
+    pub const STORAGE_REPLICATION: &str = "storage-replication";
+    pub const BACKUP_SAFETY: &str = "backup-safety";
+    pub const CONTAINER_PUBLISH: &str = "container-publish";
+    pub const DISK_LOGS: &str = "disk-logs";
+    pub const MEDIA_SERIES: &str = "media-series";
+    pub const MEDIA_PARITY: &str = "media-parity";
+}
+
 pub fn register_audit(name: &'static str, run: AuditRun) {
     register_provider(Arc::new(Audit { name, run }));
 }

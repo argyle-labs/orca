@@ -221,8 +221,8 @@ async fn media_series_renumber(
     fan_out!(args, [Renumber], |b| b.renumber(&req))
 }
 
-pub const SERIES_AUDIT: &str = "media-series";
-pub const PARITY_AUDIT: &str = "media-parity";
+pub const SERIES_AUDIT: &str = contract::diagnostics::audits::MEDIA_SERIES;
+pub const PARITY_AUDIT: &str = contract::diagnostics::audits::MEDIA_PARITY;
 
 fn capable(caps: &[MediaCapability]) -> Vec<Arc<dyn MediaBackend>> {
     media::backends()

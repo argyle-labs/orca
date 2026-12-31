@@ -3,6 +3,7 @@ use contract::api::{Finding, Health, HealthState, Mutation};
 use contract::remediation::ManualSteps;
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
+use notifications::dismissable::OpenAudits;
 use plugin_toolkit::endpoint_resource;
 use plugin_toolkit::route::{Route, Routes};
 use plugin_toolkit::storage::MountHealth;
@@ -218,7 +219,7 @@ impl std::fmt::Debug for ShareChanges {
 
 tool_registry::orca_resource!(collection ShareItem = "shares", [list, get, create, patch, delete]);
 
-fn health(row: &EndpointRow, mounts: &[crate::mounts::EndpointRow]) -> Health {
+fn health(row: &EndpointRow, mounts: &[crate::mounts::EndpointRow], audits: &OpenAudits) -> Health {
     let me = system::host_identity::machine_id();
     let findings: Vec<Finding> = mounts
         .iter()
@@ -243,20 +244,31 @@ fn health(row: &EndpointRow, mounts: &[crate::mounts::EndpointRow]) -> Health {
             dismissed: false,
         })
         .collect();
-    Health {
+    let local = Health {
         state: if findings.is_empty() {
             HealthState::Ok
         } else {
             HealthState::Degraded
         },
         findings,
-    }
+    };
+    audits.health(local, |_, relationship| {
+        row.replication.as_deref() == Some(relationship)
+    })
 }
 
-fn item(row: EndpointRow, mounts: &[crate::mounts::EndpointRow]) -> anyhow::Result<ShareItem> {
+fn audits() -> anyhow::Result<OpenAudits> {
+    OpenAudits::load(&[crate::storage_tools::REPLICATION_AUDIT])
+}
+
+fn item(
+    row: EndpointRow,
+    mounts: &[crate::mounts::EndpointRow],
+    audits: &OpenAudits,
+) -> anyhow::Result<ShareItem> {
     Ok(ShareItem {
         id: row.id.parse()?,
-        health: health(&row, mounts),
+        health: health(&row, mounts, audits),
         mounts: mounts
             .iter()
             .filter(|m| m.share_id == row.id)
@@ -283,9 +295,10 @@ fn item(row: EndpointRow, mounts: &[crate::mounts::EndpointRow]) -> anyhow::Resu
 
 fn listed() -> anyhow::Result<Vec<ShareItem>> {
     let mounts = crate::mounts::endpoint_db::list()?;
+    let audits = audits()?;
     endpoint_db::list()?
         .into_iter()
-        .map(|row| item(row, &mounts))
+        .map(|row| item(row, &mounts, &audits))
         .collect()
 }
 
@@ -301,7 +314,7 @@ fn row_of(id: &Id) -> anyhow::Result<EndpointRow> {
 }
 
 fn current(row: EndpointRow) -> anyhow::Result<ShareItem> {
-    item(row, &crate::mounts::endpoint_db::list()?)
+    item(row, &crate::mounts::endpoint_db::list()?, &audits()?)
 }
 
 fn named(name: &str) -> anyhow::Result<ShareItem> {

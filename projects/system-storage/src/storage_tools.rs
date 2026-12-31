@@ -270,7 +270,7 @@ pub async fn replication_audit_for_path(
     }
 }
 
-pub const REPLICATION_AUDIT: &str = "storage-replication";
+pub const REPLICATION_AUDIT: &str = contract::diagnostics::audits::STORAGE_REPLICATION;
 
 fn replication_findings()
 -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
@@ -284,7 +284,7 @@ fn replication_findings()
             let details: Vec<&str> = audit.findings.iter().map(|f| f.detail.as_str()).collect();
             out.push(contract::diagnostics::finding(
                 REPLICATION_AUDIT,
-                row.id.clone(),
+                row.name.clone(),
                 contract::diagnostics::Severity::Warn,
                 format!("replication {} is out of its declared mode", row.name),
                 details.join("; "),

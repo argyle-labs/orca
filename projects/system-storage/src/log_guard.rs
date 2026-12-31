@@ -1006,7 +1006,7 @@ pub fn is_measured_filesystem(fs: &str, read_only: bool) -> bool {
     !read_only && !matches!(fs, "composefs" | "squashfs" | "erofs" | "iso9660")
 }
 
-pub const LOGS_AUDIT: &str = "disk-logs";
+pub const LOGS_AUDIT: &str = contract::diagnostics::audits::DISK_LOGS;
 
 fn log_findings() -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>>
 {

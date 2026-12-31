@@ -61,6 +61,14 @@ and `findings`. A finding has an `id`, a `cause` and `remediation` (the steps
 or actions that resolve it). A finding about one item sits on that item; a
 finding about the whole collection sits on the page's `findings`.
 
+An item's health also carries every open alert an [audit](#audits) raised about
+it, read from the local alert table: shares from `storage-replication` (by the
+share's `replication`), titles from `media-series` (by series name) and
+`media-parity` (by external id), and workloads from `container-publish` and
+`backup-safety` (by workload name) and `disk-logs` (by member name). An open
+alert turns an `ok` item `degraded`; the alert clears on the audit pass after
+its cause is fixed.
+
 ### Watch
 
 `Change<T>` (`cursor`, `op`: `upsert`/`delete`/`leave`/`resync`, `value`) is the

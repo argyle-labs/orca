@@ -303,6 +303,23 @@ fn request_health(wanted: Option<RequestState>, id: &str) -> Health {
     }
 }
 
+fn audited(identity: &MediaIdentity, provider: &str, finding: &str) -> bool {
+    let Some((subject, _backend)) = finding.rsplit_once('/') else {
+        return false;
+    };
+    if provider == crate::media_seam_tools::SERIES_AUDIT {
+        identity
+            .series
+            .as_ref()
+            .is_some_and(|s| s.name.to_lowercase() == subject)
+    } else {
+        identity
+            .external_ids
+            .iter()
+            .any(|id| crate::media_seam_tools::identity_key(id) == subject)
+    }
+}
+
 async fn fetch() -> anyhow::Result<Vec<TitleItem>> {
     let seen = observe().await;
     let mut partials = seen.partials;
@@ -324,6 +341,10 @@ async fn fetch() -> anyhow::Result<Vec<TitleItem>> {
     let units = merge_units(partials);
     let keys: Vec<String> = units.iter().map(stable_key).collect();
     let ids = db::stable_ids::identified(KEY, keys.iter().map(String::as_str))?;
+    let audits = notifications::dismissable::OpenAudits::load(&[
+        crate::media_seam_tools::SERIES_AUDIT,
+        crate::media_seam_tools::PARITY_AUDIT,
+    ])?;
     units
         .into_iter()
         .zip(keys)
@@ -350,6 +371,9 @@ async fn fetch() -> anyhow::Result<Vec<TitleItem>> {
                 health.findings.extend(seen.findings.iter().cloned());
                 health.state = HealthState::Degraded;
             }
+            let health = audits.health(health, |provider, finding| {
+                audited(&unit.identity, provider, finding)
+            });
             Ok(TitleItem {
                 health,
                 id,

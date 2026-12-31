@@ -281,6 +281,68 @@ pub fn list(filter: &AlertFilter) -> Result<Vec<Notification>> {
         .collect())
 }
 
+pub const AUDIT_SOURCE: &str = "diagnostics:";
+
+#[derive(Debug, Default)]
+pub struct OpenAudits(Vec<Notification>);
+
+impl OpenAudits {
+    pub fn load(providers: &[&str]) -> Result<Self> {
+        let active = db::table::value(&State::Active)?;
+        let mut open = Vec::new();
+        for provider in providers {
+            open.extend(AlertRows::matching(&[
+                (
+                    "source",
+                    SqlValue::Text(format!("{AUDIT_SOURCE}{provider}")),
+                ),
+                ("state", active.clone()),
+            ])?);
+        }
+        Ok(Self(open))
+    }
+
+    #[must_use]
+    pub fn health(
+        &self,
+        mut health: contract::api::Health,
+        keyed: impl Fn(&str, &str) -> bool,
+    ) -> contract::api::Health {
+        let found: Vec<contract::api::Finding> = self
+            .0
+            .iter()
+            .filter(|n| {
+                let provider = n.source.strip_prefix(AUDIT_SOURCE).unwrap_or_default();
+                n.source_ref.as_deref().is_some_and(|id| keyed(provider, id))
+            })
+            .map(|n| contract::api::Finding {
+                id: n.key.clone(),
+                cause: n
+                    .body
+                    .as_ref()
+                    .map_or_else(|| n.title.clone(), |body| format!("{}: {body}", n.title)),
+                remediation: vec![
+                    contract::ManualSteps::new(n.title.clone())
+                        .step(
+                            "Resolve it",
+                            format!(
+                                "Fix the cause; the alert clears on the next audit. Run `orca alerts patch --id {} --state dismissed` to acknowledge it.",
+                                n.id
+                            ),
+                        )
+                        .into(),
+                ],
+                dismissed: false,
+            })
+            .collect();
+        if !found.is_empty() && health.state == contract::api::HealthState::Ok {
+            health.state = contract::api::HealthState::Degraded;
+        }
+        health.findings.extend(found);
+        health
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -304,6 +366,31 @@ mod tests {
         db::with_thread_db_path(&dir.path().join("orca.db"), || {
             drop(db::open_default().unwrap());
             f();
+        });
+    }
+
+    #[test]
+    fn open_audit_alerts_degrade_only_the_items_they_name() {
+        in_db(|| {
+            let mut open = input("diag:p:share-a", Severity::Warn, false);
+            open.source = format!("{AUDIT_SOURCE}p");
+            open.source_ref = Some("share-a".into());
+            raise(&open).unwrap();
+            let mut cleared = open;
+            cleared.key = "diag:p:share-b".into();
+            cleared.source_ref = Some("share-b".into());
+            raise(&cleared).unwrap();
+            dismiss("diag:p:share-b").unwrap();
+            let audits = OpenAudits::load(&["p"]).unwrap();
+            let ok = contract::api::Health {
+                state: contract::api::HealthState::Ok,
+                findings: Vec::new(),
+            };
+            let a = audits.health(ok.clone(), |_, id| id == "share-a");
+            assert_eq!(a.state, contract::api::HealthState::Degraded);
+            assert_eq!(a.findings[0].id, "diag:p:share-a");
+            let b = audits.health(ok, |_, id| id == "share-b");
+            assert!(b.findings.is_empty());
         });
     }
 

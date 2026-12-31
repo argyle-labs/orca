@@ -514,7 +514,7 @@ fn exposed_publishes(
         .collect()
 }
 
-pub const PUBLISH_AUDIT: &str = "container-publish";
+pub const PUBLISH_AUDIT: &str = contract::diagnostics::audits::CONTAINER_PUBLISH;
 
 pub async fn publish_findings(ctx: &contract::ToolCtx) -> anyhow::Result<Vec<PublishFinding>> {
     let fleet = gather_every_system(&ContainersListArgs::default(), ctx).await?;
@@ -538,7 +538,7 @@ fn publish_audit()
                     PUBLISH_AUDIT,
                     format!(
                         "{}:{}:{}/{}",
-                        f.host, f.container_id, f.host_port, f.protocol
+                        f.host, f.container_name, f.host_port, f.protocol
                     ),
                     contract::diagnostics::Severity::Warn,
                     format!(
