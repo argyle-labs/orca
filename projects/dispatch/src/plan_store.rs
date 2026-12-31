@@ -45,7 +45,7 @@ pub struct PlanApplied {
 }
 
 #[derive(Debug, Clone)]
-pub struct HeldPlan {
+pub struct RecordedPlanView {
     pub plan_id: Id,
     pub tool: String,
     pub summary: String,
@@ -56,7 +56,7 @@ pub struct HeldPlan {
 }
 
 #[must_use]
-pub fn held_by(ctx: &ToolCtx) -> Vec<HeldPlan> {
+pub fn held_by(ctx: &ToolCtx) -> Vec<RecordedPlanView> {
     let Some(owner) = ctx.verified_caller().map(|c| c.user_id.clone()) else {
         return Vec::new();
     };
@@ -64,7 +64,7 @@ pub fn held_by(ctx: &ToolCtx) -> Vec<HeldPlan> {
     plans()
         .iter()
         .filter(|(_, p)| p.owner == owner && p.expires_at_ms > now)
-        .map(|(plan_id, p)| HeldPlan {
+        .map(|(plan_id, p)| RecordedPlanView {
             plan_id: plan_id.clone(),
             tool: p.tool.clone(),
             summary: p.summary.clone(),

@@ -3,7 +3,7 @@ use contract::plan::{Confirmation, PlanRefusal, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{ActionItem, ActionState, OrcaError, ToolCtx};
-use dispatch::plan_store::HeldPlan;
+use dispatch::plan_store::RecordedPlanView;
 use utils::BoxFuture;
 use utils::id::Id;
 
@@ -178,7 +178,7 @@ fn of_action(item: ActionItem) -> anyhow::Result<ActivityItem> {
     })
 }
 
-fn of_plan(plan: HeldPlan) -> ActivityItem {
+fn of_plan(plan: RecordedPlanView) -> ActivityItem {
     let created = plan
         .expires_at_ms
         .saturating_sub(i64::try_from(dispatch::plan_store::PLAN_TTL.as_millis()).unwrap_or(0));
