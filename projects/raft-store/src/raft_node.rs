@@ -32,6 +32,7 @@ fn expected_members(spec: &str) -> anyhow::Result<BTreeMap<u64, String>> {
 
 #[tokio::main(flavor = "multi_thread", worker_threads = 2)]
 async fn main() -> anyhow::Result<()> {
+    utils::set_build_kind!();
     let mut args = std::env::args().skip(1);
     let mut next = || args.next().context(USAGE);
     let id = next()?.parse()?;

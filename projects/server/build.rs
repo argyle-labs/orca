@@ -6,15 +6,29 @@ use std::path::{Path, PathBuf};
 fn main() -> Result<(), String> {
     let manifest = env!("CARGO_MANIFEST_DIR");
 
-    let release_build = !cfg!(debug_assertions);
-    let pinned = build_env::release_version();
-    let version = pinned
-        .clone()
-        .unwrap_or_else(|| resolve_version(release_build, &repo_root(manifest)));
-    println!("cargo:rustc-env=ORCA_VERSION={version}");
-    if release_build && pinned.is_none() {
+    let kind = build_env::build_kind();
+    let pinned_sha = build_env::build_sha();
+    let release_profile = !cfg!(debug_assertions);
+    let sha = pinned_sha.clone().or_else(|| {
+        release_profile
+            .then(|| head_commit(&repo_root(manifest)))
+            .flatten()
+            .and_then(|full| full.get(..7).map(str::to_owned))
+    });
+    if release_profile && pinned_sha.is_none() {
         watch_git_head(&repo_root(manifest));
     }
+    let version = format!(
+        "{}{}",
+        env!("CARGO_PKG_VERSION"),
+        kind.version_suffix(sha.as_deref())
+    );
+    println!("cargo:rustc-env=ORCA_VERSION={version}");
+    println!("cargo:rustc-env=ORCA_BUILD_KIND={}", kind.as_str());
+    println!(
+        "cargo:rustc-env=ORCA_BUILD_SHA={}",
+        sha.as_deref().unwrap_or("local")
+    );
 
     let env = OrcaEnv::load(EntryPoint::Tool).map_err(|report| report.to_string())?;
     let generated = link_all::generate(Path::new(manifest))?;
@@ -28,7 +42,8 @@ fn main() -> Result<(), String> {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-env-changed={}", build_env::RELEASE_VERSION);
+    println!("cargo:rerun-if-env-changed={}", build_env::BUILD_KIND);
+    println!("cargo:rerun-if-env-changed={}", build_env::BUILD_SHA);
     Ok(())
 }
 
@@ -104,14 +119,4 @@ fn head_commit(repo: &Path) -> Option<String> {
                     (name == reference).then(|| sha.to_owned())
                 })
         })
-}
-
-fn resolve_version(release_build: bool, repo: &Path) -> String {
-    if !release_build {
-        return "0.0.0-dev+local".to_owned();
-    }
-    let sha = head_commit(repo)
-        .and_then(|full| full.get(..7).map(str::to_owned))
-        .unwrap_or_else(|| "unknown".into());
-    format!("0.0.0-dev+g{sha}")
 }

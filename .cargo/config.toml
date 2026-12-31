@@ -23,6 +23,3 @@ LIBSQLITE3_FLAGS = """
 -DSQLITE_ENABLE_UPDATE_DELETE_LIMIT
 -DSQLITE_ENABLE_COLUMN_METADATA
 """
-
-[registries.gitea]
-index = "sparse+https://gitea.scottkey.me/api/packages/argyle-labs/cargo/"

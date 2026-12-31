@@ -193,11 +193,11 @@ gossip backstop idea (see Messaging).
 
 orca crates read the running version at runtime via `utils::build_info::version()`;
 there is no other version source. Any binary that links them must call `utils::build_info::set_version(env!("ORCA_VERSION"))`
-first in `main`; otherwise it reports `0.0.0-dev`.
+first in `main`, plus `utils::build_info::set_kind` with `ORCA_BUILD_KIND`; otherwise it reports `<CARGO_PKG_VERSION>-dev+local` as a dev build.
 
 Build scripts read environment only through `orca-build-env`, a crate with no
 dependencies that owns the one sanctioned build-time `std::env::var` read and the
-release-version normalization that `plugin-toolkit`'s build script shares.
+`BuildKind` (dev or release) marker that `orca-server`'s and `plugin-toolkit`'s build scripts share.
 
 ### `configs`  🔌 seam  *(⟵ `config_store` + `config-source`)*
 Declarative configuration: a per-noun **schema registry** + **reconcile**

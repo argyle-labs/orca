@@ -33,6 +33,7 @@ jobs:
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
     env:
       ORCA_FORBIDDEN_IP_PATTERNS: ${{ secrets.FORBIDDEN_IP_PATTERNS }}
+      ORCA_ACTIONS_DIR: ${{ github.workspace }}/.ci
     outputs:
       hit: ${{ steps.tree.outputs.hit }}
       hash: ${{ steps.tree-hash.outputs.hash }}
@@ -40,6 +41,10 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Shared actions checkout
+        uses: argyle-labs/.github/.github/actions/ci-actions-checkout@main
+        with:
+          ref: main
       - name: Force
         id: force
         shell: bash
@@ -493,7 +498,7 @@ jobs:
         with:
           image: "ci-rust:1.95.0 ip=${{ steps.ip.outputs.sha }}"
           workflow-file: .github/workflows/ci.yml
-          actions: cargo-fmt cargo-hakari-check cargo-lock-check
+          actions: cargo-fmt cargo-hakari-check cargo-lock-check crate-hashes
           paths: .
       - name: Pass cache (fmt)
         id: fmt-pass
@@ -507,6 +512,11 @@ jobs:
           endpoint: ${{ vars.SCCACHE_ENDPOINT }}
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
+      - name: Shared actions checkout (repo scripts)
+        if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.fmt-pass.outputs.hit != 'true' }}
+        uses: argyle-labs/.github/.github/actions/ci-actions-checkout@main
+        with:
+          ref: main
       - name: Repo scripts
         id: repo-scripts-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.fmt-pass.outputs.hit != 'true' }}
@@ -519,6 +529,7 @@ jobs:
           ./scripts/test-codesign-orca.sh
           ./scripts/test-format-staged.sh
           ./scripts/test-orca-lint-lib.sh
+          ./scripts/test-prepush-scope.sh
       - name: Format (cargo fmt)
         id: fmt-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.fmt-pass.outputs.hit != 'true' }}
@@ -555,43 +566,23 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       image: ${{ steps.pick.outputs.image }}
-      tag: ${{ steps.key.outputs.tag }}
+      tag: ${{ steps.pick.outputs.tag }}
       missing: ${{ steps.pick.outputs.missing }}
+      seed: ${{ steps.pick.outputs.seed }}
+      seed-tag: ${{ steps.pick.outputs.seed-tag }}
+      base: ${{ steps.pick.outputs.base }}
     steps:
       - uses: actions/checkout@v4
-      - name: Dependency image key
-        id: key
-        shell: bash
-        run: |
-          set -euo pipefail
-          key=$(git ls-files -s -- Cargo.lock rust-toolchain.toml .cargo/config.toml .github/ci-deps \
-            | { cat; echo ci-rust:1.95.0; } | sha256sum | cut -c1-32)
-          echo "tag=lock-$key" | tee -a "$GITHUB_OUTPUT"
-      - name: Registry login
-        uses: argyle-labs/.github/.github/actions/registry-login@main
+      - name: Pick the dependency image
+        id: pick
+        uses: argyle-labs/.github/.github/actions/deps-image@main
         with:
+          name: argyle-labs/orca-ci-deps
+          base: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
           registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
           registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
           username: ${{ secrets.CI_REGISTRY_USER }}
           password: ${{ secrets.CI_REGISTRY_TOKEN }}
-      - name: Pick the image
-        id: pick
-        shell: bash
-        env:
-          REGISTRY: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
-          TAG: ${{ steps.key.outputs.tag }}
-        run: |
-          set -euo pipefail
-          deps="$REGISTRY/argyle-labs/orca-ci-deps:$TAG"
-          if docker buildx imagetools inspect "$deps" >/dev/null 2>&1; then
-            echo "image=$deps" >> "$GITHUB_OUTPUT"
-            echo "missing=false" >> "$GITHUB_OUTPUT"
-            echo "prebuilt dependencies: $deps"
-          else
-            echo "image=$REGISTRY/argyle-labs/ci-rust:1.95.0" >> "$GITHUB_OUTPUT"
-            echo "missing=true" >> "$GITHUB_OUTPUT"
-            echo "no $deps yet; this run uses ci-rust and deps-image-build publishes it"
-          fi
 
   deps-image-build:
     needs: deps-image
@@ -605,20 +596,23 @@ jobs:
         with:
           name: argyle-labs/orca-ci-deps
           tag: ${{ needs.deps-image.outputs.tag }}
+          extra-tags: ${{ github.ref == 'refs/heads/main' && needs.deps-image.outputs.seed-tag || '' }}
           file: .github/ci-deps/Dockerfile
           build-args: |
-            BASE=${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
+            BASE=${{ needs.deps-image.outputs.base }}
+            DEPS_TAG=${{ needs.deps-image.outputs.tag }}
+            SEED=${{ needs.deps-image.outputs.seed }}
           registry: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}
           registry-http: ${{ vars.CI_REGISTRY_HTTP || 'false' }}
           username: ${{ secrets.CI_REGISTRY_USER }}
           password: ${{ secrets.CI_REGISTRY_TOKEN }}
 
   build:
-    needs: deps-image
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [deps-image, deps-image-build]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'pull_request' }}
     runs-on: ci-large
     container:
-      image: ${{ needs.deps-image.outputs.image || 'gitea.scottkey.me/argyle-labs/ci-rust:1.95.0' }}
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/orca-ci-deps:${{ needs.deps-image.outputs.tag }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
@@ -655,7 +649,6 @@ jobs:
           features: "--all-features"
           force: ${{ inputs.force == true }}
           drop-cargo-config: 'false'
-          version-env: ORCA_RELEASE_VERSION
           doctests: 'false'
           coverage: 'false'
           size-check: 'false'
@@ -733,7 +726,7 @@ jobs:
 
   nextest:
     name: test (nextest)
-    needs: [lint, build, package]
+    needs: [lint, build]
     if: ${{ !cancelled() && needs.build.result == 'success' }}
     runs-on: ci-large
     permissions:
@@ -764,8 +757,7 @@ jobs:
           if-no-files-found: ignore
       - name: Record tree pass
         if: >-
-          ${{ success() && github.event_name == 'pull_request' && needs.lint.result == 'success'
-          && needs.package.result == 'success' }}
+          ${{ success() && github.event_name == 'pull_request' && needs.lint.result == 'success' }}
         uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
         with:
           mode: record
@@ -775,82 +767,13 @@ jobs:
           access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
-  package:
-    if: ${{ github.event_name == 'pull_request' }}
-    runs-on: ubuntu-latest
-    container:
-      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/ci-rust:1.95.0
-      credentials:
-        username: ${{ secrets.CI_REGISTRY_USER }}
-        password: ${{ secrets.CI_REGISTRY_TOKEN }}
-    steps:
-      - uses: actions/checkout@v4
-      - name: Crate hashes
-        id: crates
-        uses: argyle-labs/.github/.github/actions/crate-hashes@main
-        with:
-          image: ci-rust:1.95.0
-          workflow-file: .github/workflows/ci.yml
-      - name: Publishable crates
-        id: publish
-        shell: bash
-        env:
-          HASHES: ${{ steps.crates.outputs.hashes }}
-        run: |
-          set -euo pipefail
-          meta=$(cargo metadata --format-version 1 --no-deps --locked)
-          names=$(jq -c '[.packages[] | select(.publish | index("gitea")) | .name] | sort' <<< "$meta")
-          [ "$(jq length <<< "$names")" -gt 0 ] || { echo "no publishable crates found" >&2; exit 1; }
-          key=$(jq -r --argjson h "$HASHES" '.[] | "\(.)=\($h[.] // error("no hash for \(.)"))"' <<< "$names" \
-            | sha256sum | cut -d' ' -f1)
-          echo "names=$names" >> "$GITHUB_OUTPUT"
-          echo "hash=$key" | tee -a "$GITHUB_OUTPUT"
-      - name: Pass cache
-        id: pass
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
-        with:
-          mode: check
-          job: package
-          hash: ${{ steps.publish.outputs.hash }}
-          force: ${{ inputs.force == true }}
-          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
-          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
-          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-      - name: Set up Rust (toolchain)
-        if: ${{ steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/rust-setup@main
-        with:
-          drop-cargo-config: 'false'
-          env: |
-            CARGO_TERM_COLOR=always
-            CARGO_NET_GIT_FETCH_WITH_CLI=true
-      - name: Package publishable crates
-        if: ${{ steps.pass.outputs.hit != 'true' }}
-        shell: bash
-        env:
-          NAMES: ${{ steps.publish.outputs.names }}
-        run: |
-          set -euo pipefail
-          mapfile -t pkgs < <(jq -r '.[] | "-p", .' <<< "$NAMES")
-          cargo package --no-verify --locked --registry gitea "${pkgs[@]}"
-      - name: Record pass
-        if: ${{ success() && steps.pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/ci-pass-cache@main
-        with:
-          mode: record
-          job: package
-          hash: ${{ steps.publish.outputs.hash }}
-          endpoint: ${{ vars.SCCACHE_ENDPOINT }}
-          access-key: ${{ secrets.SCCACHE_S3_ACCESS_KEY }}
-          secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
-
   db-dialects:
-    needs: deps-image
-    if: ${{ !cancelled() && github.event_name == 'pull_request' }}
+    needs: [deps-image, deps-image-build]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'pull_request' }}
     runs-on: ci-large
     timeout-minutes: 30
     container:
-      image: ${{ needs.deps-image.outputs.image || 'gitea.scottkey.me/argyle-labs/ci-rust:1.95.0' }}
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/orca-ci-deps:${{ needs.deps-image.outputs.tag }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
@@ -919,12 +842,12 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   feature-checks:
-    needs: deps-image
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    needs: [deps-image, deps-image-build]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' }}
     runs-on: ci-large
     timeout-minutes: 45
     container:
-      image: ${{ needs.deps-image.outputs.image || 'gitea.scottkey.me/argyle-labs/ci-rust:1.95.0' }}
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/orca-ci-deps:${{ needs.deps-image.outputs.tag }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
@@ -988,11 +911,11 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
 
   coverage-build:
-    needs: deps-image
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' }}
+    needs: [deps-image, deps-image-build]
+    if: ${{ !cancelled() && !failure() && github.event_name == 'workflow_dispatch' }}
     runs-on: ci-large
     container:
-      image: ${{ needs.deps-image.outputs.image || 'gitea.scottkey.me/argyle-labs/ci-rust:1.95.0' }}
+      image: ${{ vars.CI_REGISTRY || 'gitea.scottkey.me' }}/argyle-labs/orca-ci-deps:${{ needs.deps-image.outputs.tag }}
       credentials:
         username: ${{ secrets.CI_REGISTRY_USER }}
         password: ${{ secrets.CI_REGISTRY_TOKEN }}
@@ -1005,7 +928,6 @@ jobs:
           features: "--all-features"
           force: ${{ inputs.force == true }}
           drop-cargo-config: 'false'
-          version-env: ORCA_RELEASE_VERSION
           doctests: 'false'
           coverage: 'true'
           size-check: 'false'

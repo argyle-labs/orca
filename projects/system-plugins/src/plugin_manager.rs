@@ -2785,8 +2785,11 @@ mod tests {
         assert_eq!(plugin_update_skip(None, "0.1.0", false), None);
         assert_eq!(plugin_update_skip(Some("0.1.0"), "0.1.1", false), None);
         assert!(plugin_update_skip(Some("0.1.1"), "0.1.1", false).is_some());
-        assert!(plugin_update_skip(Some("0.0.0-dev"), "0.1.1", false).is_some());
-        assert_eq!(plugin_update_skip(Some("0.0.0-dev"), "0.1.1", true), None);
+        assert!(plugin_update_skip(Some("0.1.0-dev+local"), "0.1.1", false).is_some());
+        assert_eq!(
+            plugin_update_skip(Some("0.1.0-dev+gabc1234"), "0.1.1", true),
+            None
+        );
         assert!(plugin_update_skip(Some("0.1.1"), "v0.1.1", true).is_some());
         let why = plugin_update_skip(Some("0.1.0"), "0.0.2-rc.3", false).expect("skipped");
         assert!(why.contains("newer than catalog"), "{why}");

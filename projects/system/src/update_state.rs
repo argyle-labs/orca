@@ -152,15 +152,13 @@ pub fn is_newer_full(a: &str, b: &str) -> bool {
 
 #[must_use]
 pub fn is_dev_build(version: &str) -> bool {
-    version
-        .trim()
-        .trim_start_matches('v')
-        .starts_with("0.0.0-dev")
+    utils::build_info::BuildKind::of_version(version) == utils::build_info::BuildKind::Dev
 }
 
-fn without_dev_suffix(v: &str) -> &str {
-    let v = v.strip_suffix(".dirty").unwrap_or(v);
-    v.split_once("-dev+").map_or(v, |(base, _)| base)
+#[must_use]
+pub fn base_version(version: &str) -> &str {
+    let version = version.trim().trim_start_matches('v');
+    version.split_once("-dev").map_or(version, |(base, _)| base)
 }
 
 #[must_use]
@@ -168,7 +166,7 @@ pub fn is_update_available(current: &str, latest: &str) -> bool {
     if is_dev_build(current) {
         return false;
     }
-    let cur = without_dev_suffix(current.trim().trim_start_matches('v'));
+    let cur = current.trim().trim_start_matches('v');
     let lat = latest.trim().trim_start_matches('v');
     if cur.is_empty() || lat.is_empty() {
         return false;
@@ -339,25 +337,32 @@ mod tests {
     }
 
     #[test]
-    fn is_update_available_dirty_current_matches_clean_latest() {
-        assert!(!is_update_available("0.0.14-dev+g9409864.dirty", "v0.0.14"));
-        assert!(!is_update_available("0.0.14-dev+local", "v0.0.14"));
-        assert!(!is_update_available("0.0.14-dev+g9409864", "0.0.14"));
+    fn a_dev_build_is_never_behind_a_release() {
+        assert!(is_dev_build("0.2.26-dev+gci"));
+        assert!(is_dev_build("v0.2.26-dev+local"));
+        assert!(!is_dev_build("0.2.26"));
+        assert!(!is_dev_build("0.2.26-rc.1"));
+        assert!(!is_update_available("0.2.26-dev+local", "v0.2.27"));
+        assert!(!is_update_available("0.2.25-dev+gabcdef1.dirty", "v0.3.0"));
+        assert!(!is_update_available("0.2.26-dev+g9409864", "0.2.26"));
     }
 
     #[test]
-    fn a_dev_build_is_never_behind_a_release() {
-        assert!(is_dev_build("0.0.0-dev+gci"));
-        assert!(is_dev_build("v0.0.0-dev"));
-        assert!(!is_dev_build("0.0.14-dev+local"));
-        assert!(!is_update_available("0.0.0-dev+local", "v0.2.12"));
-        assert!(!is_update_available("0.0.0-dev", "0.0.1"));
+    fn a_dev_build_compares_by_its_base_version() {
+        assert_eq!(base_version("0.2.25-dev+gabcdef1.dirty"), "0.2.25");
+        assert_eq!(base_version("v0.2.26-dev+local"), "0.2.26");
+        assert_eq!(base_version("0.2.26-rc.1"), "0.2.26-rc.1");
+        assert!(is_newer_full("0.2.26", base_version("0.2.25-dev+gabcdef1")));
+        assert!(!is_newer_full(
+            "0.2.26",
+            base_version("0.2.26-dev+gabcdef1")
+        ));
+        assert!(!is_newer_full("0.2.26", base_version("0.2.27-dev+local")));
     }
 
     #[test]
     fn is_update_available_latest_higher() {
         assert!(is_update_available("0.0.13", "v0.0.14"));
-        assert!(is_update_available("0.0.13-dev+gabcdef1.dirty", "v0.0.14"));
     }
 
     #[test]
