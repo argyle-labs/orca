@@ -52,11 +52,15 @@ root_changed() {
 
 jq_lib="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 scope_jq() { jq -L "$jq_lib" "${@:1:$#-1}" "include \"prepush-scope\"; ${*: -1}"; }
-toolchain="${RUSTUP_TOOLCHAIN:-$(sed -n -E "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" rust-toolchain.toml 2>/dev/null)}"
+toolchain="${RUSTUP_TOOLCHAIN:-}"
+if [ -z "$toolchain" ] && [ -f rust-toolchain.toml ]; then
+  toolchain="$(sed -n -E "s/^[[:space:]]*channel[[:space:]]*=[[:space:]]*[\"']([^\"']+)[\"'].*/\1/p" rust-toolchain.toml)"
+fi
 
 resolved_graph() {
-  local meta
-  meta="$(RUSTUP_TOOLCHAIN="$toolchain" cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>&1)" || {
+  local meta toolchain_env=()
+  [ -z "$toolchain" ] || toolchain_env=(RUSTUP_TOOLCHAIN="$toolchain")
+  meta="$(env "${toolchain_env[@]}" cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>&1)" || {
     printf 'cargo metadata failed at %s: %s\n' "$2" "$(tail -1 <<<"$meta")" >&2
     return 1
   }

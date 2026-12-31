@@ -74,7 +74,7 @@ fail=0
 expect() {
   local name=$1 expected=$2 actual
   commit_all "$name"
-  actual="$("$root/scripts/prepush-scope.sh" "$base" HEAD)"
+  actual="$(env -u RUSTUP_TOOLCHAIN "$root/scripts/prepush-scope.sh" "$base" HEAD)"
   if [ "$actual" = "$expected" ]; then
     echo "ok $name"
   else
@@ -158,7 +158,7 @@ expect_in_repo() {
   done
   tree="$(GIT_INDEX_FILE="$index" git write-tree)"
   head="$(git commit-tree "$tree" -p HEAD -m "$name")"
-  if "$root/scripts/prepush-scope.sh" HEAD "$head" | grep -qx "crate $wanted for=test"; then
+  if env -u RUSTUP_TOOLCHAIN "$root/scripts/prepush-scope.sh" HEAD "$head" | grep -qx "crate $wanted for=test"; then
     echo "ok $name"
   else
     echo "FAIL $name: $wanted not selected"
