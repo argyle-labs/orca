@@ -33,23 +33,22 @@ make dev       # hot-reload dev mode (Rust :12000)
 
 The pre-push hook is a fast, scoped gate. Its scope is the branch's own diff,
 `git diff $(git merge-base origin/main <sha>) <sha>`, so changes that arrive by
-merging main never count. For each pushed commit it runs:
+merging main never count. It runs no tests; PR CI runs every test. For each
+pushed commit it runs, in parallel:
 
 - rustfmt and the duplicate-code check on the changed files only.
 - The shared-types and data-derive checks when Rust or lint files changed; the
   test-scope guard, the duplicate-crate ratchet and the workspace-hack check
-  when a `Cargo.toml` or `Cargo.lock` changed.
-- The clippy lint ratchet for the changed crates and every crate that depends
-  on them, or the whole workspace when `clippy.toml`, the lint baseline, the
-  workspace lints or the toolchain changed.
-- nextest for the changed crates and their direct dependents only. The whole
-  workspace is tested only when the branch changes dependencies (root
-  `[workspace.dependencies]` or a crate's own dependency tables); a lockfile
-  change alone does not widen the scope.
+  when a `Cargo.toml` or `Cargo.lock` changed. Each static check records a
+  stamp of its inputs under the gate dir and is skipped while they match.
+- The clippy lint ratchet, through `cargo-slot`, for the changed crates only,
+  or the whole workspace when `clippy.toml`, the lint baseline, the workspace
+  lints, the toolchain or dependencies changed. PR CI lints their dependents.
 - shellcheck and actionlint on the changed scripts and workflows.
 
 Each worktree gets its own snapshot and target dir,
-`target/prepush-gate-<worktree>` under the main checkout, sharing sccache. Rust
+`target/prepush-gate-<worktree>` under the main checkout, sharing sccache, and
+a stable `ORCA_HOME` inside it so repeat runs reuse every build. Rust
 runs go through `cargo-slot`, which caps the machine at three. The gate removes
 dirs whose worktree is gone and, past `ORCA_PREPUSH_GATE_MAX_GB` (default 40),
 the least recently used ones. After a passing gate it runs

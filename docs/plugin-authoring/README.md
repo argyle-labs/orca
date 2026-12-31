@@ -47,14 +47,14 @@ how to *write* one.
 The code snippets on these pages are pinned against real source so a renamed or
 removed symbol **fails orca CI**:
 
-- **Compiled anchor** — [`../../projects/plugin-toolkit/tests/doc_authoring_anchor.rs`](../../projects/plugin-toolkit/tests/doc_authoring_anchor.rs)
+- **Compiled anchor** — [`../../projects/plugin-toolkit/tests/integration/doc_authoring_anchor.rs`](../../projects/plugin-toolkit/tests/integration/doc_authoring_anchor.rs)
   applies `#[orca_tool]` and `#[endpoint_resource]` with the documented forms,
   imports the `serve_*_plugin!` family, and coerces every cited toolkit function
   to its documented type. `cargo nextest` compiles it in CI; a rename/removal
   breaks the build.
-- **Path check** — `doc_paths_resolve` in
-  [`../../projects/inventory-tests/tests/integration/plugin_authoring_doc_paths.rs`](../../projects/inventory-tests/tests/integration/plugin_authoring_doc_paths.rs) asserts every
-  `projects/…` path (and `:line`) these pages cite still exists.
+- **Path check** — [`lint/repo-paths.ts`](../../lint/repo-paths.ts), run by the
+  CI lint job, asserts every `projects/…` path (and `:line`) these pages cite
+  still exists.
 
 Cross-repo links to sibling plugins (`argyle-labs/jellyfin`, `…/docker`,
 `…/onepassword`, `…/ntfy`) are **illustrative** — orca CI cannot compile another

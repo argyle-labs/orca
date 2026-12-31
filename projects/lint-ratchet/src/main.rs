@@ -70,7 +70,7 @@ fn run() -> Result<bool, RatchetError> {
                         |earlier| baseline::rises(&earlier, &baseline.lint_counts()),
                     )
                 }
-                ScopeRequest::Workspace | ScopeRequest::Crates(_) => Vec::new(),
+                ScopeRequest::Workspace | ScopeRequest::Crates(..) => Vec::new(),
             };
             for rise in &raised {
                 eprintln!(
