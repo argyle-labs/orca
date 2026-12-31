@@ -373,10 +373,7 @@ pub fn audit_root(root: &Path, host: String) -> PrivilegeAudit {
 const AUDIT: &str = "identity-privilege";
 
 fn live_audit() -> PrivilegeAudit {
-    let mut audit = audit_root(
-        std::path::Path::new("/"),
-        system::host_identity::hostname().to_owned(),
-    );
+    let mut audit = audit_root(Path::new("/"), system::host_identity::hostname().to_owned());
     #[cfg(target_os = "linux")]
     for check in crate::sysadmin::sudoers_drift() {
         audit.findings.push(sudoers_finding(check));

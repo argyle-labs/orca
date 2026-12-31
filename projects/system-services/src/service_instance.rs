@@ -251,8 +251,7 @@ fn loopback_upstreams(views: &[ServiceInstanceView]) -> Vec<LoopbackUpstream> {
 
 const AUDIT: &str = "service-instance-loopback";
 
-fn audit_findings() -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>>
-{
+fn audit_findings() -> utils::BoxFuture<'static, Result<Vec<contract::diagnostics::Finding>>> {
     Box::pin(async {
         let conn = db::open_default()?;
         Ok(loopback_upstreams(&views(&conn)?)

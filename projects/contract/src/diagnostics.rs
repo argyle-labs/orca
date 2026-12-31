@@ -144,6 +144,7 @@ pub trait DiagnosticsProvider: Send + Sync {
 
 pub type AuditRun = fn() -> BoxFuture<'static, Result<Vec<Finding>>>;
 
+#[derive(Debug, Clone, Copy)]
 pub struct Audit {
     pub name: &'static str,
     pub run: AuditRun,
