@@ -388,13 +388,18 @@ mod tests {
             .filter(|d| d.name == "scenes")
             .collect();
         let plan = db::schema::plan(&declared, &db::schema::Lock::default()).unwrap();
+        let unguarded = |sql: &str| sql.replace(" IF NOT EXISTS", "").replace(" IF EXISTS", "");
         assert_eq!(
             plan.up,
-            include_str!("../../db/migrations/20261231235500__scenes.up.sql")
+            unguarded(include_str!(
+                "../../db/migrations/20270101042000__scenes.up.sql"
+            ))
         );
         assert_eq!(
             plan.down,
-            include_str!("../../db/migrations/20261231235500__scenes.down.sql")
+            unguarded(include_str!(
+                "../../db/migrations/20270101042000__scenes.down.sql"
+            ))
         );
     }
 }

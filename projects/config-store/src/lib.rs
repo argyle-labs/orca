@@ -72,7 +72,7 @@ pub struct ConfigSchema {
 )]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigHistoryEntry {
-    #[orca(auto)]
+    #[orca(key, auto)]
     pub id: i64,
     pub row_id: String,
     pub prior_json: String,

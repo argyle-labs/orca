@@ -1,4 +1,4 @@
-CREATE TABLE scenes (
+CREATE TABLE IF NOT EXISTS scenes (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     area_id TEXT NOT NULL,
@@ -7,5 +7,5 @@ CREATE TABLE scenes (
     active INTEGER NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL
 );
-CREATE UNIQUE INDEX scenes_name ON scenes(name);
-CREATE INDEX scenes_area_id ON scenes(area_id);
+CREATE UNIQUE INDEX IF NOT EXISTS scenes_name ON scenes(name);
+CREATE INDEX IF NOT EXISTS scenes_area_id ON scenes(area_id);
