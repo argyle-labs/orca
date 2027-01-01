@@ -15,7 +15,7 @@ Two meshes link and show up as one combined experience, while each stays its own
 
 - A grant is a list of `verb:resource` scopes: `read`, `use` or `call` on `workloads`, `titles`, `shares`, `systems` or `backups`.
 - The default is `read:workloads`, `read:systems` and `read:titles`.
-- A `read` grant needs a resource that declares `watch`; otherwise it is refused with `federation.unwatched`. `shares` watch the `shares` and `mounts` tables; `titles` watch their cache, which announces every stored value (`Swr::changes`).
+- A `read` grant needs a resource that declares `watch`; otherwise it is refused with `federation.unwatched`. `shares` watch the `shares` and `mounts` tables and the open audits their health reads (every `db::table::Table` write is announced on the same broadcast; replication ignores unregistered tables); `titles` watch their cache, which announces every stored value (`Swr::changes`).
 - `PATCH /v1/meshes/{id} {granted}` re-signs the grant with new scopes; the old grant row is revoked.
 - `meshes` create, patch and delete and the invite action require step-up: `verbs(create(step_up), patch(step_up), delete(step_up))`. Any resource verb takes `step_up` and `second_factor` the same way.
 - `GET /v1/meshes/{id}/grants` lists both directions.

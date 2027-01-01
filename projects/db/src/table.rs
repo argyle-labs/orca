@@ -145,10 +145,10 @@ impl<R: TableRow> Table<R> {
             placeholders(R::WRITTEN.len())
         );
         let values = row.written()?;
-        Db::process().write(|conn| {
+        announced::<R, _>(Db::process().write(|conn| {
             conn.execute(&sql, params_from_iter(values))?;
             Ok(())
-        })
+        }))
     }
 
     pub fn upsert(row: &R) -> Result<()> {
@@ -166,10 +166,10 @@ impl<R: TableRow> Table<R> {
             R::KEY
         );
         let values = row.written()?;
-        Db::process().write(|conn| {
+        announced::<R, _>(Db::process().write(|conn| {
             conn.execute(&sql, params_from_iter(values))?;
             Ok(())
-        })
+        }))
     }
 
     pub fn update(row: &R) -> Result<bool> {
@@ -187,7 +187,9 @@ impl<R: TableRow> Table<R> {
         );
         let mut values = row.written()?;
         values.push(row.key()?);
-        Db::process().write(|conn| Ok(conn.execute(&sql, params_from_iter(values))? > 0))
+        announced::<R, _>(
+            Db::process().write(|conn| Ok(conn.execute(&sql, params_from_iter(values))? > 0)),
+        )
     }
 
     pub fn set(columns: &[(&str, Value)], wherever: &[(&str, Value)]) -> Result<usize> {
@@ -211,14 +213,23 @@ impl<R: TableRow> Table<R> {
             .chain(wherever)
             .map(|(_, v)| v.clone())
             .collect();
-        Db::process().write(|conn| Ok(conn.execute(&sql, params_from_iter(values))?))
+        announced::<R, _>(
+            Db::process().write(|conn| Ok(conn.execute(&sql, params_from_iter(values))?)),
+        )
     }
 
     pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
         let sql = format!("DELETE FROM {} WHERE {} = ?1", R::TABLE, R::KEY);
         let key = value(key)?;
-        Db::process().write(|conn| Ok(conn.execute(&sql, [key])? > 0))
+        announced::<R, _>(Db::process().write(|conn| Ok(conn.execute(&sql, [key])? > 0)))
     }
+}
+
+fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
+    if written.is_ok() {
+        crate::replicate::announce(R::TABLE);
+    }
+    written
 }
 
 #[derive(Debug, Clone, Default)]
@@ -530,6 +541,32 @@ mod tests {
             tx.commit()?;
             Ok(())
         })
+    }
+
+    #[test]
+    fn a_table_write_is_announced_under_its_table() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), announced_in);
+    }
+
+    fn announced_in() {
+        drop(crate::open_default().unwrap());
+        Db::process()
+            .write(|conn| {
+                conn.execute_batch(
+                    "CREATE TABLE paging_rows (id TEXT PRIMARY KEY, rank INTEGER NOT NULL);",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        let mut rx = crate::replicate::subscribe();
+        Table::<Row>::insert(&Row {
+            id: "a".to_owned(),
+            rank: 1,
+        })
+        .unwrap();
+        assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|entity| entity == "paging_rows"));
+        assert!(!crate::replicate::is_registered("paging_rows"));
     }
 
     #[test]

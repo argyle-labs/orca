@@ -446,7 +446,11 @@ async fn repair(row: &ShareRow) -> anyhow::Result<()> {
 
 impl Watchable for ShareItem {
     fn changes() -> Box<dyn ChangeFeed> {
-        db::replicate::changes(&[SHARES_TABLE, crate::mounts::TABLE])
+        db::replicate::changes(&[
+            SHARES_TABLE,
+            crate::mounts::TABLE,
+            notifications::dismissable::AUDITS_TABLE,
+        ])
     }
 }
 
