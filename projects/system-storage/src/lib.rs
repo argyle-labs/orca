@@ -11,6 +11,7 @@ pub mod mount_diagnostics;
 pub mod mount_exec;
 pub mod mount_guard;
 pub mod mount_managers;
+pub mod mount_placements;
 pub mod mounts;
 pub mod reclaim;
 pub mod replication;
@@ -23,6 +24,7 @@ pub mod shares;
 pub mod source_election;
 pub mod storage_lease;
 pub mod storage_permissions;
+pub mod storage_providers;
 pub mod storage_quota;
 pub mod storage_tools;
 #[cfg(test)]

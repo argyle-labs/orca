@@ -102,6 +102,12 @@ enum Command {
         action: OpenapiAction,
     },
 
+    #[command(about = "Print the resource views document or its JSON Schema as raw JSON")]
+    Views {
+        #[command(subcommand)]
+        action: ViewsAction,
+    },
+
     #[command(about = "Maintain the spec/since field baseline")]
     Spec {
         #[command(subcommand)]
@@ -162,6 +168,14 @@ enum SpecAction {
         #[arg(long, default_value = "projects/tool-registry/spec/since")]
         dir: std::path::PathBuf,
     },
+}
+
+#[derive(Subcommand)]
+enum ViewsAction {
+    #[command(about = "Print the views document peacock generates its screens from")]
+    Emit,
+    #[command(about = "Print the versioned JSON Schema of the views document")]
+    Schema,
 }
 
 #[derive(Subcommand)]
@@ -506,6 +520,12 @@ async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -
         Some(Command::Openapi {
             action: OpenapiAction::Emit,
         }) => cmd_openapi_emit(),
+        Some(Command::Views {
+            action: ViewsAction::Emit,
+        }) => say(serve::openapi::committed_views()?),
+        Some(Command::Views {
+            action: ViewsAction::Schema,
+        }) => say(serve::openapi::views_json_schema()?),
         Some(Command::Docs {
             action: DocsAction::Generate { spec, out },
         }) => cmd_docs_generate(&spec, &out),
@@ -1101,6 +1121,7 @@ mod tests {
         "install",
         "uninstall",
         "openapi",
+        "views",
         "docs",
         "admin",
         "hook",

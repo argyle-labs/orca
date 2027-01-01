@@ -106,6 +106,47 @@ pub struct OrcaSession {
         description = "A `host` sign-in's start: where to approve it and the code to match; the user fields are empty."
     )]
     pub approval: Option<crate::login_approval::LoginApprovalPrompt>,
+    #[orca(default, description = "Every role the caller's role satisfies.")]
+    pub roles: Vec<RoleName>,
+    #[orca(default, description = "The profiles the caller belongs to, by name.")]
+    pub groups: Vec<String>,
+    #[orca(
+        default,
+        description = "The operations this caller's role may call, per resource, as the endpoints enforce them."
+    )]
+    pub capabilities: Vec<tool_registry::capabilities::ResourceCapability>,
+    #[orca(default)]
+    pub fresh: SessionFreshness,
+    #[orca(default)]
+    pub theme: Theme,
+}
+
+#[orca::object(
+    copy,
+    eq,
+    default,
+    description = "Which fresh factors this session holds now; an operation marked `stepUp` or `secondFactor` needs the matching one."
+)]
+pub struct SessionFreshness {
+    #[orca(default)]
+    pub step_up: bool,
+    #[orca(default)]
+    pub second_factor: bool,
+}
+
+#[orca::object(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "The caller's colour scheme: `system` follows the device."
+)]
+pub enum Theme {
+    #[default]
+    System,
+    Light,
+    Dark,
 }
 
 #[orca::object(
@@ -234,6 +275,9 @@ pub struct SessionChanges {
     #[arg(long)]
     #[orca(optional, description = "The profile to make active, by id.")]
     pub profile: Option<String>,
+    #[arg(long, value_enum)]
+    #[orca(optional)]
+    pub theme: Option<Theme>,
 }
 
 #[orca::object(
@@ -494,6 +538,11 @@ pub(crate) fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Res
         second_factor_enrollment: SecondFactorEnrollment::Settled,
         challenge: None,
         approval: None,
+        roles: Vec::new(),
+        groups: Vec::new(),
+        capabilities: Vec::new(),
+        fresh: SessionFreshness::default(),
+        theme: Theme::default(),
     })
 }
 
@@ -904,7 +953,44 @@ fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     } else {
         SecondFactorEnrollment::Settled
     };
+    session.roles = roles_satisfied_by(&caller.role);
+    session.groups = namespace::profiles::list_for_user(&caller.user_id)?
+        .into_iter()
+        .map(|row| row.name)
+        .collect();
+    session.capabilities = tool_registry::capabilities::capabilities(
+        tool_registry::CallerGrant::new(&caller.role, caller.can_mutate),
+    );
+    session.fresh = SessionFreshness {
+        step_up: ctx.step_up(),
+        second_factor: ctx.second_factor(),
+    };
+    session.theme = theme_of(&caller.user_id)?;
     Ok(session)
+}
+
+fn roles_satisfied_by(role: &str) -> Vec<RoleName> {
+    <RoleName as clap::ValueEnum>::value_variants()
+        .iter()
+        .copied()
+        .filter(|r| contract::roles::satisfies(role, r.as_str()))
+        .collect()
+}
+
+const THEME_SETTING: &str = "ui.theme";
+
+fn theme_key(user_id: &str) -> String {
+    format!("{THEME_SETTING}.{user_id}")
+}
+
+fn theme_of(user_id: &str) -> anyhow::Result<Theme> {
+    Ok(crate::settings::get(&theme_key(user_id))?
+        .and_then(|v| Theme::parse(&v).ok())
+        .unwrap_or_default())
+}
+
+fn set_theme(user_id: &str, theme: Theme) -> anyhow::Result<()> {
+    ::settings::set(&theme_key(user_id), theme.as_str())
 }
 
 fn host_sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
@@ -1009,13 +1095,16 @@ impl Resource for OrcaSession {
             if ctx.dry_run() {
                 return Ok(planned(
                     Self::TOOLS.patch.name,
-                    "the active profile would change",
+                    "the session's profile or theme would change",
                     "patch",
                 ));
             }
             if let Some(profile) = &changes.profile {
                 set_active_profile(&session.user_id, profile)?;
                 tracing::info!(target: "audit", user_id = %session.user_id, profile = %profile, "active profile set");
+            }
+            if let Some(theme) = changes.theme {
+                set_theme(&session.user_id, theme)?;
             }
             Ok(Mutation::Applied {
                 value: current(ctx)?,
@@ -1418,6 +1507,34 @@ impl SubResource for SessionPassword {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_admin_satisfies_every_role_up_to_admin() {
+        let roles = roles_satisfied_by("admin");
+        assert!(roles.contains(&RoleName::Admin));
+        assert!(roles.contains(&RoleName::ReadOnly));
+        assert!(!roles.contains(&RoleName::SuperAdmin));
+    }
+
+    #[test]
+    fn a_theme_is_remembered_per_user_and_defaults_to_system() {
+        crate::testing::with_db(|| {
+            assert_eq!(theme_of("u1").unwrap(), Theme::System);
+            set_theme("u1", Theme::Dark).unwrap();
+            assert_eq!(theme_of("u1").unwrap(), Theme::Dark);
+            assert_eq!(theme_of("u2").unwrap(), Theme::System);
+        });
+    }
+
+    #[test]
+    fn a_session_lists_only_the_operations_its_role_may_call() {
+        let reader = tool_registry::capabilities::capabilities(tool_registry::CallerGrant::new(
+            "read-only",
+            false,
+        ));
+        let users = reader.iter().find(|r| r.resource == "users");
+        assert!(users.is_some_and(|r| r.operations.iter().all(|op| op.tool != "users.delete")));
+    }
 
     #[test]
     fn session_cookie_carries_the_fixed_flags() {

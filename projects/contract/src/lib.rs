@@ -107,6 +107,7 @@ pub mod patch;
 pub mod refusal;
 pub mod remediation;
 pub mod resource;
+pub mod view;
 pub use remediation::{
     ACTION_REQUIRED_FIELD, ActionItem, ActionState, Blocked, Completion, CompletionInput,
     FollowUpCall, ManualStep, ManualSteps, MissingAccess, Remediation, Remedy, SaveTarget,

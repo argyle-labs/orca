@@ -26,7 +26,7 @@ Source: `OrcaUser` in [`projects/auth/src/users.rs`](../projects/auth/src/users.
 - REST: one `/v1/users` route per verb: `GET` list and get, `POST`, `PATCH` and `DELETE`, with cursor pages, search, `filter` and `sort` ([`api/users.md`](api/users.md)).
 - CLI: `orca users list|get|create|patch|delete` ([`cli/users.md`](cli/users.md)).
 - MCP: one tool per verb, for example `users_list` ([`mcp/users.md`](mcp/users.md)).
-- `watch` adds a live stream of changes.
+- Every `list` is watchable: `?watch=true` streams `Change` frames, refreshed on any store write. Naming `watch` and implementing `Watchable::changes` narrows the feed to the tables the rows come from.
 
 ## Per-verb `step_up` and `second_factor`
 

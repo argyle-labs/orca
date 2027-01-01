@@ -29,7 +29,7 @@
     ["orca-system-services"],
     ["orca-backup"],
     ["orca-inventory"],
-    ["orca-system-lifecycle"],
+    ["orca-system-lifecycle", "orca-topology"],
     ["orca-rollout"],
     ["orca-views"],
     ["orca-server", "orca-wol-helper"],

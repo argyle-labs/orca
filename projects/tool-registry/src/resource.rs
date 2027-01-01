@@ -955,9 +955,11 @@ pub struct RestRoute {
     pub path: &'static str,
     pub item: bool,
     pub sensitive: bool,
+    pub role: &'static str,
     pub needs: crate::Needs,
     pub schemas: fn(&mut SchemaGenerator) -> (Schema, Schema),
     pub call: RestCall,
+    pub data_mutation: bool,
 }
 
 inventory::collect!(RestRoute);
@@ -1146,9 +1148,11 @@ pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> Rest
         path,
         item,
         sensitive: T::SENSITIVE,
+        role: T::REQUIRED_ROLE,
         needs: crate::Needs::of::<T>(),
         schemas: route_schemas::<T>,
         call: rest_call::<T>,
+        data_mutation: T::DATA_MUTATION,
     }
 }
 
@@ -1169,6 +1173,8 @@ pub struct OpenApiTag {
     pub name: String,
     #[orca(optional)]
     pub description: Option<String>,
+    #[orca(rename = "x-orca-view", optional)]
+    pub view: Option<contract::view::ResourceView>,
 }
 
 #[orca_macros::object(serialize_only, no_schema)]
@@ -1505,7 +1511,11 @@ fn complete(
         }
     }
     tags.into_iter()
-        .map(|(name, description)| OpenApiTag { name, description })
+        .map(|(name, description)| OpenApiTag {
+            name,
+            description,
+            view: None,
+        })
         .collect()
 }
 
@@ -1661,6 +1671,7 @@ pub fn openapi() -> OpenApiDocument {
             .or_default()
             .insert(route.method.http().as_str().to_owned(), op);
     }
+    generator.subschema_for::<contract::view::ViewsDocument>();
     let mut schemas: BTreeMap<String, Schema> = generator
         .take_definitions(true)
         .into_iter()
@@ -1676,7 +1687,7 @@ pub fn openapi() -> OpenApiDocument {
         hint_fields(name, schema, &since);
     }
     let tags = complete(&mut schemas, &mut paths);
-    OpenApiDocument {
+    let mut document = OpenApiDocument {
         openapi: "3.1.0".to_owned(),
         info: OpenApiInfo {
             title: "orca".to_owned(),
@@ -1693,6 +1704,15 @@ pub fn openapi() -> OpenApiDocument {
             schemas,
             security_schemes: security_schemes(),
         },
+    };
+    attach_views(&mut document);
+    document
+}
+
+fn attach_views(document: &mut OpenApiDocument) {
+    let mut views = crate::views::views(document).views;
+    for tag in &mut document.tags {
+        tag.view = views.remove(&tag.name);
     }
 }
 
@@ -1967,7 +1987,7 @@ mod tests {
     #[orca_macros::object(
         description = "A test lamp.",
         resource = "lamp",
-        verbs(list, get, patch),
+        verbs(list, get, patch, watch),
         sub(flashes = LampFlash),
         sublist(glows = LampGlows),
         subget(shades = LampShade),
@@ -2362,6 +2382,20 @@ mod tests {
             Some(contract::ErrorKind::Unauthorized)
         );
         assert_eq!(frames.received.len(), 1);
+    }
+
+    #[test]
+    fn every_list_is_watchable() {
+        for route in rest_routes().filter(|r| matches!(r.method, Method::List) && !r.item) {
+            if route.tool.ends_with(".list") && route.tool.matches('.').count() == 1 {
+                assert!(
+                    watch_route(route.path).is_some(),
+                    "{} is not watchable",
+                    route.tool
+                );
+            }
+        }
+        assert!(watch_route("/v1/bulb").is_some());
     }
 
     #[orca_macros::object(args, description = "Why a lamp is flashed.")]

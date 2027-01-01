@@ -259,6 +259,22 @@ pub struct Health {
     pub findings: Vec<Finding>,
 }
 
+impl Health {
+    #[must_use]
+    pub fn of(findings: Vec<Finding>) -> Self {
+        use crate::diagnostics::Severity;
+        let has = |wanted: Severity| findings.iter().any(|f| f.severity == wanted);
+        let state = if has(Severity::Crit) {
+            HealthState::Down
+        } else if has(Severity::Warn) {
+            HealthState::Degraded
+        } else {
+            HealthState::Ok
+        };
+        Self { state, findings }
+    }
+}
+
 #[orca_macros::object(
     eq,
     description = "The version of anything orca updates: what runs, what is available, the channel it follows and its pin."

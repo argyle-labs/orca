@@ -9,3 +9,4 @@ mod lmstudio_smoke;
 mod member_session;
 mod openapi_emit;
 mod tools_test;
+mod views_emit;
