@@ -405,6 +405,114 @@ impl Resource for MeshInstance {
     }
 }
 
+#[orca::object(description = "A mesh founded on this system: its id, and this system as the first secure member.")]
+pub struct MeshFounding {
+    pub mesh_id: String,
+    pub founder: String,
+    pub hostname: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Init;
+
+impl SubResource for Init {
+    type Of = MeshInstance;
+    type Body = Singleton;
+    type Output = MeshFounding;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: SystemKey,
+        body: Singleton,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshFounding>>> {
+        Box::pin(async move {
+            let summary = format!("system `{}` would found a mesh and hold its CA", key.id);
+            on_system::<Self, _>(key, &body, summary, ctx, async { found() }).await
+        })
+    }
+}
+
+fn found() -> Result<MeshFounding> {
+    let pki = crate::pki_dir();
+    let founder = system::host_identity::machine_id().to_owned();
+    pki::init_mesh_ca(&pki, &founder)?;
+    pki::load_or_init_bootstrap_cert(&pki)?;
+    let mesh_id = utils::id::new().to_string();
+    db::pool::with_pooled_or_open(|conn| {
+        db::mesh::set_secure(conn, true)?;
+        db::mesh::set_mesh_id(conn, &mesh_id)
+    })?;
+    Ok(MeshFounding {
+        mesh_id,
+        founder,
+        hostname: system::host_identity::hostname().to_owned(),
+    })
+}
+
+#[orca::object(args, default, description = "Leave the mesh and wipe its state here.")]
+pub struct LeaveBody {
+    #[arg(long, value_enum, default_value_t)]
+    #[orca(default)]
+    pub wipe: crate::cli::LeaveWipe,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Leave;
+
+impl SubResource for Leave {
+    type Of = MeshInstance;
+    type Body = LeaveBody;
+    type Output = LeaveBody;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: SystemKey,
+        body: LeaveBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<LeaveBody>>> {
+        Box::pin(async move {
+            let summary = format!("system `{}` would leave the mesh, wiping {:?}", key.id, body.wipe);
+            let wipe = body.wipe;
+            on_system::<Self, _>(key, &body, summary, ctx, async move {
+                crate::cli::cmd_mesh_leave(wipe).await?;
+                Ok(LeaveBody { wipe })
+            })
+            .await
+        })
+    }
+}
+
+impl SubList for crate::MeshDiscoveryRowDto {
+    type Of = MeshInstance;
+    type Item = Self;
+
+    fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
+        Box::pin(async move {
+            if !is_local(&key.id) {
+                let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
+                return forward(&key.id, Self::TOOL.name, args, ctx).await;
+            }
+            Ok(Page::from_slice(crate::exec::discover()?, &page))
+        })
+    }
+}
+
+impl SubList for crate::MeshPendingOfferDto {
+    type Of = MeshInstance;
+    type Item = Self;
+
+    fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
+        Box::pin(async move {
+            if !is_local(&key.id) {
+                let args = serde_json::json!({ "limit": page.limit, "cursor": page.cursor });
+                return forward(&key.id, Self::TOOL.name, args, ctx).await;
+            }
+            Ok(Page::from_slice(crate::exec::pending()?, &page))
+        })
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub struct Forget;
 

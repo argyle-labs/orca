@@ -7,7 +7,6 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 use contract::config::{Config, DevMode, EntryPoint, OrcaEnv};
 use dev::dev_serve as dev_serve_cmd;
-use dev::mode as dev_mode;
 use orca_server::mcp;
 use orca_server::serve;
 use system_lifecycle::hook::{self as hook_cmd, HookAction};
@@ -55,14 +54,12 @@ enum Command {
     },
 
     #[command(
-        about = "Dev mode. With no subcommand: start an in-process dev server that parks the stable daemon on the port and reclaims on exit. Subcommands manage an ISOLATED working-checkout overlay that runs alongside prod (own home + port), leaving the prod daemon untouched."
+        about = "Start an in-process dev server that parks the stable daemon on the port and reclaims it on exit. The isolated working-checkout overlay is the `dev` resource."
     )]
     Dev {
-        #[command(subcommand)]
-        action: Option<DevAction>,
         #[arg(short, long)]
         #[arg(
-            help = "HTTP port for the in-process parking dev server (no-subcommand form). Unset ⇒ resolved per-instance via `db::ports::http_port()` (env > persisted DB port > const)."
+            help = "HTTP port for the in-process parking dev server. Unset ⇒ resolved per-instance via `db::ports::http_port()` (env > persisted DB port > const)."
         )]
         port: Option<u16>,
     },
@@ -80,12 +77,6 @@ enum Command {
         #[arg(long, default_value_t = 12009)]
         #[arg(help = "Port to listen on (default: 12009)")]
         port: u16,
-    },
-
-    #[command(about = "Mesh networking — bootstrap, pairing, trust, peer management")]
-    Mesh {
-        #[command(subcommand)]
-        action: MeshAction,
     },
 
     #[command(
@@ -139,84 +130,6 @@ enum Command {
     #[command(external_subcommand)]
     #[command(about = "Any first argument that is not a command above and not a known domain")]
     Op(Vec<String>),
-}
-
-#[derive(Subcommand)]
-enum DevAction {
-    #[command(
-        about = "Bring up an isolated dev daemon built from your WORKING CHECKOUT (uncommitted changes included) on its own port + home. Prod keeps running untouched — no park, no shared state."
-    )]
-    Enable {
-        #[arg(long, value_name = "DIR")]
-        #[arg(help = "Working-checkout repo root. Default: git toplevel of the cwd.")]
-        path: Option<std::path::PathBuf>,
-    },
-    #[command(about = "Stop the isolated dev daemon. State is preserved unless `--purge`.")]
-    Disable {
-        #[arg(long)]
-        #[arg(help = "Also remove the isolated dev home (fresh state on next enable)")]
-        purge: bool,
-    },
-    #[command(about = "Show the isolated dev instance: running, home, port, pid, git rev/dirty")]
-    Status,
-    #[command(
-        about = "Run a command against the dev instance (`ORCA_HOME`/`ORCA_HTTP_PORT` set), e.g. `orca dev exec -- orca system list`."
-    )]
-    Exec {
-        #[arg(
-            trailing_var_arg = true,
-            allow_hyphen_values = true,
-            value_name = "CMD"
-        )]
-        cmd: Vec<String>,
-    },
-    #[command(about = "`git pull --ff-only` the cloned `$ORCA_HOME/dev/orca` repo")]
-    Sync,
-}
-
-#[derive(Subcommand)]
-enum MeshAction {
-    #[command(
-        about = "Founder bootstrap. Creates the mesh CA + this host's mesh cert. Idempotent."
-    )]
-    Init,
-    #[command(about = "Show orcas seen on the network (mDNS-discovered)")]
-    Discover,
-    #[command(about = "Show pending mesh-membership offers awaiting `orca mesh accept`")]
-    Pending,
-    #[command(about = "Accept an inbound offer by pairing code (printed on the inviter's CLI)")]
-    Accept { code: String },
-    #[command(
-        about = "Manual fallback when mDNS doesn't see the inviter — point at a specific addr `host[:port]`. Alias for `orca mesh join`."
-    )]
-    Connect {
-        addr: String,
-        #[arg(long)]
-        #[arg(help = "Join token; `-` reads it from stdin. Falls back to `ORCA_JOIN_TOKEN`.")]
-        token: Option<String>,
-    },
-    #[command(
-        about = "Joiner-initiated handshake. Dials the inviter over the bootstrap channel (TOFU first contact, then signed-echo fp check) and lands a pending inbound offer ready for `orca mesh accept`. Requires a join token from `orca mesh token` on the inviter."
-    )]
-    Join {
-        addr: String,
-        #[arg(long)]
-        #[arg(help = "Join token; `-` reads it from stdin. Falls back to `ORCA_JOIN_TOKEN`.")]
-        token: Option<String>,
-    },
-    #[command(about = "Issue a single-use, short-lived join token for one joiner")]
-    Token,
-    #[command(about = "List known peers")]
-    List,
-    #[command(
-        about = "Leave the mesh. Notifies peers, wipes mesh PKI + mesh tables. Use `--wipe-secrets` to also truncate the secrets table; `--wipe-all` for a near-fresh-install state (also wipes plugin_data, oauth tokens, profile credentials). Bootstrap identity (host pubkey) is preserved."
-    )]
-    Leave {
-        #[arg(long)]
-        wipe_secrets: bool,
-        #[arg(long)]
-        wipe_all: bool,
-    },
 }
 
 #[derive(Subcommand)]
@@ -279,18 +192,6 @@ enum DocsAction {
 
 #[derive(Subcommand)]
 enum AdminAction {
-    #[command(
-        about = "Reset a user's password. Reads the new password from stdin (no plaintext on argv). Requires shell access to this host's `orca` user — there is deliberately no REST/MCP/peer surface for this command."
-    )]
-    ResetPassword {
-        #[arg(help = "Username (case-insensitive). Must already exist in `users`.")]
-        username: String,
-        #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-        #[arg(
-            help = "Revoke every active session for the user after the password change. Default true."
-        )]
-        revoke_sessions: bool,
-    },
     #[command(
         about = "Privileged autofs applier: reads a JSON `PrivilegedOp` from stdin and executes it as root (write validated config files + restart autofs, or force-unmount wedged mounts). Invoked by the daemon via `sudo -n` — the one privileged surface for storage. Never exposed over REST/MCP/peer."
     )]
@@ -430,13 +331,6 @@ fn say(line: impl std::fmt::Display) -> Result<()> {
 
 fn say_err(line: impl std::fmt::Display) -> Result<()> {
     writeln!(std::io::stderr().lock(), "{line}")?;
-    Ok(())
-}
-
-fn prompt(text: &str) -> Result<()> {
-    let mut err = std::io::stderr().lock();
-    write!(err, "{text}")?;
-    err.flush()?;
     Ok(())
 }
 
@@ -615,14 +509,16 @@ async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -
             serve::run_daemon(port, std::sync::Arc::clone(&config)).await?;
             exit_for_requested_restart()
         }
-        Some(Command::Dev { action, port }) => cmd_dev_action(action, port, &config).await,
+        Some(Command::Dev { port }) => {
+            let port = port.unwrap_or_else(db::ports::http_port);
+            cmd_dev(port, &config).await
+        }
         Some(Command::Hook { action }) => hook_cmd::cmd_hook(action, &config.env),
         Some(Command::Admin { action }) => cmd_admin(action, &config).await,
         Some(Command::Op(argv)) => dispatch_op(argv, config).await,
         Some(Command::DevServe { binary, port }) => {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
-        Some(Command::Mesh { action }) => cmd_mesh(action, &config.env).await,
         Some(Command::Install(install)) => run_local(config, |ctx| {
             system_lifecycle::commands::system_create(install, ctx)
         }),
@@ -639,70 +535,6 @@ async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -
         }) => cmd_docs_generate(&spec, &out),
         None => anyhow::bail!("no command given; run `orca --help`"),
     }
-}
-
-async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
-    match action {
-        MeshAction::Init => cmd_mesh_init(),
-        MeshAction::Discover => mesh::cli::cmd_mesh_discover(),
-        MeshAction::Pending => mesh::cli::cmd_mesh_pending(),
-        MeshAction::Accept { code } => mesh::cli::cmd_mesh_accept(&code).await,
-        MeshAction::Connect { addr, token } => {
-            let token = mesh::cli::resolve_join_token(token.as_deref(), env)?;
-            mesh::cli::cmd_mesh_connect(&addr, &token).await
-        }
-        MeshAction::Join { addr, token } => {
-            let token = mesh::cli::resolve_join_token(token.as_deref(), env)?;
-            mesh::cli::cmd_mesh_join(&addr, &token).await
-        }
-        MeshAction::Token => {
-            let out = mesh::exec::issue_join_token()?;
-            say(&out.token)?;
-            say_err(format_args!(
-                "  single-use; expires at {} — on the joiner run `orca mesh join <this-host> --token -` and paste it",
-                out.expires_at.to_rfc3339()
-            ))
-        }
-        MeshAction::List => mesh::cli::cmd_mesh_list(),
-        MeshAction::Leave {
-            wipe_secrets,
-            wipe_all,
-        } => {
-            let wipe = if wipe_all {
-                mesh::cli::LeaveWipe::All
-            } else if wipe_secrets {
-                mesh::cli::LeaveWipe::Secrets
-            } else {
-                mesh::cli::LeaveWipe::Membership
-            };
-            mesh::cli::cmd_mesh_leave(wipe).await
-        }
-    }
-}
-
-fn cmd_mesh_init() -> Result<()> {
-    let pki = mesh::pki_dir();
-    let host = system::host_identity::machine_id().to_owned();
-    pki::init_mesh_ca(&pki, &host)?;
-    pki::load_or_init_bootstrap_cert(&pki)?;
-    let conn = db::open_default()?;
-    db::mesh::set_secure(&conn, true)?;
-    let mesh_id = utils::id::new();
-    db::mesh::set_mesh_id(&conn, &mesh_id)?;
-    say(format_args!(
-        "✓ mesh CA initialized at {}",
-        pki.join("mesh").display()
-    ))?;
-    say(format_args!("  mesh id: {mesh_id}"))?;
-    say(format_args!(
-        "  founder peer id: {host}  (machine_id; display: {})",
-        system::host_identity::hostname()
-    ))?;
-    say("  tier: secure (may hold other members' secrets)")?;
-    say(
-        "  next: start the daemon, then admit a host with `orca mesh token` here + \
-         `orca mesh join <this-host> --token <token>` on the joiner.",
-    )
 }
 
 fn cli_command() -> clap::Command {
@@ -810,125 +642,6 @@ fn unknown_command(name: &str) -> anyhow::Error {
     anyhow::anyhow!(
         "unknown command '{name}'. Resources run as `orca <resource> <verb>`; `orca --help` lists commands."
     )
-}
-
-async fn cmd_dev_action(
-    action: Option<DevAction>,
-    port: Option<u16>,
-    config: &Config,
-) -> Result<()> {
-    match action {
-        None => {
-            let port = port.unwrap_or_else(db::ports::http_port);
-            cmd_dev(port, config).await
-        }
-        Some(DevAction::Enable { path }) => cmd_dev_enable(&config.env, path.as_deref()),
-        Some(DevAction::Disable { purge }) => cmd_dev_disable(&config.env, purge),
-        Some(DevAction::Status) => cmd_dev_status(&config.env),
-        Some(DevAction::Exec { cmd }) => cmd_dev_exec(&config.env, &cmd),
-        Some(DevAction::Sync) => cmd_dev_sync(&config.env),
-    }
-}
-
-fn cmd_dev_enable(env: &OrcaEnv, path: Option<&std::path::Path>) -> Result<()> {
-    let r = dev_mode::cmd_dev_overlay_enable(env, path)?;
-    let supervisor = if r.used_cargo_watch {
-        "cargo watch (hot reload)"
-    } else {
-        "cargo run (cargo-watch not found — no hot reload)"
-    };
-    let fresh = if r.bootstrapped {
-        " (fresh PKI/vault)"
-    } else {
-        ""
-    };
-    say("[orca] dev overlay up — prod daemon untouched")?;
-    say(format_args!("  checkout : {}", r.checkout))?;
-    say(format_args!("  dev home : {}{fresh}", r.dev_home))?;
-    say(format_args!("  port     : {} (dev)", r.http_port))?;
-    say(format_args!("  pid      : {}", r.pid))?;
-    say(format_args!("  builder  : {supervisor}"))?;
-    say(format_args!(
-        "  drive it : orca dev exec -- <cmd>   (or export ORCA_HOME={} ORCA_HTTP_PORT={})",
-        r.dev_home, r.http_port
-    ))
-}
-
-fn cmd_dev_disable(env: &OrcaEnv, purge: bool) -> Result<()> {
-    let r = dev_mode::cmd_dev_overlay_disable(env, purge)?;
-    let Some(home) = r.dev_home else {
-        return say("[orca] no dev overlay running");
-    };
-    say(format_args!(
-        "[orca] dev overlay stopped{}",
-        if r.stopped { "" } else { " (was not running)" }
-    ))?;
-    if r.purged {
-        say(format_args!("  purged dev home: {home}"))
-    } else {
-        say(format_args!(
-            "  dev home preserved: {home} (use --purge to remove)"
-        ))
-    }
-}
-
-fn cmd_dev_status(env: &OrcaEnv) -> Result<()> {
-    let s = dev_mode::cmd_dev_overlay_status(env)?;
-    if !s.running && s.pid.is_none() {
-        return say("[orca] dev overlay: not running");
-    }
-    say(format_args!(
-        "[orca] dev overlay: {}",
-        if s.running {
-            "running"
-        } else {
-            "stopped (stale overlay)"
-        }
-    ))?;
-    if let Some(c) = s.checkout {
-        let rev = s.git_rev.unwrap_or_else(|| "?".into());
-        let dirty = match s.dirty {
-            Some(true) => " (dirty)",
-            Some(false) | None => "",
-        };
-        say(format_args!("  checkout : {c} @ {rev}{dirty}"))?;
-    }
-    if let Some(h) = s.dev_home {
-        say(format_args!("  dev home : {h}"))?;
-    }
-    if let Some(p) = s.http_port {
-        say(format_args!("  port     : {p}"))?;
-    }
-    if let Some(pid) = s.pid {
-        say(format_args!("  pid      : {pid}"))?;
-    }
-    Ok(())
-}
-
-fn cmd_dev_exec(env: &OrcaEnv, cmd: &[String]) -> Result<()> {
-    let Some((program, args)) = cmd.split_first() else {
-        anyhow::bail!("usage: orca dev exec -- <cmd> [args...]");
-    };
-    let vars = dev_mode::dev_overlay_exec_env(env)?;
-    let mut c = utils::command::new(program);
-    c.args(args);
-    for (k, v) in vars {
-        c.env(k, v);
-    }
-    let status = c.status().context("spawn dev exec command")?;
-    Err(ExitWith(status.code().unwrap_or(1)).into())
-}
-
-fn cmd_dev_sync(env: &OrcaEnv) -> Result<()> {
-    let r = dev_mode::cmd_dev_sync(env)?;
-    if r.already_up_to_date {
-        say("[orca] dev repo already up to date")
-    } else {
-        say(format_args!(
-            "[orca] dev repo synced ({} commit(s))\n{}",
-            r.commits_pulled, r.detail
-        ))
-    }
 }
 
 async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
@@ -1087,10 +800,6 @@ async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
             | AdminAction::PluginTrustSigned
     );
     let result = match action {
-        AdminAction::ResetPassword {
-            username,
-            revoke_sessions,
-        } => cmd_admin_reset_password(&username, revoke_sessions),
         AdminAction::StorageApply => cmd_admin_storage_apply().await,
         AdminAction::LxcExec => cmd_admin_lxc_exec().await,
         AdminAction::LxcPush => cmd_admin_lxc_push().await,
@@ -1128,8 +837,7 @@ const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time:
         AdminAction::MeshFirewallApply => {
             Some(("mesh-firewall-apply", p::ROOT_MESH_FIREWALL_APPLY_TIMEOUT))
         }
-        AdminAction::ResetPassword { .. }
-        | AdminAction::LxcExec
+        AdminAction::LxcExec
         | AdminAction::CronApply
         | AdminAction::PluginApply
         | AdminAction::PluginTrust { .. }
@@ -1444,50 +1152,6 @@ fn cmd_admin_plugin_trust(name: &str, unsigned: bool, config: &Config) -> Result
     Ok(())
 }
 
-fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()> {
-    use std::io::{IsTerminal, Read};
-
-    let conn = db::open_default().context("open orca.db")?;
-    let row = identities::users::find_auth_by_username(&conn, username)
-        .context("lookup user")?
-        .ok_or_else(|| anyhow::anyhow!("no such user: {username}"))?;
-
-    let mut new_pw = String::new();
-    if std::io::stdin().is_terminal() {
-        prompt(&format!("New password for {}: ", row.username))?;
-        new_pw = rpassword::read_password().context("read password")?;
-        prompt("Confirm: ")?;
-        let confirm = rpassword::read_password().context("read confirmation")?;
-        if new_pw != confirm {
-            anyhow::bail!("passwords do not match");
-        }
-    } else {
-        std::io::stdin().read_to_string(&mut new_pw)?;
-        new_pw = new_pw.trim_end_matches(['\r', '\n']).to_owned();
-    }
-    if new_pw.len() < 8 {
-        anyhow::bail!("password must be at least 8 characters");
-    }
-
-    let hash = auth::password::hash_password(&new_pw).context("hash password")?;
-    let now = utils::time::now_rfc3339();
-    let updated = identities::users::set_password_hash(&conn, &row.id, &hash, &now)
-        .context("write new hash")?;
-    anyhow::ensure!(updated, "user row vanished mid-operation");
-
-    let revoked = if revoke_sessions {
-        auth::sessions::revoke_all_for_user(&row.id, &now).context("revoke sessions")?
-    } else {
-        0
-    };
-
-    say(format_args!(
-        "password reset for {} (role={}, sessions_revoked={})",
-        row.username, row.role, revoked
-    ))?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1531,7 +1195,6 @@ mod tests {
         "daemon",
         "dev",
         "dev-serve",
-        "mesh",
         "install",
         "uninstall",
         "openapi",
@@ -1818,16 +1481,6 @@ mod tests {
     }
 
     #[test]
-    fn reset_password_errors_on_unknown_user() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let err = cmd_admin_reset_password("ghost", true).unwrap_err();
-            assert!(err.to_string().contains("no such user"), "got: {err}");
-        });
-    }
-
-    #[test]
     fn bootstrap_default_profile_creates_profile_for_local_user() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
@@ -1861,7 +1514,7 @@ mod tests {
             );
         }
         assert_eq!(
-            entry_point(&argv(&["orca", "mesh", "list"])),
+            entry_point(&argv(&["orca", "systems", "list"])),
             EntryPoint::Cli
         );
         assert_eq!(entry_point(&argv(&["orca"])), EntryPoint::Cli);

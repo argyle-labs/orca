@@ -561,8 +561,16 @@ async fn push_ca_state(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[orca::object(
+    args,
+    copy,
+    eq,
+    default,
+    rename_all = "lowercase",
+    description = "What leaving the mesh wipes: the membership only, also the secrets, or also every plugin and credential table. The host identity is kept."
+)]
 pub enum LeaveWipe {
+    #[default]
     Membership,
     Secrets,
     All,
@@ -585,11 +593,7 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
         )
         .await
         {
-            writeln!(
-                std::io::stdout().lock(),
-                "  warning: could not notify {} ({e})",
-                p.peer_id
-            )?;
+            tracing::warn!(peer = %p.peer_id, error = %e, "could not notify a peer of the leave");
         }
     }
 
@@ -597,7 +601,6 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
 
     if wipe != LeaveWipe::Membership {
         conn.execute("DELETE FROM secrets", [])?;
-        writeln!(std::io::stdout().lock(), "✓ wiped secrets table")?;
     }
     if wipe == LeaveWipe::All {
         for tbl in [
@@ -609,27 +612,12 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
         ] {
             drop(conn.execute(&format!("DELETE FROM {tbl}"), []));
         }
-        writeln!(
-            std::io::stdout().lock(),
-            "✓ wiped plugin_data, plugin_settings, plugin_credentials, oauth_tokens, profile_credentials"
-        )?;
     }
 
-    let pki_d = pki_dir();
-    let mesh = pki::mesh_dir(&pki_d);
+    let mesh = pki::mesh_dir(&pki_dir());
     if mesh.exists() {
         drop(std::fs::remove_dir_all(&mesh));
-        writeln!(
-            std::io::stdout().lock(),
-            "✓ removed mesh PKI material at {}",
-            mesh.display()
-        )?;
     }
-
-    writeln!(
-        std::io::stdout().lock(),
-        "✓ left the mesh. This host can re-join via auto-discovery."
-    )?;
     Ok(())
 }
 

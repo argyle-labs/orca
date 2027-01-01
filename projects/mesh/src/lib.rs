@@ -744,8 +744,15 @@ pub enum SystemState {
     resource = "systems",
     federated,
     verbs(list, get, create, patch, delete, watch),
-    sublist(roster = systems::MeshRosterEntry, power = power::actions::PowerReport),
+    sublist(
+        roster = systems::MeshRosterEntry,
+        power = power::actions::PowerReport,
+        discovered = MeshDiscoveryRowDto,
+        offers = MeshPendingOfferDto,
+    ),
     sub(
+        init = systems::Init,
+        leave = systems::Leave,
         accept = systems::Accept,
         join_token = systems::JoinToken,
         rejoin = systems::Rejoin,
@@ -2391,6 +2398,7 @@ mod bootstrap;
 pub mod caller_token;
 pub mod cert_rotation;
 pub(crate) mod clock_skew;
+pub mod dev_instance;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;

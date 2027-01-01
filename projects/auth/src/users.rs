@@ -127,10 +127,11 @@ impl std::fmt::Debug for UserInvite {
         recovery_codes = crate::recovery_codes::UserRecoveryCodes,
         passkeys = crate::passkeys::UserPasskeys,
         bootstrap = UserBootstrap,
+        password = UserPasswordReset,
     ),
     sublist(passkeys = crate::passkeys::UserPasskeyList),
-    step_up(tokens, credentials, second_factor, recovery_codes, passkeys),
-    second_factor(tokens, credentials),
+    step_up(tokens, credentials, second_factor, recovery_codes, passkeys, password),
+    second_factor(tokens, credentials, password),
 )]
 pub struct OrcaUser {
     pub id: Id,
@@ -366,6 +367,32 @@ pub struct UserTokenBody {
     #[arg(long)]
     #[orca(default, description = "Let a `read` token run data writes.")]
     pub can_mutate: bool,
+}
+
+#[orca::object(args, no_default, no_debug, description = "A new password for the user.")]
+pub struct UserPasswordBody {
+    #[arg(long)]
+    #[orca(description = "At least 8 characters. Write-only: it is never returned.")]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub password: String,
+    #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
+    #[orca(default, description = "Revoke every session the user holds. Defaults to true.")]
+    pub revoke_sessions: bool,
+}
+
+impl std::fmt::Debug for UserPasswordBody {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserPasswordBody")
+            .field("password", &"<redacted>")
+            .field("revoke_sessions", &self.revoke_sessions)
+            .finish()
+    }
+}
+
+#[orca::object(description = "A reset password and the sessions it ended.")]
+pub struct UserPasswordReset {
+    pub username: String,
+    pub sessions_revoked: usize,
 }
 
 #[orca::object(
@@ -1178,6 +1205,64 @@ impl SubResource for UserBootstrap {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<OrcaUser>>> {
         Box::pin(async move { signup(&key.id, draft, ctx).await })
+    }
+}
+
+impl SubResource for UserPasswordReset {
+    type Of = OrcaUser;
+    type Body = UserPasswordBody;
+    type Output = Self;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+    const SENSITIVE: bool = true;
+
+    fn post(
+        key: UserKey,
+        body: UserPasswordBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            if body.password.len() < 8 {
+                return Err(OrcaError::invalid_field(
+                    "password",
+                    "password must be at least 8 characters",
+                ));
+            }
+            let caller = caller_of(ctx)?;
+            let user = load(&key.id)?;
+            outranked(Self::TOOL.name, &user, &caller)?;
+            if user.state != UserState::Active {
+                return Err(OrcaError::invalid("only an active user has a password").into());
+            }
+            if ctx.dry_run() {
+                return Ok(plan(
+                    Self::TOOL.name,
+                    key.id.as_str(),
+                    format!("the password of `{}` would be reset", user.username),
+                    vec![PlannedChange::new(
+                        format!("users/{}/password", key.id.as_str()),
+                        "create",
+                    )],
+                ));
+            }
+            let hash = crate::password::hash_password(&body.password)?;
+            let now = utils::time::now_rfc3339();
+            let updated = db::pool::Db::process().write(|conn| {
+                identities::users::set_password_hash(conn, key.id.as_str(), &hash, &now)
+            })?;
+            anyhow::ensure!(updated, "user row vanished mid-operation");
+            let sessions_revoked = if body.revoke_sessions {
+                crate::sessions::revoke_all_for_user(key.id.as_str(), &now)?
+            } else {
+                0
+            };
+            tracing::info!(target: "audit", caller = %caller.username, user_id = %key.id.as_str(), sessions_revoked, "password reset");
+            Ok(Mutation::Applied {
+                value: Self {
+                    username: user.username,
+                    sessions_revoked,
+                },
+            })
+        })
     }
 }
 
