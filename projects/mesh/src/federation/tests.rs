@@ -3,8 +3,8 @@ use contract::resource::{ChangeOp, Method};
 use super::fill;
 use super::invite::Issued;
 use super::link::{FEDERATED_ROLE, FederatedIdentity, Link, LinkState, TrustAnchor};
-use super::registry::Registry;
-use super::scope::{DEFAULT_SCOPES, Scope, parse_scopes};
+use super::registry::FederationRegistry;
+use super::scope::{DEFAULT_SCOPES, GrantScope, parse_scopes};
 use super::scope::{Grantable, HomeVerb};
 use super::unified::RemoteCache;
 
@@ -83,7 +83,7 @@ fn a_revoked_link_fails_immediately() {
         .authorize(&friend(), "workloads", Method::List)
         .unwrap_err();
     assert_eq!(code(&err), "federation.revoked");
-    let registry = Registry::from_links(vec![link]);
+    let registry = FederationRegistry::from_links(vec![link]);
     assert!(registry.admitted().is_empty());
 }
 
@@ -109,7 +109,7 @@ fn sign_in_credentials_and_secrets_can_never_be_granted() {
         "call:tier",
         "call:repair",
     ] {
-        assert!(Scope::parse(spec).is_err(), "{spec}");
+        assert!(GrantScope::parse(spec).is_err(), "{spec}");
         assert!(parse_scopes([spec]).is_err(), "{spec}");
     }
     let err = linked()
@@ -154,7 +154,7 @@ fn a_caller_from_another_mesh_cannot_ride_the_link() {
 fn the_remote_ca_is_trusted_for_its_own_link_only() {
     let mut other = Link::new("link-2".to_owned(), "a".to_owned(), anchor("c", 3));
     other.approve(DEFAULT_SCOPES.to_vec(), &key(1)).unwrap();
-    let registry = Registry::from_links(vec![linked(), other]);
+    let registry = FederationRegistry::from_links(vec![linked(), other]);
     assert!(registry.admits("link-1", "ca-b"));
     assert!(!registry.admits("link-2", "ca-b"));
     assert!(!registry.admits("link-2", "ca-c"));
@@ -197,8 +197,8 @@ fn change(
     id: &str,
     op: ChangeOp,
     value: Option<utils::json::ReplicaJson>,
-) -> super::unified::RowChange {
-    super::unified::RowChange {
+) -> super::unified::FederatedChange {
+    super::unified::FederatedChange {
         resource,
         id: id.to_owned(),
         op,

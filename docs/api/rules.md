@@ -8,9 +8,9 @@ A firewall or NAT rule between named peers. Core resolves each name to addresses
 
 List rules: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/rules` | `rules_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/rules` | `rules_list` | — |
 
 #### Parameters
 
@@ -22,7 +22,7 @@ List rules: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which rules a list returns. |
 | `sort` | query | `Sort_for_RuleSortKey or null` | no |  |
 
-#### Response 200 (`Page16`)
+#### Response 200 (`Page_for_RuleItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -42,9 +42,9 @@ List rules: paged, searchable, filterable and sortable.
 
 Create rules; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/rules` | `rules_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/rules` | `rules_create` | — |
 
 #### Parameters
 
@@ -81,9 +81,9 @@ Create rules; `dryRun` returns the plan.
 
 Plan a PATCH of every rules a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/rules` | `rules_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/rules` | `rules_bulk_patch` | — |
 
 #### Parameters
 
@@ -119,9 +119,9 @@ Plan a PATCH of every rules a filter matches, then apply the plan by `planId`.
 
 Read rules.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/rules/{id}` | `rules_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/rules/{id}` | `rules_get` | — |
 
 #### Parameters
 
@@ -153,9 +153,9 @@ Read rules.
 
 Set fields of rules; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/rules/{id}` | `rules_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/rules/{id}` | `rules_patch` | — |
 
 #### Parameters
 
@@ -192,9 +192,9 @@ Set fields of rules; `dryRun` returns the plan.
 
 Delete rules; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/rules/{id}` | `rules_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/rules/{id}` | `rules_delete` | — |
 
 #### Parameters
 

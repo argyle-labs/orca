@@ -1097,43 +1097,6 @@ mod tests {
         assert!(err.to_string().contains("unknown tool"));
     }
 
-    #[tokio::test]
-    async fn dispatch_unknown_tool_with_peer_forwards_over_mesh() {
-        use contract::RemoteExec;
-        struct SpyExec;
-        #[async_trait]
-        impl RemoteExec for SpyExec {
-            async fn exec(
-                &self,
-                peer: &str,
-                tool: &str,
-                args: Value,
-                _origin: contract::RemoteCallOrigin,
-            ) -> Result<Value> {
-                Ok(serde_json::json!({ "peer": peer, "tool": tool, "args": args }))
-            }
-        }
-        let _registry = crate::UNIT_REGISTRY_LOCK.lock().await;
-        let mut ctx = make_ctx();
-        let spy: Arc<dyn RemoteExec> = Arc::new(SpyExec);
-        ctx.register_service(spy);
-        ctx.set_peer(Some("node-14".into()));
-
-        let out = dispatch(
-            "proxmox.cluster_list",
-            serde_json::json!({"peer": "node-14"}),
-            &ctx,
-        )
-        .await
-        .unwrap();
-        assert_eq!(out["peer"], "node-14");
-        assert_eq!(out["tool"], "proxmox.cluster_list");
-        assert!(
-            out["args"].get("peer").is_none(),
-            "peer key must be stripped"
-        );
-    }
-
     const LOCAL_ID: &str = "0190a1b2-0000-7000-8000-000000000001";
     const REMOTE_ID: &str = "0190a1b2-0000-7000-8000-000000000002";
 

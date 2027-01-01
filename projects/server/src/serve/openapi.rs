@@ -141,6 +141,35 @@ mod tests {
     }
 
     #[test]
+    fn every_component_is_named_for_its_type_whatever_the_link_order() {
+        let spec = orca_spec_json();
+        let names: Vec<String> = spec["components"]["schemas"]
+            .as_object()
+            .expect("the spec has components")
+            .keys()
+            .cloned()
+            .collect();
+        let numbered: Vec<&String> = names
+            .iter()
+            .filter(|name| {
+                let base = name.trim_end_matches(|c: char| c.is_ascii_digit());
+                base.len() < name.len()
+                    && (names.iter().any(|n| n == base)
+                        || names.iter().any(|n| *n == format!("{base}2")))
+            })
+            .collect();
+        assert!(
+            numbered.is_empty(),
+            "components numbered by collision depend on link order: {numbered:?}"
+        );
+        let grants = &spec["paths"]["/v1/meshes/{id}/grants"]["get"]["responses"]["200"];
+        assert!(
+            grants.to_string().contains("Page_for_GrantView"),
+            "{grants}"
+        );
+    }
+
+    #[test]
     fn role_filter_over_two_thousand_cached_tools_keeps_only_allowed_entries() {
         let names: Vec<String> = (0..2000).map(|i| format!("benchtools.t{i}.get")).collect();
         dispatch::tool_roles::install_plugin_tools(names.iter().enumerate().map(|(i, n)| {

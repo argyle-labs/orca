@@ -9,7 +9,7 @@ use super::scope::{GrantVerb, Grantable, allows};
 pub const MAX_ROWS_PER_MESH: usize = 10_000;
 
 #[orca::object(no_schema, eq)]
-pub struct RowChange {
+pub struct FederatedChange {
     pub resource: Grantable,
     pub id: String,
     pub op: ChangeOp,
@@ -22,7 +22,7 @@ pub struct RemoteCache {
 }
 
 impl RemoteCache {
-    pub fn apply(&mut self, mesh: &str, change: RowChange) {
+    pub fn apply(&mut self, mesh: &str, change: FederatedChange) {
         let rows = self
             .rows
             .entry((mesh.to_owned(), change.resource))

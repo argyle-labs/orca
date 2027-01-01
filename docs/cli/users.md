@@ -95,12 +95,12 @@ Record one of the passkeys of users by `id`.
 |---|---|---|---|---|
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
-| `--action` | `register \| delete` | yes |  |  |
+| `--action` | `register \| delete \| confirm` | yes |  |  |
 | `--phase` | `begin \| finish` | no |  | `register` only. |
 | `--name` | `NAME` | no |  | At most 64 characters; `register` `begin` only. |
 | `--ceremony` | `CEREMONY` | no |  | The ceremony `begin` returned; `finish` only. |
 | `--credential` | `CREDENTIAL` | no |  | The browser's reply; `finish` only. |
-| `--passkey-id` | `PASSKEY_ID` | no |  | The passkey to delete. |
+| `--passkey-id` | `PASSKEY_ID` | no |  | The passkey to delete or confirm. |
 
 ### `orca users passkeys list`
 

@@ -4,7 +4,7 @@ use contract::paging::Page;
 use serde_json::json;
 use utils::json::JsonRpcValue as Value;
 
-use crate::systems::RosterEntry;
+use crate::systems::MeshRosterEntry;
 use crate::{MeshListOutput, MeshMember};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +16,7 @@ pub(crate) enum Reply {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Args {
+enum LegacyArgs {
     Pass,
     Keyless,
     Tier(&'static str),
@@ -26,7 +26,7 @@ struct Legacy {
     name: &'static str,
     action: Option<&'static str>,
     tool: &'static str,
-    args: Args,
+    args: LegacyArgs,
     reply: Reply,
 }
 
@@ -34,7 +34,7 @@ const fn legacy(
     name: &'static str,
     action: Option<&'static str>,
     tool: &'static str,
-    args: Args,
+    args: LegacyArgs,
     reply: Reply,
 ) -> Legacy {
     Legacy {
@@ -51,183 +51,189 @@ const LEGACY: &[Legacy] = &[
         "system.mesh.delete",
         Some("kick"),
         "systems.delete",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.delete",
         Some("leave"),
         "systems.delete",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.delete",
         Some("forget"),
         "systems.forget.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "pki.create",
         None,
         "certs.create",
-        Args::Keyless,
+        LegacyArgs::Keyless,
         Reply::Applied,
     ),
-    legacy("pki.list", None, "certs.list", Args::Keyless, Reply::AsIs),
+    legacy(
+        "pki.list",
+        None,
+        "certs.list",
+        LegacyArgs::Keyless,
+        Reply::AsIs,
+    ),
     legacy(
         "plugin.list",
         None,
         "plugins.list",
-        Args::Keyless,
+        LegacyArgs::Keyless,
         Reply::AsIs,
     ),
     legacy(
         "plugin.update",
         None,
         "plugins.updates.create",
-        Args::Keyless,
+        LegacyArgs::Keyless,
         Reply::Applied,
     ),
     legacy(
         "plugin.data.detail",
         None,
         "plugins.data.list",
-        Args::Keyless,
+        LegacyArgs::Keyless,
         Reply::AsIs,
     ),
     legacy(
         "namespace.use",
         None,
         "sessions.patch",
-        Args::Keyless,
+        LegacyArgs::Keyless,
         Reply::Applied,
     ),
     legacy(
         "account.credential.reveal",
         None,
         "users.credentials.list",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::AsIs,
     ),
     legacy(
         "account.credential.rotate",
         None,
         "users.credentials.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.list",
         None,
         "systems.roster.list",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Roster,
     ),
     legacy(
         "system.detail",
         None,
         "systems.get",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Detail,
     ),
     legacy(
         "system.update",
         None,
         "systems.update.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.join",
         Some("join"),
         "systems.create",
-        Args::Keyless,
+        LegacyArgs::Keyless,
         Reply::Applied,
     ),
     legacy(
         "system.join",
         Some("accept"),
         "systems.accept.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.update",
         Some("settings"),
         "systems.grant.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.update",
         Some("sync"),
         "systems.sync.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.update",
         Some("recover"),
         "systems.recover.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.update",
         Some("cancel_offer"),
         "systems.cancel_offer.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.update",
         Some("unpin"),
         "systems.unpin.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.update",
         Some("join_token"),
         "systems.join_token.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.update",
         Some("rejoin"),
         "systems.rejoin.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.update",
         Some("require_bound"),
         "systems.require_bound.create",
-        Args::Pass,
+        LegacyArgs::Pass,
         Reply::Applied,
     ),
     legacy(
         "system.mesh.tier.update",
         Some("promote"),
         "systems.patch",
-        Args::Tier("secure"),
+        LegacyArgs::Tier("secure"),
         Reply::Applied,
     ),
     legacy(
         "system.mesh.tier.update",
         Some("demote"),
         "systems.patch",
-        Args::Tier("insecure"),
+        LegacyArgs::Tier("insecure"),
         Reply::Applied,
     ),
     legacy(
         "system.mesh.neighbour.list",
         None,
         "workloads.list",
-        Args::Keyless,
+        LegacyArgs::Keyless,
         Reply::AsIs,
     ),
 ];
@@ -258,10 +264,10 @@ pub(crate) fn translate(tool: &str, args: &Value) -> Option<Translated> {
     let mut args = args.clone();
     if let Some(map) = args.as_object_mut() {
         map.remove("action");
-        if let Args::Tier(tier) = entry.args {
+        if let LegacyArgs::Tier(tier) = entry.args {
             map.insert("tier".into(), json!(tier));
         }
-        if entry.args != Args::Keyless && !map.contains_key("id") {
+        if entry.args != LegacyArgs::Keyless && !map.contains_key("id") {
             map.insert(
                 "id".into(),
                 json!(system::host_identity::machine_id().to_owned()),
@@ -302,7 +308,7 @@ pub(crate) fn reply(reply: Reply, result: Value) -> Result<Value> {
             }))
         }
         Reply::Roster => {
-            let page: Page<RosterEntry> = serde_json::from_value(result)?;
+            let page: Page<MeshRosterEntry> = serde_json::from_value(result)?;
             let mesh = page.items.iter().find_map(|e| e.mesh.clone());
             let mut members: Vec<MeshMember> = page
                 .items

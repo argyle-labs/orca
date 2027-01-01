@@ -683,14 +683,14 @@ impl SubResource for Restart {
     verbatim,
     description = "A joined member as the answering system holds it. The answering system's own row carries its `mesh` identity."
 )]
-pub struct RosterEntry {
+pub struct MeshRosterEntry {
     #[orca(flatten)]
     pub peer: MeshPeerDto,
     #[orca(optional)]
     pub mesh: Option<MeshIdentity>,
 }
 
-impl SubList for RosterEntry {
+impl SubList for MeshRosterEntry {
     type Of = MeshInstance;
     type Item = Self;
     const READ_ROLE: &'static str = "any";

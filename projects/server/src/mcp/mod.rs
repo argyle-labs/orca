@@ -326,6 +326,7 @@ fn call_refusal(name: &str, federated: &FederatedTools, caller: RpcCaller<'_>) -
     if !caller.in_daemon {
         return None;
     }
+    let name = tool_registry::resource::from_mcp_name(name).unwrap_or(name);
     let unknown =
         dispatch::tool_roles::known_role(name).is_none() && !federated.0.contains_key(name);
     if unknown && crate::serve::middleware::below_admin(caller.role) {
@@ -1164,7 +1165,7 @@ mod tests {
         let (ctx, pool) = jsonrpc_fixtures();
         let admin_tool = dispatch::names()
             .into_iter()
-            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .find(|n| dispatch::tool_roles::admission_role(n) == Some("admin"))
             .expect("an admin-gated tool is registered");
         let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
         let mut listed = Vec::new();
@@ -1236,7 +1237,7 @@ mod tests {
         let (ctx, pool) = jsonrpc_fixtures();
         let admin_tool = dispatch::names()
             .into_iter()
-            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .find(|n| dispatch::tool_roles::admission_role(n) == Some("admin"))
             .expect("an admin-gated tool is registered");
         let mut seen = Vec::new();
         for tool in [admin_tool, "nope_not_a_tool.x"] {

@@ -18,13 +18,13 @@ pub const SOURCE: &str = "systems.reconcile";
 static RAISED: RwLock<BTreeSet<String>> = RwLock::new(BTreeSet::new());
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Problem {
+enum ReconcileProblem {
     Unreachable,
     Stale,
     UpdateAvailable,
 }
 
-impl Problem {
+impl ReconcileProblem {
     const fn token(self) -> &'static str {
         match self {
             Self::Unreachable => "unreachable",
@@ -71,24 +71,26 @@ impl Problem {
     }
 }
 
-fn problems(s: &MeshInstance) -> Vec<Problem> {
+fn problems(s: &MeshInstance) -> Vec<ReconcileProblem> {
     let mut out = Vec::new();
     match s.state {
-        SystemState::Unreachable if !s.wake_macs.is_empty() => out.push(Problem::Unreachable),
-        SystemState::Stale => out.push(Problem::Stale),
+        SystemState::Unreachable if !s.wake_macs.is_empty() => {
+            out.push(ReconcileProblem::Unreachable);
+        }
+        SystemState::Stale => out.push(ReconcileProblem::Stale),
         SystemState::Up | SystemState::Asleep | SystemState::Busy | SystemState::Unreachable => {}
     }
     if s.update_available && s.pinned_to.is_none() {
-        out.push(Problem::UpdateAvailable);
+        out.push(ReconcileProblem::UpdateAvailable);
     }
     out
 }
 
-fn key(problem: Problem, s: &MeshInstance) -> String {
+fn key(problem: ReconcileProblem, s: &MeshInstance) -> String {
     format!("{SOURCE}.{}:{}", problem.token(), s.id)
 }
 
-fn raise(problem: Problem, s: &MeshInstance) -> Result<()> {
+fn raise(problem: ReconcileProblem, s: &MeshInstance) -> Result<()> {
     notifications::dismissable::raise(&RaiseInput {
         key: key(problem, s),
         source: SOURCE.to_owned(),
@@ -106,16 +108,16 @@ fn raise(problem: Problem, s: &MeshInstance) -> Result<()> {
     Ok(())
 }
 
-async fn apply(problem: Problem, s: &MeshInstance, ctx: &ToolCtx) -> Result<()> {
+async fn apply(problem: ReconcileProblem, s: &MeshInstance, ctx: &ToolCtx) -> Result<()> {
     let key = SystemKey { id: s.id.parse()? };
     match problem {
-        Problem::Unreachable => {
+        ReconcileProblem::Unreachable => {
             mesh::power::actions::Wake::post(key, Singleton {}, ctx).await?;
         }
-        Problem::Stale => {
+        ReconcileProblem::Stale => {
             mesh::systems::Sync::post(key, Singleton {}, ctx).await?;
         }
-        Problem::UpdateAvailable => {
+        ReconcileProblem::UpdateAvailable => {
             SystemsUpdate::post(key, SystemUpdateArgs::default(), ctx).await?;
         }
     }
@@ -163,7 +165,7 @@ mod tests {
             "availableVersions": []
         }))
         .unwrap();
-        assert_eq!(problems(&s), vec![Problem::UpdateAvailable]);
+        assert_eq!(problems(&s), vec![ReconcileProblem::UpdateAvailable]);
         s.pinned_to = Some("1.0.0".into());
         assert!(problems(&s).is_empty());
     }
@@ -171,9 +173,9 @@ mod tests {
     #[test]
     fn every_problem_names_a_systems_action() {
         for p in [
-            Problem::Unreachable,
-            Problem::Stale,
-            Problem::UpdateAvailable,
+            ReconcileProblem::Unreachable,
+            ReconcileProblem::Stale,
+            ReconcileProblem::UpdateAvailable,
         ] {
             assert!(p.action().starts_with("systems."), "{}", p.action());
         }

@@ -13,9 +13,9 @@ use tokio_tungstenite::tungstenite::Message;
 use tokio_tungstenite::{Connector, connect_async_tls_with_config};
 use tokio_util::sync::CancellationToken;
 
-pub type Steps<P> = Vec<Step<<P as Protocol>::In, <P as Protocol>::Reply>>;
+pub type Steps<P> = Vec<Step<<P as StreamProtocol>::In, <P as StreamProtocol>::Reply>>;
 
-pub trait Protocol: Send + 'static {
+pub trait StreamProtocol: Send + 'static {
     type In: Send + 'static;
     type Out: Send + 'static;
     type Reply: Send + 'static;
@@ -48,12 +48,12 @@ pub enum TlsTrust {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Backoff {
+pub struct ReconnectBackoff {
     pub initial: Duration,
     pub max: Duration,
 }
 
-impl Backoff {
+impl ReconnectBackoff {
     fn delay(self, attempt: u32) -> Duration {
         self.initial
             .saturating_mul(2_u32.saturating_pow(attempt.min(16)))
@@ -66,7 +66,7 @@ pub struct StreamConfig {
     pub url: String,
     pub tls: TlsTrust,
     pub connect_timeout: Duration,
-    pub backoff: Backoff,
+    pub backoff: ReconnectBackoff,
     pub inbound_capacity: usize,
     pub outbound_capacity: usize,
 }
@@ -77,7 +77,7 @@ impl StreamConfig {
             url: url.into(),
             tls: TlsTrust::Verify,
             connect_timeout: Duration::from_secs(20),
-            backoff: Backoff {
+            backoff: ReconnectBackoff {
                 initial: Duration::from_millis(500),
                 max: Duration::from_secs(30),
             },
@@ -99,36 +99,36 @@ impl StreamConfig {
     }
 
     #[must_use]
-    pub const fn backoff(mut self, backoff: Backoff) -> Self {
+    pub const fn backoff(mut self, backoff: ReconnectBackoff) -> Self {
         self.backoff = backoff;
         self
     }
 }
 
-enum Command<P: Protocol> {
+enum Command<P: StreamProtocol> {
     Send(P::Out),
     Request(P::Out, oneshot::Sender<P::Reply>),
 }
 
-pub struct StreamClient<P: Protocol> {
+pub struct StreamClient<P: StreamProtocol> {
     commands: mpsc::Sender<Command<P>>,
     events: mpsc::Receiver<P::In>,
     cancel: CancellationToken,
 }
 
-impl<P: Protocol> std::fmt::Debug for StreamClient<P> {
+impl<P: StreamProtocol> std::fmt::Debug for StreamClient<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("StreamClient").finish_non_exhaustive()
     }
 }
 
-impl<P: Protocol> Drop for StreamClient<P> {
+impl<P: StreamProtocol> Drop for StreamClient<P> {
     fn drop(&mut self) {
         self.cancel.cancel();
     }
 }
 
-impl<P: Protocol> StreamClient<P> {
+impl<P: StreamProtocol> StreamClient<P> {
     pub async fn connect(
         cfg: StreamConfig,
         protocol: P,
@@ -140,7 +140,7 @@ impl<P: Protocol> StreamClient<P> {
         let (ready_tx, ready_rx) = oneshot::channel();
         let timeout = cfg.connect_timeout;
         let url = cfg.url.clone();
-        let session = Session {
+        let session = StreamSession {
             cfg,
             protocol,
             commands: command_rx,
@@ -193,7 +193,7 @@ impl<P: Protocol> StreamClient<P> {
     }
 }
 
-struct Session<P: Protocol> {
+struct StreamSession<P: StreamProtocol> {
     cfg: StreamConfig,
     protocol: P,
     commands: mpsc::Receiver<Command<P>>,
@@ -203,7 +203,7 @@ struct Session<P: Protocol> {
     cancel: CancellationToken,
 }
 
-impl<P: Protocol> Session<P> {
+impl<P: StreamProtocol> StreamSession<P> {
     async fn run(mut self, ready: oneshot::Sender<Result<()>>) {
         let mut ready = Some(ready);
         let mut attempt = 0_u32;
@@ -338,7 +338,7 @@ mod tests {
 
     #[test]
     fn backoff_doubles_up_to_the_cap() {
-        let backoff = Backoff {
+        let backoff = ReconnectBackoff {
             initial: Duration::from_millis(100),
             max: Duration::from_secs(1),
         };

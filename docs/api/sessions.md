@@ -8,9 +8,9 @@ The result of a write: the change was applied and here is the new value, or it w
 
 Create sessions; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/sessions` | `sessions_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/sessions` | `sessions_create` | — |
 
 #### Parameters
 
@@ -56,9 +56,9 @@ Create sessions; `dryRun` returns the plan.
 
 Plan a PATCH of every sessions a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/sessions` | `sessions_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/sessions` | `sessions_bulk_patch` | — |
 
 #### Parameters
 
@@ -94,9 +94,9 @@ Plan a PATCH of every sessions a filter matches, then apply the plan by `planId`
 
 Read sessions.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/sessions/{id}` | `sessions_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/sessions/{id}` | `sessions_get` | — |
 
 #### Parameters
 
@@ -134,9 +134,9 @@ Read sessions.
 
 Set fields of sessions; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/sessions/{id}` | `sessions_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/sessions/{id}` | `sessions_patch` | — |
 
 #### Parameters
 
@@ -170,9 +170,9 @@ Set fields of sessions; `dryRun` returns the plan.
 
 Delete sessions; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/sessions/{id}` | `sessions_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/sessions/{id}` | `sessions_delete` | — |
 
 #### Parameters
 
@@ -201,9 +201,9 @@ Delete sessions; `dryRun` returns the plan.
 
 Record one of the password of sessions by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/sessions/{id}/password` | `sessions_password_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/sessions/{id}/password` | `sessions_password_create` | — |
 
 #### Parameters
 
@@ -239,9 +239,9 @@ Record one of the password of sessions by `id`.
 
 Record one of the second_factor of sessions by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/sessions/{id}/second_factor` | `sessions_second_factor_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/sessions/{id}/second_factor` | `sessions_second_factor_create` | — |
 
 #### Parameters
 
@@ -280,9 +280,9 @@ Record one of the second_factor of sessions by `id`.
 
 Record one of the step_up of sessions by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/sessions/{id}/step_up` | `sessions_step_up_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/sessions/{id}/step_up` | `sessions_step_up_create` | — |
 
 #### Parameters
 

@@ -289,7 +289,7 @@ pub use crate::backend_thunk::InvokeThunk;
 #[cfg(all(test, feature = "in-process"))]
 mod tests {
     use super::*;
-    use utils::sync::Recover;
+    use utils::sync::PoisonRecover;
 
     struct Fixed {
         name: &'static str,

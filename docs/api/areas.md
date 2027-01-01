@@ -8,9 +8,9 @@ A home, a floor or a room, linked to the area it is in by `parentId`. Writing on
 
 List areas: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/areas` | `areas_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/areas` | `areas_list` | — |
 
 #### Parameters
 
@@ -22,7 +22,7 @@ List areas: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which areas a list returns. |
 | `sort` | query | `Sort_for_AreaSortKey or null` | no |  |
 
-#### Response 200 (`Page15`)
+#### Response 200 (`Page_for_AreaItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -42,9 +42,9 @@ List areas: paged, searchable, filterable and sortable.
 
 Create areas; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/areas` | `areas_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/areas` | `areas_create` | — |
 
 #### Parameters
 
@@ -79,9 +79,9 @@ Create areas; `dryRun` returns the plan.
 
 Plan a PATCH of every areas a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/areas` | `areas_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/areas` | `areas_bulk_patch` | — |
 
 #### Parameters
 
@@ -117,9 +117,9 @@ Plan a PATCH of every areas a filter matches, then apply the plan by `planId`.
 
 Read areas.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/areas/{id}` | `areas_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/areas/{id}` | `areas_get` | — |
 
 #### Parameters
 
@@ -150,9 +150,9 @@ Read areas.
 
 Set fields of areas; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/areas/{id}` | `areas_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/areas/{id}` | `areas_patch` | — |
 
 #### Parameters
 
@@ -188,9 +188,9 @@ Set fields of areas; `dryRun` returns the plan.
 
 Delete areas; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/areas/{id}` | `areas_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/areas/{id}` | `areas_delete` | — |
 
 #### Parameters
 

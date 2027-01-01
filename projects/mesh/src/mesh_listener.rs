@@ -220,7 +220,7 @@ pub(crate) struct Acceptors {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Inbound {
+enum MemberInbound {
     Member,
     Federated,
 }
@@ -242,14 +242,18 @@ impl Acceptors {
         })
     }
 
-    fn for_source(&self, peers: &AdmittedPeers, source: IpAddr) -> Option<(&TlsAcceptor, Inbound)> {
+    fn for_source(
+        &self,
+        peers: &AdmittedPeers,
+        source: IpAddr,
+    ) -> Option<(&TlsAcceptor, MemberInbound)> {
         if peers.is_roster(source) {
             let acceptor = self.certless_roster.as_ref().unwrap_or(&self.strict);
-            return Some((acceptor, Inbound::Member));
+            return Some((acceptor, MemberInbound::Member));
         }
         peers
             .contains(source)
-            .then_some((&self.federation, Inbound::Federated))
+            .then_some((&self.federation, MemberInbound::Federated))
     }
 }
 
@@ -468,7 +472,7 @@ async fn serve(
             let accepted = tokio::time::timeout(HANDSHAKE_TIMEOUT, acceptor.accept(tcp)).await;
             drop(permit);
             match accepted {
-                Ok(Ok(tls)) if inbound == Inbound::Federated => {
+                Ok(Ok(tls)) if inbound == MemberInbound::Federated => {
                     if let Err(e) = crate::federation_transport::serve(tls, peer).await {
                         warn!("[federation] {peer} connection error: {e:#}");
                     }
@@ -677,11 +681,11 @@ mod tests {
         );
         assert_eq!(
             acceptors.for_source(&peers, member).map(|(_, i)| i),
-            Some(Inbound::Member)
+            Some(MemberInbound::Member)
         );
         assert_eq!(
             acceptors.for_source(&peers, linked).map(|(_, i)| i),
-            Some(Inbound::Federated)
+            Some(MemberInbound::Federated)
         );
     }
 
@@ -821,8 +825,12 @@ mod tests {
         );
     }
 
-    #[tokio::test]
-    async fn mesh_client_and_listener_negotiate_x25519mlkem768_over_tls13() {
+    async fn member_handshake(
+        buffer: usize,
+    ) -> (
+        tokio_rustls::client::TlsStream<tokio::io::DuplexStream>,
+        tokio_rustls::server::TlsStream<tokio::io::DuplexStream>,
+    ) {
         let pki = tempfile::tempdir().expect("tempdir");
         pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
         let acceptor = build_acceptor(pki.path()).expect("acceptor");
@@ -830,14 +838,12 @@ mod tests {
         let client_cfg =
             pki::mesh_tls::mesh_client_config(&bundle, &wire::mesh_frame::ALPN_PROTOCOLS)
                 .expect("client config");
+        handshake(acceptor, client_cfg, pki::MESH_SERVER_SAN, buffer).await
+    }
 
-        let (client, server) = handshake(
-            acceptor,
-            client_cfg,
-            pki::MESH_SERVER_SAN,
-            HANDSHAKE_BUFFER_BYTES,
-        )
-        .await;
+    #[tokio::test]
+    async fn mesh_client_and_listener_negotiate_x25519mlkem768_over_tls13() {
+        let (client, server) = member_handshake(HANDSHAKE_BUFFER_BYTES).await;
 
         assert_post_quantum_tls13(client.get_ref().1);
         assert_post_quantum_tls13(server.get_ref().1);
@@ -852,21 +858,7 @@ mod tests {
     async fn respond_and_close_delivers_a_multi_megabyte_frame_then_close_notify_under_backpressure()
      {
         install_provider();
-        let pki = tempfile::tempdir().expect("tempdir");
-        pki::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
-        let acceptor = build_acceptor(pki.path()).expect("acceptor");
-        let bundle = pki::load_mesh_client(pki.path()).expect("client bundle");
-        let client_cfg =
-            pki::mesh_tls::mesh_client_config(&bundle, &wire::mesh_frame::ALPN_PROTOCOLS)
-                .expect("client config");
-
-        let (mut client, mut server) = handshake(
-            acceptor,
-            client_cfg,
-            pki::MESH_SERVER_SAN,
-            BACKPRESSURE_BUFFER_BYTES,
-        )
-        .await;
+        let (mut client, mut server) = member_handshake(BACKPRESSURE_BUFFER_BYTES).await;
         let body = BODY_PATTERN.repeat(MULTI_MEGABYTE_BODY_BYTES / BODY_PATTERN.len());
         let codec = negotiated_codec(&server);
         assert_eq!(codec, Codec::Binary);

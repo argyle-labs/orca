@@ -96,6 +96,7 @@ Set fields of plugins; `dryRun` returns the plan.
 | `--id` | `ID` | yes |  |  |
 | `--enabled` | `true \| false` | no |  | Offer or withhold the plugin's tools. |
 | `--pin` | `PIN` | no |  | Hold fleet updates at this version; an empty value releases the hold. |
+| `--version` | `VERSION` | no |  | Update the plugin on this system to this version now. |
 
 ## `orca plugins updates`
 
@@ -111,6 +112,7 @@ Record one of the updates of plugins by `id`.
 | `--id` | `ID` | yes |  |  |
 | `--system` | `SYSTEM` | no |  | System to update the plugin on. Omit for this system. |
 | `--all-systems` | `true \| false` | no |  | Update plugins on every system; each resolves its own versions. |
+| `--version` | `VERSION` | no |  | Explicit version/tag to move to (e.g. `0.1.1-rc.2`). Omit for the newest release on the resolved channel (same semantics as an install). |
 | `--prereleases` | `exclude \| include` | no | `exclude` | Include pre-release (`-rc`) tags when resolving the newest version. Off by default (stable only). |
 | `--unsigned` | `refuse \| allow` | no | `refuse` | Accept a release published without a `.minisig` signature. Development builds only. |
 

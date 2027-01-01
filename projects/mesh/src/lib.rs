@@ -690,7 +690,7 @@ pub enum SystemState {
     resource = "systems",
     federated,
     verbs(list, get, create, patch, delete, watch),
-    sublist(roster = systems::RosterEntry, power = power::actions::PowerReport),
+    sublist(roster = systems::MeshRosterEntry, power = power::actions::PowerReport),
     sub(
         accept = systems::Accept,
         join_token = systems::JoinToken,

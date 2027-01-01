@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use utils::shutdown::{Wake, sleep_or_shutdown};
+use utils::shutdown::{ShutdownWake, sleep_or_shutdown};
 use utils::sync::LockExt;
 
 use anyhow::{Result, anyhow, bail};
@@ -308,7 +308,7 @@ async fn revoke_when_unmarked(
             }
             return;
         }
-        if sleep_or_shutdown(INSECURE_RECHECK).await == Wake::Shutdown {
+        if sleep_or_shutdown(INSECURE_RECHECK).await == ShutdownWake::Shutdown {
             return;
         }
     }
