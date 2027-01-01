@@ -9,7 +9,12 @@ use crate::parse_path;
 
 #[must_use]
 pub fn expand_replicated_list(input: &DeriveInput, list: &syn::MetaList) -> TokenStream2 {
-    match expand_replicated(input, list) {
+    let expanded = match parse_tier(list) {
+        Ok(Some(consistent)) => expand_consistent(input, &consistent),
+        Ok(None) => expand_replicated(input, list),
+        Err(e) => Err(e),
+    };
+    match expanded {
         Ok(ts) => ts,
         Err(e) => e.to_compile_error(),
     }
@@ -77,6 +82,17 @@ fn replicate_string(value: &Expr) -> syn::Result<String> {
         Ok(s.value())
     } else {
         Err(syn::Error::new_spanned(value, "expected a string literal"))
+    }
+}
+
+fn replicate_bool(value: &Expr) -> syn::Result<bool> {
+    if let Expr::Lit(ExprLit {
+        lit: Lit::Bool(b), ..
+    }) = value
+    {
+        Ok(b.value)
+    } else {
+        Err(syn::Error::new_spanned(value, "expected a bool literal"))
     }
 }
 
@@ -156,6 +172,236 @@ impl ReplicateAttrBuilder {
             crate_path: self.crate_path.unwrap_or_else(crate::default_crate_path),
         })
     }
+}
+
+struct ConsistentAttr {
+    table: String,
+    pk: String,
+    mutable: Vec<String>,
+    on_apply: Option<syn::Path>,
+    verify: Option<syn::Path>,
+    admit: Option<syn::Path>,
+    delete: DeleteAttr,
+    expires: Option<String>,
+    node_only_read: bool,
+    crate_path: syn::Path,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeleteAttr {
+    Verified,
+    AppendOnly,
+    SealedTombstone,
+}
+
+impl DeleteAttr {
+    fn parse(value: &Expr) -> syn::Result<Self> {
+        match replicate_string(value)?.as_str() {
+            "verified" => Ok(Self::Verified),
+            "append_only" => Ok(Self::AppendOnly),
+            "sealed_tombstone" => Ok(Self::SealedTombstone),
+            other => Err(syn::Error::new_spanned(
+                value,
+                format!("unknown replicate(...) delete policy '{other}'"),
+            )),
+        }
+    }
+
+    fn variant(self) -> TokenStream2 {
+        match self {
+            Self::Verified => quote! { Verified },
+            Self::AppendOnly => quote! { AppendOnly },
+            Self::SealedTombstone => quote! { SealedTombstone },
+        }
+    }
+}
+
+fn parse_tier(list: &syn::MetaList) -> syn::Result<Option<ConsistentAttr>> {
+    let items = list.parse_args_with(Punctuated::<MetaNameValue, Token![,]>::parse_terminated)?;
+    let tier = items
+        .iter()
+        .find(|nv| nv.path.is_ident("tier"))
+        .map(|nv| replicate_string(&nv.value))
+        .transpose()?;
+    match tier.as_deref() {
+        None => Ok(None),
+        Some("consistent") => parse_consistent(&items).map(Some),
+        Some(other) => Err(syn::Error::new_spanned(
+            list,
+            format!("unknown replicate(...) tier '{other}'"),
+        )),
+    }
+}
+
+fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result<ConsistentAttr> {
+    let mut table = None;
+    let mut pk = None;
+    let mut mutable = Vec::new();
+    let mut on_apply = None;
+    let mut verify = None;
+    let mut admit = None;
+    let mut delete = DeleteAttr::Verified;
+    let mut expires = None;
+    let mut node_only_read = false;
+    let mut crate_path = None;
+    for nv in items {
+        let key = nv
+            .path
+            .get_ident()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        match key.as_str() {
+            "tier" => {}
+            "crate" => crate_path = Some(parse_path(&nv.value)?),
+            "on_apply" => on_apply = Some(parse_path(&nv.value)?),
+            "verify" => verify = Some(parse_path(&nv.value)?),
+            "admit" => admit = Some(parse_path(&nv.value)?),
+            "delete" => delete = DeleteAttr::parse(&nv.value)?,
+            "expires" => expires = Some(replicate_string(&nv.value)?),
+            "node_only_read" => node_only_read = replicate_bool(&nv.value)?,
+            "table" => table = Some(replicate_string(&nv.value)?),
+            "pk" => pk = Some(replicate_string(&nv.value)?),
+            "mutable" => mutable = field_list(&replicate_string(&nv.value)?),
+            other => {
+                return Err(syn::Error::new_spanned(
+                    &nv.path,
+                    format!("replicate(...) key '{other}' does not apply to tier = \"consistent\""),
+                ));
+            }
+        }
+    }
+    Ok(ConsistentAttr {
+        table: table
+            .ok_or_else(|| syn::Error::new(Span::call_site(), "replicate(...) requires `table`"))?,
+        pk: pk.unwrap_or_else(|| "id".to_owned()),
+        mutable,
+        on_apply,
+        verify,
+        admit,
+        delete,
+        expires,
+        node_only_read,
+        crate_path: crate_path.unwrap_or_else(crate::default_crate_path),
+    })
+}
+
+fn optional(value: Option<impl quote::ToTokens>) -> TokenStream2 {
+    value.map_or_else(
+        || quote! { ::std::option::Option::None },
+        |value| quote! { ::std::option::Option::Some(#value) },
+    )
+}
+
+fn consistent_verify(ty: &Ident, cfg: &ConsistentAttr) -> (TokenStream2, TokenStream2) {
+    let crate_path = &cfg.crate_path;
+    cfg.verify.as_ref().map_or_else(
+        || (quote! {}, quote! { ::std::option::Option::None }),
+        |check| {
+            let checked = if cfg.delete == DeleteAttr::Verified {
+                quote! {
+                    match row {
+                        ::std::option::Option::Some(row) => ::db::consistent::row_of::<#ty>(conn, row)
+                            .is_ok_and(|row| #check(conn, before.as_ref(), ::std::option::Option::Some(&row))),
+                        ::std::option::Option::None => #check(conn, before.as_ref(), ::std::option::Option::None),
+                    }
+                }
+            } else {
+                quote! {
+                    row.is_some_and(|row| {
+                        ::db::consistent::row_of::<#ty>(conn, row)
+                            .is_ok_and(|row| #check(conn, before.as_ref(), &row))
+                    })
+                }
+            };
+            (
+                quote! {
+                    fn __consistent_verify(
+                        conn: &#crate_path::rusqlite::Connection,
+                        before: ::std::option::Option<&[#crate_path::rusqlite::types::Value]>,
+                        row: ::std::option::Option<&[#crate_path::rusqlite::types::Value]>,
+                    ) -> bool {
+                        let before = match before {
+                            ::std::option::Option::Some(before) => {
+                                match ::db::consistent::row_of::<#ty>(conn, before) {
+                                    ::std::result::Result::Ok(before) => ::std::option::Option::Some(before),
+                                    ::std::result::Result::Err(_) => return false,
+                                }
+                            }
+                            ::std::option::Option::None => ::std::option::Option::None,
+                        };
+                        #checked
+                    }
+                },
+                quote! { ::std::option::Option::Some(__consistent_verify) },
+            )
+        },
+    )
+}
+
+fn consistent_admit(ty: &Ident, cfg: &ConsistentAttr) -> (TokenStream2, TokenStream2) {
+    let crate_path = &cfg.crate_path;
+    cfg.admit.as_ref().map_or_else(
+        || (quote! {}, quote! { ::std::option::Option::None }),
+        |check| {
+            (
+                quote! {
+                    fn __consistent_admit(
+                        conn: &#crate_path::rusqlite::Connection,
+                        row: &[#crate_path::rusqlite::types::Value],
+                    ) -> bool {
+                        ::db::consistent::row_of::<#ty>(conn, row).is_ok_and(|row| #check(conn, &row))
+                    }
+                },
+                quote! { ::std::option::Option::Some(__consistent_admit) },
+            )
+        },
+    )
+}
+
+fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<TokenStream2> {
+    let ty = &input.ident;
+    let field_names: Vec<String> = named_fields(input)?
+        .iter()
+        .filter_map(|f| f.ident.as_ref().map(ToString::to_string))
+        .collect();
+    require_field(&field_names, ty, "pk", &cfg.pk)?;
+    for f in &cfg.mutable {
+        require_field(&field_names, ty, "mutable", f)?;
+    }
+    if let Some(f) = &cfg.expires {
+        require_field(&field_names, ty, "expires", f)?;
+    }
+    let crate_path = &cfg.crate_path;
+    let table = &cfg.table;
+    let pk = &cfg.pk;
+    let mutable = &cfg.mutable;
+    let delete = cfg.delete.variant();
+    let expires = optional(cfg.expires.as_ref());
+    let node_only_read = cfg.node_only_read;
+    let on_apply = optional(cfg.on_apply.as_ref());
+    let (verify_fn, verify) = consistent_verify(ty, cfg);
+    let (admit_fn, admit) = consistent_admit(ty, cfg);
+    Ok(quote! {
+        const _: () = {
+            #verify_fn
+            #admit_fn
+
+            #crate_path::inventory::submit! {
+                #crate_path::ConsistentTable {
+                    table: #table,
+                    key: #pk,
+                    columns: &[ #( #field_names ),* ],
+                    mutable: &[ #( #mutable ),* ],
+                    on_apply: #on_apply,
+                    verify: #verify,
+                    admit: #admit,
+                    delete: #crate_path::DeletePolicy::#delete,
+                    expires: #expires,
+                    node_only_read: #node_only_read,
+                }
+            }
+        };
+    })
 }
 
 fn parse_replicate_list(list: &syn::MetaList) -> syn::Result<ReplicateAttr> {

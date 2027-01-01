@@ -256,15 +256,13 @@ pub fn approve(code: &str, approver_session: &str, user_id: &str) -> Result<()> 
     let expires_at = now
         .plus(Duration::from_secs(crate::auth::CLI_SESSION_TTL_SECS))
         .to_rfc3339();
-    Db::process().write(|conn| {
-        crate::sessions::insert(conn, &sid, &user.id, &now.to_rfc3339(), &expires_at)
-    })?;
+    crate::sessions::insert(&sid, &user.id, &now.to_rfc3339(), &expires_at)?;
     if !decided(
         &row.id,
         LoginApprovalState::Approved,
         Some((&user.id, &sid)),
     )? {
-        Db::process().write(|conn| crate::sessions::revoke(conn, &sid, &now.to_rfc3339()))?;
+        crate::sessions::revoke(&sid, &now.to_rfc3339())?;
         return Err(settled());
     }
     tracing::info!(target: "audit", user_id = %user.id, client = ?row.client, "sign-in approved");
@@ -366,11 +364,8 @@ pub(crate) async fn wait(ctx: &ToolCtx, code: &str) -> Result<OrcaSession> {
     let (Some(user_id), Some(sid)) = (approved.user_id, approved.session_id) else {
         return Err(OrcaError::internal("an approved sign-in lost its session").into());
     };
-    let active = Db::process()
-        .write(|conn| {
-            crate::signin::write_host_session(conn, ctx, &sid)?;
-            crate::sessions::find_active(conn, &sid)
-        })?
+    crate::signin::write_host_session(ctx, &sid)?;
+    let active = crate::sessions::find_active(&sid)?
         .filter(|s| s.user_id == user_id)
         .ok_or_else(|| OrcaError::unauthorized("the approved session has ended"))?;
     let mut session = crate::signin::signed_in(
@@ -436,17 +431,13 @@ mod tests {
     fn browser_session(user_id: &str) -> String {
         let sid = utils::id::new();
         let now = utils::time::now();
-        Db::process()
-            .write(|conn| {
-                crate::sessions::insert(
-                    conn,
-                    &sid,
-                    user_id,
-                    &now.to_rfc3339(),
-                    &now.plus(Duration::from_hours(1)).to_rfc3339(),
-                )
-            })
-            .unwrap();
+        crate::sessions::insert(
+            &sid,
+            user_id,
+            &now.to_rfc3339(),
+            &now.plus(Duration::from_hours(1)).to_rfc3339(),
+        )
+        .unwrap();
         sid
     }
 
@@ -510,8 +501,7 @@ mod tests {
         let stored = std::fs::read_to_string(h.dir.path().join("session")).unwrap();
         assert_ne!(stored, browser);
         assert!(
-            Db::process()
-                .read(|conn| crate::sessions::find_active(conn, &browser))
+            crate::sessions::find_active(&browser)
                 .unwrap()
                 .is_some()
         );

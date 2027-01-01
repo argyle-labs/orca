@@ -1,8 +1,11 @@
+extern crate self as db;
+
 pub mod action_items;
 pub mod approvals;
 pub mod bulk_plans;
 pub mod cache;
 pub mod config_store;
+pub mod consistent;
 pub mod endpoints_replication;
 pub mod feature_flags;
 pub mod host_addressing;
@@ -10,7 +13,7 @@ pub mod maintenance;
 pub mod mesh;
 pub mod metrics;
 pub mod openapi_specs;
-#[cfg(feature = "http")]
+#[cfg(all(feature = "http", feature = "config"))]
 pub mod openapi_specs_registry;
 #[cfg(feature = "http")]
 pub mod plugin_data;
@@ -21,6 +24,7 @@ pub mod plugin_manifest;
 pub mod plugin_tables;
 pub mod plugin_tools;
 pub mod plugin_types;
+#[cfg(feature = "config")]
 pub mod plugins;
 pub mod pool;
 pub mod reachability;
@@ -104,10 +108,12 @@ pub fn reset_schema_init_cache() {
     *SCHEMA_GUARDS.locked() = None;
 }
 
+#[cfg(feature = "config")]
 pub(crate) fn to_json_arr<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "[]".into())
 }
 
+#[cfg(feature = "config")]
 pub(crate) fn to_json_obj<T: serde::Serialize>(v: &T) -> String {
     serde_json::to_string(v).unwrap_or_else(|_| "{}".into())
 }
@@ -147,6 +153,13 @@ fn register_sql_functions(conn: &Connection) -> Result<()> {
         |_ctx| Ok(utils::id::new()),
     )
     .context("failed to register uuidv7() SQL function")?;
+    conn.create_scalar_function(
+        "sha256_hex",
+        1,
+        rusqlite::functions::FunctionFlags::SQLITE_DETERMINISTIC,
+        |ctx| Ok(utils::hash::sha256_hex(ctx.get::<String>(0)?.as_bytes())),
+    )
+    .context("failed to register sha256_hex() SQL function")?;
     cron_dow::register(conn).context("failed to register cron day-of-week SQL functions")?;
     Ok(())
 }

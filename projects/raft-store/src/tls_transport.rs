@@ -63,10 +63,11 @@ impl RaftTls {
         self
     }
 
-    pub(crate) fn connect(&self, addr: &str) -> TlsConn {
+    pub(crate) fn connect(&self, addr: &str, expect: Option<&str>) -> TlsConn {
         TlsConn {
             connector: self.connector.clone(),
             addr: addr.to_owned(),
+            expect: expect.map(str::to_owned),
             stream: None,
             last_used: Instant::now(),
         }
@@ -94,6 +95,7 @@ impl RaftTls {
 pub(crate) struct TlsConn {
     connector: TlsConnector,
     addr: String,
+    expect: Option<String>,
     stream: Option<TlsStream<TcpStream>>,
     last_used: Instant,
 }
@@ -152,7 +154,11 @@ impl TlsConn {
         Ok(stream)
     }
 
-    async fn dial(&self) -> anyhow::Result<TlsStream<TcpStream>> {
+    pub(crate) async fn server_system(&self) -> anyhow::Result<String> {
+        server_system(&self.connect_tls().await?)
+    }
+
+    async fn connect_tls(&self) -> anyhow::Result<TlsStream<TcpStream>> {
         let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr))
             .await
             .with_context(|| format!("connect {} timed out", self.addr))??;
@@ -160,6 +166,29 @@ impl TlsConn {
         let sni = ServerName::try_from(pki::MESH_SERVER_SAN)?.to_owned();
         Ok(self.connector.connect(sni, tcp).await?)
     }
+
+    async fn dial(&self) -> anyhow::Result<TlsStream<TcpStream>> {
+        let stream = self.connect_tls().await?;
+        if let Some(expected) = &self.expect {
+            let presented = server_system(&stream)?;
+            anyhow::ensure!(
+                presented == *expected,
+                "{} presents the mesh certificate of {presented}, not its member {expected}",
+                self.addr
+            );
+        }
+        Ok(stream)
+    }
+}
+
+fn server_system(stream: &TlsStream<TcpStream>) -> anyhow::Result<String> {
+    let leaf = stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .context("raft peer presented no mesh server certificate")?;
+    pki::mesh_server_identity(leaf)?.context("raft peer cert names no mesh system")
 }
 
 fn peer_closed(stream: &TlsStream<TcpStream>) -> bool {
@@ -176,7 +205,7 @@ const fn source_key(ip: IpAddr) -> IpAddr {
     }
 }
 
-async fn read_response_unless_closed<R: AsyncRead + Unpin>(
+pub(crate) async fn read_response_unless_closed<R: AsyncRead + Unpin>(
     r: &mut R,
 ) -> anyhow::Result<Option<RaftResponse>> {
     let mut first = [0; 1];
@@ -187,7 +216,7 @@ async fn read_response_unless_closed<R: AsyncRead + Unpin>(
     Ok(Some(serde_json::from_slice(&frame)?))
 }
 
-async fn write_request<W: AsyncWrite + Unpin>(
+pub(crate) async fn write_request<W: AsyncWrite + Unpin>(
     w: &mut W,
     request: &RaftRequest,
 ) -> anyhow::Result<()> {
@@ -198,7 +227,7 @@ async fn write_request<W: AsyncWrite + Unpin>(
     Ok(())
 }
 
-async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<RaftRequest> {
+pub(crate) async fn read_request<R: AsyncRead + Unpin>(r: &mut R) -> anyhow::Result<RaftRequest> {
     let mut request: RaftRequest = serde_json::from_slice(&read_frame(r).await?)?;
     if let RaftRequest::SnapshotChunk { bytes, .. } = &mut request {
         *bytes = read_frame(r).await?;
@@ -443,7 +472,7 @@ mod tests {
             server.acceptor,
             received_by_server,
         ));
-        let mut conn = client.connect(&addr);
+        let mut conn = client.connect(&addr, None);
         assert!(matches!(
             conn.call(RaftRequest::Status).await?,
             RaftResponse::Done
@@ -513,7 +542,7 @@ mod tests {
     async fn connection_closed_by_the_server_while_idle_is_redialed() -> anyhow::Result<()> {
         let close_idle_after = Duration::from_millis(50);
         let (_pki, client, addr, accepted, serving) = idle_closing_server(close_idle_after).await?;
-        let mut conn = client.connect(&addr);
+        let mut conn = client.connect(&addr, None);
         assert!(matches!(
             conn.call(RaftRequest::Status).await?,
             RaftResponse::Done
@@ -531,7 +560,7 @@ mod tests {
     #[tokio::test]
     async fn failed_write_on_an_idle_connection_redials() -> anyhow::Result<()> {
         let (_pki, client, addr, accepted, serving) = idle_closing_server(IDLE_TIMEOUT).await?;
-        let mut conn = client.connect(&addr);
+        let mut conn = client.connect(&addr, None);
         assert!(matches!(
             conn.call(RaftRequest::Status).await?,
             RaftResponse::Done
@@ -544,6 +573,33 @@ mod tests {
             RaftResponse::Done
         ));
         assert_eq!(accepted.load(Ordering::SeqCst), 2);
+        serving.abort();
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_revoked_member_cert_is_refused_by_the_raft_server() -> anyhow::Result<()> {
+        let (pki, client, addr, _accepted, serving) = idle_closing_server(IDLE_TIMEOUT).await?;
+        assert!(matches!(
+            client
+                .connect(&addr, None)
+                .call(RaftRequest::Status)
+                .await?,
+            RaftResponse::Done
+        ));
+        let client_pem = std::fs::read_to_string(pki::mesh_client_cert_path(pki.path()))?;
+        let window = pki::leaf::LeafWindow::of_pem(&client_pem)?;
+        pki::revocation::write_revocations(
+            pki.path(),
+            &[pki::revocation::Revocation::of_serial(&window)],
+        )?;
+        assert!(
+            client
+                .connect(&addr, None)
+                .call(RaftRequest::Status)
+                .await
+                .is_err()
+        );
         serving.abort();
         Ok(())
     }

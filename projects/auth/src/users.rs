@@ -790,15 +790,11 @@ fn session_user(user: &OrcaUser) -> crate::signin::SessionUser<'_> {
     }
 }
 
-fn start_session_unless_signed_in(
-    conn: &Connection,
-    ctx: &ToolCtx,
-    user: &OrcaUser,
-) -> anyhow::Result<()> {
+fn start_session_unless_signed_in(ctx: &ToolCtx, user: &OrcaUser) -> anyhow::Result<()> {
     if caller_of(ctx).is_ok() {
         return Ok(());
     }
-    crate::signin::start_web_session(conn, ctx, session_user(user), insecure_signup(ctx)).map(drop)
+    crate::signin::start_web_session(ctx, session_user(user), insecure_signup(ctx)).map(drop)
 }
 
 fn insecure_signup(ctx: &ToolCtx) -> bool {
@@ -883,7 +879,7 @@ async fn signup(
             open_signup(conn).map(|()| RoleName::Member)
         })?,
     };
-    db::pool::Db::process().write(|conn| start_session_unless_signed_in(conn, ctx, &value))?;
+    start_session_unless_signed_in(ctx, &value)?;
     tracing::info!(target: "audit", user_id = %value.id.as_str(), role = %value.role.as_str(), "user signed up");
     Ok(Mutation::Applied { value })
 }
@@ -951,7 +947,7 @@ async fn redeem_invite(
         })
         .await;
     let mut value = load(&redeemed.user.id.parse()?)?;
-    db::pool::Db::process().write(|conn| start_session_unless_signed_in(conn, ctx, &value))?;
+    start_session_unless_signed_in(ctx, &value)?;
     let (identity, passkey_setup_url) = match identity {
         contract::identity_provision::ProvisionOutcome::NotAvailable => ("not_available", None),
         contract::identity_provision::ProvisionOutcome::Provisioned { setup_url } => {

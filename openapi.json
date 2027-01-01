@@ -21998,11 +21998,10 @@
         "type": "object"
       },
       "PasskeyAction": {
-        "description": "`register` adds a passkey in two phases; `delete` removes one; `confirm` clears a `suspect` passkey after a step-up.",
+        "description": "`register` adds a passkey in two phases; `delete` removes one; a `suspect` passkey is deleted and registered again.",
         "enum": [
           "register",
-          "delete",
-          "confirm"
+          "delete"
         ],
         "type": "string"
       },
@@ -26222,7 +26221,7 @@
             "x-orca-since": "0.2.28"
           },
           "passkeyId": {
-            "description": "The passkey to delete or confirm.",
+            "description": "The passkey to delete.",
             "type": [
               "string",
               "null"

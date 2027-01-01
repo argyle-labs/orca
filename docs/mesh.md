@@ -357,8 +357,9 @@ backs off from 1 to 30 minutes and raises `mesh.cert_renewal` in the last
 quarter of the lifetime.
 
 Revocation is instant: kicking, forgetting or demoting a member records a
-revocation by subject and serial that replicates and is installed into every
-verifier, so the next handshake is refused without waiting for expiry.
+revocation by subject and serial on the consistent tier
+([`raft-store.md`](raft-store.md)) that every system installs into its
+verifiers as it applies the commit, so the next handshake is refused without waiting for expiry.
 
 The TLS resolver reloads a renewed cert when its file changes
 (`atomic_write_pem` writes and renames), so renewals drop no connections. Every

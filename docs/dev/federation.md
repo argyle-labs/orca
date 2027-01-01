@@ -43,11 +43,11 @@ Data stays where it lives. The other mesh reads it through grants, answered from
 
 ## Storage
 
-Links and grants are signed replicated rows (`#[replicate(signed)]`) in `federation_links` and `federation_grants`:
+Links and grants live on the consistent tier ([`raft-store.md`](../raft-store.md)) in `federation_links` and `federation_grants`:
 
 - only an admin session on the granting mesh creates them;
-- the member that wrote a row signs it;
-- rows are immutable except `revoked_at`.
+- each grant carries the granting mesh's signature;
+- rows are immutable except `revoked_at` and `updated_at`.
 
 ## Threat model
 

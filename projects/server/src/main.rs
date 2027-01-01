@@ -568,6 +568,12 @@ async fn run() -> Result<()> {
 }
 
 async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -> Result<()> {
+    if !matches!(
+        command,
+        Some(Command::Serve { .. } | Command::Daemon { .. } | Command::Dev { .. })
+    ) {
+        serve::install_daemon_client();
+    }
     match command {
         Some(Command::McpServe) => {
             serve::install_panic_hook();
@@ -1434,7 +1440,7 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
     anyhow::ensure!(updated, "user row vanished mid-operation");
 
     let revoked = if revoke_sessions {
-        auth::sessions::revoke_all_for_user(&conn, &row.id, &now).context("revoke sessions")?
+        auth::sessions::revoke_all_for_user(&row.id, &now).context("revoke sessions")?
     } else {
         0
     };

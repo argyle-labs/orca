@@ -216,7 +216,7 @@ pub(crate) fn record_revocation(
         signature: String::new(),
     };
     entry.signature = sign(&signer, &entry.signed_fields())?;
-    pdb::insert_revocation(conn, &entry)
+    pdb::insert_revocation(&entry)
 }
 
 pub(crate) fn unbound_allowed(conn: &Connection, pki: &Path, peer_id: &str) -> bool {

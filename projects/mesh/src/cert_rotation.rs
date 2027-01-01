@@ -147,11 +147,28 @@ async fn tick(backoff: &RenewalBackoff, policy: DialPolicy) -> Result<()> {
     renewed
 }
 
+const SECONDS_PER_DAY: i64 = 86_400;
+
 fn sync_revocations(pki_d: &std::path::Path) -> Result<()> {
     db::pool::with_pooled_or_open(|conn| {
         pki::leaf::set_current(crate::trust_registry::leaf_lifetime(conn, pki_d));
+        if db::consistent::leads() {
+            prune_as_leader(conn, pki_d);
+        }
         pdb::apply_revocations(conn, pki_d, now_secs())
     })
+}
+
+fn prune_as_leader(conn: &rusqlite::Connection, pki_d: &std::path::Path) {
+    if let Err(e) = db::consistent::prune_expired(now_secs()) {
+        tracing::debug!("[mesh] expired rows not pruned: {e:#}");
+    }
+    let offline = crate::trust_registry::max_offline(conn, pki_d).days();
+    if let Err(e) =
+        db::consistent::prune_tombstones(now_secs() - i64::from(offline) * SECONDS_PER_DAY)
+    {
+        tracing::debug!("[mesh] tombstones past the max-offline window not pruned: {e:#}");
+    }
 }
 
 pub(crate) fn revoke_here(peer_id: &str) -> Result<()> {
@@ -1296,7 +1313,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn merged_revocations_apply_at_once_through_the_replicate_hook() {
+    fn a_recorded_revocation_applies_at_once_on_commit() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             apply_schema();
@@ -1315,10 +1332,36 @@ mod tests {
                 &pki::revocation::Revocation::of_serial(&window),
             )
             .unwrap();
-            assert!(!pki::revocation::is_revoked(&der));
-            orca::run_apply_hooks(&conn, "mesh_revocations");
             assert!(pki::revocation::is_revoked(&der));
             assert_eq!(pki::revocation::read_revocations(&pki).len(), 1);
+            pki::revocation::install(Vec::new());
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn the_leader_prunes_revocations_whose_leaf_has_expired() {
+        let dir = tempfile::tempdir().unwrap();
+        with_home_db(dir.path(), async {
+            apply_schema();
+            let pki = pki_dir();
+            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
+            let conn = db::open_default().unwrap();
+            for (id, expires_at) in [("expired", now_secs() - 1), ("live", now_secs() + 3_600)] {
+                conn.execute(
+                    "INSERT INTO mesh_revocations (id, serial, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
+                     VALUES (?1, '0a', 1, ?2, 'holder', 'fp', '2026-12-31T00:00:00Z', 'sig')",
+                    rusqlite::params![id, expires_at],
+                )
+                .unwrap();
+            }
+            sync_revocations(&pki).unwrap();
+            let left: Vec<String> = pdb::revocation_entries(&conn)
+                .unwrap()
+                .into_iter()
+                .map(|e| e.id)
+                .collect();
+            assert_eq!(left, ["live"]);
             pki::revocation::install(Vec::new());
         });
     }

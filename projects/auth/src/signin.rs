@@ -533,7 +533,6 @@ fn new_session_id() -> String {
 }
 
 pub(crate) fn start_web_session(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     user: SessionUser<'_>,
     insecure: bool,
@@ -542,20 +541,17 @@ pub(crate) fn start_web_session(
     let now = utils::time::now();
     let ttl = session_ttl(insecure);
     let expires_at = now.plus(ttl).to_rfc3339();
-    crate::sessions::insert_for_client(
-        conn,
-        &crate::sessions::NewSession {
-            id: &sid,
-            user_id: user.user_id,
-            client: None,
-            client_verified: false,
-            insecure,
-            now: &now.to_rfc3339(),
-            expires_at: &expires_at,
-        },
-    )?;
+    crate::sessions::insert_for_client(&crate::sessions::NewSession {
+        id: &sid,
+        user_id: user.user_id,
+        client: None,
+        client_verified: false,
+        insecure,
+        now: &now.to_rfc3339(),
+        expires_at: &expires_at,
+    })?;
     if LoginTransport::of(ctx.transport().as_ref()) == LoginTransport::Loopback {
-        match write_host_session(conn, ctx, &sid) {
+        match write_host_session(ctx, &sid) {
             Ok(()) => tracing::info!("mirrored session to $ORCA_HOME/session (loopback signin)"),
             Err(e) => tracing::warn!(error = %e, "cli session mirror failed (continuing)"),
         }
@@ -587,7 +583,6 @@ fn client_label(client: &str, verified: bool) -> String {
 }
 
 fn start_client_session(
-    conn: &db::Conn,
     ctx: &ToolCtx,
     user: SessionUser<'_>,
     cs: ClientSession<'_>,
@@ -595,18 +590,15 @@ fn start_client_session(
     let sid = new_session_id();
     let now = utils::time::now();
     let expires_at = now.plus(session_ttl(cs.insecure)).to_rfc3339();
-    crate::sessions::insert_for_client(
-        conn,
-        &crate::sessions::NewSession {
-            id: &sid,
-            user_id: user.user_id,
-            client: Some(cs.client),
-            client_verified: cs.verified,
-            insecure: cs.insecure,
-            now: &now.to_rfc3339(),
-            expires_at: &expires_at,
-        },
-    )?;
+    crate::sessions::insert_for_client(&crate::sessions::NewSession {
+        id: &sid,
+        user_id: user.user_id,
+        client: Some(cs.client),
+        client_verified: cs.verified,
+        insecure: cs.insecure,
+        now: &now.to_rfc3339(),
+        expires_at: &expires_at,
+    })?;
     tracing::info!(user_id = %user.user_id, client = %client_label(cs.client, cs.verified), "client session issued");
     ctx.reply_header("cache-control", "no-store".to_owned());
     let mut session = signed_in(cs.kind, user)?;
@@ -629,9 +621,9 @@ fn stored_session(ctx: &ToolCtx) -> Option<String> {
         .filter(|sid| !sid.is_empty())
 }
 
-pub(crate) fn write_host_session(conn: &db::Conn, ctx: &ToolCtx, sid: &str) -> anyhow::Result<()> {
+pub(crate) fn write_host_session(ctx: &ToolCtx, sid: &str) -> anyhow::Result<()> {
     if let Some(prev) = stored_session(ctx).filter(|prev| prev != sid) {
-        crate::sessions::revoke(conn, &prev, &utils::time::now_rfc3339()).ok();
+        crate::sessions::revoke(&prev, &utils::time::now_rfc3339()).ok();
     }
     let path = session_path(ctx);
     if let Some(parent) = path.parent() {
@@ -670,8 +662,8 @@ fn start_host_session(
     let expires_at = now
         .plus(Duration::from_secs(crate::auth::CLI_SESSION_TTL_SECS))
         .to_rfc3339();
-    crate::sessions::insert(conn, &sid, user.user_id, &now.to_rfc3339(), &expires_at)?;
-    write_host_session(conn, ctx, &sid)?;
+    crate::sessions::insert(&sid, user.user_id, &now.to_rfc3339(), &expires_at)?;
+    write_host_session(ctx, &sid)?;
     let mut session = signed_in(SessionKind::Host, user)?;
     session.expires_at = Some(expires_at);
     Ok(session)
@@ -730,7 +722,6 @@ fn redeem_code(
     let user = identities::users::find_by_id(conn, &grant.user_id)?
         .ok_or_else(|| OrcaError::invalid("user no longer exists"))?;
     start_client_session(
-        conn,
         ctx,
         SessionUser {
             user_id: &user.id,
@@ -775,14 +766,13 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         role: &row.role,
     };
     match draft.kind {
-        SessionKind::Web => start_web_session(&conn, ctx, user, transport.insecure()),
+        SessionKind::Web => start_web_session(ctx, user, transport.insecure()),
         SessionKind::Host => start_host_session(&conn, ctx, user),
         SessionKind::Client => {
             let client = draft.client.as_deref().ok_or_else(|| {
                 OrcaError::invalid_field("client", "a `client` session names its client")
             })?;
             start_client_session(
-                &conn,
                 ctx,
                 user,
                 ClientSession {
@@ -847,7 +837,6 @@ fn passkey_sign_in(
             .inspect_err(|e| tracing::warn!(ip = %ip, error = %e, "passkey signin failed"))?;
             tracing::info!(ip = %ip, username = %user.username, user_id = %user.id, "passkey signin ok");
             let mut session = start_web_session(
-                conn,
                 ctx,
                 SessionUser {
                     user_id: &user.id,
@@ -893,7 +882,7 @@ fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         .ok_or_else(|| OrcaError::unauthorized("not signed in"))?;
     let conn = db::open_default()?;
     let row = caller_session_id(ctx)
-        .map(|sid| crate::sessions::find_active(&conn, &sid))
+        .map(|sid| crate::sessions::find_active(&sid))
         .transpose()?
         .flatten();
     let mut session = signed_in(
@@ -911,8 +900,8 @@ fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     if let Some(row) = row {
         session.expires_at = Some(row.expires_at);
         session.client = row.client;
-        session.client_verified = row.flags.client_verified;
-        session.insecure = row.flags.insecure;
+        session.client_verified = row.flags.has(crate::sessions::SessionFlag::ClientVerified);
+        session.insecure = row.flags.has(crate::sessions::SessionFlag::Insecure);
     }
     session.profile = namespace::profiles::get_active(&conn, &caller.user_id)?;
     let required = crate::second_factor::SecondFactorPolicy::load(&conn).covers(&caller.role)
@@ -932,9 +921,8 @@ fn host_sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         std::fs::remove_file(path)?;
     }
     let sid = sid.ok_or_else(|| OrcaError::not_found("this host has no CLI session"))?;
-    let conn = db::open_default()?;
-    let active = crate::sessions::find_active(&conn, &sid)?;
-    crate::sessions::revoke(&conn, &sid, &utils::time::now_rfc3339())?;
+    let active = crate::sessions::find_active(&sid)?;
+    crate::sessions::revoke(&sid, &utils::time::now_rfc3339())?;
     let active = active.ok_or_else(|| OrcaError::not_found("the CLI session had already ended"))?;
     let mut session = signed_in(
         SessionKind::Host,
@@ -950,14 +938,8 @@ fn host_sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
 
 fn sign_out(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     let signed_out = current(ctx).ok();
-    if let Some(sid) = caller_session_id(ctx)
-        && let Ok(conn) = db::open_default()
-    {
-        drop(crate::sessions::revoke(
-            &conn,
-            &sid,
-            &utils::time::now_rfc3339(),
-        ));
+    if let Some(sid) = caller_session_id(ctx) {
+        drop(crate::sessions::revoke(&sid, &utils::time::now_rfc3339()));
     }
     ctx.reply_header("set-cookie", clear_cookie_value());
     signed_out.ok_or_else(|| OrcaError::not_found("not signed in").into())

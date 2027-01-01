@@ -57,14 +57,24 @@ impl PortsRow {
 
 pub fn current() -> Ports {
     *CACHE.get_or_init(|| {
-        let env = crate::startup::shared_config()
-            .map(|config| config.env.clone())
-            .unwrap_or_default();
+        let env = shared_env();
         resolve_uncached_from_default_db(&env).unwrap_or_else(|e| {
             tracing::warn!(error = %format!("{e:#}"), "ports fall back to defaults");
             with_env_overrides(Ports::default(), &env).unwrap_or_default()
         })
     })
+}
+
+#[cfg(feature = "config")]
+fn shared_env() -> OrcaEnv {
+    crate::startup::shared_config()
+        .map(|config| config.env.clone())
+        .unwrap_or_default()
+}
+
+#[cfg(not(feature = "config"))]
+fn shared_env() -> OrcaEnv {
+    OrcaEnv::default()
 }
 
 pub fn resolve_uncached(conn: &Connection, env: &OrcaEnv) -> Result<Ports> {

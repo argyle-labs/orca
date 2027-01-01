@@ -588,7 +588,7 @@ pub fn set_raft_voters(voters: fn() -> Vec<String>) {
     }
 }
 
-fn raft_voters() -> Vec<String> {
+pub fn raft_voters() -> Vec<String> {
     RAFT_VOTERS.get().map(|voters| voters()).unwrap_or_default()
 }
 

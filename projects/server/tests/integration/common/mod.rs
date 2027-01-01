@@ -37,6 +37,7 @@ impl IsolatedEnv {
     }
 
     pub(crate) fn scoped_router(&self, dev: bool) -> anyhow::Result<Router> {
+        db::consistent::testing::solo();
         let db_path = self.db_path.clone();
         let router = db::with_thread_db_path(&self.db_path, || {
             orca_server::serve::build_router_with(
@@ -56,6 +57,7 @@ impl IsolatedEnv {
 
 pub(crate) fn with_isolated_env() -> anyhow::Result<IsolatedEnv> {
     let guard = env_lock();
+    auth::testing::member_pki()?;
     let dir = tempfile::tempdir()?;
     let home = dir.path().to_path_buf();
     let db_path = home.join("orca.db");

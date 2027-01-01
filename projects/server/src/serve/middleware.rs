@@ -426,8 +426,8 @@ async fn try_session_auth(session_id: &str, carrier: SessionCarrier) -> Option<A
     let now = utils::time::now();
     let sid = session_id.to_owned();
     let key = format!("session:{}", sha256_hex(session_id.as_bytes()));
-    let resolved = resolve_credential(key.clone(), now, move |conn, now| {
-        resolve_session_with(conn, &sid, now)
+    let resolved = resolve_credential(key.clone(), now, move |_, now| {
+        resolve_session_with(&sid, now)
     })
     .await?;
     if carrier == SessionCarrier::Bearer && !resolved.session.client_bound {
@@ -439,19 +439,18 @@ async fn try_session_auth(session_id: &str, carrier: SessionCarrier) -> Option<A
         let new_expires = now
             .plus(session_ttl(resolved.session.insecure))
             .to_rfc3339();
-        touch_in_background(key, move |conn| {
-            auth::sessions::touch(conn, &id, &last_used, &new_expires)
+        touch_in_background(key, move |_| {
+            auth::sessions::touch(&id, &last_used, &new_expires)
         });
     }
     Some(resolved.ident)
 }
 
 fn resolve_session_with(
-    conn: &db::Conn,
     session_id: &str,
     now: utils::time::Timestamp,
 ) -> Option<ResolvedCredential> {
-    let row = auth::sessions::find_active(conn, session_id).ok()??;
+    let row = auth::sessions::find_active(session_id).ok()??;
     let expires_at = utils::time::Timestamp::parse_rfc3339(&row.expires_at).ok();
     let resolved = ResolvedCredential {
         caller: Some(contract::CallerIdentity {
@@ -472,7 +471,7 @@ fn resolve_session_with(
         expires_at,
         session: SessionTraits {
             client_bound: row.client.is_some(),
-            insecure: row.flags.insecure,
+            insecure: row.flags.has(auth::sessions::SessionFlag::Insecure),
         },
     };
     (!resolved.expired(now)).then_some(resolved)
@@ -612,7 +611,7 @@ async fn authenticate_session(req: &mut Request, path: &str) -> bool {
     let Some(ident) = try_session_auth(&sid, SessionCarrier::Cookie).await else {
         tracing::warn!(
             path = %path,
-            sid_prefix = %&sid.chars().take(8).collect::<String>(),
+            sid_hash = %sha256_hex(sid.as_bytes()),
             "cookie session present but try_session_auth returned None (revoked, expired, or no matching row)"
         );
         return false;
@@ -1292,12 +1291,8 @@ mod tests {
 
     use tempfile::TempDir;
 
-    fn session_ident(
-        conn: &db::Conn,
-        sid: &str,
-        now: utils::time::Timestamp,
-    ) -> Option<AuthIdentity> {
-        resolve_session_with(conn, sid, now).map(|r| r.ident)
+    fn session_ident(sid: &str, now: utils::time::Timestamp) -> Option<AuthIdentity> {
+        resolve_session_with(sid, now).map(|r| r.ident)
     }
 
     fn caller_from_token_with(
@@ -1317,8 +1312,11 @@ mod tests {
     }
 
     fn test_db() -> (TempDir, db::Conn) {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().unwrap();
-        let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
+        let path = dir.path().join("orca.db");
+        let conn = db::open_unencrypted(&path).unwrap();
+        db::set_thread_db_path(path.to_str());
         (dir, conn)
     }
 
@@ -1339,10 +1337,11 @@ mod tests {
         id
     }
 
-    fn insert_session(conn: &db::Conn, user_id: &str, expires_at: &str) -> String {
+    fn insert_session(user_id: &str, expires_at: &str) -> String {
         let now = utils::time::now_rfc3339();
         let sid = utils::id::new();
-        auth::sessions::insert(conn, &sid, user_id, &now, expires_at).unwrap();
+        auth::testing::member_pki().unwrap();
+        auth::sessions::insert(&sid, user_id, &now, expires_at).unwrap();
         sid
     }
 
@@ -1368,8 +1367,8 @@ mod tests {
 
     #[test]
     fn try_session_auth_with_returns_none_for_missing_session() {
-        let (_d, c) = test_db();
-        assert!(session_ident(&c, "no_such_session", utils::time::now()).is_none());
+        let _db = test_db();
+        assert!(session_ident("no_such_session", utils::time::now()).is_none());
     }
 
     #[test]
@@ -1379,8 +1378,8 @@ mod tests {
         let expires = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        let sid = insert_session(&c, &uid, &expires);
-        let ident = session_ident(&c, &sid, utils::time::now()).unwrap();
+        let sid = insert_session(&uid, &expires);
+        let ident = session_ident(&sid, utils::time::now()).unwrap();
         assert_eq!(ident.role, "admin");
         match ident.kind {
             AuthKind::Session { session_id, .. } => assert_eq!(session_id, sid),
@@ -1395,23 +1394,20 @@ mod tests {
         let expires = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        let cookie_sid = insert_session(&c, &uid, &expires);
+        let cookie_sid = insert_session(&uid, &expires);
         let client_sid = utils::id::new();
-        auth::sessions::insert_for_client(
-            &c,
-            &auth::sessions::NewSession {
-                id: &client_sid,
-                user_id: &uid,
-                client: Some("Keelhaven"),
-                client_verified: true,
-                insecure: true,
-                now: &utils::time::now_rfc3339(),
-                expires_at: &expires,
-            },
-        )
+        auth::sessions::insert_for_client(&auth::sessions::NewSession {
+            id: &client_sid,
+            user_id: &uid,
+            client: Some("Keelhaven"),
+            client_verified: true,
+            insecure: true,
+            now: &utils::time::now_rfc3339(),
+            expires_at: &expires,
+        })
         .unwrap();
         let traits = |sid: &str| {
-            resolve_session_with(&c, sid, utils::time::now())
+            resolve_session_with(sid, utils::time::now())
                 .unwrap()
                 .session
         };
@@ -1428,16 +1424,16 @@ mod tests {
         let past = utils::time::now()
             .minus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        let sid = insert_session(&c, &uid, &past);
-        assert!(session_ident(&c, &sid, utils::time::now()).is_none());
+        let sid = insert_session(&uid, &past);
+        assert!(session_ident(&sid, utils::time::now()).is_none());
     }
 
     #[test]
     fn try_session_auth_with_accepts_session_when_expiry_unparseable() {
         let (_d, c) = test_db();
         let uid = insert_user(&c, "member");
-        let sid = insert_session(&c, &uid, "not-an-rfc3339-date");
-        assert!(session_ident(&c, &sid, utils::time::now()).is_some());
+        let sid = insert_session(&uid, "not-an-rfc3339-date");
+        assert!(session_ident(&sid, utils::time::now()).is_some());
     }
 
     fn insert_token_for_user(
@@ -1760,6 +1756,7 @@ mod tests {
     }
 
     fn override_default_db(dir: &TempDir) -> DbPathGuard {
+        db::consistent::testing::solo();
         let path = dir.path().join("orca.db");
         drop(db::open_unencrypted(&path).unwrap());
         db::set_thread_db_path(Some(path.to_str().unwrap()));
@@ -1775,7 +1772,7 @@ mod tests {
         let expires = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        let sid = insert_session(&conn, &uid, &expires);
+        let sid = insert_session(&uid, &expires);
 
         let req = AxumReq::builder()
             .uri("/api/agents")
@@ -1845,7 +1842,7 @@ mod tests {
         let expires = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        let sid = insert_session(&conn, &uid, &expires);
+        let sid = insert_session(&uid, &expires);
         assert!(identities::users::delete_by_id(&conn, &uid).unwrap());
 
         assert_token_and_session_refused(token, &sid).await;
@@ -1862,7 +1859,7 @@ mod tests {
         let expires = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        let sid = insert_session(&conn, &uid, &expires);
+        let sid = insert_session(&uid, &expires);
         assert!(identities::users::delete_by_id(&conn, &uid).unwrap());
         identities::users::insert(
             &conn,
@@ -1898,7 +1895,7 @@ mod tests {
         let expires = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        let sid = insert_session(conn, &uid, &expires);
+        let sid = insert_session(&uid, &expires);
         (uid, sid)
     }
 
@@ -1938,7 +1935,7 @@ mod tests {
         let cookie = || format!("{SESSION_COOKIE}={sid}");
 
         assert_eq!(status_with("cookie", cookie()).await, StatusCode::OK);
-        assert!(auth::sessions::revoke(&conn, &sid, &utils::time::now_rfc3339()).unwrap());
+        assert!(auth::sessions::revoke(&sid, &utils::time::now_rfc3339()).unwrap());
         assert_eq!(
             status_with("cookie", cookie()).await,
             StatusCode::UNAUTHORIZED
@@ -2031,7 +2028,7 @@ mod tests {
         let cli = writer_in_another_process(&db_guard);
         let now = utils::time::now_rfc3339();
         assert!(identities::users::set_password_hash(&cli, &uid, "new_hash", &now).unwrap());
-        auth::sessions::revoke_all_for_user(&cli, &uid, &now).unwrap();
+        auth::sessions::revoke_all_for_user(&uid, &now).unwrap();
         assert_eq!(
             status_with("cookie", cookie()).await,
             StatusCode::UNAUTHORIZED
@@ -2045,18 +2042,18 @@ mod tests {
         let expires = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        let sid = insert_session(&c, &uid, &expires);
+        let sid = insert_session(&uid, &expires);
         let token_id = insert_token(&c, "admin", "unused_hash", None);
         let generation = || auth::credential_generation::current(&c).unwrap();
         let start = generation();
 
         let now = utils::time::now_rfc3339();
-        auth::sessions::touch(&c, &sid, &now, &expires).unwrap();
+        auth::sessions::touch(&sid, &now, &expires).unwrap();
         auth::api_tokens::touch(&c, &token_id, &now).unwrap();
         identities::users::set_email(&c, &uid, None, &now).unwrap();
         assert_eq!(generation(), start);
 
-        assert!(auth::sessions::revoke(&c, &sid, &now).unwrap());
+        assert!(auth::sessions::revoke(&sid, &now).unwrap());
         assert!(generation() > start);
     }
 

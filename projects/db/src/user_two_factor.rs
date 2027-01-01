@@ -4,12 +4,8 @@ use anyhow::Result;
 use contract::risk::Risk;
 use contract::step_up::UserTwoFactor;
 use rusqlite::{Connection, OptionalExtension, params};
-use utils::json::ReplicaJson;
 
-const TOTP_STEPS: &str = "user_totp_steps";
-const TOTP_STEP_COLUMNS: &[&str] = &["user_id", "last_step_at"];
-const TOTP_STEP_MILLIS: i64 = 30_000;
-const MAX_PEER_STEPS_AHEAD: i64 = 3;
+use crate::consistent::{Consistent, WriteOutcome};
 
 pub fn get(conn: &Connection, user_id: &str) -> Result<UserTwoFactor> {
     let row = conn
@@ -54,58 +50,36 @@ pub fn put(conn: &Connection, user_id: &str, setting: &UserTwoFactor) -> Result<
     Ok(())
 }
 
-pub fn claim_totp_step(conn: &Connection, user_id: &str, step_at_millis: i64) -> Result<bool> {
-    let claimed = conn.execute(
-        "INSERT INTO user_totp_steps (user_id, last_step_at) VALUES (?1, ?2)
-         ON CONFLICT(user_id) DO UPDATE SET last_step_at = excluded.last_step_at
-         WHERE user_totp_steps.last_step_at < excluded.last_step_at",
-        params![user_id, step_at_millis],
-    )? == 1;
-    if claimed {
-        crate::replicate::notify_write(TOTP_STEPS);
-    }
-    Ok(claimed)
+const TOTP_STEP_MILLIS: i64 = 30_000;
+const STEPS_AHEAD: i64 = 3;
+
+#[orca::object(
+    no_schema,
+    eq,
+    verbatim,
+    replicate(crate = ::orca, tier = "consistent", table = "user_totp_steps", pk = "user_id", mutable = "last_step_at", verify = steps_forward, admit = near_the_clock, delete = "append_only")
+)]
+#[derive(orca::SqlRow)]
+#[sql(table = "user_totp_steps", key = "user_id")]
+pub struct TotpStep {
+    pub user_id: String,
+    pub last_step_at: i64,
 }
 
-fn export(conn: &Connection) -> Result<ReplicaJson> {
-    ::replicate::replicate_table::export_table(conn, TOTP_STEPS, TOTP_STEP_COLUMNS, "user_id")
+fn steps_forward(_: &Connection, before: Option<&TotpStep>, row: &TotpStep) -> bool {
+    before.is_none_or(|before| row.last_step_at > before.last_step_at)
 }
 
-fn merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
-    merge_at(conn, rows, utils::time::now_millis_since_epoch())
+fn near_the_clock(_: &Connection, row: &TotpStep) -> bool {
+    row.last_step_at <= utils::time::now_millis_since_epoch() + STEPS_AHEAD * TOTP_STEP_MILLIS
 }
 
-fn merge_at(conn: &Connection, mut rows: ReplicaJson, now_ms: i64) -> Result<usize> {
-    let latest_plausible = now_ms.saturating_add(MAX_PEER_STEPS_AHEAD * TOTP_STEP_MILLIS);
-    if let Some(rows) = rows.as_array_mut() {
-        rows.retain(|row| {
-            row.get("last_step_at")
-                .and_then(ReplicaJson::as_i64)
-                .is_some_and(|step_at| step_at <= latest_plausible)
-        });
-    }
-    ::replicate::replicate_table::merge_table(
-        conn,
-        ::replicate::replicate_table::TableShape {
-            table: TOTP_STEPS,
-            columns: TOTP_STEP_COLUMNS,
-            pk: "user_id",
-            lww: "last_step_at",
-            peer_writable: &[],
-        },
-        rows,
-    )
-}
-
-inventory::submit! {
-    ::replicate::ReplicatedRegistration {
-        name: TOTP_STEPS,
-        export,
-        merge,
-        keys: &["user_id"],
-        peer_delete: None,
-        unhashed: &[],
-    }
+pub fn claim_totp_step(user_id: &str, step_at_millis: i64) -> Result<bool> {
+    let step = TotpStep {
+        user_id: user_id.to_owned(),
+        last_step_at: step_at_millis,
+    };
+    Ok(Consistent::<TotpStep>::upsert(&step)? == WriteOutcome::Applied)
 }
 
 #[cfg(test)]
@@ -181,57 +155,72 @@ mod tests {
         assert_eq!(get(&conn, &uid).unwrap(), s);
     }
 
-    #[test]
-    fn a_totp_step_is_claimed_once_and_only_forward() {
-        let conn = test_conn().unwrap();
-        let uid = utils::id::new();
-        assert!(claim_totp_step(&conn, &uid, 3_000_000).unwrap());
-        assert!(!claim_totp_step(&conn, &uid, 3_000_000).unwrap());
-        assert!(!claim_totp_step(&conn, &uid, 2_970_000).unwrap());
-        assert!(claim_totp_step(&conn, &uid, 3_030_000).unwrap());
+    fn in_solo_db(test: impl FnOnce(&std::path::Path)) {
+        crate::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        drop(crate::open_unencrypted(&path).unwrap());
+        crate::with_thread_db_path(&path, || test(&path));
     }
 
     #[test]
-    fn a_peer_step_more_than_three_steps_ahead_of_the_clock_is_refused() {
-        let conn = test_conn().unwrap();
-        let (near, far) = (utils::id::new(), utils::id::new());
-        let now = 3_000_000;
-        let rows = serde_json::json!([
-            {"user_id": near, "last_step_at": now + 3 * TOTP_STEP_MILLIS},
-            {"user_id": far, "last_step_at": now + 4 * TOTP_STEP_MILLIS},
-        ]);
-        merge_at(&conn, rows, now).unwrap();
-        assert!(!claim_totp_step(&conn, &near, now + 3 * TOTP_STEP_MILLIS).unwrap());
-        assert!(claim_totp_step(&conn, &far, now).unwrap());
+    fn a_totp_step_is_claimed_once_and_only_forward() {
+        in_solo_db(|_| {
+            let uid = utils::id::new();
+            assert!(claim_totp_step(&uid, 3_000_000).unwrap());
+            assert!(!claim_totp_step(&uid, 3_000_000).unwrap());
+            assert!(!claim_totp_step(&uid, 2_970_000).unwrap());
+            assert!(claim_totp_step(&uid, 3_030_000).unwrap());
+        });
     }
 
     #[test]
     fn deleting_a_user_deletes_its_totp_step() {
-        let conn = test_conn().unwrap();
-        let uid = utils::id::new();
-        crate::testing::insert_user(&conn, &uid, "alice", "member", "2026-12-31T00:00:00.000Z");
-        assert!(claim_totp_step(&conn, &uid, 3_000_000).unwrap());
-        conn.execute("DELETE FROM users WHERE id = ?1", params![uid])
-            .unwrap();
-        let left: i64 = conn
-            .query_row(
-                "SELECT COUNT(*) FROM user_totp_steps WHERE user_id = ?1",
-                params![uid],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(left, 0);
+        in_solo_db(|path| {
+            let uid = utils::id::new();
+            let conn = crate::open_unencrypted(path).unwrap();
+            crate::testing::insert_user(&conn, &uid, "alice", "member", "2026-12-31T00:00:00.000Z");
+            assert!(claim_totp_step(&uid, 3_000_000).unwrap());
+            conn.execute("DELETE FROM users WHERE id = ?1", params![uid])
+                .unwrap();
+            let left: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM user_totp_steps WHERE user_id = ?1",
+                    params![uid],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(left, 0);
+        });
     }
 
     #[test]
-    fn a_step_claimed_on_another_member_is_refused_here() {
-        let here = test_conn().unwrap();
-        let there = test_conn().unwrap();
-        let uid = utils::id::new();
-        assert!(claim_totp_step(&there, &uid, 3_000_000).unwrap());
-        assert_eq!(merge(&here, export(&there).unwrap()).unwrap(), 1);
-        assert!(!claim_totp_step(&here, &uid, 3_000_000).unwrap());
-        assert!(claim_totp_step(&here, &uid, 3_030_000).unwrap());
-        assert_eq!(merge(&here, export(&there).unwrap()).unwrap(), 0);
+    fn the_leader_refuses_a_step_past_its_clock_and_a_partial_update() {
+        let conn = test_conn().unwrap();
+        let tables = crate::consistent::ConsistentTables::registered();
+        let claim = |at: i64| {
+            crate::consistent::TableOp::upsert(&TotpStep {
+                user_id: "u1".to_owned(),
+                last_step_at: at,
+            })
+            .unwrap()
+        };
+        let now = utils::time::now_millis_since_epoch();
+        assert!(
+            tables
+                .validate(&conn, &claim(now + STEPS_AHEAD * TOTP_STEP_MILLIS - 1_000))
+                .is_ok()
+        );
+        assert!(
+            tables
+                .validate(&conn, &claim(now + (STEPS_AHEAD + 1) * TOTP_STEP_MILLIS))
+                .is_err()
+        );
+        let partial = crate::consistent::TableOp::update(&TotpStep {
+            user_id: "u1".to_owned(),
+            last_step_at: now,
+        })
+        .unwrap();
+        assert!(tables.validate(&conn, &partial).is_err());
     }
 }

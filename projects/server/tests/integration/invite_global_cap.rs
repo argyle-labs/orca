@@ -50,6 +50,8 @@ fn seed_admin_and_invite(conn: &db::Conn) -> anyhow::Result<()> {
 
 #[tokio::test]
 async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
+    auth::testing::member_pki().unwrap();
+    db::consistent::testing::solo();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     let conn = db::open_unencrypted(&path).unwrap();

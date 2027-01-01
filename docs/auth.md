@@ -134,7 +134,7 @@ is `none` or `packed` self-attestation; `x5c` is refused.
 | Call | Body |
 | --- | --- |
 | `GET /v1/users/{id}/passkeys` | the caller's own passkeys |
-| `POST /v1/users/{id}/passkeys` | `action: register`, `phase: begin` (`name?`, at most 64) then `phase: finish`, `ceremony`, `credential`; or `action: delete` / `confirm`, `passkeyId` |
+| `POST /v1/users/{id}/passkeys` | `action: register`, `phase: begin` (`name?`, at most 64) then `phase: finish`, `ceremony`, `credential`; or `action: delete`, `passkeyId` |
 | `POST /v1/sessions` | `kind: passkey`: a passwordless sign-in |
 | `POST /v1/sessions/current/second_factor` | `method: passkey`, `phase: begin` / `finish` |
 
@@ -144,8 +144,11 @@ is `none` or `packed` self-attestation; `x5c` is refused.
 * Ceremonies are replicated rows (`webauthn_ceremonies`), so any member can
   finish one. Each lives 5 minutes, is taken once, is bound to the user who
   began it, and at most 1024 are open.
-* Passkeys are replicated rows in `user_passkeys`, keyed by credential id,
-  unique across users. The user handle is the user id.
+* Passkeys live on the consistent tier in `user_passkeys`, keyed by credential
+  id, unique across users. The user handle is the user id. Sessions live on
+  the same tier in `sessions`, so a revocation reaches every system in one
+  commit. Without a quorum, sign-in and revocation fail closed; existing
+  sessions and passkey sign-in still verify from the local copy.
 * `users/{id}/passkeys` is only for its own user, after a step-up. A passkey
   second factor also counts as a step-up.
 * The relying party is `settings.webauthnRpId` and `settings.webauthnOrigin`
@@ -160,8 +163,8 @@ is `none` or `packed` self-attestation; `x5c` is refused.
   per client (and per user for a second factor), and the throttle is checked
   before verifying.
 * A signature counter that does not grow marks the passkey `suspect` and is
-  audited; it is refused until its owner sends `action: confirm`,
-  `passkeyId` after a step-up.
+  audited; it stays refused, and its owner deletes it and registers a new one.
+  A suspect passkey never becomes trusted again.
 * Step-up and second-factor freshness is held in memory on the member that
   verified it (at most 4096 sessions, least recently marked evicted), so a
   request on another member needs a fresh proof.
