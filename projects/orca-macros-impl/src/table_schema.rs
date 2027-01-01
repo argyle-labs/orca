@@ -368,9 +368,9 @@ fn locked_columns(lock: &toml::Table, table: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn kept_by_the_lock(table: &LitStr, parts: &TableParts) -> syn::Result<TokenStream2> {
-    let Some(crate::SchemaLock { path, lock }) = crate::schema_lock() else {
-        return Ok(TokenStream2::new());
+fn kept_by_the_lock(table: &LitStr, parts: &TableParts) -> syn::Result<()> {
+    let Some(crate::SchemaLock { lock }) = crate::schema_lock() else {
+        return Ok(());
     };
     for column in locked_columns(&lock, &table.value()) {
         let kept = parts.columns.contains(&column)
@@ -410,7 +410,7 @@ pub(crate) fn expand(
             "a table needs a struct with named fields",
         ));
     }
-    let locked = kept_by_the_lock(table, &parts)?;
+    kept_by_the_lock(table, &parts)?;
     let TableParts {
         changes,
         renamed_from: _,
@@ -453,8 +453,6 @@ pub(crate) fn expand(
         }
 
         #changeable
-
-        #locked
 
         #db::schema::inventory::submit! {
             #db::schema::RegisteredTable(&<#ident as #db::schema::DeclaredTable>::SCHEMA)

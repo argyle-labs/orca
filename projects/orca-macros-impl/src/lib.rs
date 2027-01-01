@@ -105,7 +105,6 @@ struct CallingCrate {
 }
 
 pub(crate) struct SchemaLock {
-    pub path: std::path::PathBuf,
     pub lock: toml::Table,
 }
 
@@ -116,8 +115,8 @@ pub(crate) fn schema_lock() -> Option<SchemaLock> {
         .ancestors()
         .map(|dir| dir.join("schema.lock"))
         .find(|path| path.is_file())?;
-    let lock = std::fs::read_to_string(&path).ok()?.parse().ok()?;
-    Some(SchemaLock { path, lock })
+    let lock = std::fs::read_to_string(path).ok()?.parse().ok()?;
+    Some(SchemaLock { lock })
 }
 
 fn anchor_extern_name(manifest: &toml::Table) -> Option<String> {
