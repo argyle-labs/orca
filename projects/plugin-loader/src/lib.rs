@@ -97,23 +97,23 @@ fn deploy_target_key(def: &BackendDef) -> Result<String> {
         .map_err(|e| anyhow!("register deploy-target backend '{}': {e}", def.name))
 }
 
-fn deploy_target_uuid(conn: &rusqlite::Connection, canonical_key: &str) -> Result<String> {
-    identities::claim_identity::resolve_or_mint(
-        conn,
-        "orca",
-        "local",
-        "deploy-target",
-        canonical_key,
-    )
+fn deploy_target_uuid(canonical_key: &str) -> Result<String> {
+    db::pool::Db::process().write(|conn| {
+        identities::claim_identity::resolve_or_mint(
+            conn,
+            "orca",
+            "local",
+            "deploy-target",
+            canonical_key,
+        )
+    })
 }
 
 fn resolve_deploy_target_ids(defs: &[BackendDef]) -> Result<DeployTargetIds> {
     if !defs.iter().any(|d| d.domain == DEPLOY_TARGET_DOMAIN) {
         return Ok(DeployTargetIds::new());
     }
-    db::pool::with_pooled_or_open(|conn| {
-        resolve_deploy_target_ids_with(defs, |key| deploy_target_uuid(conn, key))
-    })
+    db::pool::Db::process().tx(|_| resolve_deploy_target_ids_with(defs, deploy_target_uuid))
 }
 
 fn resolve_deploy_target_ids_with(
@@ -2904,12 +2904,9 @@ mod loader_tests {
     }
 
     fn resolve_test_target_id(canonical_key: &str) -> Result<String> {
-        static TARGET_IDS: std::sync::LazyLock<std::sync::Mutex<rusqlite::Connection>> =
-            std::sync::LazyLock::new(|| {
-                std::sync::Mutex::new(db::testing::test_conn().expect("test db"))
-            });
-        let conn = TARGET_IDS.locked();
-        deploy_target_uuid(&conn, canonical_key)
+        static TARGET_IDS: std::sync::LazyLock<tempfile::NamedTempFile> =
+            std::sync::LazyLock::new(|| tempfile::NamedTempFile::new().expect("test db"));
+        db::with_thread_db_path(TARGET_IDS.path(), || deploy_target_uuid(canonical_key))
     }
 
     fn deploy_target_uuid_of(host: &str) -> Option<utils::id::Id> {
@@ -2963,7 +2960,10 @@ mod loader_tests {
         std::fs::write(&blocker, b"").unwrap();
         let unopenable = blocker.join("orca.db");
         let registered = db::with_thread_db_path(&unopenable, || {
-            assert!(db::open_default().is_err(), "the database is unavailable");
+            assert!(
+                db::pool::Db::process().read(|_| Ok(())).is_err(),
+                "the database is unavailable"
+            );
             register_backends_with("restore-no-db", std::slice::from_ref(&def), &ids, |_| {
                 noop_invoke()
             })
