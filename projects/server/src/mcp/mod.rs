@@ -956,7 +956,9 @@ mod tests {
     fn resolve_host_operator_returns_identity_for_active_session() {
         let _home_guard = ORCA_HOME_LOCK.locked();
         let (conn, dir) = wire_isolated_home("ok");
-        let created = utils::time::now_rfc3339();
+        let created = utils::time::now()
+            .minus(std::time::Duration::from_mins(2))
+            .to_rfc3339();
         identities::users::insert(
             &conn,
             &identities::users::NewUser {
