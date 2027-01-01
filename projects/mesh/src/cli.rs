@@ -441,6 +441,48 @@ async fn push_ca_key_to_promoted(peer: &pdb::PeerRow, grant_nonce: &str) -> Resu
     Ok(())
 }
 
+pub(crate) async fn rotate_mesh_ca(overlap_days: i64) -> Result<()> {
+    anyhow::ensure!(
+        (1..=90).contains(&overlap_days),
+        "overlap-days must be between 1 and 90"
+    );
+    let pki_d = pki_dir();
+    anyhow::ensure!(
+        pki::has_mesh_ca_key(&pki_d),
+        "this host does not have the mesh CA key, so it cannot rotate"
+    );
+    let candidates = db::pool::with_pooled_or_open(|conn| {
+        crate::trust_registry::ensure_self_registered(
+            conn,
+            &pki_d,
+            system::host_identity::machine_id(),
+        )?;
+        let live: Vec<pdb::PeerRow> = pdb::list_peers(conn)?
+            .into_iter()
+            .filter(|p| p.departed_at.is_none())
+            .collect();
+        Ok(ca_rotation_candidates(conn, &pki_d, live))
+    })?;
+    let old_cert = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))?;
+    let mut proofs = Vec::with_capacity(candidates.len());
+    for p in candidates {
+        let proved = peer_holds_ca(&p, &old_cert).await.unwrap_or(false);
+        proofs.push((p, proved));
+    }
+    let expires_at = now_secs() + overlap_days * 86_400;
+    let recipients = db::pool::with_pooled_or_open(|conn| {
+        let recipients = ca_state_recipients(conn, &pki_d, proofs);
+        pki::rotate_mesh_ca(&pki_d)?;
+        crate::trust_registry::resign_all(conn, &pki_d)?;
+        pdb::set_ca_previous_expires_at(conn, Some(expires_at))?;
+        Ok(recipients)
+    })?;
+    if db::pool::with_pooled_or_open(db::mesh::get_secure)? {
+        replicate_ca_state(&pki_d, recipients, expires_at).await?;
+    }
+    crate::cert_rotation::renew_own_leaves(&pki_d).await
+}
+
 async fn replicate_ca_state(
     pki_d: &std::path::Path,
     recipients: Vec<pdb::PeerRow>,
@@ -458,16 +500,11 @@ async fn replicate_ca_state(
     };
     for p in recipients {
         match push_ca_state(&p, &payload, &prev_key).await {
-            Ok(()) => writeln!(
-                std::io::stdout().lock(),
-                "  ✓ replicated CA state to {}",
+            Ok(()) => tracing::info!("[mesh] replicated CA state to {}", p.peer_id),
+            Err(e) => tracing::warn!(
+                "[mesh] could not replicate CA state to {}: {e:#}",
                 p.peer_id
-            )?,
-            Err(e) => writeln!(
-                std::io::stdout().lock(),
-                "  ! could not replicate to {} ({e})",
-                p.peer_id
-            )?,
+            ),
         }
     }
     Ok(())
@@ -808,7 +845,7 @@ async fn attested_inviter_fp(
 pub(crate) async fn via_join_port<T, F, Fut>(mesh_port: u16, dial: F) -> Result<(T, u16)>
 where
     F: Fn(u16) -> Fut,
-    Fut: std::future::Future<Output = Result<T>>,
+    Fut: Future<Output = Result<T>>,
 {
     let join = crate::join_listener::join_port(mesh_port);
     match dial(join).await {
@@ -909,31 +946,6 @@ mod tests {
         }
     }
 
-    fn mk_disc(addr: &str, hostname: &str, port: u16, fp: &str) -> pdb::DiscoveryRow {
-        pdb::DiscoveryRow {
-            pubkey_fp: fp.into(),
-            candidate_id: utils::id::new(),
-            peer_id: None,
-            hostname: hostname.into(),
-            addr: addr.into(),
-            port,
-            state: "unclaimed".into(),
-            can_invite: true,
-            first_seen_at: 0,
-            last_seen_at: 0,
-        }
-    }
-
-    #[test]
-    fn resolve_explicit_port_disambiguates() {
-        let rows = vec![
-            mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
-            mk_disc("10.0.0.5", "host-g", 12003, "fp2"),
-        ];
-        let got = resolve_offer_target(&rows, "host-g", 12003, false);
-        assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp2"));
-    }
-
     #[test]
     fn classify_not_found_when_none() {
         assert!(matches!(
@@ -990,36 +1002,6 @@ mod tests {
         assert_eq!(p.peer_addr, "10.0.0.1");
         assert_eq!(p.peer_port, 12002);
         assert_eq!(p.peer_hostname, "host-g");
-    }
-
-    #[test]
-    fn resolve_no_match_when_explicit_port_differs() {
-        let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
-        let got = resolve_offer_target(&rows, "host-g", 12099, false);
-        assert!(matches!(got, OfferTargetResolution::NoMatch));
-    }
-
-    #[test]
-    fn resolve_match_when_default_port_ignores_port_mismatch() {
-        let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
-        let got = resolve_offer_target(&rows, "host-g", 99, true);
-        assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp1"));
-    }
-
-    #[test]
-    fn resolve_no_match_on_empty_discovery() {
-        let got = resolve_offer_target(&[], "host-g", 12002, true);
-        assert!(matches!(got, OfferTargetResolution::NoMatch));
-    }
-
-    #[test]
-    fn resolve_explicit_port_from_ambiguous_addr_matches_one() {
-        let rows = vec![
-            mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
-            mk_disc("10.0.0.5", "host-h", 12003, "fp2"),
-        ];
-        let got = resolve_offer_target(&rows, "10.0.0.5", 12002, false);
-        assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp1"));
     }
 
     fn frame(msg: &RpcResponse) -> Vec<u8> {
@@ -1102,101 +1084,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ca_rotate_rejects_zero_overlap() {
-        let err = cmd_mesh_ca_rotate(0).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("overlap-days must be between 1 and 90"),
-            "got: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn ca_rotate_rejects_negative_overlap() {
-        let err = cmd_mesh_ca_rotate(-5).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("between 1 and 90"),
-            "got: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn ca_rotate_rejects_overlap_above_ceiling() {
-        let err = cmd_mesh_ca_rotate(91).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("between 1 and 90"),
-            "got: {err:#}"
-        );
-    }
-
-    #[tokio::test]
-    async fn ca_rotate_rejects_far_above_ceiling() {
-        let err = cmd_mesh_ca_rotate(100_000).await.unwrap_err();
-        assert!(
-            format!("{err:#}").contains("between 1 and 90"),
-            "got: {err:#}"
-        );
-    }
-
-    #[test]
-    fn resolve_match_by_hostname_with_explicit_matching_port() {
-        let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
-        let got = resolve_offer_target(&rows, "host-g", 12002, false);
-        assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp1"));
-    }
-
-    #[test]
-    fn resolve_no_match_when_only_port_matches_but_host_differs() {
-        let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
-        let got = resolve_offer_target(&rows, "host-zzz", 12002, false);
-        assert!(matches!(got, OfferTargetResolution::NoMatch));
-    }
-
-    #[test]
-    fn resolve_ambiguous_across_three_rows_default_port() {
-        let rows = vec![
-            mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
-            mk_disc("10.0.0.5", "host-g", 12003, "fp2"),
-            mk_disc("10.0.0.5", "host-g", 12004, "fp3"),
-        ];
-        let resolved = resolve_offer_target(&rows, "host-g", 0, true);
-        let OfferTargetResolution::Ambiguous(hits) = &resolved else {
-            panic!("expected Ambiguous, got {resolved:?}");
-        };
-        assert_eq!(hits.len(), 3);
-    }
-
-    #[test]
-    fn resolve_selects_correct_row_among_distinct_hosts() {
-        let rows = vec![
-            mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
-            mk_disc("192.0.2.6", "host-h", 12002, "fp2"),
-            mk_disc("10.0.0.7", "host-i", 12002, "fp3"),
-        ];
-        let got = resolve_offer_target(&rows, "192.0.2.6", 12002, true);
-        assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp2"));
-    }
-
-    #[test]
-    fn resolve_ambiguous_when_query_is_addr_of_one_and_hostname_of_another() {
-        let rows = vec![
-            mk_disc("shared", "host-g", 12002, "fp1"),
-            mk_disc("10.0.0.9", "shared", 12002, "fp2"),
-        ];
-        let resolved = resolve_offer_target(&rows, "shared", 0, true);
-        let OfferTargetResolution::Ambiguous(hits) = &resolved else {
-            panic!("expected Ambiguous, got {resolved:?}");
-        };
-        assert_eq!(hits.len(), 2);
-    }
-
-    #[test]
-    fn resolve_explicit_port_narrows_ambiguous_hostname_to_one() {
-        let rows = vec![
-            mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
-            mk_disc("10.0.0.5", "host-g", 12003, "fp2"),
-        ];
-        let got = resolve_offer_target(&rows, "host-g", 12003, false);
-        assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp2"));
+    async fn ca_rotate_refuses_an_overlap_outside_one_to_ninety_days() {
+        for days in [0, -5, 91, 100_000] {
+            let err = rotate_mesh_ca(days).await.unwrap_err();
+            assert!(
+                format!("{err:#}").contains("overlap-days must be between 1 and 90"),
+                "{days}: {err:#}"
+            );
+        }
     }
 
     #[test]
@@ -1450,20 +1345,11 @@ mod tests {
     }
 
     #[serial_test::serial(env)]
-    #[test]
-    fn cmd_mesh_cert_status_not_a_member_returns_ok() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        cmd_mesh_cert_status().unwrap();
-        assert!(!pki::mesh_ca_cert_path(&pki_dir()).exists());
-    }
-
-    #[serial_test::serial(env)]
     #[tokio::test]
     async fn ca_rotate_bails_without_mesh_ca_key() {
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
-        let err = cmd_mesh_ca_rotate(7).await.unwrap_err();
+        let err = rotate_mesh_ca(7).await.unwrap_err();
         assert!(
             format!("{err:#}").contains("does not have the mesh CA key"),
             "got: {err:#}"

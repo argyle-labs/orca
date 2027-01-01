@@ -1,39 +1,45 @@
 use std::collections::BTreeMap;
 use std::sync::{LazyLock, RwLock};
+use utils::json::ReplicaJson;
 
 use contract::resource::ChangeOp;
-use serde_json::Value;
 
 use super::scope::{GrantVerb, Grantable, allows};
 
 pub const MAX_ROWS_PER_MESH: usize = 10_000;
 
+#[orca::object(no_schema, eq)]
+pub struct RowChange {
+    pub resource: Grantable,
+    pub id: String,
+    pub op: ChangeOp,
+    pub value: Option<ReplicaJson>,
+}
+
 #[derive(Debug, Default)]
 pub struct RemoteCache {
-    rows: BTreeMap<(String, Grantable), BTreeMap<String, Value>>,
+    rows: BTreeMap<(String, Grantable), BTreeMap<String, ReplicaJson>>,
 }
 
 impl RemoteCache {
-    pub fn apply(
-        &mut self,
-        mesh: &str,
-        resource: Grantable,
-        id: &str,
-        op: ChangeOp,
-        value: Option<Value>,
-    ) {
-        let rows = self.rows.entry((mesh.to_owned(), resource)).or_default();
-        match (op, value) {
+    pub fn apply(&mut self, mesh: &str, change: RowChange) {
+        let rows = self
+            .rows
+            .entry((mesh.to_owned(), change.resource))
+            .or_default();
+        match (change.op, change.value) {
             (ChangeOp::Upsert, Some(mut value)) => {
-                if rows.len() >= MAX_ROWS_PER_MESH && !rows.contains_key(id) {
+                if rows.len() >= MAX_ROWS_PER_MESH && !rows.contains_key(&change.id) {
                     return;
                 }
-                value["mesh"] = Value::String(mesh.to_owned());
-                rows.insert(id.to_owned(), value);
+                if let Some(fields) = value.as_object_mut() {
+                    fields.insert("mesh".to_owned(), ReplicaJson::String(mesh.to_owned()));
+                }
+                rows.insert(change.id, value);
             }
             (ChangeOp::Resync, _) => rows.clear(),
             (ChangeOp::Upsert | ChangeOp::Delete | ChangeOp::Leave, _) => {
-                rows.remove(id);
+                rows.remove(&change.id);
             }
         }
     }
@@ -43,7 +49,7 @@ impl RemoteCache {
     }
 
     #[must_use]
-    pub fn values(&self, resource: Grantable, mesh: &str) -> Vec<Value> {
+    pub fn values(&self, resource: Grantable, mesh: &str) -> Vec<ReplicaJson> {
         self.rows
             .get(&(mesh.to_owned(), resource))
             .map(|rows| rows.values().cloned().collect())
@@ -66,7 +72,7 @@ pub fn readable_meshes(resource: Grantable) -> Vec<String> {
 }
 
 #[must_use]
-pub fn remote_values(resource: Grantable, mesh: &str) -> Vec<Value> {
+pub fn remote_values(resource: Grantable, mesh: &str) -> Vec<ReplicaJson> {
     if !readable_meshes(resource).iter().any(|m| m == mesh) {
         return Vec::new();
     }

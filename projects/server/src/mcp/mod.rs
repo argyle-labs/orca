@@ -181,7 +181,6 @@ pub async fn serve(config: &Config) -> Result<()> {
         let rpc = RpcContext {
             tool_ctx: &tool_ctx,
             pool: &pool,
-            config,
         };
         let Some(response) =
             handle_jsonrpc(&req, &rpc, &mut tool_registry, RpcCaller::STDIO_BRIDGE).await
@@ -215,7 +214,6 @@ impl RpcCaller<'_> {
 pub(crate) struct RpcContext<'a> {
     pub tool_ctx: &'a ToolCtx,
     pub pool: &'a ::mcp::client::McpPool,
-    pub config: &'a Config,
 }
 
 #[derive(Debug, Default)]
@@ -1050,17 +1048,16 @@ mod tests {
         unwire_isolated_home(&dir);
     }
 
-    fn jsonrpc_fixtures() -> (ToolCtx, ::mcp::client::McpPool, Config) {
+    fn jsonrpc_fixtures() -> (ToolCtx, ::mcp::client::McpPool) {
         let cfg = Config::sandboxed();
-        let ctx = build_tool_ctx(Arc::new(cfg.clone()));
         let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone(), &cfg.env);
-        (ctx, pool, cfg)
+        (build_tool_ctx(Arc::new(cfg)), pool)
     }
 
     #[tokio::test]
     async fn handle_jsonrpc_initialize_reports_server_info() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
         let resp = handle_jsonrpc(
@@ -1068,7 +1065,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1091,7 +1087,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_tools_list_serves_core_catalog_in_daemon() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let resp = handle_jsonrpc(
@@ -1099,7 +1095,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1119,7 +1114,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_unknown_method_is_minus_32601() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 3, "method": "bogus/method" });
         let resp = handle_jsonrpc(
@@ -1127,7 +1122,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1144,7 +1138,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_notification_returns_none() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         let resp = handle_jsonrpc(
@@ -1152,7 +1146,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1168,7 +1161,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_tools_list_hides_tools_above_the_callers_role() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let admin_tool = dispatch::names()
             .into_iter()
             .find(|n| dispatch::tool_roles::required_role(n) == "admin")
@@ -1181,7 +1174,6 @@ mod tests {
                 &RpcContext {
                     tool_ctx: &ctx,
                     pool: &pool,
-                    config: &cfg,
                 },
                 &mut FederatedTools::default(),
                 RpcCaller {
@@ -1207,7 +1199,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_tools_call_denies_when_role_insufficient() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let admin_tool = dispatch::names()
             .into_iter()
@@ -1222,7 +1214,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1242,7 +1233,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_tools_call_unknown_matches_forbidden_below_admin() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let admin_tool = dispatch::names()
             .into_iter()
             .find(|n| dispatch::tool_roles::required_role(n) == "admin")
@@ -1258,7 +1249,6 @@ mod tests {
                 &RpcContext {
                     tool_ctx: &ctx,
                     pool: &pool,
-                    config: &cfg,
                 },
                 &mut FederatedTools::default(),
                 RpcCaller {
@@ -1284,41 +1274,6 @@ mod tests {
 
     const REMOTE_SYSTEM: &str = "0190a1b2-0000-7000-8000-000000000002";
 
-    struct RosterExec;
-    impl contract::RemoteExec for RosterExec {
-        fn peers<'a, 'b>(
-            &'a self,
-        ) -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<contract::PeerRef>>> + Send + 'b>>
-        where
-            'a: 'b,
-            Self: 'b,
-        {
-            Box::pin(async {
-                Ok(vec![contract::PeerRef {
-                    id: REMOTE_SYSTEM.into(),
-                    name: "there".into(),
-                    is_local: false,
-                }])
-            })
-        }
-        fn exec<'a, 'b, 'c, 'd>(
-            &'a self,
-            peer: &'b str,
-            tool: &'c str,
-            args: JsonRpcValue,
-            _origin: contract::RemoteCallOrigin,
-        ) -> std::pin::Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'd>>
-        where
-            'a: 'd,
-            'b: 'd,
-            'c: 'd,
-            Self: 'd,
-        {
-            let out = json!({ "peer": peer, "tool": tool, "args": args });
-            Box::pin(async move { Ok(out) })
-        }
-    }
-
     fn call_text(resp: &JsonRpcValue) -> &str {
         resp["result"]["content"][0]["text"]
             .as_str()
@@ -1328,7 +1283,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_tools_call_rejects_system_id_on_static_tool() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let tool = dispatch::mcp_definitions()
             .into_iter()
@@ -1348,7 +1303,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {

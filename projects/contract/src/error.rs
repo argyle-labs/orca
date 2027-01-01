@@ -153,6 +153,13 @@ impl OrcaError {
     }
 
     #[must_use]
+    pub fn reported(error: Option<Self>, context: impl Into<String>) -> Self {
+        error
+            .unwrap_or_else(|| Self::internal("the privileged helper gave no reason"))
+            .with_context(context)
+    }
+
+    #[must_use]
     pub fn invalid_field(field: impl Into<String>, problem: impl Into<String>) -> anyhow::Error {
         Self::invalid(problem)
             .with_code(ErrorCode::ArgsInvalid)

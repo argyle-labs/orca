@@ -703,15 +703,17 @@ pub enum SystemState {
         require_bound = systems::RequireBound,
         forget = systems::Forget,
         restart = systems::Restart,
-        rotate_ca(step_up, second_factor) = systems::RotateCa,
+        rotate_ca = systems::RotateCa,
         revoke = systems::Revoke,
-        rotate_identity(step_up, second_factor) = systems::RotateIdentity,
+        rotate_identity = systems::RotateIdentity,
         repin = systems::Repin,
         wake = power::actions::Wake,
         forget_asleep = power::actions::ForgetAsleep,
         arm = power::actions::Arm,
         sleep = power::actions::Sleep,
     ),
+    step_up(rotate_ca, rotate_identity),
+    second_factor(rotate_ca, rotate_identity),
 )]
 pub struct MeshInstance {
     #[orca(search)]
@@ -1091,7 +1093,6 @@ pub struct MeshCreateArgs {
 
 #[orca::object(
     verbatim,
-    no_clone,
     description = "Result of `system.join`: the membership accept payload."
 )]
 #[orca(untagged)]

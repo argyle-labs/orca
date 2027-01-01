@@ -12,7 +12,7 @@ const MAX_OPEN_CEREMONIES: usize = 1024;
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at", sealed_fields = "suspect", max = "sign_count", peer_writable = "name,sign_count,backup_eligible,backed_up,last_used_at", verify = owner_is_a_local_user)
+    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at", sealed_fields = "suspect", max = "sign_count", peer_writable = "name,sign_count,backup,last_used_at", verify = owner_is_a_local_user)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "user_passkeys", key = "id")]
@@ -24,8 +24,7 @@ pub struct StoredPasskey {
     pub name: String,
     pub public_key: String,
     pub sign_count: i64,
-    pub backup_eligible: bool,
-    pub backed_up: bool,
+    pub backup: super::verify::PasskeyBackup,
     pub suspect: bool,
     pub aaguid: String,
     pub created_at: String,

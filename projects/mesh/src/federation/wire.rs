@@ -1,22 +1,19 @@
 use std::sync::OnceLock;
+use utils::json::JsonRpcValue;
 
 use anyhow::Result;
-use contract::resource::{ChangeOp, Method};
+use contract::resource::Method;
 use contract::{CallerIdentity, OrcaError};
 use plugin_toolkit::tool_registry::federation::federated;
-use serde_json::Value;
 use utils::BoxFuture;
 
 use super::invite::{Handshake, ISSUED, close_window};
 use super::link::{FederatedIdentity, Link, LinkState, SignedGrant, TrustAnchor};
 use super::scope::{GrantVerb, Grantable, HomeVerb, allows};
+use super::unified::RowChange;
 use super::{fill, registry, rows};
 
-#[orca::object(
-    no_schema,
-    rename_all = "snake_case",
-    description = "A federation frame between two linked meshes."
-)]
+#[orca::object(no_schema, rename_all = "snake_case")]
 pub enum Frame {
     Handshake(Box<Handshake>),
     Grant(Box<SignedGrant>),
@@ -29,17 +26,14 @@ pub enum Frame {
     },
     Change {
         link_id: String,
-        resource: Grantable,
-        id: String,
-        op: ChangeOp,
-        value: Option<Value>,
+        change: RowChange,
     },
     Call {
         link_id: String,
         resource: Grantable,
         verb: HomeVerb,
         user: String,
-        args: Value,
+        args: JsonRpcValue,
     },
 }
 
@@ -47,7 +41,7 @@ pub type Courier = fn(TrustAnchor, Frame) -> BoxFuture<'static, Result<()>>;
 
 static COURIER: OnceLock<Courier> = OnceLock::new();
 
-pub type Requester = fn(TrustAnchor, Frame) -> BoxFuture<'static, Result<Value>>;
+pub type Requester = fn(TrustAnchor, Frame) -> BoxFuture<'static, Result<JsonRpcValue>>;
 
 static REQUESTER: OnceLock<Requester> = OnceLock::new();
 
@@ -63,15 +57,16 @@ fn no_transport() -> anyhow::Error {
         .into()
 }
 
+#[must_use]
 pub fn forward(
     mesh: String,
     resource: &'static str,
     method: Method,
     user: String,
-    args: Value,
-) -> BoxFuture<'static, Result<Value>> {
+    args: JsonRpcValue,
+) -> BoxFuture<'static, Result<JsonRpcValue>> {
     Box::pin(async move {
-        let resource = Grantable::parse(resource)?;
+        let resource = Grantable::granted(resource)?;
         let verb = HomeVerb::from_method(method).ok_or_else(|| {
             OrcaError::invalid(format!("{} does not go to a home mesh", method.verb()))
         })?;
@@ -113,7 +108,7 @@ pub fn admit_call(
     link.authorize(&who, resource.as_str(), verb.method())
 }
 
-pub async fn answer(frame: Frame, from_ca_fp: &str) -> Result<Value> {
+pub async fn answer(frame: Frame, from_ca_fp: &str) -> Result<JsonRpcValue> {
     let Frame::Call {
         link_id,
         resource,
@@ -172,23 +167,17 @@ pub fn receive(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Re
             let link = active_link(&link_id, from_ca_fp)?;
             fill::serve(&link, resource)
         }
-        Frame::Change {
-            link_id,
-            resource,
-            id,
-            op,
-            value,
-        } => {
+        Frame::Change { link_id, change } => {
             let link = active_link(&link_id, from_ca_fp)?;
             anyhow::ensure!(
-                allows(link.received(), resource, GrantVerb::Read),
+                allows(link.received(), change.resource, GrantVerb::Read),
                 OrcaError::forbidden(format!(
                     "`{}` is not granted to this mesh",
-                    resource.as_str()
+                    change.resource.as_str()
                 ))
                 .with_code("federation.not_granted")
             );
-            fill::apply(&link.remote.mesh_id, resource, &id, op, value);
+            fill::apply(&link.remote.mesh_id, change);
             Ok(())
         }
         Frame::Call { .. } => Err(OrcaError::invalid("a call frame needs `answer`").into()),

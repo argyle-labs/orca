@@ -189,16 +189,19 @@ impl CredentialKey {
 }
 
 fn unique_keys(value: &Value) -> bool {
-    if let Some(entries) = value.as_map() {
-        entries.iter().enumerate().all(|(i, (k, v))| {
+    match value {
+        Value::Map(entries) => entries.iter().enumerate().all(|(i, (k, v))| {
             !entries.iter().take(i).any(|(seen, _)| seen == k) && unique_keys(k) && unique_keys(v)
-        })
-    } else if let Some(items) = value.as_array() {
-        items.iter().all(unique_keys)
-    } else if let Some((_, inner)) = value.as_tag() {
-        unique_keys(inner)
-    } else {
-        true
+        }),
+        Value::Array(items) => items.iter().all(unique_keys),
+        Value::Tag(_, inner) => unique_keys(inner),
+        Value::Integer(_)
+        | Value::Bytes(_)
+        | Value::Float(_)
+        | Value::Text(_)
+        | Value::Bool(_)
+        | Value::Null
+        | _ => true,
     }
 }
 
@@ -259,11 +262,17 @@ pub struct NewCredential {
     pub key: CredentialKey,
 }
 
+#[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
+pub enum PasskeyBackup {
+    Ineligible,
+    Eligible,
+    BackedUp,
+}
+
 #[derive(Debug, Clone)]
 pub struct Authenticated {
     pub sign_count: u32,
-    pub backup_eligible: bool,
-    pub backed_up: bool,
+    pub backup: PasskeyBackup,
     pub credential: Option<NewCredential>,
 }
 
@@ -279,11 +288,15 @@ pub fn authenticator_data(bytes: &[u8], rp: &RelyingParty) -> Result<Authenticat
     if !data.flags.contains(Flags::UV) {
         return Err(Refusal::UserNotVerified);
     }
-    let backup_eligible = data.flags.contains(Flags::BE);
-    let backed_up = data.flags.contains(Flags::BS);
-    if backed_up && !backup_eligible {
-        return Err(Refusal::AuthenticatorData);
-    }
+    let backup = match (
+        data.flags.contains(Flags::BE),
+        data.flags.contains(Flags::BS),
+    ) {
+        (false, false) => PasskeyBackup::Ineligible,
+        (true, false) => PasskeyBackup::Eligible,
+        (true, true) => PasskeyBackup::BackedUp,
+        (false, true) => return Err(Refusal::AuthenticatorData),
+    };
     let credential = data
         .attested_credential_data
         .map(|acd| {
@@ -297,8 +310,7 @@ pub fn authenticator_data(bytes: &[u8], rp: &RelyingParty) -> Result<Authenticat
         .transpose()?;
     Ok(Authenticated {
         sign_count: data.counter.unwrap_or_default(),
-        backup_eligible,
-        backed_up,
+        backup,
         credential,
     })
 }

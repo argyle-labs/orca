@@ -143,7 +143,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin
 - **What it does:** Establish mesh membership. `action` selects the pairing path:   - `join`   — dial the inviter DIRECTLY over the bootstrap channel (no mDNS     required) and accept in one call (needs `addr` + `token`, optional `port`).   - `offer`  — push a membership offer to a joiner discovered via mDNS     (needs `addr`, optional `port`); returns a pairing code to show the     operator.
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
-- **Status:** replaced-by systems.create (token join), systems/{id}/offer, systems/{id}/accept
+- **Status:** replaced-by systems.create (token join) and systems/{id}/accept. The `offer` path has no v1 replacement; see [Mesh behaviour with no v1 replacement](#mesh-behaviour-with-no-v1-replacement).
 
 ## `system.mesh.update`
 
@@ -607,3 +607,10 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Callers:** `projects/inventory-tests/tests/integration/id_args.rs`
 - **Status:** replaced-by workloads/{id}/files
 
+
+## Mesh behaviour with no v1 replacement
+
+These mesh paths and the tests that covered them were removed. Recover them with `git show 1fb39b9c4:projects/mesh/src/cli.rs` or `git show 1fb39b9c4:projects/mesh/src/exec.rs`.
+
+- **Offer to a discovered joiner** (`exec::offer`, `cli::resolve_offer_target`, `OfferTargetResolution`): pushed a membership offer to a joiner found by mDNS. The target was picked from the discovery rows by address or hostname. An explicit port narrowed a shared address to one row, the default port ignored port mismatches, and several matches were refused as ambiguous unless a `pubkey_fp` picked one. An address that was not in discovery failed before any dial. The offer replaced the earlier outbound offer to the same joiner and left offers to other joiners at the same address in place. v1 has no way to offer membership to a discovered system. A joiner joins with a token through `systems.create`.
+- **Certificate status print** (`cmd_mesh_cert_status`): printed the mesh CA and leaf certificate state, and returned cleanly on a host that is not a member. The `systems` resource reports certificate state as fields of `MeshInstance`. There is no text report.

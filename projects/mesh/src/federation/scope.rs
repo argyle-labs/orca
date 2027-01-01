@@ -73,18 +73,7 @@ pub const DEFAULT_SCOPES: [Scope; 3] = [
 ];
 
 impl Grantable {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Workloads => "workloads",
-            Self::Titles => "titles",
-            Self::Shares => "shares",
-            Self::Systems => "systems",
-            Self::Backups => "backups",
-        }
-    }
-
-    pub fn parse(name: &str) -> Result<Self, OrcaError> {
+    pub fn granted(name: &str) -> Result<Self, OrcaError> {
         let name = name.trim().to_ascii_lowercase();
         if NEVER_GRANTABLE.contains(&name.as_str()) {
             return Err(
@@ -92,16 +81,7 @@ impl Grantable {
                     .with_code("federation.ungrantable"),
             );
         }
-        [
-            Self::Workloads,
-            Self::Titles,
-            Self::Shares,
-            Self::Systems,
-            Self::Backups,
-        ]
-        .into_iter()
-        .find(|g| g.as_str() == name)
-        .ok_or_else(|| {
+        Self::parse(&name).map_err(|_| {
             OrcaError::invalid(format!("`{name}` is not a grantable resource"))
                 .with_code("federation.unknown_resource")
         })
@@ -117,14 +97,12 @@ impl GrantVerb {
         }
     }
 
-    fn parse(verb: &str) -> Result<Self, OrcaError> {
-        match verb.trim() {
-            "read" => Ok(Self::Read),
-            "use" => Ok(Self::Use),
-            "call" => Ok(Self::Call),
-            other => Err(OrcaError::invalid(format!("`{other}` is not a grant verb"))
-                .with_code("federation.unknown_verb")),
-        }
+    fn named(verb: &str) -> Result<Self, OrcaError> {
+        let verb = verb.trim();
+        Self::parse(verb).map_err(|_| {
+            OrcaError::invalid(format!("`{verb}` is not a grant verb"))
+                .with_code("federation.unknown_verb")
+        })
     }
 }
 
@@ -134,9 +112,9 @@ impl Scope {
             OrcaError::invalid(format!("`{spec}` is not `verb:resource`"))
                 .with_code("federation.bad_scope")
         })?;
-        let resource = Grantable::parse(resource)?;
+        let resource = Grantable::granted(resource)?;
         Ok(Self {
-            verb: GrantVerb::parse(verb)?,
+            verb: GrantVerb::named(verb)?,
             resource,
         })
     }
@@ -164,17 +142,19 @@ pub fn allows(scopes: &[Scope], resource: Grantable, verb: GrantVerb) -> bool {
 }
 
 pub fn ensure_watchable(scopes: &[Scope]) -> Result<(), OrcaError> {
-    match scopes.iter().find(|s| {
-        s.verb == GrantVerb::Read
-            && !plugin_toolkit::tool_registry::federation::watched(s.resource.as_str())
-    }) {
-        Some(s) => Err(OrcaError::invalid(format!(
-            "`{}` publishes no watch, so it cannot be granted for reading",
-            s.resource.as_str()
-        ))
-        .with_code("federation.unwatched")),
-        None => Ok(()),
-    }
+    scopes
+        .iter()
+        .find(|s| {
+            s.verb == GrantVerb::Read
+                && !plugin_toolkit::tool_registry::federation::watched(s.resource.as_str())
+        })
+        .map_or(Ok(()), |s| {
+            Err(OrcaError::invalid(format!(
+                "`{}` publishes no watch, so it cannot be granted for reading",
+                s.resource.as_str()
+            ))
+            .with_code("federation.unwatched"))
+        })
 }
 
 #[orca::object(

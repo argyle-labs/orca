@@ -1281,7 +1281,7 @@ async fn cmd_admin_cron_apply(sudo_uid: Option<u32>) -> Result<()> {
             op = %op_name,
             user = %user,
             caller_uid = %caller_uid,
-            error = %result.error,
+            error = ?result.error,
             "cron-apply refused"
         );
     }

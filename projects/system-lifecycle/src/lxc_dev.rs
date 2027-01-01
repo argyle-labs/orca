@@ -1,3 +1,4 @@
+use contract::OrcaError;
 use std::time::Duration;
 
 const DEV_PASSTHROUGH_TIMEOUT: Duration = Duration::from_secs(30);
@@ -10,39 +11,40 @@ pub struct LxcDevPassthroughOp {
     pub dev_path: String,
 }
 
-#[orca::object(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 pub struct LxcDevPassthroughResult {
     pub ok: bool,
-    pub error: String,
+    #[orca(optional)]
+    pub error: Option<OrcaError>,
 }
 
 impl LxcDevPassthroughResult {
     const fn ok() -> Self {
         Self {
             ok: true,
-            error: String::new(),
+            error: None,
         }
     }
-    fn refused(msg: impl Into<String>) -> Self {
+    fn refused(msg: impl Into<OrcaError>) -> Self {
         Self {
             ok: false,
-            error: msg.into(),
+            error: Some(msg.into()),
         }
     }
 }
 
-pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), String> {
+pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), OrcaError> {
     if op.dev_path.is_empty() {
-        return Err("dev_path is empty".to_owned());
+        return Err(OrcaError::invalid("dev_path is empty"));
     }
     if op.dev_path.split('/').any(|seg| seg == "..") {
-        return Err(format!(
+        return Err(OrcaError::invalid(format!(
             "dev_path '{}' contains a '..' component",
             op.dev_path
-        ));
+        )));
     }
     if !DEV_PASSTHROUGH_ALLOWLIST.contains(&op.dev_path.as_str()) {
-        return Err(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             "lxc-dev",
             &format!(
                 "dev_path '{}' is not on the device-passthrough allowlist ({})",
@@ -129,6 +131,10 @@ pub async fn execute_privileged_dev_passthrough(
 mod tests {
     use super::*;
 
+    fn why(error: Option<&OrcaError>) -> &str {
+        error.map_or("", |e| e.message.as_str())
+    }
+
     fn op(dev_path: &str) -> LxcDevPassthroughOp {
         LxcDevPassthroughOp {
             vmid: 113,
@@ -144,14 +150,14 @@ mod tests {
     #[test]
     fn allowlist_rejects_empty() {
         let err = validate(&op("")).unwrap_err();
-        assert!(err.contains("empty"), "{err}");
+        assert!(err.message.contains("empty"), "{err}");
     }
 
     #[test]
     fn allowlist_rejects_sensitive_devices() {
         for path in ["/dev/mem", "/dev/sda"] {
             let err = validate(&op(path)).unwrap_err();
-            assert!(err.contains("permission denied (ref "), "{err}");
+            assert!(err.message.contains("permission denied (ref "), "{err}");
         }
     }
 
@@ -159,26 +165,26 @@ mod tests {
     fn allowlist_rejects_near_miss_exact_match_only() {
         for path in ["/dev/net/tun2", "/dev/net/tunfoo"] {
             let err = validate(&op(path)).unwrap_err();
-            assert!(err.contains("permission denied (ref "), "{err}");
+            assert!(err.message.contains("permission denied (ref "), "{err}");
         }
     }
 
     #[test]
     fn allowlist_rejects_traversal() {
         let err = validate(&op("/dev/net/tun/../../etc/shadow")).unwrap_err();
-        assert!(err.contains(".."), "{err}");
+        assert!(err.message.contains(".."), "{err}");
     }
 
     #[test]
     fn allowlist_rejects_non_dev_path() {
         let err = validate(&op("/etc/shadow")).unwrap_err();
-        assert!(err.contains("permission denied (ref "), "{err}");
+        assert!(err.message.contains("permission denied (ref "), "{err}");
     }
 
     #[test]
     fn allowlist_rejects_trailing_space() {
         let err = validate(&op("/dev/net/tun ")).unwrap_err();
-        assert!(err.contains("permission denied (ref "), "{err}");
+        assert!(err.message.contains("permission denied (ref "), "{err}");
     }
 
     #[tokio::test]
@@ -186,9 +192,9 @@ mod tests {
         let res = execute_privileged_dev_passthrough(op("/dev/sda")).await;
         assert!(!res.ok);
         assert!(
-            res.error.contains("permission denied (ref "),
+            why(res.error.as_ref()).contains("permission denied (ref "),
             "{}",
-            res.error
+            why(res.error.as_ref())
         );
     }
 
@@ -197,9 +203,9 @@ mod tests {
         let res = execute_privileged_dev_passthrough(op("/dev/net/tun")).await;
         assert!(!res.ok);
         assert!(
-            res.error.contains("refusing to run host-mutating `pct`"),
+            why(res.error.as_ref()).contains("refusing to run host-mutating `pct`"),
             "{}",
-            res.error
+            why(res.error.as_ref())
         );
     }
 }
