@@ -7,7 +7,7 @@ use plugin_toolkit::tool_registry::federation::federated;
 use serde_json::Value;
 use utils::BoxFuture;
 
-use super::invite::{Handshake, ISSUED};
+use super::invite::{Handshake, ISSUED, close_window};
 use super::link::{FederatedIdentity, Link, LinkState, SignedGrant, TrustAnchor};
 use super::scope::{GrantVerb, Grantable, HomeVerb, allows};
 use super::{fill, registry, rows};
@@ -205,10 +205,14 @@ fn receive_link(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> R
                 h.anchor.ca_fp == from_ca_fp,
                 "the handshake anchor does not match its transport"
             );
-            ISSUED
+            let redeemed = ISSUED
                 .lock()
                 .map_err(|_| anyhow::anyhow!("invite ledger is poisoned"))?
-                .redeem(&h.nonce, now)?;
+                .redeem(&h.nonce, from_ca_fp, now);
+            if !matches!(&redeemed, Err(e) if code_of(e) == Some("federation.wrong_anchor")) {
+                close_window(&h.nonce);
+            }
+            redeemed?;
             let Handshake {
                 link_id, anchor, ..
             } = *h;
@@ -232,4 +236,9 @@ fn receive_link(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> R
         }
         Frame::Watch { .. } | Frame::Change { .. } | Frame::Call { .. } => Ok(()),
     })
+}
+
+fn code_of(e: &anyhow::Error) -> Option<&str> {
+    e.downcast_ref::<OrcaError>()
+        .and_then(|o| o.code.as_deref())
 }

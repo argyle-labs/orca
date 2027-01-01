@@ -16,6 +16,8 @@ pub struct InviteBody {
     pub anchor: TrustAnchor,
     pub nonce: String,
     pub expires_at: i64,
+    #[orca(description = "The CA fingerprint of the one mesh that may redeem it.")]
+    pub expected_ca_fp: String,
 }
 
 #[orca::object(
@@ -28,33 +30,73 @@ pub struct Handshake {
     pub anchor: TrustAnchor,
 }
 
+#[derive(Debug, Clone)]
+struct Pending {
+    expires_at: i64,
+    expected_ca_fp: String,
+}
+
 #[derive(Debug, Default)]
 pub struct Issued {
-    nonces: BTreeMap<String, i64>,
+    nonces: BTreeMap<String, Pending>,
 }
 
 impl Issued {
-    pub fn issue(&mut self, anchor: TrustAnchor, now: i64) -> InviteBody {
-        self.nonces.retain(|_, expires| *expires > now);
+    pub fn prune(&mut self, now: i64) -> Vec<String> {
+        let expired: Vec<String> = self
+            .nonces
+            .iter()
+            .filter(|(_, p)| p.expires_at <= now)
+            .map(|(nonce, _)| nonce.clone())
+            .collect();
+        for nonce in &expired {
+            self.nonces.remove(nonce);
+        }
+        expired
+    }
+
+    pub fn issue(&mut self, anchor: TrustAnchor, expected_ca_fp: String, now: i64) -> InviteBody {
         let body = InviteBody {
             anchor,
             nonce: utils::id::new(),
             expires_at: now + INVITE_TTL_SECS,
+            expected_ca_fp: expected_ca_fp.clone(),
         };
-        self.nonces.insert(body.nonce.clone(), body.expires_at);
+        self.nonces.insert(
+            body.nonce.clone(),
+            Pending {
+                expires_at: body.expires_at,
+                expected_ca_fp,
+            },
+        );
         body
     }
 
-    pub fn redeem(&mut self, nonce: &str, now: i64) -> Result<()> {
-        match self.nonces.remove(nonce) {
-            Some(expires) if expires > now => Ok(()),
-            Some(_) => Err(expired()),
-            None => Err(OrcaError::forbidden(
+    pub fn redeem(&mut self, nonce: &str, from_ca_fp: &str, now: i64) -> Result<()> {
+        let Some(pending) = self.nonces.get(nonce).cloned() else {
+            return Err(OrcaError::forbidden(
                 "the invite was never issued here or is already used",
             )
             .with_code("federation.invite_used")
-            .into()),
+            .into());
+        };
+        if pending.expires_at <= now {
+            self.nonces.remove(nonce);
+            return Err(expired());
         }
+        if pending.expected_ca_fp != from_ca_fp {
+            return Err(OrcaError::forbidden(
+                "the handshake came from a CA this invite is not pinned to",
+            )
+            .with_code("federation.wrong_anchor")
+            .into());
+        }
+        self.nonces.remove(nonce);
+        Ok(())
+    }
+
+    pub fn revoke(&mut self, nonce: &str) -> bool {
+        self.nonces.remove(nonce).is_some()
     }
 }
 
@@ -85,4 +127,8 @@ pub fn open(token: &str, now: i64) -> Result<InviteBody> {
         return Err(expired());
     }
     Ok(body)
+}
+
+pub fn close_window(nonce: &str) {
+    crate::federation_transport::close_invite_window(nonce);
 }

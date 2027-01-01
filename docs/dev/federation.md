@@ -6,7 +6,7 @@ Two meshes link and show up as one combined experience, while each stays its own
 
 - Each mesh keeps its own CA, roster, raft group and admins. A link never merges them.
 - A link is mutual and explicit:
-  1. An admin of mesh A makes an invite with `POST /v1/meshes/{a}/invite` (step-up). The token holds A's trust anchor (CA fingerprint, federation routes, grant-signing key) and a one-time nonce. It expires in 10 minutes.
+  1. An admin of mesh A makes an invite with `POST /v1/meshes/{a}/invite {expectedCaFp, routes}` (step-up). `expectedCaFp` comes from mesh B's link code, and the invite is pinned to it. The token holds A's trust anchor (CA fingerprint, federation routes, grant-signing key), the pinned fingerprint and a one-time nonce. It expires in 10 minutes. Making it opens a handshake window on the transport for that nonce and CA only; redeeming, revoking (`{revoke: nonce}`) or expiry closes it.
   2. An admin of mesh B redeems it with `POST /v1/meshes {token}`. B records the link and sends A a handshake with its own anchor. A redeems the nonce once.
   3. An admin of each side approves it with `PATCH /v1/meshes/{id} {approve: true}`. The approval signs that side's grant to the other. The link is `active` only when both signed grants are present.
 - Either side revokes with `DELETE /v1/meshes/{id}`. The local side refuses at once; the other side is told with a `revoke` frame.
@@ -55,7 +55,7 @@ They move to the `consistent` tier once the raft-consistent store lands.
 
 | Threat | Answer |
 | --- | --- |
-| A stolen invite | One-time nonce, 10-minute expiry, and the inviter's admin must still approve with step-up |
+| A stolen invite | Pinned to the invited mesh's CA, one-time nonce, 10-minute expiry, and the inviter's admin must still approve with step-up |
 | A forged grant | Each grant is verified against the signing key in the link's anchor |
 | One link's CA reaching another link | Trust anchors are per link; `admits` matches link id and CA fingerprint together |
 | A federated caller escalating | Role `federated`, never mapped to a local user or admin; the unfederatable list is closed |

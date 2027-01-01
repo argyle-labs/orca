@@ -100,12 +100,26 @@ pub struct InviteArgs {
     #[arg(long = "route", action = clap::ArgAction::Append)]
     #[orca(default)]
     pub routes: Vec<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The other mesh's CA fingerprint, from its `meshes` link code. The invite opens only to that CA."
+    )]
+    pub expected_ca_fp: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Revoke the unredeemed invite with this nonce instead of making one."
+    )]
+    pub revoke: Option<String>,
 }
 
 #[orca::object(description = "A one-time link invite. Hand it to an admin of the other mesh.")]
 pub struct InviteToken {
+    pub nonce: String,
     pub token: String,
     pub expires_at: i64,
+    pub revoked: bool,
 }
 
 #[orca::object(aliases = camel, description = "A scoped grant on a link: who granted it, to whom, and what.")]
@@ -344,6 +358,18 @@ impl SubResource for Invite {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<InviteToken>>> {
         Box::pin(async move {
+            if let Some(nonce) = body.revoke {
+                return revoke_invite(Self::TOOL.name, &key.id, nonce, ctx);
+            }
+            let expected = body
+                .expected_ca_fp
+                .filter(|fp| !fp.trim().is_empty())
+                .ok_or_else(|| {
+                    OrcaError::invalid_field(
+                        "expected_ca_fp",
+                        "the other mesh's CA fingerprint is required",
+                    )
+                })?;
             let own = super::local_anchor(body.routes)?;
             anyhow::ensure!(key.id == own.mesh_id, "invites are made by this mesh only");
             if own.routes.is_empty() {
@@ -360,18 +386,59 @@ impl SubResource for Invite {
                 ));
             }
             let now = utils::time::now_secs_since_epoch();
-            let issued = ISSUED
-                .lock()
-                .map_err(|_| anyhow::anyhow!("invite ledger is poisoned"))?
-                .issue(own, now);
+            let (issued, expired) = {
+                let mut ledger = ISSUED
+                    .lock()
+                    .map_err(|_| anyhow::anyhow!("invite ledger is poisoned"))?;
+                let expired = ledger.prune(now);
+                (ledger.issue(own, expected, now), expired)
+            };
+            for nonce in &expired {
+                invite::close_window(nonce);
+            }
+            crate::federation_transport::open_invite_window(
+                &issued.nonce,
+                &issued.expected_ca_fp,
+                issued.expires_at,
+            )?;
             Ok(Mutation::Applied {
                 value: InviteToken {
                     token: invite::seal(&issued, &super::signing_key()?)?,
+                    nonce: issued.nonce,
                     expires_at: issued.expires_at,
+                    revoked: false,
                 },
             })
         })
     }
+}
+
+fn revoke_invite(
+    tool: &str,
+    mesh_id: &str,
+    nonce: String,
+    ctx: &ToolCtx,
+) -> Result<Mutation<InviteToken>> {
+    if ctx.dry_run() {
+        return Ok(planned(
+            tool,
+            mesh_id,
+            format!("invite `{nonce}` would be revoked"),
+        ));
+    }
+    let revoked = ISSUED
+        .lock()
+        .map_err(|_| anyhow::anyhow!("invite ledger is poisoned"))?
+        .revoke(&nonce);
+    invite::close_window(&nonce);
+    Ok(Mutation::Applied {
+        value: InviteToken {
+            nonce,
+            token: String::new(),
+            expires_at: 0,
+            revoked,
+        },
+    })
 }
 
 impl SubList for GrantView {

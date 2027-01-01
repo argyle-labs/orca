@@ -164,26 +164,32 @@ fn the_remote_ca_is_trusted_for_its_own_link_only() {
 #[test]
 fn an_invite_is_one_time_and_short_lived() {
     let mut issued = Issued::default();
-    let invite = issued.issue(anchor("a", 1), 100);
+    let invite = issued.issue(anchor("a", 1), "ca-b".to_owned(), 100);
     let sealed = super::invite::seal(&invite, &key(1)).unwrap();
     assert_eq!(super::invite::open(&sealed, 101).unwrap(), invite);
     assert!(super::invite::open(&sealed, invite.expires_at).is_err());
-    issued.redeem(&invite.nonce, 101).unwrap();
-    assert!(issued.redeem(&invite.nonce, 102).is_err());
+    issued.redeem(&invite.nonce, "ca-b", 101).unwrap();
+    assert!(issued.redeem(&invite.nonce, "ca-b", 102).is_err());
+    let late = issued.issue(anchor("a", 1), "ca-b".to_owned(), 100);
+    assert_eq!(issued.prune(late.expires_at), [late.nonce]);
 }
 
-fn cached(cache: &RemoteCache, mesh: &str) -> Vec<String> {
-    cache
-        .values(Grantable::Workloads, mesh)
-        .iter()
-        .map(|v| {
-            format!(
-                "{}@{}",
-                v["id"].as_str().unwrap_or_default(),
-                v["mesh"].as_str().unwrap_or_default()
-            )
-        })
-        .collect()
+#[test]
+fn a_handshake_from_any_other_ca_is_refused() {
+    let mut issued = Issued::default();
+    let invite = issued.issue(anchor("a", 1), "ca-b".to_owned(), 100);
+    let err = issued.redeem(&invite.nonce, "ca-c", 101).unwrap_err();
+    assert_eq!(code(&err), "federation.wrong_anchor");
+    issued.redeem(&invite.nonce, "ca-b", 102).unwrap();
+}
+
+#[test]
+fn a_revoked_invite_cannot_be_redeemed() {
+    let mut issued = Issued::default();
+    let invite = issued.issue(anchor("a", 1), "ca-b".to_owned(), 100);
+    assert!(issued.revoke(&invite.nonce));
+    let err = issued.redeem(&invite.nonce, "ca-b", 101).unwrap_err();
+    assert_eq!(code(&err), "federation.invite_used");
 }
 
 #[test]
