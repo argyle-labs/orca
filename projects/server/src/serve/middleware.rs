@@ -242,7 +242,11 @@ pub async fn security_headers(
 pub use auth::signin::{INSECURE_SESSION_TTL, SESSION_COOKIE, SESSION_TTL, session_ttl};
 pub use contract::transport::TlsTransport;
 
-const OPTIONAL_AUTH_PATHS: &[&str] = &["/api/discovery", "/signin"];
+const OPTIONAL_AUTH_PATHS: &[&str] = &[
+    "/api/discovery",
+    "/signin",
+    auth::login_approval::APPROVE_PATH,
+];
 
 const OPTIONAL_AUTH_REQUESTS: &[(&str, &str)] = &[
     ("POST", "/v1/sessions"),

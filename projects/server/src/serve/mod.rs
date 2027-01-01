@@ -1402,6 +1402,13 @@ where
     F: FnOnce(axum::extract::Request) -> Fut,
     Fut: Future<Output = axum::response::Response>,
 {
+    if req.uri().path() == auth::login_approval::APPROVE_PATH {
+        return match *req.method() {
+            Method::GET => auth_routes::login_approval_page(&req),
+            Method::POST => auth_routes::login_approval_decide(req).await,
+            _ => next(req).await,
+        };
+    }
     if req.uri().path() != mesh::discovery::SIGNIN_PATH {
         return next(req).await;
     }
