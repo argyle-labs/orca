@@ -195,7 +195,7 @@ mod tests {
     fn scans_raise_resolve_and_reopen_findings_in_place() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("orca.db"), || {
-            drop(db::open_default().unwrap());
+            db::Db::process().write(|_| Ok(())).unwrap();
             let u = unit();
             record(
                 &u,

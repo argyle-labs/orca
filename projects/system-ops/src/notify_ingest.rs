@@ -125,8 +125,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("notify-ingest.db");
         db::with_thread_db_path(&path, || {
-            let conn = db::open_default().expect("open temp db");
-            drop(conn);
+            db::Db::process().write(|_| Ok(())).expect("open temp db");
             let rt = tokio::runtime::Builder::new_current_thread()
                 .build()
                 .expect("runtime");

@@ -67,9 +67,9 @@ fn raise(
         return None;
     }
     let key = dedup_key(tool, code, steps);
-    let stored = db::open_default().and_then(|conn| {
+    let stored = db::Db::process().write(|conn| {
         db::action_items::raise(
-            &conn,
+            conn,
             db::action_items::Raise {
                 dedup_key: &key,
                 tool,
@@ -250,19 +250,20 @@ fn save_values(
     if !admissible(tool, steps) {
         return Err(OrcaError::forbidden("this action item saves outside its plugin").into());
     }
-    let conn = db::open_default()?;
-    for input in &completion.inputs {
-        let (Some(target), Some(JsonRpcValue::String(v))) =
-            (&input.save_to, values.get(&input.name))
-        else {
-            continue;
-        };
-        match target {
-            SaveTarget::Secret { name } => secrets::put_inline_value(&conn, name, v)?,
-            SaveTarget::Setting { key } => db::settings::set(&conn, key, v)?,
+    db::Db::process().write(|conn| {
+        for input in &completion.inputs {
+            let (Some(target), Some(JsonRpcValue::String(v))) =
+                (&input.save_to, values.get(&input.name))
+            else {
+                continue;
+            };
+            match target {
+                SaveTarget::Secret { name } => secrets::put_inline_value(conn, name, v)?,
+                SaveTarget::Setting { key } => db::settings::set(conn, key, v)?,
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 const MIN_REDACTED_LEN: usize = 4;
@@ -413,46 +414,37 @@ pub(crate) async fn complete(
     secret: &Map<String, JsonRpcValue>,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Option<JsonRpcValue>> {
-    let conn = db::open_default()?;
     let values = collect_values(&item.steps, plain, secret)?;
     retry_args(&item.steps, &values)?;
     let caller = ctx.relay_caller();
     authorize_completer(&item, caller.as_ref())?;
     authorize_retry(&item, caller.as_ref())?;
-    if !db::action_items::transition(
-        &conn,
-        &item.id,
-        ActionState::Pending,
-        ActionState::Running,
-        None,
-    )? {
+    if !transition(&item.id, ActionState::Pending, ActionState::Running, None)? {
         return Err(
             OrcaError::conflict(format!("action item '{}' is not pending", item.id)).into(),
         );
     }
     let result = run_completion(&item, &values, ctx).await;
-    let conn = db::open_default()?;
     match result {
         Ok(retried) => {
             let outcome = match &retried {
                 Some(_) => "done; call retried",
                 None => "done",
             };
-            if let Err(e) = db::action_items::transition(
-                &conn,
+            if let Err(e) = transition(
                 &item.id,
                 ActionState::Running,
                 ActionState::Completed,
                 Some(outcome),
             ) {
-                release(&conn, &item.id, &format!("{e:#}"));
+                release(&item.id, &format!("{e:#}"));
                 return Err(e);
             }
             Ok(retried)
         }
         Err(e) => {
             let text = redact(&format!("{e:#}"), plain, secret);
-            release(&conn, &item.id, &text);
+            release(&item.id, &text);
             Err(OrcaError::unavailable(format!(
                 "action item '{}' is not done yet: {text}",
                 item.id
@@ -462,30 +454,26 @@ pub(crate) async fn complete(
     }
 }
 
-fn release(conn: &db::Conn, id: &str, outcome: &str) {
-    if let Err(e) = db::action_items::transition(
-        conn,
-        id,
-        ActionState::Running,
-        ActionState::Pending,
-        Some(outcome),
-    ) {
+fn transition(
+    id: &str,
+    from: ActionState,
+    to: ActionState,
+    outcome: Option<&str>,
+) -> anyhow::Result<bool> {
+    db::Db::process().write(|conn| db::action_items::transition(conn, id, from, to, outcome))
+}
+
+fn release(id: &str, outcome: &str) {
+    if let Err(e) = transition(id, ActionState::Running, ActionState::Pending, Some(outcome)) {
         tracing::error!(id, error = %e, "could not release action item claim");
     }
 }
 
 pub(crate) fn dismiss(id: &str) -> anyhow::Result<bool> {
-    let conn = db::open_default()?;
     let mut dismissed = false;
     for from in [ActionState::Pending, ActionState::Running] {
-        dismissed = dismissed
-            || db::action_items::transition(
-                &conn,
-                id,
-                from,
-                ActionState::Dismissed,
-                Some("dismissed"),
-            )?;
+        dismissed =
+            dismissed || transition(id, from, ActionState::Dismissed, Some("dismissed"))?;
     }
     Ok(dismissed)
 }
