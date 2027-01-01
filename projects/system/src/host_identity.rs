@@ -211,6 +211,14 @@ fn make_row(kind: &str, value: String, source: &str) -> HostAddressingRow {
     }
 }
 
+fn replication_origin() -> Option<String> {
+    db::pool::with_pooled_or_open(|conn| db::settings::get(conn, "host.display_name"))
+        .ok()
+        .flatten()
+}
+
+inventory::submit! { db::replication_ops::OriginName(replication_origin) }
+
 pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
     let mut out = Vec::new();
 

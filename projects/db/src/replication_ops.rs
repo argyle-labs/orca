@@ -106,10 +106,15 @@ fn peer_op_allowed(
     peer_delete_allowed(conn, entity, key_col, key_val)
 }
 
-fn origin(conn: &Connection) -> String {
-    crate::settings::get(conn, "host.display_name")
-        .ok()
-        .flatten()
+#[derive(Debug, Clone, Copy)]
+pub struct OriginName(pub fn() -> Option<String>);
+
+inventory::collect!(OriginName);
+
+fn origin() -> String {
+    inventory::iter::<OriginName>
+        .into_iter()
+        .find_map(|OriginName(name)| name())
         .unwrap_or_default()
 }
 
@@ -238,7 +243,7 @@ fn put(conn: &Connection, key: OpKey<'_>, op: &str, stamp_ms: i64) -> Result<()>
         key_val,
     } = key;
     let op_id = utils::id::new();
-    let origin = origin(conn);
+    let origin = origin();
     let (sealed_by, seal) = SealedOp {
         op_id: &op_id,
         entity,
