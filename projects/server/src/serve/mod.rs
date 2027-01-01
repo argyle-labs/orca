@@ -31,6 +31,20 @@ const MODEL_PROBE_EVERY: Duration = Duration::from_mins(1);
 
 pub const RESTART_EXIT_CODE: i32 = 75;
 
+fn issue_bootstrap_token() {
+    match auth::bootstrap::issue_at_startup() {
+        Ok(Some(token)) => {
+            let line = format!(
+                "no user exists yet; sign up the first user with bootstrap token {token}\n"
+            );
+            std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).ok();
+            tracing::warn!("bootstrap token issued for the first user sign-up");
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!("bootstrap token issue failed: {e:#}"),
+    }
+}
+
 fn restart_token() -> &'static tokio_util::sync::CancellationToken {
     static TOKEN: std::sync::OnceLock<tokio_util::sync::CancellationToken> =
         std::sync::OnceLock::new();
@@ -902,6 +916,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
     if let Err(e) = auth::loopback_token::install_at_startup() {
         tracing::warn!("loopback token install failed: {e:#}");
     }
+    issue_bootstrap_token();
     backup::backup::register_builtin_providers();
     system_storage::storage_permissions::register();
     register_audits();

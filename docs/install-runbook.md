@@ -70,6 +70,10 @@ What install actually does:
 Host identity, mesh certs, and mDNS advertising are the daemon's job on first
 boot.
 
+On first boot with no user, the daemon prints a one-time bootstrap token on
+stderr (the service journal). Sign up the first user with it through
+`users.bootstrap`; see [auth.md](auth.md#first-user).
+
 ### Push mode (hosts without GitHub reach)
 
 ```sh

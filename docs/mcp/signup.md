@@ -18,4 +18,4 @@ REST: `GET /v1/signup` (`signup_get`)
 |---|---|---|---|
 | `allowed` | `boolean` | yes |  |
 | `inviter` | `string or null` | no |  |
-| `reason` | `string` | yes | `first_user`, `public_signup_enabled`, `closed`, `invite` or `invite_invalid`. |
+| `reason` | `string` | yes | `bootstrap`, `public_signup_enabled`, `closed`, `invite` or `invite_invalid`. |
