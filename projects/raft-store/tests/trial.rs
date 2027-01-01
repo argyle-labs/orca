@@ -68,7 +68,7 @@ fn claim(key: &str, owner: &str) -> TableOp {
 fn key(key: &str) -> RowKey {
     RowKey {
         table: ProbeEntry::TABLE.to_owned(),
-        key: Cell::Text(key.to_owned()),
+        key: vec![Cell::Text(key.to_owned())],
     }
 }
 
@@ -1056,7 +1056,7 @@ async fn typed_rows_survive_leader_failover_and_snapshot_restore() -> Result<()>
     cluster.stop(leader).await?;
     let successor = cluster.leader().await?;
     let relabel = probe(RowOp::Update {
-        key: Cell::Text("kept".to_owned()),
+        key: vec![Cell::Text("kept".to_owned())],
         set: BTreeMap::from([("value".to_owned(), Cell::Text("second".to_owned()))]),
     });
     let survivor = cluster.node(successor)?.client();

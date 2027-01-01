@@ -68,11 +68,19 @@ pub enum DeletePolicy {
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct LocalColumns {
+    pub table: &'static str,
+    pub columns: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct ConsistentTable {
     pub table: &'static str,
-    pub key: &'static str,
+    pub key: &'static [&'static str],
     pub columns: &'static [&'static str],
     pub mutable: &'static [&'static str],
+    pub unique: &'static [&'static [&'static str]],
+    pub local: Option<LocalColumns>,
     pub on_apply: Option<ApplyFn>,
     pub verify: Option<VerifyFn>,
     pub admit: Option<AdmitFn>,

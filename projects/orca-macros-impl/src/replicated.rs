@@ -174,28 +174,31 @@ impl ReplicateAttrBuilder {
     }
 }
 
-struct ConsistentAttr {
-    table: String,
-    pk: String,
-    mutable: Vec<String>,
-    on_apply: Option<syn::Path>,
-    verify: Option<syn::Path>,
-    admit: Option<syn::Path>,
-    delete: DeleteAttr,
-    expires: Option<String>,
-    node_only_read: bool,
-    crate_path: syn::Path,
+pub(crate) struct ConsistentAttr {
+    pub(crate) table: String,
+    pub(crate) key: Vec<String>,
+    pub(crate) mutable: Vec<String>,
+    pub(crate) unique: Vec<Vec<String>>,
+    pub(crate) local_table: Option<String>,
+    pub(crate) local: Vec<String>,
+    pub(crate) on_apply: Option<syn::Path>,
+    pub(crate) verify: Option<syn::Path>,
+    pub(crate) admit: Option<syn::Path>,
+    pub(crate) delete: DeleteAttr,
+    pub(crate) expires: Option<String>,
+    pub(crate) node_only_read: bool,
+    pub(crate) crate_path: syn::Path,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum DeleteAttr {
+pub(crate) enum DeleteAttr {
     Verified,
     AppendOnly,
     SealedTombstone,
 }
 
 impl DeleteAttr {
-    fn parse(value: &Expr) -> syn::Result<Self> {
+    pub(crate) fn parse(value: &Expr) -> syn::Result<Self> {
         match replicate_string(value)?.as_str() {
             "verified" => Ok(Self::Verified),
             "append_only" => Ok(Self::AppendOnly),
@@ -223,9 +226,10 @@ fn parse_tier(list: &syn::MetaList) -> syn::Result<Option<ConsistentAttr>> {
         .find(|nv| nv.path.is_ident("tier"))
         .map(|nv| replicate_string(&nv.value))
         .transpose()?;
+    let lww = items.iter().any(|nv| nv.path.is_ident("lww"));
     match tier.as_deref() {
-        None => Ok(None),
-        Some("consistent") => parse_consistent(&items).map(Some),
+        None if lww => Ok(None),
+        None | Some("consistent") => parse_consistent(&items).map(Some),
         Some(other) => Err(syn::Error::new_spanned(
             list,
             format!("unknown replicate(...) tier '{other}'"),
@@ -237,6 +241,9 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
     let mut table = None;
     let mut pk = None;
     let mut mutable = Vec::new();
+    let mut unique = Vec::new();
+    let mut local_table = None;
+    let mut local = Vec::new();
     let mut on_apply = None;
     let mut verify = None;
     let mut admit = None;
@@ -260,8 +267,11 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
             "expires" => expires = Some(replicate_string(&nv.value)?),
             "node_only_read" => node_only_read = replicate_bool(&nv.value)?,
             "table" => table = Some(replicate_string(&nv.value)?),
-            "pk" => pk = Some(replicate_string(&nv.value)?),
+            "pk" => pk = Some(field_list(&replicate_string(&nv.value)?)),
             "mutable" => mutable = field_list(&replicate_string(&nv.value)?),
+            "unique" => unique = unique_list(&replicate_string(&nv.value)?),
+            "local_table" => local_table = Some(replicate_string(&nv.value)?),
+            "local" => local = field_list(&replicate_string(&nv.value)?),
             other => {
                 return Err(syn::Error::new_spanned(
                     &nv.path,
@@ -273,8 +283,11 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
     Ok(ConsistentAttr {
         table: table
             .ok_or_else(|| syn::Error::new(Span::call_site(), "replicate(...) requires `table`"))?,
-        pk: pk.unwrap_or_else(|| "id".to_owned()),
+        key: pk.unwrap_or_else(|| vec!["id".to_owned()]),
         mutable,
+        unique,
+        local_table,
+        local,
         on_apply,
         verify,
         admit,
@@ -285,17 +298,24 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
     })
 }
 
-fn optional(value: Option<impl quote::ToTokens>) -> TokenStream2 {
+fn unique_list(val: &str) -> Vec<Vec<String>> {
+    val.split(';')
+        .map(field_list)
+        .filter(|columns| !columns.is_empty())
+        .collect()
+}
+
+pub(crate) fn optional(value: Option<impl quote::ToTokens>) -> TokenStream2 {
     value.map_or_else(
         || quote! { ::std::option::Option::None },
         |value| quote! { ::std::option::Option::Some(#value) },
     )
 }
 
-fn consistent_verify(ty: &Ident, cfg: &ConsistentAttr) -> (TokenStream2, TokenStream2) {
+fn consistent_verify(ty: &Ident, cfg: &ConsistentAttr) -> TokenStream2 {
     let crate_path = &cfg.crate_path;
     cfg.verify.as_ref().map_or_else(
-        || (quote! {}, quote! { ::std::option::Option::None }),
+        TokenStream2::new,
         |check| {
             let checked = if cfg.delete == DeleteAttr::Verified {
                 quote! {
@@ -313,8 +333,7 @@ fn consistent_verify(ty: &Ident, cfg: &ConsistentAttr) -> (TokenStream2, TokenSt
                     })
                 }
             };
-            (
-                quote! {
+            quote! {
                     fn __consistent_verify(
                         conn: &#crate_path::rusqlite::Connection,
                         before: ::std::option::Option<&[#crate_path::rusqlite::types::Value]>,
@@ -331,31 +350,23 @@ fn consistent_verify(ty: &Ident, cfg: &ConsistentAttr) -> (TokenStream2, TokenSt
                         };
                         #checked
                     }
-                },
-                quote! { ::std::option::Option::Some(__consistent_verify) },
-            )
+            }
         },
     )
 }
 
-fn consistent_admit(ty: &Ident, cfg: &ConsistentAttr) -> (TokenStream2, TokenStream2) {
+fn consistent_admit(ty: &Ident, cfg: &ConsistentAttr) -> TokenStream2 {
     let crate_path = &cfg.crate_path;
-    cfg.admit.as_ref().map_or_else(
-        || (quote! {}, quote! { ::std::option::Option::None }),
-        |check| {
-            (
-                quote! {
-                    fn __consistent_admit(
-                        conn: &#crate_path::rusqlite::Connection,
-                        row: &[#crate_path::rusqlite::types::Value],
-                    ) -> bool {
-                        ::db::consistent::row_of::<#ty>(conn, row).is_ok_and(|row| #check(conn, &row))
-                    }
-                },
-                quote! { ::std::option::Option::Some(__consistent_admit) },
-            )
-        },
-    )
+    cfg.admit.as_ref().map_or_else(TokenStream2::new, |check| {
+        quote! {
+                fn __consistent_admit(
+                    conn: &#crate_path::rusqlite::Connection,
+                    row: &[#crate_path::rusqlite::types::Value],
+                ) -> bool {
+                    ::db::consistent::row_of::<#ty>(conn, row).is_ok_and(|row| #check(conn, &row))
+                }
+        }
+    })
 }
 
 fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<TokenStream2> {
@@ -364,43 +375,93 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
         .iter()
         .filter_map(|f| f.ident.as_ref().map(ToString::to_string))
         .collect();
-    require_field(&field_names, ty, "pk", &cfg.pk)?;
-    for f in &cfg.mutable {
-        require_field(&field_names, ty, "mutable", f)?;
+    let checked = cfg
+        .key
+        .iter()
+        .map(|f| ("pk", f))
+        .chain(cfg.mutable.iter().map(|f| ("mutable", f)))
+        .chain(cfg.unique.iter().flatten().map(|f| ("unique", f)))
+        .chain(cfg.local.iter().map(|f| ("local", f)))
+        .chain(cfg.expires.iter().map(|f| ("expires", f)));
+    for (role, f) in checked {
+        require_field(&field_names, ty, role, f)?;
     }
-    if let Some(f) = &cfg.expires {
-        require_field(&field_names, ty, "expires", f)?;
-    }
-    let crate_path = &cfg.crate_path;
-    let table = &cfg.table;
-    let pk = &cfg.pk;
-    let mutable = &cfg.mutable;
-    let delete = cfg.delete.variant();
-    let expires = optional(cfg.expires.as_ref());
-    let node_only_read = cfg.node_only_read;
-    let on_apply = optional(cfg.on_apply.as_ref());
-    let (verify_fn, verify) = consistent_verify(ty, cfg);
-    let (admit_fn, admit) = consistent_admit(ty, cfg);
+    let verify_fn = consistent_verify(ty, cfg);
+    let admit_fn = consistent_admit(ty, cfg);
+    let hooks = Hooks {
+        verify: optional(cfg.verify.as_ref().map(|_| quote! { __consistent_verify })),
+        admit: optional(cfg.admit.as_ref().map(|_| quote! { __consistent_admit })),
+    };
+    let registration = consistent_registration(cfg, &field_names, &hooks)?;
     Ok(quote! {
         const _: () = {
             #verify_fn
             #admit_fn
 
-            #crate_path::inventory::submit! {
-                #crate_path::ConsistentTable {
-                    table: #table,
-                    key: #pk,
-                    columns: &[ #( #field_names ),* ],
-                    mutable: &[ #( #mutable ),* ],
-                    on_apply: #on_apply,
-                    verify: #verify,
-                    admit: #admit,
-                    delete: #crate_path::DeletePolicy::#delete,
-                    expires: #expires,
-                    node_only_read: #node_only_read,
-                }
-            }
+            #registration
         };
+    })
+}
+
+pub(crate) struct Hooks {
+    pub(crate) verify: TokenStream2,
+    pub(crate) admit: TokenStream2,
+}
+
+pub(crate) fn consistent_registration(
+    cfg: &ConsistentAttr,
+    field_names: &[String],
+    hooks: &Hooks,
+) -> syn::Result<TokenStream2> {
+    let crate_path = &cfg.crate_path;
+    let local = match (&cfg.local_table, cfg.local.is_empty()) {
+        (None, true) => quote! { ::std::option::Option::None },
+        (Some(local_table), false) => {
+            let local = &cfg.local;
+            quote! {
+                ::std::option::Option::Some(#crate_path::LocalColumns {
+                    table: #local_table,
+                    columns: &[ #( #local ),* ],
+                })
+            }
+        }
+        (None, false) | (Some(_), true) => {
+            return Err(syn::Error::new(
+                Span::call_site(),
+                "`local` columns and `local_table` go together",
+            ));
+        }
+    };
+    let columns = field_names.iter().filter(|f| !cfg.local.contains(f));
+    let table = &cfg.table;
+    let key = &cfg.key;
+    let mutable = &cfg.mutable;
+    let unique = cfg
+        .unique
+        .iter()
+        .map(|columns| quote! { &[ #( #columns ),* ] });
+    let delete = cfg.delete.variant();
+    let expires = optional(cfg.expires.as_ref());
+    let node_only_read = cfg.node_only_read;
+    let on_apply = optional(cfg.on_apply.as_ref());
+    let Hooks { verify, admit } = hooks;
+    Ok(quote! {
+        #crate_path::inventory::submit! {
+            #crate_path::ConsistentTable {
+                table: #table,
+                key: &[ #( #key ),* ],
+                columns: &[ #( #columns ),* ],
+                mutable: &[ #( #mutable ),* ],
+                unique: &[ #( #unique ),* ],
+                local: #local,
+                on_apply: #on_apply,
+                verify: #verify,
+                admit: #admit,
+                delete: #crate_path::DeletePolicy::#delete,
+                expires: #expires,
+                node_only_read: #node_only_read,
+            }
+        }
     })
 }
 
@@ -1147,4 +1208,68 @@ fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<T
             #on_apply
         };
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn expanded(list: &TokenStream2, fields: &TokenStream2) -> String {
+        let input: DeriveInput = syn::parse2(quote! { pub struct Mount { #fields } }).unwrap();
+        let list: syn::MetaList = syn::parse2(quote! { replicate(crate = ::orca, #list) }).unwrap();
+        expand_replicated_list(&input, &list).to_string()
+    }
+
+    #[test]
+    fn replicate_without_lww_registers_a_consistent_table() {
+        let out = expanded(
+            &quote! {
+                table = "mounts",
+                pk = "host,name",
+                mutable = "path",
+                unique = "host,path",
+                local_table = "mount_state",
+                local = "mounted",
+                delete = "append_only"
+            },
+            &quote! { host: String, name: String, path: String, mounted: bool },
+        );
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(!out.contains("ReplicatedRegistration"), "{out}");
+        for want in [
+            "ConsistentTable",
+            "key : & [\"host\" , \"name\"]",
+            "columns : & [\"host\" , \"name\" , \"path\"]",
+            "unique : & [& [\"host\" , \"path\"]]",
+            "LocalColumns { table : \"mount_state\" , columns : & [\"mounted\"]",
+            "DeletePolicy :: AppendOnly",
+        ] {
+            assert!(out.contains(want), "{want}: {out}");
+        }
+    }
+
+    #[test]
+    fn consistent_refuses_unknown_columns_and_unpaired_local_columns() {
+        let fields = quote! { host: String, name: String };
+        let unknown = expanded(
+            &quote! { table = "mounts", pk = "host,name", unique = "path" },
+            &fields,
+        );
+        assert!(unknown.contains("compile_error"), "{unknown}");
+        let unpaired = expanded(
+            &quote! { table = "mounts", pk = "host,name", local = "name" },
+            &fields,
+        );
+        assert!(unpaired.contains("go together"), "{unpaired}");
+    }
+
+    #[test]
+    fn lww_still_registers_last_writer_wins() {
+        let out = expanded(
+            &quote! { table = "things", lww = "updated_at" },
+            &quote! { id: String, updated_at: String },
+        );
+        assert!(out.contains("ReplicatedRegistration"), "{out}");
+        assert!(!out.contains("ConsistentTable"), "{out}");
+    }
 }

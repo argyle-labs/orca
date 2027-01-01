@@ -7,9 +7,11 @@ CREATE TABLE IF NOT EXISTS probe_secrets (key TEXT PRIMARY KEY, value TEXT NOT N
 
 pub const PROBE: ConsistentTable = ConsistentTable {
     table: "probe_entries",
-    key: "key",
+    key: &["key"],
     columns: &["key", "value"],
     mutable: &["value"],
+    unique: &[],
+    local: None,
     on_apply: None,
     verify: None,
     admit: None,

@@ -39,7 +39,7 @@ pub struct SharedEndpointProvider {
 
 #[cfg(feature = "replication")]
 pub use ::replicate::{
-    ConsistentTable, DeletePolicy, ReplicatedApplyHook, ReplicatedRegistration, SignedEntity,
+    ConsistentTable, DeletePolicy, LocalColumns, ReplicatedApplyHook, ReplicatedRegistration, SignedEntity,
     allow_peer_delete, replicate_table, run_apply_hooks,
 };
 

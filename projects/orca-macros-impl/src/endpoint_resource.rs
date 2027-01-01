@@ -84,6 +84,7 @@ pub(crate) struct EndpointResource {
     pub(crate) fields: Vec<EndpointField>,
     pub(crate) crate_path: syn::Path,
     pub(crate) lww: Option<String>,
+    pub(crate) consistent: Option<crate::replicated::ConsistentAttr>,
     pub(crate) shared: bool,
     pub(crate) skip: std::collections::HashSet<String>,
     pub(crate) peer_writable: Vec<String>,
@@ -158,6 +159,7 @@ impl Parse for EndpointResource {
             shared,
             crate_path: syn::parse_quote!(::plugin_toolkit),
             lww,
+            consistent: None,
             skip,
             peer_writable: Vec::new(),
             base: "Endpoint".to_owned(),
@@ -484,10 +486,28 @@ impl<'a> Generator<'a> {
         )
     }
 
-    fn replication(&self) -> TokenStream2 {
+    fn consistent_replication(
+        &self,
+        cfg: &crate::replicated::ConsistentAttr,
+    ) -> syn::Result<TokenStream2> {
+        let columns: Vec<String> = std::iter::once("name".to_owned())
+            .chain(self.input.fields.iter().map(|f| f.name.to_string()))
+            .chain(["routes", "enabled", "created_at"].map(str::to_owned))
+            .collect();
+        let hooks = crate::replicated::Hooks {
+            verify: crate::replicated::optional(cfg.verify.as_ref()),
+            admit: crate::replicated::optional(cfg.admit.as_ref()),
+        };
+        crate::replicated::consistent_registration(cfg, &columns, &hooks)
+    }
+
+    fn replication(&self) -> syn::Result<TokenStream2> {
         let input = self.input;
+        if let Some(cfg) = &input.consistent {
+            return self.consistent_replication(cfg);
+        }
         let (false, Some(lww)) = (input.shared, &input.lww) else {
-            return quote! {};
+            return Ok(quote! {});
         };
         let crate_path = self.crate_path;
         let table = &input.table;
@@ -514,7 +534,7 @@ impl<'a> Generator<'a> {
         let table_slug = table.replace('-', "_");
         let export_fn = format_ident!("__replicate_export_{}", table_slug);
         let merge_fn = format_ident!("__replicate_merge_{}", table_slug);
-        quote! {
+        Ok(quote! {
             fn #export_fn(
                 conn: &#crate_path::rusqlite::Connection,
             ) -> #crate_path::anyhow::Result<#crate_path::json::ReplicaJson> {
@@ -546,7 +566,7 @@ impl<'a> Generator<'a> {
                     unhashed: &[],
                 }
             }
-        }
+        })
     }
 
     fn schema_fragment(&self) -> syn::Result<TokenStream2> {
@@ -1513,7 +1533,7 @@ pub(crate) fn expand(input: &EndpointResource) -> syn::Result<TokenStream2> {
     let row_field_decls = generator.row_field_decls();
     let entry_field_decls = generator.entry_field_decls();
     let schema_fragment = generator.schema_fragment()?;
-    let replication = generator.replication();
+    let replication = generator.replication()?;
     let endpoint_db_mod = generator.endpoint_db_mod();
     let hooks = generator.secret_hooks();
     let list_tool = generator.list_tool();

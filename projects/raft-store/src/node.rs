@@ -798,7 +798,7 @@ mod tests {
         let probe = RowKey::of::<crate::probe::ProbeEntry, _>(&"k")?;
         let secret = RowKey {
             table: "probe_secrets".to_owned(),
-            key: Cell::Text("s".to_owned()),
+            key: vec![Cell::Text("s".to_owned())],
         };
         let rows = |table: &str| RaftRequest::Rows {
             table: table.to_owned(),
