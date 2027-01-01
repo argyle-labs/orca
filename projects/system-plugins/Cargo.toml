@@ -27,7 +27,6 @@ net = { workspace = true }
 scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
-replicate = { workspace = true }
 secrets = { workspace = true }
 plugins = { workspace = true }
 futures = { workspace = true }

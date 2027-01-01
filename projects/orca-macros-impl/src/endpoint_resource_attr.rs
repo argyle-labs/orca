@@ -15,10 +15,8 @@ pub(crate) struct EndpointResourceAttr {
     pub(crate) plugin: LitStr,
     pub(crate) table: Option<String>,
     pub(crate) crate_path: syn::Path,
-    pub(crate) lww: Option<String>,
     pub(crate) consistent: ConsistentOptions,
     pub(crate) skip: std::collections::HashSet<String>,
-    pub(crate) peer_writable: Vec<String>,
 }
 
 #[derive(Default)]
@@ -45,7 +43,6 @@ impl ConsistentOptions {
         self,
         table: &str,
         fields: &[EndpointField],
-        crate_path: &syn::Path,
     ) -> Option<ConsistentAttr> {
         let delete = self.delete?;
         Some(ConsistentAttr {
@@ -65,7 +62,6 @@ impl ConsistentOptions {
             delete,
             expires: None,
             node_only_read: false,
-            crate_path: crate_path.clone(),
         })
     }
 }
@@ -76,10 +72,8 @@ impl Parse for EndpointResourceAttr {
         let mut plugin = None;
         let mut table = None;
         let mut crate_path: Option<syn::Path> = None;
-        let mut lww = None;
         let mut consistent = ConsistentOptions::default();
         let mut skip: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut peer_writable = Vec::new();
         for nv in items {
             let key = nv
                 .path
@@ -112,28 +106,21 @@ impl Parse for EndpointResourceAttr {
             match key.as_str() {
                 "plugin" => plugin = Some(val),
                 "table" => table = Some(val.value()),
-                "lww" => lww = Some(val.value()),
                 "skip" => skip = crate::endpoint_resource::parse_skip(&val.value()),
-                "peer_writable" => {
-                    peer_writable = crate::endpoint_resource::parse_skip(&val.value())
-                        .into_iter()
-                        .collect();
-                    peer_writable.sort();
-                }
                 other => {
                     return Err(syn::Error::new_spanned(
                         &nv.path,
                         format!(
-                            "unknown key `{other}`; expected: plugin, table, consistent, on_apply, verify, admit, lww, skip, peer_writable, crate"
+                            "unknown key `{other}`; expected: plugin, table, consistent, on_apply, verify, admit, skip, crate"
                         ),
                     ));
                 }
             }
         }
-        if consistent.delete.is_some() && (lww.is_some() || table.is_none()) {
+        if consistent.delete.is_some() && table.is_none() {
             return Err(syn::Error::new(
                 Span::call_site(),
-                "`consistent` needs its own `table` and replaces `lww`",
+                "`consistent` needs its own `table`",
             ));
         }
         Ok(Self {
@@ -141,10 +128,8 @@ impl Parse for EndpointResourceAttr {
                 .ok_or_else(|| syn::Error::new(Span::call_site(), "missing `plugin = \"...\"`"))?,
             table,
             crate_path: crate_path.unwrap_or_else(crate::default_crate_path),
-            lww,
             consistent,
             skip,
-            peer_writable,
         })
     }
 }
@@ -204,17 +189,15 @@ pub(crate) fn expand(attr: EndpointResourceAttr, item: &ItemStruct) -> syn::Resu
 
     let consistent = attr
         .consistent
-        .into_attr(&table, &endpoint_fields, &attr.crate_path);
+        .into_attr(&table, &endpoint_fields);
     let resource = EndpointResource {
         plugin: attr.plugin,
         table,
         fields: endpoint_fields,
         crate_path: attr.crate_path,
-        lww: attr.lww,
         consistent,
         shared,
         skip: attr.skip,
-        peer_writable: attr.peer_writable,
         base: crate::base_name(&item.ident.to_string()).to_owned(),
     };
 
@@ -243,11 +226,10 @@ mod tests {
     }
 
     #[test]
-    fn consistent_registers_a_raft_table_instead_of_lww() -> syn::Result<()> {
+    fn consistent_registers_a_raft_table() -> syn::Result<()> {
         let out = expanded(quote! {
             plugin = "pihole", table = "pihole_endpoints", crate = ::orca, consistent = "verified", on_apply = applied
         })?;
-        assert!(!out.contains("ReplicatedRegistration"), "{out}");
         for want in [
             "ConsistentTable",
             "key : & [\"name\"]",
@@ -262,7 +244,7 @@ mod tests {
     }
 
     #[test]
-    fn consistent_needs_its_own_table_and_excludes_lww() {
+    fn consistent_needs_its_own_table() {
         for attr in [
             quote! { plugin = "pihole", consistent = "verified" },
             quote! { plugin = "pihole", table = "t", lww = "updated_at", consistent = "verified" },

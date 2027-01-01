@@ -190,7 +190,6 @@ plugin-proto = { path = "projects/plugin-proto", package = "orca-plugin-proto" }
 plugin-toolkit = { path = "projects/plugin-toolkit", package = "orca-plugin-toolkit", default-features = false }
 plugin-toolkit-build = { path = "projects/plugin-toolkit-build", package = "orca-plugin-toolkit-build" }
 rollout = { path = "projects/rollout", package = "orca-rollout" }
-replicate = { path = "projects/replicate", package = "orca-replicate" }
 raft-store = { path = "projects/raft-store", package = "orca-raft-store" }
 plugins = { path = "projects/runtime", package = "orca-plugins" }
 secrets = { path = "projects/secrets", package = "orca-secrets" }
@@ -225,7 +224,6 @@ members = [
     "projects/orca-macros-impl",
     "projects/tool-registry",
     "projects/orca",
-    "projects/replicate",
     "projects/plugin-abi",
     "projects/plugin-proto",
     "projects/plugin-loader",

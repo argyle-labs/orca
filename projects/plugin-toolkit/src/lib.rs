@@ -108,19 +108,11 @@ pub use ::regress;
 pub use delegated_http::{api_client, progenitor_client, reqwest};
 
 #[cfg(feature = "db-incore")]
-pub use ::orca::ReplicatedRegistration;
-#[cfg(feature = "db-incore")]
-pub use ::orca::{ConsistentTable, DeletePolicy, LocalColumns};
+pub use ::db::consistent::{ConsistentTable, DeletePolicy, LocalColumns};
 #[cfg(feature = "endpoints")]
 pub use ::orca::SchemaFragment;
 #[cfg(feature = "endpoints")]
 pub use ::orca::SharedEndpointProvider;
-#[cfg(feature = "db-incore")]
-pub use ::orca::SignedEntity;
-#[cfg(feature = "db-incore")]
-pub use ::orca::allow_peer_delete;
-#[cfg(feature = "db-incore")]
-pub use ::orca::replicate_table;
 pub use ::tracing;
 
 #[cfg(feature = "mcp")]

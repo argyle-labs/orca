@@ -219,12 +219,6 @@ async fn sweep_tick() -> anyhow::Result<()> {
                 Ok(_) => {}
                 Err(e) => tracing::debug!("[maintenance] sweep_expired_mesh_offers: {e:#}"),
             }
-            let now_ms = utils::time::now_millis_since_epoch();
-            match db::replication_ops::reap(conn, now_ms, db::replication_ops::DEFAULT_TTL_MS) {
-                Ok(n) if n > 0 => tracing::info!("[maintenance] reaped {n} replication op(s)"),
-                Ok(_) => {}
-                Err(e) => tracing::debug!("[maintenance] replication_ops reap: {e:#}"),
-            }
             Ok(())
         });
         if let Err(e) = r {

@@ -1003,39 +1003,6 @@ impl SubResource for CancelOffer {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Sync;
-
-impl SubResource for Sync {
-    type Of = MeshInstance;
-    type Body = Singleton;
-    type Output = MeshUpdateOutput;
-
-    fn post(
-        key: SystemKey,
-        _body: Singleton,
-        ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
-        Box::pin(async move {
-            let summary = format!("replication from `{}` would run now", key.id);
-            applied(
-                Self::TOOL.name,
-                &key.id,
-                summary,
-                ctx,
-                Box::pin(crate::mesh_update(
-                    MeshUpdateArgs {
-                        peer: (!is_local(&key.id)).then(|| key.id.to_string()),
-                        ..update(MeshUpdateAction::Sync, None)
-                    },
-                    ctx,
-                )),
-            )
-            .await
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
 pub struct Grant;
 
 impl SubResource for Grant {

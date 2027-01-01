@@ -3396,7 +3396,6 @@ dependencies = [
  "inventory",
  "orca-contract",
  "orca-macros",
- "orca-replicate",
  "orca-tool-registry",
  "orca-utils",
  "rusqlite",
@@ -3650,7 +3649,6 @@ dependencies = [
  "orca-fleet-config",
  "orca-pki",
  "orca-plugin-abi",
- "orca-replicate",
  "orca-tls",
  "orca-utils",
  "orca-wire",
@@ -3815,7 +3813,6 @@ dependencies = [
  "orca",
  "orca-contract",
  "orca-db",
- "orca-replicate",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
@@ -4351,18 +4348,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "orca-replicate"
-version = "0.0.0"
-dependencies = [
- "anyhow",
- "inventory",
- "orca-utils",
- "rusqlite",
- "serde_json",
- "tracing",
-]
-
-[[package]]
 name = "orca-rollout"
 version = "0.0.0"
 dependencies = [
@@ -4484,7 +4469,6 @@ dependencies = [
  "orca-plugin-proto",
  "orca-plugin-toolkit",
  "orca-raft-store",
- "orca-replicate",
  "orca-rollout",
  "orca-scrub",
  "orca-secrets",
@@ -4714,7 +4698,6 @@ dependencies = [
  "orca-plugin-loader",
  "orca-plugin-toolkit",
  "orca-plugins",
- "orca-replicate",
  "orca-scrub",
  "orca-secrets",
  "orca-system",

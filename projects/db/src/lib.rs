@@ -29,9 +29,6 @@ pub mod plugin_types;
 pub mod plugins;
 pub mod pool;
 pub mod reachability;
-pub mod replicate;
-pub mod replicate_engine;
-pub mod replication_ops;
 pub mod schema_fragments;
 pub mod service_endpoints;
 pub mod sync_guard;
@@ -61,6 +58,8 @@ use rusqlite::Connection;
 use utils::sync::LockExt;
 
 pub use rusqlite::Connection as Conn;
+pub use ::inventory;
+pub use ::rusqlite;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -95,7 +94,6 @@ fn open_with_schema(
     connect: impl FnOnce() -> Result<Connection>,
 ) -> Result<Connection> {
     refuse_live_path(path)?;
-    ::replicate::replicate_table::install_seal_check(mesh::row_seal::holds);
     let guard = schema_guard(path);
     let mut migrated = guard.locked();
     let conn = connect()?;
@@ -1046,16 +1044,6 @@ fn execute_atomically(
 fn apply_schema(conn: &Connection) -> Result<()> {
     conn.execute_batch(include_str!("schema_baseline.sql"))?;
     schema_fragments::apply_fragments(conn)?;
-    #[cfg(test)]
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS replica_fixture (
-            id         TEXT PRIMARY KEY,
-            name       TEXT NOT NULL,
-            name_lower TEXT NOT NULL UNIQUE,
-            payload    TEXT NOT NULL,
-            updated_at TEXT NOT NULL
-        );",
-    )?;
     Ok(())
 }
 
@@ -1359,8 +1347,6 @@ pub fn fs_allow_unrestricted(conn: &Connection) -> bool {
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
     use super::{Connection, Result, apply_schema, apply_tuning_pragmas, run_pending_migrations};
-    #[cfg(test)]
-    use super::{replicate, replication_ops};
 
     pub fn unmigrated_encrypted_conn(path: &std::path::Path) -> Result<Connection> {
         super::open_encrypted(path)
@@ -1394,23 +1380,7 @@ pub mod testing {
         apply_tuning_pragmas(&conn)?;
         apply_schema(&conn)?;
         run_pending_migrations(&conn)?;
-        #[cfg(test)]
-        create_replica_fixture_table(&conn);
         Ok(conn)
-    }
-
-    #[cfg(test)]
-    fn create_replica_fixture_table(conn: &Connection) {
-        conn.execute_batch(
-            "CREATE TABLE IF NOT EXISTS replica_fixture (
-                id         TEXT PRIMARY KEY,
-                name       TEXT NOT NULL,
-                name_lower TEXT NOT NULL UNIQUE,
-                payload    TEXT NOT NULL,
-                updated_at TEXT NOT NULL
-            );",
-        )
-        .expect("create replica_fixture table");
     }
 
     #[cfg(test)]
@@ -1426,92 +1396,6 @@ pub mod testing {
         )
         .expect("insert users fixture row");
     }
-
-    #[cfg(test)]
-    pub(crate) fn fx_insert(
-        conn: &Connection,
-        id: &str,
-        name: &str,
-        payload: &str,
-        updated_at: &str,
-    ) {
-        let name_lower = name.to_lowercase();
-        conn.execute(
-            "INSERT INTO replica_fixture (id, name, name_lower, payload, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            rusqlite::params![id, name, name_lower, payload, updated_at],
-        )
-        .expect("fx_insert");
-        replication_ops::note_write(
-            conn,
-            "replica_fixture",
-            "name_lower",
-            &name_lower,
-            utils::time::now_millis_since_epoch(),
-        )
-        .expect("fx_insert note_write");
-        replicate::notify_write("replica_fixture");
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fx_delete(conn: &Connection, id: &str) -> bool {
-        use rusqlite::OptionalExtension;
-        let name_lower: Option<String> = conn
-            .query_row(
-                "SELECT name_lower FROM replica_fixture WHERE id = ?1",
-                rusqlite::params![id],
-                |r| r.get(0),
-            )
-            .optional()
-            .expect("fx_delete lookup");
-        let n = conn
-            .execute(
-                "DELETE FROM replica_fixture WHERE id = ?1",
-                rusqlite::params![id],
-            )
-            .expect("fx_delete");
-        if n > 0 {
-            if let Some(key) = name_lower {
-                replication_ops::note_delete(
-                    conn,
-                    "replica_fixture",
-                    "name_lower",
-                    &key,
-                    utils::time::now_millis_since_epoch(),
-                )
-                .expect("fx_delete note_delete");
-            }
-            replicate::notify_write("replica_fixture");
-        }
-        n > 0
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fx_find(conn: &Connection, name: &str) -> Option<(String, String)> {
-        use rusqlite::OptionalExtension;
-        conn.query_row(
-            "SELECT id, payload FROM replica_fixture WHERE name_lower = ?1",
-            rusqlite::params![name.to_lowercase()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .optional()
-        .expect("fx_find")
-    }
-}
-
-#[orca::object(
-    no_schema,
-    eq,
-    verbatim,
-    replicate(crate = ::orca, table = "replica_fixture", lww = "updated_at", unique = "name_lower", peer_writable = "name,name_lower,payload"),
-)]
-#[cfg(test)]
-pub(crate) struct ReplicaFixture {
-    pub id: String,
-    pub name: String,
-    pub name_lower: String,
-    pub payload: String,
-    pub updated_at: String,
 }
 
 #[cfg(test)]

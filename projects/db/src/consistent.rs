@@ -8,7 +8,42 @@ use anyhow::Result;
 use rusqlite::types::Value;
 use rusqlite::{Connection, ErrorCode, OptionalExtension, params, params_from_iter};
 
-pub use ::replicate::{ConsistentTable, DeletePolicy, LocalColumns};
+pub type ApplyFn = fn(&Connection);
+
+pub type AdmitFn = fn(&Connection, &[Value]) -> bool;
+
+pub type VerifyFn = fn(&Connection, Option<&[Value]>, Option<&[Value]>) -> bool;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeletePolicy {
+    Verified,
+    AppendOnly,
+    SealedTombstone,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct LocalColumns {
+    pub table: &'static str,
+    pub columns: &'static [&'static str],
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ConsistentTable {
+    pub table: &'static str,
+    pub key: &'static [&'static str],
+    pub columns: &'static [&'static str],
+    pub mutable: &'static [&'static str],
+    pub unique: &'static [&'static [&'static str]],
+    pub local: Option<LocalColumns>,
+    pub on_apply: Option<ApplyFn>,
+    pub verify: Option<VerifyFn>,
+    pub admit: Option<AdmitFn>,
+    pub delete: DeletePolicy,
+    pub expires: Option<&'static str>,
+    pub node_only_read: bool,
+}
+
+::inventory::collect!(ConsistentTable);
 
 use crate::pool::Db;
 use crate::table::{Table, TableKey, TableRow, insert_sql, select_sql};
@@ -271,8 +306,8 @@ struct TableSpec {
     mutable: &'static [&'static str],
     unique: &'static [&'static [&'static str]],
     on_apply: Option<fn(&Connection)>,
-    verify: Option<::replicate::VerifyFn>,
-    admit: Option<::replicate::AdmitFn>,
+    verify: Option<VerifyFn>,
+    admit: Option<AdmitFn>,
     delete: DeletePolicy,
     expires: Option<&'static str>,
     node_only_read: bool,

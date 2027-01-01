@@ -5,7 +5,6 @@ pub mod host_status_sweep;
 pub mod host_status_writer;
 pub mod topology_infer;
 
-pub use db::replicate_engine::PeerSyncReport;
 use utils::sync::RwLockExt;
 use utils::time::Timestamp;
 
@@ -759,7 +758,6 @@ pub enum SystemState {
         recover = systems::Recover,
         unpin = systems::Unpin,
         cancel_offer = systems::CancelOffer,
-        sync = systems::Sync,
         grant = systems::Grant,
         require_bound = systems::RequireBound,
         forget = systems::Forget,
@@ -1172,11 +1170,6 @@ pub struct MeshAcceptOutput {
     pub secure: bool,
 }
 
-#[orca::object(verbatim)]
-pub struct MeshSyncOutput {
-    pub peers: Vec<PeerSyncReport>,
-}
-
 #[orca::object(aliases = snake, omit_empty)]
 pub struct MeshPingOutput {
     pub ok: bool,
@@ -1318,8 +1311,6 @@ pub enum MeshUpdateAction {
         description = "Read this member's tier, or accept a mesh-CA-signed promotion grant (`secure=true` + `grant`). Default."
     )]
     Settings,
-    #[orca(description = "Force a one-shot replication tick (optional `peer` filter).")]
-    Sync,
     #[orca(description = "Clear a stale `departed_at` flag on THIS host (needs `id`). LOCAL-ONLY.")]
     Recover,
     #[orca(description = "Clear stuck outbound pairing offer(s) for `addr`.")]
@@ -1448,7 +1439,6 @@ pub struct MeshSettingsOutput {
 #[orca(untagged)]
 pub enum MeshUpdateOutput {
     Settings(MeshSettingsOutput),
-    Sync(MeshSyncOutput),
     Recover(MeshRecoverOutput),
     CancelOffer(MeshCancelOfferOutput),
     Unpin(MeshUnpinOutput),
@@ -1989,10 +1979,6 @@ pub(crate) async fn mesh_update(
             let secure = settings_secure(args.secure, args.grant.as_ref(), ctx)?;
             Ok(MeshUpdateOutput::Settings(MeshSettingsOutput { secure }))
         }
-        MeshUpdateAction::Sync => {
-            let reports = db::replicate_engine::sync_now(args.peer.as_deref()).await?;
-            Ok(MeshUpdateOutput::Sync(MeshSyncOutput { peers: reports }))
-        }
         MeshUpdateAction::Recover => {
             let peer_id = args.id.ok_or_else(|| {
                 anyhow::anyhow!("system.mesh.update action=recover requires `id`")
@@ -2411,7 +2397,6 @@ pub mod subscribe;
 pub mod subscribe_demand;
 pub mod subscribe_wire;
 pub mod systems;
-pub mod transport;
 pub(crate) mod trust_registry;
 mod typed_frame;
 pub mod wire_compat;
@@ -2439,25 +2424,6 @@ pub const MESH_DEV_SYNC_METHOD: &str = "mesh/dev-sync";
 pub const MESH_DEV_ENABLE_METHOD: &str = "mesh/dev-enable";
 pub const MESH_DEV_DISABLE_METHOD: &str = "mesh/dev-disable";
 pub const MESH_EXEC_METHOD: &str = "mesh/exec";
-pub const MESH_REPLICATE_EXPORT_METHOD: &str = "mesh/replicate-export";
-pub const MESH_REPLICATE_PUSH_METHOD: &str = "mesh/replicate-push";
-pub const MESH_REPLICATE_ROOTS_METHOD: &str = "mesh/replicate-roots";
-
-mod replicate_wire {
-    #![expect(
-        clippy::disallowed_types,
-        reason = "the replication bundle maps each entity to free-form JSON rows, typed inside each entity's merge"
-    )]
-
-    #[orca::object(no_schema, verbatim)]
-    pub struct ReplicateBundle {
-        pub peer_id: String,
-        pub issued_at: i64,
-        pub entities: std::collections::BTreeMap<String, serde_json::Value>,
-    }
-}
-
-pub use replicate_wire::ReplicateBundle;
 
 #[orca::object(aliases = camel, omit_empty, no_schema, verbatim)]
 pub struct MeshPingResult {
@@ -2667,13 +2633,6 @@ pub(crate) fn purge_ca_keys_if_insecure(
 pub async fn ping(host: &str) -> Result<MeshPingResult> {
     let pong: MeshPingResult =
         call_typed(host, MESH_PING_METHOD, None::<()>, Duration::from_secs(5)).await?;
-    let (peer_id, version) = (pong.peer_id.clone(), pong.version.clone());
-    if let Err(e) = ::db::pool::Db::process()
-        .read_async(move |c| ::db::replicate::note_peer_version(c, &peer_id, &version))
-        .await
-    {
-        tracing::warn!("record peer version: {e:#}");
-    }
     if pong.bound_envelopes
         && let Ok(peer) = DIAL_PEER.try_with(Clone::clone)
         && let Err(e) = ::db::pool::Db::process()
@@ -2877,47 +2836,6 @@ pub async fn exec_as_with(
             .await
         }
     })
-    .await
-}
-
-pub async fn fetch_replicate_bundle(host: &str, nonce: &str) -> Result<pki::SignedEnvelope> {
-    call_typed(
-        host,
-        MESH_REPLICATE_EXPORT_METHOD,
-        Some(serde_json::json!({ "nonce": nonce })),
-        Duration::from_secs(30),
-    )
-    .await
-}
-
-pub async fn push_replicate_bundle(host: &str, envelope: &pki::SignedEnvelope) -> Result<usize> {
-    let result: ReplicatePushResult = call_typed(
-        host,
-        MESH_REPLICATE_PUSH_METHOD,
-        Some(envelope),
-        Duration::from_secs(30),
-    )
-    .await?;
-    Ok(result.merged)
-}
-
-#[orca::object(no_schema, copy, verbatim)]
-pub struct ReplicatePushResult {
-    pub merged: usize,
-}
-
-#[orca::object(no_schema, verbatim)]
-pub struct ReplicateRootsResult {
-    pub roots: std::collections::BTreeMap<String, String>,
-}
-
-pub async fn fetch_replicate_roots(host: &str) -> Result<ReplicateRootsResult> {
-    call_typed(
-        host,
-        MESH_REPLICATE_ROOTS_METHOD,
-        None::<()>,
-        Duration::from_secs(15),
-    )
     .await
 }
 
@@ -3488,11 +3406,6 @@ mod mesh_tests {
                 }],
             }),
         };
-        let bundle = ReplicateBundle {
-            peer_id: "abc".into(),
-            issued_at: 1,
-            entities: std::collections::BTreeMap::new(),
-        };
         let dev_sync = MeshDevSyncResult {
             status: "synced".into(),
             detail: None,
@@ -3501,7 +3414,6 @@ mod mesh_tests {
         let roster = snake_case_roster();
         for v in [
             serde_json::to_value(&ping).unwrap(),
-            serde_json::to_value(&bundle).unwrap(),
             serde_json::to_value(&dev_sync).unwrap(),
             serde_json::to_value(&roster).unwrap(),
         ] {
@@ -4799,15 +4711,6 @@ mod added_coverage {
     }
 
     #[test]
-    fn replicate_push_and_roots_results_roundtrip() {
-        let pr: ReplicatePushResult = serde_json::from_str(r#"{"merged":7}"#).unwrap();
-        assert_eq!(pr.merged, 7);
-        let rr: ReplicateRootsResult =
-            serde_json::from_str(r#"{"roots":{"users":"deadbeef"}}"#).unwrap();
-        assert_eq!(rr.roots.get("users").map(String::as_str), Some("deadbeef"));
-    }
-
-    #[test]
     fn leaf_reconcile_outcome_equality() {
         assert_eq!(
             LeafReconcileOutcome::Migrated,
@@ -5681,25 +5584,6 @@ mod handler_dispatch_tests {
             assert_eq!(cn, system::host_identity::machine_id().to_owned());
         })
         .await;
-    }
-
-    #[tokio::test]
-    async fn mesh_update_sync_without_transport_bails() {
-        let ctx = empty_ctx();
-        let err = expect_err(
-            mesh_update(
-                MeshUpdateArgs {
-                    action: MeshUpdateAction::Sync,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .await,
-        );
-        assert!(
-            format!("{err:#}").contains("no replication transport registered"),
-            "got: {err:#}"
-        );
     }
 
     #[serial_test::serial(env)]

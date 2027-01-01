@@ -10,13 +10,10 @@ pub use anyhow;
 pub use async_trait;
 pub use clap;
 pub use inventory;
-#[cfg(feature = "replication")]
-pub use rusqlite;
 pub use schemars;
 pub use serde;
 pub use serde_json;
 pub use tokio;
-#[cfg(feature = "replication")]
 pub use tracing;
 
 #[doc(hidden)]
@@ -37,11 +34,6 @@ pub struct SharedEndpointProvider {
 
 ::inventory::collect!(SharedEndpointProvider);
 
-#[cfg(feature = "replication")]
-pub use ::replicate::{
-    ConsistentTable, DeletePolicy, LocalColumns, ReplicatedApplyHook, ReplicatedRegistration, SignedEntity,
-    allow_peer_delete, replicate_table, run_apply_hooks,
-};
 
 pub mod prelude {
     pub use crate::{object, route, seam, tool};

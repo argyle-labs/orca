@@ -504,7 +504,7 @@ impl<R: TableRow + Clone + Sync> Table<R> {
 
 fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
     if written.is_ok() {
-        crate::replicate::announce(R::TABLE);
+        crate::changes::announce(R::TABLE);
     }
     written
 }
@@ -522,7 +522,7 @@ pub fn writing_tables<T>(
 ) -> Result<T> {
     let written = in_transaction(f)?;
     for table in relations::delete_order(tables) {
-        crate::replicate::announce(table);
+        crate::changes::announce(table);
     }
     Ok(written)
 }
@@ -1325,7 +1325,6 @@ mod tests {
         })
         .unwrap();
         assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|entity| entity == "paging_rows"));
-        assert!(!crate::replicate::is_registered("paging_rows"));
     }
 
     #[test]
@@ -1721,7 +1720,7 @@ mod tests {
             relations::delete_order(&["shelf_rows"]),
             vec!["book_rows", "shelf_rows"]
         );
-        let mut rx = crate::replicate::subscribe();
+        let mut rx = crate::changes::subscribe();
         assert!(Table::<ShelfRow>::delete(&"a").unwrap());
         assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|entity| entity == "book_rows"));
         assert_eq!(Table::<BookRow>::count(&[]).unwrap(), 1);

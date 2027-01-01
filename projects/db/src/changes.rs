@@ -15,7 +15,6 @@ fn write_notify_sender() -> &'static broadcast::Sender<&'static str> {
 }
 
 pub fn notify_write(entity: &'static str) {
-    crate::replicate::invalidate_root(entity);
     announce(entity);
 }
 
