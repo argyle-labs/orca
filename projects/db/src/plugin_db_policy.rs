@@ -144,6 +144,11 @@ pub fn exec_db_op_policed(conn: &crate::Conn, op: &DbOp, principal: &str) -> Res
             reply.rows.retain(|r| row_provider_is(r, principal));
             Ok(reply)
         }
+        CoreTableAccess::SharedByProvider
+            if crate::plugin_tables::consistent_spec(table).is_some() =>
+        {
+            exec_shared_write(conn, op, table, principal)
+        }
         CoreTableAccess::SharedByProvider => {
             let tx = rusqlite::Transaction::new_unchecked(
                 conn,
@@ -207,10 +212,14 @@ mod tests {
     use super::*;
 
     fn policy_conn() -> crate::Conn {
-        let conn = crate::Conn::open_in_memory().unwrap();
+        let conn = crate::testing::test_conn().unwrap();
         conn.execute_batch(
-            "CREATE TABLE endpoints (id TEXT PRIMARY KEY, provider TEXT NOT NULL, name TEXT NOT NULL);
-             INSERT INTO endpoints VALUES ('a1', 'alpha', 'one'), ('b1', 'beta', 'two');
+            "PRAGMA foreign_keys = OFF;
+             DROP TABLE IF EXISTS ntfy_endpoints;
+             DROP TABLE IF EXISTS mcp_servers;
+             DROP TABLE IF EXISTS plugins;
+             DROP TABLE IF EXISTS plugin_credentials;
+             INSERT INTO endpoints (id, provider, name) VALUES ('a1', 'alpha', 'one'), ('b1', 'beta', 'two');
              CREATE TABLE ntfy_endpoints (name TEXT PRIMARY KEY);
              CREATE TABLE mcp_servers (name TEXT PRIMARY KEY);
              CREATE TABLE plugins (id TEXT PRIMARY KEY, enabled INTEGER NOT NULL);
@@ -278,7 +287,7 @@ mod tests {
     fn hyphenated_principal_lists_own_endpoints() {
         let conn = policy_conn();
         conn.execute(
-            "INSERT INTO endpoints VALUES ('c1', 'calibre-web', 'cw')",
+            "INSERT INTO endpoints (id, provider, name) VALUES ('c1', 'calibre-web', 'cw')",
             [],
         )
         .unwrap();
@@ -523,7 +532,7 @@ mod tests {
         let err = exec_db_op_policed(&conn, &op, "alpha")
             .unwrap_err()
             .to_string();
-        assert!(err.contains("unknown column"), "got: {err}");
+        assert!(err.contains("no column `evil`"), "got: {err}");
         let cols: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM pragma_table_info('endpoints') WHERE name = 'evil'",

@@ -1,0 +1,4 @@
+releases.bulk_patch
+releases.get
+releases.list
+releases.patch

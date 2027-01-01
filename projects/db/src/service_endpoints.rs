@@ -144,8 +144,11 @@ pub fn insert(row: &ServiceEndpointRow) -> Result<()> {
 }
 
 pub fn update(row: &ServiceEndpointRow) -> Result<bool> {
+    if get(&row.id)?.is_none() {
+        return Ok(false);
+    }
     changed(
-        Consistent::<ServiceEndpointRow>::update(row)?,
+        Consistent::<ServiceEndpointRow>::upsert(row)?,
         "service endpoint",
     )
 }
@@ -259,10 +262,7 @@ mod tests {
                 url: "http://llm.example.com".into(),
                 ..row(&utils::id::new(), "inst-a")
             };
-            assert_eq!(
-                Consistent::<ServiceEndpointRow>::insert(&plain_http).unwrap(),
-                WriteOutcome::Rejected
-            );
+            assert!(Consistent::<ServiceEndpointRow>::insert(&plain_http).is_err());
             assert!(insert(&row("not-a-uuid", "i")).is_err());
             assert!(list(None).unwrap().is_empty());
         });

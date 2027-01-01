@@ -145,6 +145,7 @@ pub fn register_audit(name: &'static str, run: AuditRun) {
     register_provider(Arc::new(Audit { name, run }));
 }
 
+#[cfg(feature = "in-process")]
 fn binding_kinds(binding: &crate::seam::SeamBinding<'_>) -> Vec<FindingKind> {
     let declared = &binding.def.capabilities;
     declared.iter().cloned().map(FindingKind).collect()

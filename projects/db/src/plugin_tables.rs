@@ -1,5 +1,6 @@
 use anyhow::{Result, bail};
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use crate::consistent::{Cell, ConsistentTable, RowOp, TableOp, WriteOutcome};
@@ -742,21 +743,24 @@ fn write_row(
         bail!("write to `{table}` has no columns");
     }
     if let Some(spec) = consistent_spec(&physical) {
-        let cells = spec
-            .columns
-            .iter()
-            .map(|column| row.get(*column).map_or(Cell::Null, cell_of))
-            .collect();
-        let op = if replace {
-            RowOp::Upsert { row: cells }
-        } else {
-            RowOp::InsertUnique { row: cells }
-        };
         let key: Vec<Cell> = spec
             .key
             .iter()
             .map(|column| row.get(*column).map_or(Cell::Null, cell_of))
             .collect();
+        let cells = spec
+            .columns
+            .iter()
+            .map(|column| match row.get(*column) {
+                Some(value) => Ok(cell_of(value)),
+                None => unwritten(conn, spec, column, &key),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let op = if replace {
+            RowOp::Upsert { row: cells }
+        } else {
+            RowOp::InsertUnique { row: cells }
+        };
         return propose(conn, spec, op, &key, row);
     }
     ensure_table_for_row(conn, &physical, row, !namespace.is_empty())?;
@@ -800,16 +804,24 @@ fn update_row(
         .ok_or_else(|| anyhow::anyhow!("update of `{table}` missing key column `{key_col}`"))?;
     if let Some(spec) = consistent_spec(&physical) {
         single_key(spec, key_col)?;
-        let set = row
+        let key = [cell_of(key_val)];
+        let mut set = BTreeMap::new();
+        for (column, value) in row
             .iter()
             .filter(|(column, _)| *column != key_col && !is_local(spec, column))
-            .map(|(column, value)| (column.clone(), cell_of(value)))
-            .collect();
+        {
+            let cell = cell_of(value);
+            if spec.mutable.contains(&column.as_str())
+                || unwritten(conn, spec, column, &key)? != cell
+            {
+                set.insert(column.clone(), cell);
+            }
+        }
         let op = RowOp::Update {
-            key: vec![cell_of(key_val)],
+            key: key.to_vec(),
             set,
         };
-        return propose(conn, spec, op, &[cell_of(key_val)], row);
+        return propose(conn, spec, op, &key, row);
     }
     let mut sets = Vec::new();
     let mut vals: Vec<rusqlite::types::Value> = Vec::new();
@@ -838,7 +850,51 @@ fn update_row(
     })
 }
 
-fn consistent_spec(physical: &str) -> Option<&'static ConsistentTable> {
+fn unwritten(
+    conn: &Connection,
+    spec: &ConsistentTable,
+    column: &str,
+    key: &[Cell],
+) -> Result<Cell> {
+    let declared: Option<Option<String>> = conn
+        .query_row(
+            "SELECT dflt_value FROM pragma_table_info(?1) WHERE name = ?2",
+            rusqlite::params![spec.table, column],
+            |found| found.get(0),
+        )
+        .optional()?;
+    let Some(default) = declared else {
+        return Ok(Cell::Null);
+    };
+    let matches: Vec<String> = spec
+        .key
+        .iter()
+        .enumerate()
+        .map(|(i, key_column)| format!("\"{key_column}\" = ?{}", i + 1))
+        .collect();
+    let stored: Option<rusqlite::types::Value> = conn
+        .query_row(
+            &format!(
+                "SELECT \"{column}\" FROM \"{}\" WHERE {}",
+                spec.table,
+                matches.join(" AND ")
+            ),
+            rusqlite::params_from_iter(key.iter().cloned().map(rusqlite::types::Value::from)),
+            |found| found.get(0),
+        )
+        .optional()?;
+    if let Some(stored) = stored {
+        return Ok(Cell::from(stored));
+    }
+    let Some(default) = default else {
+        return Ok(Cell::Null);
+    };
+    let value: rusqlite::types::Value =
+        conn.query_row(&format!("SELECT {default}"), [], |found| found.get(0))?;
+    Ok(Cell::from(value))
+}
+
+pub(crate) fn consistent_spec(physical: &str) -> Option<&'static ConsistentTable> {
     ::inventory::iter::<ConsistentTable>().find(|spec| spec.table == physical)
 }
 
@@ -1031,23 +1087,7 @@ mod exec_db_op_tests {
     }
 
     fn setup_endpoints() -> Connection {
-        let conn = Connection::open_in_memory().unwrap();
-        conn.execute_batch(
-            "CREATE TABLE endpoints (
-                id             TEXT PRIMARY KEY,
-                provider       TEXT NOT NULL,
-                name           TEXT NOT NULL,
-                routes         TEXT NOT NULL DEFAULT '[]',
-                enabled        INTEGER NOT NULL DEFAULT 1,
-                auth_principal TEXT,
-                insecure       INTEGER,
-                created_at     TEXT,
-                updated_at     INTEGER,
-                UNIQUE(provider, name)
-            )",
-        )
-        .unwrap();
-        conn
+        crate::testing::test_conn().unwrap()
     }
 
     fn endpoints_row(id: &str, provider: &str, name: &str) -> DbRow {

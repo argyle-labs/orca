@@ -193,10 +193,13 @@ fn scheme_of(ref_path: &str) -> anyhow::Result<&str> {
 }
 
 async fn load_allowlist(backend: &str) -> anyhow::Result<Vec<String>> {
-    let backend = backend.to_owned();
+    let (backend, path) = (backend.to_owned(), db::db_path_override_snapshot());
     utils::task::blocking(
         || "secret allowlist load".to_owned(),
-        move || secrets::allowed_refs::load(&backend),
+        move || {
+            let load = || secrets::allowed_refs::load(&backend);
+            path.map_or_else(load, |path| db::with_thread_db_path(&path, load))
+        },
     )
     .await?
 }

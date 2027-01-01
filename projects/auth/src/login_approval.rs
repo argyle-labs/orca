@@ -540,6 +540,7 @@ mod tests {
     }
 
     fn fixture() -> Fixture {
+        crate::testing::member_pki().unwrap();
         let dir = tempfile::tempdir().unwrap();
         db::set_thread_db_path(dir.path().join("orca.db").to_str());
         Fixture { dir }

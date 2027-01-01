@@ -101,6 +101,8 @@ fn open_with_schema(
     if !*migrated {
         apply_schema(&conn)?;
         run_pending_migrations(&conn)?;
+        #[cfg(any(test, feature = "test-util"))]
+        testing::seed_system_id(&conn)?;
         *migrated = true;
     }
     drop(migrated);
@@ -1376,11 +1378,44 @@ pub mod testing {
         Ok(())
     }
 
+    struct TestDbDir(std::path::PathBuf);
+
+    impl Drop for TestDbDir {
+        fn drop(&mut self) {
+            drop(std::fs::remove_dir_all(&self.0));
+        }
+    }
+
+    thread_local! {
+        static TEST_DB_DIRS: std::cell::RefCell<Vec<TestDbDir>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    pub(crate) fn seed_system_id(conn: &Connection) -> Result<()> {
+        conn.execute(
+            "INSERT OR IGNORE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![
+                crate::config_store::LOCAL_SYSTEM_ID_SETTING,
+                utils::id::new()
+            ],
+        )?;
+        Ok(())
+    }
+
     pub fn test_conn() -> Result<Connection> {
-        let conn = Connection::open_in_memory()?;
-        apply_tuning_pragmas(&conn)?;
-        apply_schema(&conn)?;
-        run_pending_migrations(&conn)?;
+        if super::THREAD_DB_PATH.with(|p| p.borrow().is_some()) {
+            let conn = Connection::open_in_memory()?;
+            apply_tuning_pragmas(&conn)?;
+            apply_schema(&conn)?;
+            run_pending_migrations(&conn)?;
+            seed_system_id(&conn)?;
+            return Ok(conn);
+        }
+        let dir = std::env::temp_dir().join(format!("orca-test-db-{}", utils::id::new()));
+        let path = dir.join(super::APP_DB_FILE);
+        TEST_DB_DIRS.with(|dirs| dirs.borrow_mut().push(TestDbDir(dir)));
+        let conn = super::open_unencrypted(&path)?;
+        super::set_thread_db_path(Some(&path.to_string_lossy()));
         Ok(conn)
     }
 

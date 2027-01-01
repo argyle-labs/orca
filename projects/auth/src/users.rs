@@ -1435,6 +1435,7 @@ mod tests {
         F: FnOnce() -> Fut,
         Fut: Future<Output = T>,
     {
+        crate::testing::member_pki().unwrap();
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("users.db");
         db::with_db_path(path, async move { f().await }).await
@@ -1861,6 +1862,7 @@ mod tests {
 
     #[test]
     fn concurrent_first_signups_make_exactly_one_super_admin() {
+        crate::testing::member_pki().unwrap();
         let tmp = tempfile::TempDir::new().unwrap();
         let path = tmp.path().join("users.db");
         let token = db::with_thread_db_path(&path, issued_token);

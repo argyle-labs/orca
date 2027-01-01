@@ -30,6 +30,14 @@ fn version(table: &'static str) -> Version {
     }
 }
 
+pub(crate) fn written(entity: &'static str, merged: bool) {
+    if merged {
+        EPOCH.fetch_add(1, Ordering::AcqRel);
+    } else {
+        *GENERATIONS.locked().entry(entity).or_default() += 1;
+    }
+}
+
 pub(crate) fn rows<R: Clone + Send + Sync + 'static>(
     table: &'static str,
     load: impl FnOnce() -> Result<Vec<R>>,

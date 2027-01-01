@@ -508,7 +508,7 @@ mod tests {
         let path = dir.path().join("orca.db");
         let conn = crate::open_unencrypted(&path).unwrap();
         conn.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
             rusqlite::params![LOCAL_SYSTEM_ID_SETTING, LOCAL],
         )
         .unwrap();
@@ -736,7 +736,7 @@ mod tests {
     fn the_leader_admits_only_rows_owned_by_a_member() {
         let conn = crate::testing::test_conn().unwrap();
         conn.execute(
-            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
             rusqlite::params![LOCAL_SYSTEM_ID_SETTING, LOCAL],
         )
         .unwrap();
@@ -744,7 +744,7 @@ mod tests {
         assert!(proposed(&conn, &row("host-z", "{}")).is_err());
         assert!(proposed(&conn, &row("", "{}")).is_err());
         conn.execute(
-            "INSERT INTO mesh_peers (peer_id, peer_hostname) VALUES (?1, 'z')",
+            "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at) VALUES (?1, 'z', '', 0, 0)",
             params!["host-z"],
         )
         .unwrap();
@@ -757,8 +757,8 @@ mod tests {
         let tables = ConsistentTables::registered();
         let op = TableOp::upsert(&row(LOCAL, "not-json")).unwrap();
         assert_eq!(
-            tables.apply(&conn, &op).unwrap(),
-            crate::consistent::WriteOutcome::Rejected
+            tables.transact(&conn, &[op]).unwrap(),
+            vec![crate::consistent::WriteOutcome::Rejected]
         );
         assert_eq!(count(&conn).unwrap(), 0);
     }

@@ -1141,6 +1141,10 @@ pub fn install(consensus: Arc<dyn Consensus>) {
 }
 
 fn consensus() -> Result<&'static Arc<dyn Consensus>, Unavailable> {
+    #[cfg(any(test, feature = "test-util"))]
+    if CONSENSUS.get().is_none() {
+        testing::solo();
+    }
     CONSENSUS
         .get()
         .ok_or_else(|| Unavailable::new("this process does not run the consistent store"))
@@ -1516,7 +1520,10 @@ pub mod testing {
     impl Consensus for Solo {
         fn write(&self, ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>, Unavailable> {
             let applied = Db::process()
-                .write(|conn| Ok(self.0.transact(conn, &ops)?))
+                .write(|conn| {
+                    ops.iter().try_for_each(|op| self.0.validate(conn, op))?;
+                    Ok(self.0.transact(conn, &ops)?)
+                })
                 .map_err(|e| Unavailable::new(format!("{e:#}")))?;
             drop(Db::process().read(|conn| {
                 self.0.applied(conn, ops.iter().map(|op| op.table.as_str()));

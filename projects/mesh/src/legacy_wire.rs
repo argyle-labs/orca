@@ -336,7 +336,6 @@ mod tests {
             "system.mesh.neighbour.list",
             "plugin.list",
             "plugin.update",
-            "plugin.data.detail",
             "pki.create",
             "pki.list",
         ] {

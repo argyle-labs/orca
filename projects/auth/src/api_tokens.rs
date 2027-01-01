@@ -167,6 +167,7 @@ mod tests {
     fn token_of_a_deleted_user_no_longer_resolves() {
         with_db(|| {
             seed_user("u_bob", "admin");
+            seed_user("u_carol", "admin");
             insert(&token("t1", "n", "h1", Some("u_bob"))).unwrap();
             insert(&token("t2", "legacy", "h2", None)).unwrap();
             assert!(find_by_hash("h1").unwrap().is_some());
