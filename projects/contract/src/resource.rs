@@ -588,6 +588,19 @@ pub trait SubList: SubResourceDecl {
     ) -> BoxFuture<'_, Result<Page<Self::Item>>>;
 }
 
+pub trait SubGet: SubResourceDecl {
+    type Of: Resource;
+    type Query: ResourceData + clap::Args;
+    type Output: ResourceData;
+    const READ_ROLE: &'static str = "admin";
+
+    fn get(
+        key: <Self::Of as Resource>::Key,
+        query: Self::Query,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Self::Output>>;
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Placement {
     pub parent: Option<utils::id::StoredId>,

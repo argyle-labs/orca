@@ -281,7 +281,7 @@ endpoint = "DELETE /v1/plugins/{id}/data/{key}"
 absorbs = ["plugin.data.delete"]
 
 [[target]]
-endpoint = "POST /v1/plugins/{id}/files"
+endpoint = "GET /v1/plugins/{id}/files"
 absorbs = ["plugin.file_fetch", "plugin.serve_asset"]
 
 [[target]]

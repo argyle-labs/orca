@@ -398,14 +398,6 @@ fn find_catalog_entry(
         })
 }
 
-fn catalog_repo_url(catalog: &[CatalogEntry], name: &str) -> Result<String> {
-    catalog
-        .iter()
-        .find(|e| e.name == name)
-        .map(|e| e.repo_url.clone())
-        .ok_or_else(|| anyhow::anyhow!("plugin '{name}' is not in this host's plugin catalog"))
-}
-
 #[must_use]
 pub fn install_dir_in(home: &Path) -> PathBuf {
     home.join(contract::config::APP_PLUGINS_SUBDIR)
@@ -1953,15 +1945,23 @@ pub struct PluginFile {
 }
 
 pub(crate) async fn plugin_file(
-    name: &str,
+    id: utils::id::Id,
     request: PluginFileRequest,
     ctx: &ToolCtx,
 ) -> Result<PluginFile> {
-    let repo_url = catalog_repo_url(&catalog_resolved(ctx).await, name)?;
+    let mut named = None;
+    for entry in catalog_resolved(ctx).await {
+        if db::stable_ids::derived(crate::plugins::KIND, &entry.name)? == id {
+            named = Some(entry);
+            break;
+        }
+    }
+    let entry = named
+        .with_context(|| format!("no plugin in this host's plugin catalog has the id `{id}`"))?;
     let fetched = crate::plugin_fetch::fetch_for_target(
         crate::plugin_fetch::PluginSource {
-            name,
-            repo_url: &repo_url,
+            name: &entry.name,
+            repo_url: &entry.repo_url,
             version: request.version.as_deref(),
             prereleases: crate::plugin_fetch::Prereleases::included(request.prerelease),
             env: &ctx.config.env,
@@ -1976,41 +1976,6 @@ pub(crate) async fn plugin_file(
         version: fetched.version,
         minisig: fetched.minisig,
     })
-}
-
-async fn peer_plugin_file(
-    peer: &str,
-    name: &str,
-    request: PluginFileRequest,
-    ctx: &ToolCtx,
-) -> Result<PluginFile> {
-    let listed = orca::tool_registry::cli::exec_remote::<crate::plugins::PluginList>(
-        peer,
-        crate::plugins::every_plugin(),
-        ctx,
-    )
-    .await?;
-    let id = listed
-        .items
-        .into_iter()
-        .find(|plugin| plugin.name == name)
-        .map(|plugin| plugin.id)
-        .with_context(|| format!("the peer lists no plugin named `{name}`"))?;
-    let fetched = orca::tool_registry::cli::exec_remote::<crate::plugins::PluginFileFetch>(
-        peer,
-        orca::tool_registry::resource::PostArgs {
-            key: crate::plugins::PluginKey { id },
-            body: request,
-        },
-        ctx,
-    )
-    .await?;
-    match fetched {
-        contract::api::Mutation::Applied { value } => Ok(value),
-        contract::api::Mutation::Plan { .. } | contract::api::Mutation::Unknown => {
-            bail!("the peer returned no plugin file")
-        }
-    }
 }
 
 async fn delegate_plugin_fetch(
@@ -2040,13 +2005,23 @@ async fn delegate_plugin_fetch(
 
     let mut errs: Vec<String> = Vec::new();
     for peer in &candidates {
-        let request = PluginFileRequest {
-            target: target.clone(),
-            version: version.map(str::to_owned),
-            prerelease: prereleases == crate::plugin_fetch::Prereleases::Include,
+        let args = orca::tool_registry::resource::SubGetArgs {
+            key: crate::plugins::PluginKey {
+                id: db::stable_ids::derived(crate::plugins::KIND, &entry.target_software)?,
+            },
+            query: PluginFileRequest {
+                target: target.clone(),
+                version: version.map(str::to_owned),
+                prerelease: prereleases == crate::plugin_fetch::Prereleases::Include,
+            },
         };
-        let out = match peer_plugin_file(&peer.peer_id, &entry.target_software, request, ctx).await
-        {
+        let fetched = orca::tool_registry::cli::exec_remote::<crate::plugins::PluginFileFetch>(
+            &peer.peer_id,
+            args,
+            ctx,
+        )
+        .await;
+        let out = match fetched {
             Ok(o) => o,
             Err(e) => {
                 errs.push(format!("{}: {e}", peer.peer_hostname));
@@ -3046,23 +3021,13 @@ mod tests {
         assert!(find_catalog_entry(Vec::new(), "../nut", true).is_none());
     }
 
-    #[test]
-    fn plugin_file_repo_comes_from_the_catalog_by_name() {
-        let catalog = vec![entry("sonarr", "available")];
-        assert_eq!(
-            catalog_repo_url(&catalog, "sonarr").unwrap(),
-            "https://github.com/argyle-labs/sonarr"
-        );
-        assert!(catalog_repo_url(&catalog, "evil").is_err());
-    }
-
     #[tokio::test]
     async fn plugin_file_refuses_a_plugin_outside_the_catalog() {
         let tmp = tempfile::tempdir().unwrap();
         let ctx = guard_ctx(&tmp);
         seed_catalog(&ctx, vec![entry("sonarr", "available")]);
         let Err(err) = plugin_file(
-            "evil",
+            db::stable_ids::derived(crate::plugins::KIND, "evil").unwrap(),
             PluginFileRequest {
                 target: "x86_64-unknown-linux-musl".into(),
                 version: None,
@@ -3076,7 +3041,7 @@ mod tests {
         };
         assert!(
             err.to_string()
-                .contains("not in this host's plugin catalog"),
+                .contains("no plugin in this host's plugin catalog has the id"),
             "{err}"
         );
     }
@@ -3270,7 +3235,7 @@ mod tests {
 
     struct TokenHolder {
         asset: Vec<u8>,
-        id: utils::id::Id,
+        calls: std::sync::atomic::AtomicUsize,
     }
 
     #[async_trait::async_trait]
@@ -3283,33 +3248,16 @@ mod tests {
             _origin: contract::RemoteCallOrigin,
         ) -> Result<utils::json::JsonRpcValue> {
             use contract::OrcaToolDef;
-            if tool == <crate::plugins::PluginList as OrcaToolDef>::NAME {
-                let plugin = crate::plugins::Plugin {
-                    id: self.id.clone(),
-                    name: "sonarr".into(),
-                    status: PluginLoadStatus::Manifest,
-                    installed_version: None,
-                    tool_count: 0,
-                    sideloaded: false,
-                    enabled: true,
-                    pin: None,
-                    load_error: None,
-                    remedy: None,
-                    settings: None,
-                };
-                return Ok(serde_json::json!({ "items": [plugin] }));
-            }
+            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             assert_eq!(tool, <crate::plugins::PluginFileFetch as OrcaToolDef>::NAME);
-            assert_eq!(args["key"]["id"], serde_json::json!(self.id), "{args}");
-            let file = PluginFile {
+            let sonarr = db::stable_ids::derived(crate::plugins::KIND, "sonarr")?;
+            assert_eq!(args["id"], serde_json::json!(sonarr), "{args}");
+            Ok(serde_json::to_value(PluginFile {
                 asset_b64: utils::encoding::base64_encode(&self.asset),
                 size: u64::try_from(self.asset.len())?,
                 sha256: utils::hash::sha256_hex(&self.asset),
                 version: "0.1.0".into(),
                 minisig: None,
-            };
-            Ok(serde_json::to_value(contract::api::Mutation::Applied {
-                value: file,
             })?)
         }
     }
@@ -3319,11 +3267,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let mut ctx = guard_ctx(&tmp);
         let asset = b"plugin-bytes".to_vec();
-        let holder: Arc<dyn RemoteExec> = Arc::new(TokenHolder {
+        let holder = Arc::new(TokenHolder {
             asset: asset.clone(),
-            id: utils::id::Id::mint(),
+            calls: std::sync::atomic::AtomicUsize::new(0),
         });
-        ctx.register_service(holder);
+        let transport: Arc<dyn RemoteExec> = holder.clone();
+        ctx.register_service(transport);
         db::with_db_path(tmp.path().join("orca.db"), async {
             let peer_id = utils::id::new();
             {
@@ -3352,6 +3301,7 @@ mod tests {
             .expect("a peer holding the token serves the asset");
             assert_eq!(fetched.bytes, asset);
             assert_eq!(fetched.version, "0.1.0");
+            assert_eq!(holder.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
         })
         .await;
     }

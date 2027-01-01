@@ -9,7 +9,7 @@ use contract::api::{BulkFilter, BulkItem, BulkOutcome, BulkResult, IsEmpty, Muta
 use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{
-    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubList,
+    BulkPlanRecord, Change, ChangeSink, Method, Query, Resource, RevealOutcome, SubGet, SubList,
     SubResource, SubResourceAudit, WatchSnapshots, Watchable,
 };
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
@@ -70,6 +70,20 @@ pub struct SubListArgs<K: clap::Args> {
     #[arg(long, value_parser = clap::value_parser!(u32).range(1..=i64::from(contract::paging::MAX_LIMIT)))]
     #[orca(optional, description = "Rows per page, 1 to 200; 50 when omitted.")]
     pub limit: Option<u32>,
+}
+
+#[orca_macros::object(
+    args,
+    description = "The arguments of a sub-resource get: which row, and the query of the sub-item."
+)]
+#[schemars(rename = "SubGetArgs_for_{K}_and_{Q}")]
+pub struct SubGetArgs<K: clap::Args, Q: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub key: K,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub query: Q,
 }
 
 #[orca_macros::object(
@@ -572,6 +586,33 @@ impl<S: SubList> OrcaTool for SubListTool<S> {
 impl<S: SubList> ResourceTool for SubListTool<S> {
     type Of = <S as SubList>::Of;
     const METHOD: Method = Method::List;
+    const DOMAIN: &'static str = S::DOMAIN;
+}
+
+#[derive(Debug)]
+pub struct SubGetTool<S>(PhantomData<fn() -> S>);
+
+impl<S: SubGet> OrcaToolDef for SubGetTool<S> {
+    const ID: &'static str = S::TOOL.name;
+    const NAME: &'static str = S::TOOL.name;
+    const DESCRIPTION: &'static str = S::TOOL.summary;
+    const REQUIRED_ROLE: &'static str = <S as SubGet>::READ_ROLE;
+    const DRY_RUN_AWARE: bool = false;
+    const RISK: contract::Risk = contract::Risk::Low;
+    type Args = SubGetArgs<<<S as SubGet>::Of as Resource>::Key, S::Query>;
+    type Output = S::Output;
+}
+
+#[async_trait]
+impl<S: SubGet> OrcaTool for SubGetTool<S> {
+    async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
+        S::get(args.key, args.query, ctx).await
+    }
+}
+
+impl<S: SubGet> ResourceTool for SubGetTool<S> {
+    type Of = <S as SubGet>::Of;
+    const METHOD: Method = Method::Get;
     const DOMAIN: &'static str = S::DOMAIN;
 }
 
@@ -1791,6 +1832,22 @@ macro_rules! __orca_sublist {
     };
 }
 
+#[doc(hidden)]
+#[macro_export]
+macro_rules! __orca_subget {
+    ($ty:ty = $parent:literal / $sub:literal) => {
+        impl $crate::contract::resource::SubResourceDecl for $ty {
+            const DOMAIN: &'static str = concat!($parent, ".", $sub);
+            const TOOL: $crate::contract::resource::ResourceToolName =
+                $crate::contract::resource::ResourceToolName {
+                    name: concat!($parent, ".", $sub, ".get"),
+                    summary: concat!("Get one of the ", $sub, " of one of ", $parent, " by `id`."),
+                };
+        }
+        $crate::__orca_resource!(@submit $ty, SubGetTool, concat!("/v1/", $parent, "/{id}/", $sub), true);
+    };
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
@@ -1875,6 +1932,7 @@ mod tests {
         verbs(list, get, patch),
         sub(flashes = LampFlash),
         sublist(glows = LampGlows),
+        subget(shades = LampShade),
     )]
     pub(super) struct Lamp {
         pub(super) id: String,
@@ -2857,6 +2915,44 @@ mod tests {
         let page = SubListTool::<LampGlows>::run(args, &owner()).await.unwrap();
         assert_eq!(page.items, [2, 3]);
         assert!(page.next_cursor.is_some());
+    }
+
+    #[orca_macros::object(args, description = "Which shade of a lamp.")]
+    pub(super) struct ShadeQuery {
+        #[arg(long)]
+        pub(super) tint: String,
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    pub(super) struct LampShade;
+
+    impl SubGet for LampShade {
+        type Of = Lamp;
+        type Query = ShadeQuery;
+        type Output = String;
+
+        fn get(key: LampKey, query: ShadeQuery, _ctx: &ToolCtx) -> BoxFuture<'_, Result<String>> {
+            Box::pin(async move { Ok(format!("{}-{}", key.id, query.tint)) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_sub_get_reads_one_sub_item_under_its_parent_item() {
+        let route = rest_routes().find(|r| r.path == "/v1/lamp/{id}/shades");
+        assert_eq!(route.map(|r| r.tool), Some("lamp.shades.get"));
+        assert!(route.is_some_and(|r| r.item && r.method == Method::Get && !r.method.writes()));
+        assert_eq!(from_mcp_name("lamp_shades_get"), Some("lamp.shades.get"));
+        assert!(
+            inventory::iter::<CliOp>
+                .into_iter()
+                .any(|op| op.domain == "lamp.shades" && op.verb == "get")
+        );
+        let args = SubGetArgs {
+            key: LampKey { id: "ab".into() },
+            query: ShadeQuery { tint: "red".into() },
+        };
+        let shade = SubGetTool::<LampShade>::run(args, &owner()).await.unwrap();
+        assert_eq!(shade, "ab-red");
     }
 
     fn flashes_route() -> Option<&'static RestRoute> {

@@ -4,8 +4,8 @@ use std::sync::{Arc, LazyLock};
 use anyhow::Result;
 use contract::api::Mutation;
 use contract::resource::{
-    BroadcastChanges, ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, SubResource,
-    SubResourceDecl, Watchable,
+    BroadcastChanges, ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, SubGet,
+    SubResource, SubResourceDecl, Watchable,
 };
 use contract::{OrcaError, ToolCtx};
 use system::fleet::PluginFleetUpdateHook;
@@ -25,7 +25,8 @@ use crate::plugin_manager::{
     sort(name = PluginSortKey, description = "What a plugin list is ordered by."),
     resource = "plugins",
     verbs(list, get, create, patch, delete, watch),
-    sub(updates = PluginUpdates, files = PluginFiles),
+    sub(updates = PluginUpdates),
+    subget(files = PluginFiles),
 )]
 pub struct Plugin {
     pub id: Id,
@@ -149,7 +150,7 @@ fn pin_of(name: &str, ctx: &ToolCtx) -> Result<Option<String>> {
 }
 
 fn ids<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<HashMap<String, Id>> {
-    db::stable_ids::identified(KIND, names)
+    db::stable_ids::identified_by_name(KIND, names)
 }
 
 fn name_of(id: &Id) -> Result<String> {
@@ -443,27 +444,23 @@ impl SubResource for PluginUpdates {
     }
 }
 
-impl SubResource for PluginFiles {
+impl SubGet for PluginFiles {
     type Of = Plugin;
-    type Body = PluginFileRequest;
+    type Query = PluginFileRequest;
     type Output = PluginFile;
-    const REVEALS: bool = false;
 
-    fn post(
+    fn get(
         key: PluginKey,
-        body: PluginFileRequest,
+        query: PluginFileRequest,
         ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<Mutation<PluginFile>>> {
-        Box::pin(async move {
-            let value = plugin_file(&name_of(&key.id)?, body, ctx).await?;
-            Ok(Mutation::Applied { value })
-        })
+    ) -> BoxFuture<'_, Result<PluginFile>> {
+        Box::pin(plugin_file(key.id, query, ctx))
     }
 }
 
 pub type PluginList = orca::tool_registry::resource::ListTool<Plugin>;
 
-pub type PluginFileFetch = orca::tool_registry::resource::SubPostTool<PluginFiles>;
+pub type PluginFileFetch = orca::tool_registry::resource::SubGetTool<PluginFiles>;
 
 pub type PluginUpdate = orca::tool_registry::resource::SubPostTool<PluginUpdates>;
 
