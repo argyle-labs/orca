@@ -23,3 +23,16 @@ pub async fn scoped(scope: &str) -> Result<Vec<(String, String)>> {
         .ok_or_else(|| anyhow::anyhow!("no secret resolver is linked into this binary"))?;
     registration.0.scoped(scope).await
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct SecretRead(pub fn(&str) -> Result<Option<String>>);
+
+inventory::collect!(SecretRead);
+
+pub fn read(name: &str) -> Result<Option<String>> {
+    inventory::iter::<SecretRead>
+        .into_iter()
+        .next()
+        .ok_or_else(|| anyhow::anyhow!("no secret reader is linked into this binary"))
+        .and_then(|SecretRead(read)| read(name))
+}

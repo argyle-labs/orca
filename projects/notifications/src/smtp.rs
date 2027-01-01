@@ -257,7 +257,7 @@ pub fn register_from_settings() {
         let recipients = ::settings::get_in(tx, "notify.smtp.recipients")?;
         let port = ::settings::get_in(tx, "notify.smtp.port")?;
         let username = ::settings::get_in(tx, "notify.smtp.username")?;
-        let password = ::settings::get_in(tx, "secrets.notify.smtp.password")?;
+        let password = contract::secret_resolver::read("notify.smtp.password")?;
         let starttls = ::settings::get_in(tx, "notify.smtp.starttls")?;
         let min_severity = ::settings::get_in(tx, "notify.smtp.min_severity")?;
         Ok((

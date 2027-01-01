@@ -663,6 +663,10 @@ inventory::submit! {
     contract::secret_resolver::SecretResolverRegistration(&ScopedSecrets)
 }
 
+inventory::submit! {
+    contract::secret_resolver::SecretRead(|name| db::table::reading(|tx| read_inline_value(tx, name)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
