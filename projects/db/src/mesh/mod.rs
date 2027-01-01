@@ -5,6 +5,7 @@ use rusqlite::{Connection, OptionalExtension};
 pub mod neighbours;
 pub mod peerdb;
 pub mod registry;
+pub mod row_seal;
 pub use neighbours::*;
 pub use peerdb::*;
 pub use registry::*;

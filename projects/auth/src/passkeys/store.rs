@@ -1,9 +1,10 @@
 use anyhow::Result;
 use contract::OrcaError;
 use db::table::Table;
+use rusqlite::{Connection, OptionalExtension, params};
+use std::path::Path;
 
 const PASSKEYS: &str = "user_passkeys";
-const CEREMONIES: &str = "webauthn_ceremonies";
 const CEREMONY_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_OPEN_CEREMONIES: usize = 1024;
 
@@ -11,25 +12,40 @@ const MAX_OPEN_CEREMONIES: usize = 1024;
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", peer_writable = "user_id,name,public_key,sign_count,backup_eligible,backed_up,aaguid,created_at,last_used_at")
+    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,rp_id,public_key,aaguid,created_at", max = "sign_count", peer_writable = "name,sign_count,backup_eligible,backed_up,suspect,last_used_at", verify = owner_is_a_local_user)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "user_passkeys", key = "id")]
 pub struct StoredPasskey {
     pub id: String,
     pub user_id: String,
+    pub rp_id: String,
     pub name: String,
     pub public_key: String,
     pub sign_count: i64,
     pub backup_eligible: bool,
     pub backed_up: bool,
+    pub suspect: bool,
     pub aaguid: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
     pub updated_at: String,
+    pub sealed_by: String,
+    pub sealed_at: String,
+    pub seal: String,
 }
 
 type Passkeys = Table<StoredPasskey>;
+
+fn owner_is_a_local_user(conn: &Connection, row: &StoredPasskey) -> bool {
+    conn.query_row(
+        "SELECT 1 FROM users WHERE id = ?1",
+        params![row.user_id],
+        |_| Ok(()),
+    )
+    .optional()
+    .is_ok_and(|found| found.is_some())
+}
 
 #[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum CeremonyKind {
@@ -38,12 +54,7 @@ pub enum CeremonyKind {
     SignIn,
 }
 
-#[orca::object(
-    no_schema,
-    eq,
-    verbatim,
-    replicate(crate = ::orca, table = "webauthn_ceremonies", lww = "updated_at", immutable = "true")
-)]
+#[orca::object(no_schema, eq, verbatim)]
 #[derive(orca::SqlRow)]
 #[sql(table = "webauthn_ceremonies", key = "id")]
 pub struct Ceremony {
@@ -55,25 +66,9 @@ pub struct Ceremony {
     pub origins: String,
     pub name: String,
     pub expires_at: i64,
-    pub updated_at: String,
 }
 
 type Ceremonies = Table<Ceremony>;
-
-fn forget(entity: &'static str, id: &str) -> Result<()> {
-    let id = id.to_owned();
-    db::pool::Db::process().write(move |conn| {
-        db::replication_ops::note_delete(
-            conn,
-            entity,
-            "id",
-            &id,
-            utils::time::now_millis_since_epoch(),
-        )
-    })?;
-    db::replicate::notify_write(entity);
-    Ok(())
-}
 
 pub fn of_user(user_id: &str) -> Result<Vec<StoredPasskey>> {
     let mut rows = Passkeys::matching(&[("user_id", db::table::value(user_id)?)])?;
@@ -85,13 +80,25 @@ pub fn get(id: &str) -> Result<Option<StoredPasskey>> {
     Passkeys::get(&id)
 }
 
-pub fn insert(row: &StoredPasskey) -> Result<()> {
+pub fn sealed_in(pki: &Path, mut row: StoredPasskey, at: String) -> Result<StoredPasskey> {
+    row.sealed_by = db::mesh::row_seal::member_in(pki)?;
+    row.sealed_at = at;
+    row.seal = db::mesh::row_seal::seal_in(pki, &row.replicate_seal_message()?)?;
+    Ok(row)
+}
+
+pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
     if Passkeys::get(&row.id)?.is_some() {
         return Err(OrcaError::conflict("this passkey is already registered").into());
     }
-    Passkeys::insert(row)?;
+    let row = sealed_in(
+        &contract::config::paths::pki_dir()?,
+        row,
+        utils::time::now_rfc3339(),
+    )?;
+    Passkeys::insert(&row)?;
     db::replicate::notify_write(PASSKEYS);
-    Ok(())
+    Ok(row)
 }
 
 pub fn update(row: &StoredPasskey) -> Result<()> {
@@ -103,9 +110,48 @@ pub fn update(row: &StoredPasskey) -> Result<()> {
 pub fn delete(id: &str) -> Result<bool> {
     let deleted = Passkeys::delete(&id)?;
     if deleted {
-        forget(PASSKEYS, id)?;
+        let id = id.to_owned();
+        db::pool::Db::process().write(move |conn| {
+            db::replication_ops::note_delete(
+                conn,
+                PASSKEYS,
+                "id",
+                &id,
+                utils::time::now_millis_since_epoch(),
+            )
+        })?;
+        db::replicate::notify_write(PASSKEYS);
     }
     Ok(deleted)
+}
+
+pub fn user_handle(user_id: &str) -> Result<Vec<u8>> {
+    let user_id = user_id.to_owned();
+    db::pool::Db::process()
+        .read(move |conn| {
+            Ok(conn
+                .query_row(
+                    "SELECT user_handle FROM users WHERE id = ?1",
+                    params![user_id],
+                    |r| r.get::<_, Option<Vec<u8>>>(0),
+                )
+                .optional()?
+                .flatten())
+        })?
+        .ok_or_else(|| OrcaError::not_found("no such user").into())
+}
+
+pub fn user_of_handle(handle: &[u8]) -> Result<Option<String>> {
+    let handle = handle.to_vec();
+    db::pool::Db::process().read(move |conn| {
+        Ok(conn
+            .query_row(
+                "SELECT id FROM users WHERE user_handle = ?1",
+                params![handle],
+                |r| r.get(0),
+            )
+            .optional()?)
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -117,20 +163,23 @@ pub struct NewCeremony<'a> {
     pub name: &'a str,
 }
 
+const OWNER_SEPARATOR: char = '.';
+
+fn owner_of(id: &str) -> Option<&str> {
+    id.split_once(OWNER_SEPARATOR).map(|(owner, _)| owner)
+}
+
 pub fn open(new: NewCeremony<'_>) -> Result<String> {
+    open_as(&db::mesh::row_seal::local_member()?, new)
+}
+
+pub fn open_as(member: &str, new: NewCeremony<'_>) -> Result<String> {
     let now = utils::time::now_millis_since_epoch();
-    let (live, expired): (Vec<_>, Vec<_>) = Ceremonies::all()?
-        .into_iter()
-        .partition(|c| c.expires_at > now);
-    for stale in expired {
-        if Ceremonies::delete(&stale.id)? {
-            forget(CEREMONIES, &stale.id)?;
-        }
-    }
-    if live.len() >= MAX_OPEN_CEREMONIES {
+    Ceremonies::delete_below("expires_at", now.into())?;
+    if Ceremonies::count_above("expires_at", now.into())? >= MAX_OPEN_CEREMONIES {
         return Err(OrcaError::rate_limited("too many passkey ceremonies are open").into());
     }
-    let id = utils::id::new();
+    let id = format!("{member}{OWNER_SEPARATOR}{}", utils::id::new());
     Ceremonies::insert(&Ceremony {
         id: id.clone(),
         kind: new.kind,
@@ -140,19 +189,24 @@ pub fn open(new: NewCeremony<'_>) -> Result<String> {
         origins: new.rp.origins.join(","),
         name: new.name.to_owned(),
         expires_at: now + CEREMONY_TTL_MS,
-        updated_at: utils::time::now_rfc3339(),
     })?;
-    db::replicate::notify_write(CEREMONIES);
     Ok(id)
 }
 
 pub fn take(id: &str, kind: CeremonyKind, user_id: &str) -> Result<Ceremony> {
+    take_as(&db::mesh::row_seal::local_member()?, id, kind, user_id)
+}
+
+pub fn take_as(member: &str, id: &str, kind: CeremonyKind, user_id: &str) -> Result<Ceremony> {
     let refused = || OrcaError::unauthorized("that passkey ceremony is unknown or expired");
-    let row = Ceremonies::get(&id)?.ok_or_else(refused)?;
-    if !Ceremonies::delete(&id)? {
-        return Err(refused().into());
+    let owner = owner_of(id).ok_or_else(refused)?;
+    if owner != member {
+        return Err(OrcaError::conflict(format!(
+            "this passkey ceremony began on system {owner}; finish it there"
+        ))
+        .into());
     }
-    forget(CEREMONIES, id)?;
+    let row = Ceremonies::take(&id)?.ok_or_else(refused)?;
     if row.kind != kind
         || row.user_id != user_id
         || row.expires_at <= utils::time::now_millis_since_epoch()

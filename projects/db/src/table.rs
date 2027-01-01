@@ -219,6 +219,38 @@ impl<R: TableRow> Table<R> {
         let key = value(key)?;
         Db::process().write(|conn| Ok(conn.execute(&sql, [key])? > 0))
     }
+
+    pub fn take<K: ToSql>(key: &K) -> Result<Option<R>> {
+        let sql = format!(
+            "DELETE FROM {} WHERE {} = ?1 RETURNING {}",
+            R::TABLE,
+            R::KEY,
+            R::COLUMNS.join(", ")
+        );
+        let key = value(key)?;
+        Db::process().write(|conn| Ok(conn.query_row(&sql, [key], |r| R::read(r)).optional()?))
+    }
+
+    pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
+        let sql = format!(
+            "DELETE FROM {} WHERE {} <= ?1",
+            R::TABLE,
+            checked::<R>(column)?
+        );
+        Db::process().write(|conn| Ok(conn.execute(&sql, [bound])?))
+    }
+
+    pub fn count_above(column: &str, bound: Value) -> Result<usize> {
+        let sql = format!(
+            "SELECT COUNT(*) FROM {} WHERE {} > ?1",
+            R::TABLE,
+            checked::<R>(column)?
+        );
+        Db::process().read(|conn| {
+            let count: i64 = conn.query_row(&sql, [bound], |r| r.get(0))?;
+            Ok(usize::try_from(count)?)
+        })
+    }
 }
 
 #[derive(Debug, Clone, Default)]

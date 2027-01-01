@@ -89,6 +89,7 @@ fn open_with_schema(
     path: &Path,
     connect: impl FnOnce() -> Result<Connection>,
 ) -> Result<Connection> {
+    ::replicate::replicate_table::install_seal_check(mesh::row_seal::holds);
     let guard = schema_guard(path);
     let mut migrated = guard.locked();
     let conn = connect()?;

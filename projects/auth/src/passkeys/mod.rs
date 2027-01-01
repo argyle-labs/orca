@@ -421,7 +421,7 @@ fn begin_register(
             }),
             rp_id: None,
             user: Some(PasskeyUser {
-                id: utils::encoding::base64url_encode(caller.user_id.as_bytes()),
+                id: utils::encoding::base64url_encode(&store::user_handle(&caller.user_id)?),
                 name: caller.username.clone(),
                 display_name: caller.username.clone(),
             }),
@@ -501,17 +501,22 @@ fn finish_register(
     let row = StoredPasskey {
         id,
         user_id: user_id.to_owned(),
+        rp_id: ceremony.rp_id,
         name: ceremony.name,
         public_key: utils::encoding::base64url_encode(&registration.credential.cose),
         sign_count: i64::from(registration.authenticated.sign_count),
         backup_eligible: registration.authenticated.backup_eligible,
         backed_up: registration.authenticated.backed_up,
+        suspect: false,
         aaguid: utils::encoding::base64url_encode(&registration.credential.aaguid),
         created_at: now.clone(),
         last_used_at: None,
         updated_at: now,
+        sealed_by: String::new(),
+        sealed_at: String::new(),
+        seal: String::new(),
     };
-    store::insert(&row)?;
+    let row = store::insert(row)?;
     set_enrolled(user_id)?;
     Ok(row.into())
 }
@@ -564,13 +569,15 @@ pub fn finish_assertion(
         credential.response.user_handle.as_deref(),
     )
     .ok()
-    .map(String::from_utf8);
+    .map(|h| store::user_of_handle(&h))
+    .transpose()?;
+    let handle_owner = |owner: Option<String>| owner.is_some_and(|owner| owner == row.user_id);
     let bound = if user_id.is_empty() {
-        handle.is_some_and(|h| h.is_ok_and(|h| h == row.user_id))
+        handle.is_some_and(handle_owner)
     } else {
-        row.user_id == user_id && handle.is_none_or(|h| h.is_ok_and(|h| h == row.user_id))
+        row.user_id == user_id && handle.is_none_or(handle_owner)
     };
-    if !bound {
+    if !bound || row.rp_id != ceremony.rp_id {
         return Err(unknown().into());
     }
     let rp = ceremony.relying_party();

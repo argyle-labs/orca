@@ -485,12 +485,90 @@ fn configured_origins_must_be_secure_and_under_the_rp_id() {
     assert!(super::resolve(None, Some("http://127.0.0.1:8080".into()), None).is_ok());
 }
 
-#[tokio::test]
-async fn a_ceremony_is_taken_once_by_the_user_who_began_it() {
+fn member_pki() -> std::path::PathBuf {
+    static PKI: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+    PKI.get_or_init(|| {
+        let pki = contract::config::paths::pki_dir().unwrap();
+        if !pki::mesh_server_cert_path(&pki).exists() {
+            pki::init_mesh_ca(&pki, "member-a").unwrap();
+        }
+        pki
+    })
+    .clone()
+}
+
+async fn in_db<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
+    member_pki();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
-    db::with_db_path(path, async {
+    db::with_db_path(path, test()).await;
+}
+
+fn new_user(username: &str) -> String {
+    let id = utils::id::new();
+    let now = utils::time::now_rfc3339();
+    db::pool::Db::process()
+        .write(|c| {
+            identities::users::insert(
+                c,
+                &identities::users::NewUser {
+                    id: &id,
+                    username,
+                    password_hash: identities::users::NO_LOCAL_PASSWORD,
+                    role: "member",
+                    now: &now,
+                },
+            )
+        })
+        .unwrap();
+    id
+}
+
+fn at(ago_ms: i64) -> String {
+    utils::time::Timestamp::from_unix_millis(utils::time::now_millis_since_epoch() - ago_ms)
+        .unwrap()
+        .to_rfc3339()
+}
+
+fn passkey(id: &str, user_id: &str) -> store::StoredPasskey {
+    let now = at(0);
+    store::StoredPasskey {
+        id: id.into(),
+        user_id: user_id.into(),
+        rp_id: "orca.example".into(),
+        name: "laptop".into(),
+        public_key: utils::encoding::base64url_encode(&Soft::p256().cose()),
+        sign_count: 0,
+        backup_eligible: false,
+        backed_up: false,
+        suspect: false,
+        aaguid: String::new(),
+        created_at: now.clone(),
+        last_used_at: None,
+        updated_at: now,
+        sealed_by: String::new(),
+        sealed_at: String::new(),
+        seal: String::new(),
+    }
+}
+
+fn sealed(row: store::StoredPasskey, ago_ms: i64) -> store::StoredPasskey {
+    store::sealed_in(&member_pki(), row, at(ago_ms)).unwrap()
+}
+
+fn replicate(rows: &[store::StoredPasskey]) {
+    let bundle = std::iter::once((
+        "user_passkeys".to_owned(),
+        serde_json::to_value(rows).unwrap(),
+    ))
+    .collect();
+    db::replicate_engine::merge_into_local("member-b", bundle).unwrap();
+}
+
+#[tokio::test]
+async fn a_ceremony_is_taken_once_by_the_user_who_began_it() {
+    in_db(|| async {
         let rp = rp();
         let begin = |user_id: &'static str| {
             store::open(NewCeremony {
@@ -516,32 +594,172 @@ async fn a_ceremony_is_taken_once_by_the_user_who_began_it() {
 }
 
 #[tokio::test]
+async fn a_finish_on_another_member_is_refused_and_leaves_the_ceremony_open() {
+    in_db(|| async {
+        let rp = rp();
+        let id = store::open_as(
+            "member-a",
+            NewCeremony {
+                kind: CeremonyKind::SignIn,
+                user_id: "",
+                challenge: "c",
+                rp: &rp,
+                name: "",
+            },
+        )
+        .unwrap();
+        assert!(id.starts_with("member-a."));
+        let refused = store::take_as("member-b", &id, CeremonyKind::SignIn, "").unwrap_err();
+        assert!(format!("{refused:#}").contains("member-a"));
+        assert!(store::take_as("member-a", &id, CeremonyKind::SignIn, "").is_ok());
+        assert!(store::take_as("member-a", &id, CeremonyKind::SignIn, "").is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
 async fn passkeys_are_stored_per_user_with_unique_ids() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("orca.db");
-    db::open_unencrypted(&path).unwrap();
-    db::with_db_path(path, async {
-        let row = store::StoredPasskey {
-            id: "cred".into(),
-            user_id: "u1".into(),
-            name: "laptop".into(),
-            public_key: utils::encoding::base64url_encode(&Soft::p256().cose()),
-            sign_count: 0,
-            backup_eligible: false,
-            backed_up: false,
-            aaguid: String::new(),
-            created_at: "t0".into(),
-            last_used_at: None,
-            updated_at: "t0".into(),
-        };
-        store::insert(&row).unwrap();
-        let mut stolen = row.clone();
-        stolen.user_id = "u2".into();
-        assert!(store::insert(&stolen).is_err());
-        assert_eq!(store::of_user("u1").unwrap(), std::slice::from_ref(&row));
-        assert!(store::of_user("u2").unwrap().is_empty());
+    in_db(|| async {
+        let u1 = new_user("alice");
+        let u2 = new_user("bob");
+        let row = store::insert(passkey("cred", &u1)).unwrap();
+        assert!(store::insert(passkey("cred", &u2)).is_err());
+        assert_eq!(store::of_user(&u1).unwrap(), std::slice::from_ref(&row));
+        assert!(store::of_user(&u2).unwrap().is_empty());
         assert!(store::delete("cred").unwrap());
         assert!(store::get("cred").unwrap().is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn users_get_random_handles() {
+    in_db(|| async {
+        let u1 = new_user("alice");
+        let u2 = new_user("bob");
+        let h1 = store::user_handle(&u1).unwrap();
+        let h2 = store::user_handle(&u2).unwrap();
+        assert_eq!(h1.len(), 32);
+        assert_ne!(h1, h2);
+        assert_ne!(h1, u1.as_bytes());
+        assert_eq!(store::user_of_handle(&h1).unwrap(), Some(u1));
+        assert_eq!(store::user_of_handle(u2.as_bytes()).unwrap(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn deleting_a_user_cascades_to_their_credentials() {
+    in_db(|| async {
+        let user = new_user("alice");
+        store::insert(passkey("cred", &user)).unwrap();
+        db::pool::Db::process()
+            .write(|c| {
+                db::settings::secret_set(c, &crate::second_factor::active_key(&user), "s")?;
+                db::user_two_factor::put(
+                    c,
+                    &user,
+                    &contract::step_up::UserTwoFactor {
+                        enrolled: true,
+                        ..Default::default()
+                    },
+                )?;
+                identities::users::delete_by_id(c, &user)
+            })
+            .unwrap();
+        assert!(store::get("cred").unwrap().is_none());
+        let (secret, factor) = db::pool::Db::process()
+            .read(|c| {
+                Ok((
+                    db::settings::secret_get(c, &crate::second_factor::active_key(&user))?,
+                    db::user_two_factor::get(c, &user)?,
+                ))
+            })
+            .unwrap();
+        assert!(secret.is_none());
+        assert!(!factor.enrolled);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_sealed_passkey_replicates() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let row = sealed(passkey("cred", &user), 0);
+        replicate(std::slice::from_ref(&row));
+        assert_eq!(store::get("cred").unwrap(), Some(row));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn forged_unsigned_and_foreign_passkeys_are_refused() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut forged = sealed(passkey("forged", &user), 0);
+        forged.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
+        let unsigned = passkey("unsigned", &user);
+        let foreign_pki = tempfile::tempdir().unwrap();
+        pki::init_mesh_ca(foreign_pki.path(), "member-z").unwrap();
+        let foreign =
+            store::sealed_in(foreign_pki.path(), passkey("foreign", &user), at(0)).unwrap();
+        let stranger = sealed(passkey("stranger", "no-such-user"), 0);
+        replicate(&[forged, unsigned, foreign, stranger]);
+        for id in ["forged", "unsigned", "foreign", "stranger"] {
+            assert!(store::get(id).unwrap().is_none(), "{id} was accepted");
+        }
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_immutable_field_change_is_refused() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let original = sealed(passkey("cred", &user), 1_000);
+        replicate(std::slice::from_ref(&original));
+        let mut rewritten = original.clone();
+        rewritten.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
+        rewritten.updated_at = at(0);
+        replicate(&[sealed(rewritten, 0)]);
+        assert_eq!(store::get("cred").unwrap(), Some(original));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_duplicate_credential_id_across_members_keeps_the_earlier_seal() {
+    in_db(|| async {
+        let alice = new_user("alice");
+        let bob = new_user("bob");
+        let earlier = sealed(passkey("cred", &alice), 2_000);
+        let later = sealed(passkey("cred", &bob), 1_000);
+        replicate(std::slice::from_ref(&later));
+        replicate(std::slice::from_ref(&earlier));
+        assert_eq!(store::get("cred").unwrap(), Some(earlier.clone()));
+        replicate(std::slice::from_ref(&later));
+        assert_eq!(store::get("cred").unwrap(), Some(earlier));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn the_sign_count_merges_as_max() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut row = sealed(passkey("cred", &user), 0);
+        row.sign_count = 5;
+        row.updated_at = at(2_000);
+        replicate(std::slice::from_ref(&row));
+        row.sign_count = 3;
+        row.updated_at = at(1_000);
+        replicate(std::slice::from_ref(&row));
+        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5);
+        row.sign_count = 9;
+        row.updated_at = at(3_000);
+        replicate(std::slice::from_ref(&row));
+        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 9);
     })
     .await;
 }
