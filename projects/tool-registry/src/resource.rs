@@ -1291,6 +1291,13 @@ fn field_objects(schema: &mut Schema) -> Vec<&mut serde_json::Map<String, JsonSc
     fields
 }
 
+fn release_version<'a>() -> &'a str {
+    let version = utils::build_info::version();
+    version
+        .split_once('-')
+        .map_or(version, |(release, _)| release)
+}
+
 fn hint_fields(name: &str, schema: &mut Schema, since: &SinceBaseline) {
     for properties in field_objects(schema) {
         for (field_name, field) in properties.iter_mut() {
@@ -1299,7 +1306,7 @@ fn hint_fields(name: &str, schema: &mut Schema, since: &SinceBaseline) {
             };
             let version = since
                 .get(&format!("{name}.{field_name}"))
-                .map_or(env!("CARGO_PKG_VERSION"), String::as_str);
+                .map_or_else(release_version, String::as_str);
             field.insert(SINCE_EXTENSION.to_owned(), version.into());
             let sensitive = field.contains_key(contract::SECRET_EXTENSION);
             field
@@ -1326,7 +1333,7 @@ pub fn field_paths(document: &OpenApiDocument) -> SinceBaseline {
                             let since = hints
                                 .get(SINCE_EXTENSION)
                                 .and_then(JsonSchemaDoc::as_str)
-                                .unwrap_or(env!("CARGO_PKG_VERSION"));
+                                .unwrap_or_else(release_version);
                             (format!("{name}.{field}"), since.to_owned())
                         })
                         .collect::<Vec<_>>()
@@ -1528,7 +1535,6 @@ mod tests {
             placeholders.is_empty(),
             "since.json entries stamped 0.0.0: {placeholders:?}"
         );
-        assert_ne!(env!("CARGO_PKG_VERSION"), "0.0.0");
     }
 
     static PLANS: Mutex<Vec<BulkPlanRecord>> = Mutex::new(Vec::new());

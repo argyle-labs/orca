@@ -102,10 +102,11 @@ if grep -qE '^Cargo\.(toml|lock)$' <<<"$changed"; then
   if jq -e 'any(.[]; test("^\\[profile\\.[^.]+\\.package\\.(\"[^*\"]+\"|[A-Za-z0-9_-]+)\\]$") | not)' <<<"$profiles" >/dev/null; then
     every_crate="profile settings apply to every crate"
   fi
-  if old_graph="$(resolved_graph "$base_tree" base)" && new_graph="$(resolved_graph "$PWD" HEAD)"; then
-    graph_changed="$(jq -n --argjson old "$old_graph" --argjson new "$new_graph" --argjson profiles "$profiles" '
+  if resolved_graph "$base_tree" base >"$base_tree/old-graph.json" && resolved_graph "$PWD" HEAD >"$base_tree/new-graph.json"; then
+    graph_changed="$(jq -n --slurpfile old "$base_tree/old-graph.json" --slurpfile new "$base_tree/new-graph.json" --argjson profiles "$profiles" '
       ($profiles | map(capture("package\\.\"?(?<n>[^\"\\]]+)").n)) as $tuned
-      | [$new | to_entries[] | select(.value != $old[.key] or any(.value[]; .name as $n | $tuned | index($n))) | .key]
+      | $old[0] as $old
+      | [$new[0] | to_entries[] | select(.value != $old[.key] or any(.value[]; .name as $n | $tuned | index($n))) | .key]
     ')"
   else
     every_crate="the resolved dependency graph could not be compared"
