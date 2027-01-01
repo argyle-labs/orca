@@ -9,6 +9,7 @@ pub fn schemas_json(namespace: &str, tables: Vec<crate::abi::TableDef>) -> Strin
     let decl = crate::abi::SchemaDecl {
         namespace: namespace.to_owned(),
         tables,
+        instance_config: None,
     };
     sj::to_string(&decl).unwrap_or_else(|_| EMPTY_SCHEMAS.to_owned())
 }

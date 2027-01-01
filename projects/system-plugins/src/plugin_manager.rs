@@ -716,6 +716,9 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
     let Some(schema) = &report.declared_schema else {
         return;
     };
+    if let Some(instance_config) = &schema.instance_config {
+        register_instance_schema(&report.software, instance_config);
+    }
     if schema.tables.is_empty() {
         return;
     }
@@ -758,6 +761,22 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
             error = %format!("{e:#}"),
             "plugin secret column migration failed"
         ),
+    }
+}
+
+fn register_instance_schema(plugin: &str, schema_json: &str) {
+    let registered = db::pool::Db::process().write(|conn| {
+        db::config_store::register_schema(
+            conn,
+            &crate::instances::schema_noun(plugin),
+            schema_json,
+            &[],
+            contract::config_format::RequiredAuthority::Admin,
+        )
+    });
+    if let Err(e) = registered {
+        tracing::warn!(plugin = %plugin, error = %format!("{e:#}"),
+            "could not register the plugin's instance config schema");
     }
 }
 
@@ -3354,6 +3373,7 @@ mod tests {
 
     fn one_table_schema(namespace: &str, table: &str) -> plugin_toolkit::abi::SchemaDecl {
         plugin_toolkit::abi::SchemaDecl {
+            instance_config: None,
             namespace: namespace.to_owned(),
             tables: vec![plugin_toolkit::abi::TableDef {
                 table: table.to_owned(),

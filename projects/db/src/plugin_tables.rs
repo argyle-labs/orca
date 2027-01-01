@@ -496,6 +496,7 @@ mod tests {
         SchemaDecl {
             namespace: namespace.into(),
             tables: vec![schema_v1()],
+            instance_config: None,
         }
     }
 

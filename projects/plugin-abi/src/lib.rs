@@ -148,6 +148,8 @@ pub struct SchemaDecl {
     #[orca(deserialize_with = "non_empty")]
     pub namespace: String,
     pub tables: Vec<TableDef>,
+    #[orca(default)]
+    pub instance_config: Option<String>,
 }
 
 #[orca_macros::object(no_schema, partial_eq, rename_all = "snake_case")]

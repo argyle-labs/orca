@@ -13,6 +13,7 @@ pub struct PluginServer {
     defs: Vec<BackendDef>,
     dispatchers: Vec<Dispatcher>,
     schema_json: String,
+    instance_config: Option<String>,
     tool_calls: Vec<String>,
     invalid: Vec<String>,
 }
@@ -61,6 +62,24 @@ pub fn stamped_version(package_version: &str) -> String {
     format!("{package_version}{VERSION_SUFFIX}")
 }
 
+fn with_instance_config(
+    plugin: &str,
+    schema_json: String,
+    instance_config: Option<String>,
+) -> anyhow::Result<String> {
+    let Some(instance_config) = instance_config else {
+        return Ok(schema_json);
+    };
+    let declared: Option<crate::abi::SchemaDecl> = serde_json::from_str(&schema_json)?;
+    let mut decl = declared.unwrap_or_else(|| crate::abi::SchemaDecl {
+        namespace: plugin.to_owned(),
+        tables: Vec::new(),
+        instance_config: None,
+    });
+    decl.instance_config = Some(instance_config);
+    Ok(serde_json::to_string(&decl)?)
+}
+
 impl PluginServer {
     pub fn named(name: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
@@ -70,6 +89,7 @@ impl PluginServer {
             defs: Vec::new(),
             dispatchers: Vec::new(),
             schema_json: crate::backend_def::EMPTY_SCHEMAS.to_owned(),
+            instance_config: None,
             tool_calls: Vec::new(),
             invalid: Vec::new(),
         }
@@ -97,6 +117,15 @@ impl PluginServer {
     #[must_use]
     pub fn schemas(mut self, namespace: &str, tables: Vec<TableDef>) -> Self {
         self.schema_json = crate::backend_def::schemas_json(namespace, tables);
+        self
+    }
+
+    #[must_use]
+    pub fn instance_config<T: crate::instances::InstanceConfig>(mut self) -> Self {
+        match serde_json::to_string(&schemars::schema_for!(T)) {
+            Ok(schema) => self.instance_config = Some(schema),
+            Err(e) => self.invalid.push(format!("instance config schema: {e}")),
+        }
         self
     }
 
@@ -1015,6 +1044,7 @@ impl PluginServer {
         dispatcher: &'static tool_registry::ToolDispatcher,
     ) -> anyhow::Result<PluginSpec> {
         self.validate()?;
+        let schema_json = with_instance_config(&self.name, self.schema_json, self.instance_config)?;
         let prefixes = if self.prefixes.is_empty() {
             vec![format!("{}.", self.name)]
         } else {
@@ -1036,7 +1066,7 @@ impl PluginServer {
                 self.defs,
                 &self.tool_calls,
             )),
-            schema_json: self.schema_json,
+            schema_json,
             backend_dispatch,
             dispatcher,
         })

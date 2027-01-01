@@ -162,6 +162,7 @@ mod tests {
 
     fn decl() -> SchemaDecl {
         SchemaDecl {
+            instance_config: None,
             namespace: "acme".into(),
             tables: vec![TableDef {
                 table: "endpoints".into(),
