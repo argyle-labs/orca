@@ -266,11 +266,12 @@ fn router_with_csp_config(env: &common::IsolatedEnv, json: &str) -> anyhow::Resu
     let config = contract::config::Config::under(&env.home).with_db_path(path.clone());
     db::with_thread_db_path(&path, || {
         db::pool::Db::process().write(|conn| {
+            let here = db::config_store::local_system_id(conn);
             db::config_store::set(
                 conn,
-                "h",
+                &here,
                 db::config_store::RowKey {
-                    host_owner: "h",
+                    host_owner: &here,
                     noun: "server",
                     name: "csp",
                 },

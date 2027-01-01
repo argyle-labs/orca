@@ -75,24 +75,37 @@ fn unavailable(error: &anyhow::Error) -> Unavailable {
         .unwrap_or_else(|| Unavailable::new(format!("{error:#}")))
 }
 
-struct Bridge(tokio::runtime::Runtime);
+struct Bridge {
+    handle: tokio::runtime::Handle,
+    runtime: Option<tokio::runtime::Runtime>,
+}
+
+impl Drop for Bridge {
+    fn drop(&mut self) {
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
 
 impl Bridge {
     fn new(threads: usize) -> anyhow::Result<Self> {
-        Ok(Self(
-            tokio::runtime::Builder::new_multi_thread()
-                .worker_threads(threads)
-                .thread_name("raft")
-                .enable_all()
-                .build()?,
-        ))
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .thread_name("raft")
+            .enable_all()
+            .build()?;
+        Ok(Self {
+            handle: runtime.handle().clone(),
+            runtime: Some(runtime),
+        })
     }
 
     async fn run<T: Send + 'static>(
         &self,
         work: impl Future<Output = anyhow::Result<T>> + Send + 'static,
     ) -> anyhow::Result<T> {
-        self.0.spawn(work).await?
+        self.handle.spawn(work).await?
     }
 
     fn block<T: Send + 'static>(
@@ -100,7 +113,7 @@ impl Bridge {
         work: impl Future<Output = anyhow::Result<T>> + Send + 'static,
     ) -> Result<T, Unavailable> {
         let (answer, answered) = std::sync::mpsc::channel();
-        self.0.spawn(async move {
+        self.handle.spawn(async move {
             drop(answer.send(work.await));
         });
         answered
@@ -126,13 +139,7 @@ impl fmt::Debug for ConsistentStore {
 impl ConsistentStore {
     pub async fn start(config: NodeConfig, transport: RaftTransport) -> anyhow::Result<Self> {
         let bridge = Bridge::new(RUNTIME_THREADS)?;
-        let node = match bridge.run(RaftNode::start(config, transport)).await {
-            Ok(node) => Arc::new(node),
-            Err(error) => {
-                bridge.0.shutdown_background();
-                return Err(error);
-            }
-        };
+        let node = Arc::new(bridge.run(RaftNode::start(config, transport)).await?);
         let client = Arc::new(node.client());
         Ok(Self {
             bridge,
@@ -178,9 +185,7 @@ impl ConsistentStore {
         drop(self.node);
         let node = Arc::into_inner(node)
             .ok_or_else(|| anyhow::anyhow!("the raft node is still shared"))?;
-        let stopped = self.bridge.run(node.shutdown()).await;
-        self.bridge.0.shutdown_background();
-        stopped
+        self.bridge.run(node.shutdown()).await
     }
 
     fn lagging(&self, max_lag: Duration) -> bool {
