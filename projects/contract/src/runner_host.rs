@@ -1,11 +1,12 @@
 use std::sync::{Arc, LazyLock, RwLock};
 use utils::json::JsonRpcValue;
-use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 use utils::sync::RwLockExt;
 
 use anyhow::Result;
 
 use crate::BoxFuture;
+use crate::diagnostics::Finding;
 
 #[orca_macros::object(eq, description = "Which runner to ask a forge about.")]
 pub struct RunnerStatusRequest {
@@ -42,8 +43,56 @@ pub struct RunnerStatus {
     pub activity: RunnerActivity,
 }
 
+#[orca_macros::object(
+    eq,
+    description = "A CI runner, addressed as a `runner`-kind workload registered with one forge."
+)]
+pub struct RunnerWorkload {
+    #[orca(description = "Id of the `runner` workload.")]
+    pub workload_id: String,
+    #[orca(description = "Web origin of the forge, e.g. `https://gitea.example`.")]
+    pub forge_url: String,
+}
+
+#[orca_macros::object(eq, description = "A new runner to register and start on a system.")]
+pub struct RunnerInstall {
+    #[orca(flatten)]
+    pub runner: RunnerWorkload,
+    #[orca(description = "Id of the system the runner runs on.")]
+    pub system_id: String,
+    pub name: String,
+    #[orca(default)]
+    pub labels: Vec<String>,
+    pub version: String,
+}
+
+#[orca_macros::object(eq)]
+pub struct RunnerUpgrade {
+    #[orca(flatten)]
+    pub runner: RunnerWorkload,
+    pub version: String,
+}
+
+#[orca_macros::object(
+    eq,
+    description = "What orca and the forge know about one runner workload."
+)]
+pub struct RunnerState {
+    #[orca(flatten)]
+    pub runner: RunnerWorkload,
+    #[orca(
+        default,
+        description = "Id the forge assigned at registration; absent once removed."
+    )]
+    pub runner_id: Option<i64>,
+    pub version: String,
+    pub activity: RunnerActivity,
+    #[orca(description = "Accepting no new jobs.")]
+    pub draining: bool,
+}
+
 #[orca_macros::seam(
-    description = "Reports what a forge says a CI runner is doing.",
+    description = "Reports what a forge says a CI runner is doing, and installs, upgrades, drains, removes and health-checks runner workloads.",
     domain = "runner_host",
     register = register_runner_host,
     deregister = deregister_runner_host,
@@ -53,6 +102,18 @@ pub trait RunnerHost: Send + Sync {
 
     #[orca(map_err = status_unreported)]
     fn runner_status(&self, request: RunnerStatusRequest) -> BoxFuture<'_, Result<RunnerStatus>>;
+
+    fn install(&self, install: RunnerInstall) -> BoxFuture<'_, Result<RunnerState>>;
+
+    fn upgrade(&self, upgrade: RunnerUpgrade) -> BoxFuture<'_, Result<RunnerState>>;
+
+    #[orca(description = "Stops the runner taking new jobs; running jobs finish.")]
+    fn drain(&self, runner: RunnerWorkload) -> BoxFuture<'_, Result<RunnerState>>;
+
+    #[orca(description = "Deregisters the runner from the forge and removes its workload.")]
+    fn remove(&self, runner: RunnerWorkload) -> BoxFuture<'_, Result<RunnerState>>;
+
+    fn health(&self, runner: RunnerWorkload) -> BoxFuture<'_, Result<Vec<Finding>>>;
 }
 
 #[cfg(feature = "in-process")]
@@ -119,12 +180,45 @@ pub async fn dispatch_op(
     op: &str,
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
-    if op != RunnerHostSeam::RUNNER_STATUS {
-        return Err(op_error(format!("unknown runner_host op: {op}")));
+    match op {
+        RunnerHostSeam::RUNNER_STATUS => encode_reply(
+            &host
+                .runner_status(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        RunnerHostSeam::INSTALL => encode_reply(
+            &host
+                .install(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        RunnerHostSeam::UPGRADE => encode_reply(
+            &host
+                .upgrade(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        RunnerHostSeam::DRAIN => encode_reply(
+            &host
+                .drain(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        RunnerHostSeam::REMOVE => encode_reply(
+            &host
+                .remove(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        RunnerHostSeam::HEALTH => encode_reply(
+            &host
+                .health(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        other => Err(op_error(format!("unknown runner_host op: {other}"))),
     }
-    let req: RunnerStatusRequest =
-        serde_json::from_value(args).map_err(|e| op_error(format!("decode {op} args: {e}")))?;
-    encode_reply(&host.runner_status(req).await.map_err(op_failed)?)
 }
 
 #[cfg(test)]
@@ -149,6 +243,77 @@ mod tests {
                 })
             })
         }
+        fn install(&self, install: RunnerInstall) -> BoxFuture<'_, Result<RunnerState>> {
+            Box::pin(async move { Ok(state(install.runner, false)) })
+        }
+
+        fn upgrade(&self, upgrade: RunnerUpgrade) -> BoxFuture<'_, Result<RunnerState>> {
+            Box::pin(async move {
+                Ok(RunnerState {
+                    version: upgrade.version,
+                    ..state(upgrade.runner, false)
+                })
+            })
+        }
+
+        fn drain(&self, runner: RunnerWorkload) -> BoxFuture<'_, Result<RunnerState>> {
+            Box::pin(async move { Ok(state(runner, true)) })
+        }
+
+        fn remove(&self, runner: RunnerWorkload) -> BoxFuture<'_, Result<RunnerState>> {
+            Box::pin(async move {
+                Ok(RunnerState {
+                    runner_id: None,
+                    ..state(runner, true)
+                })
+            })
+        }
+
+        fn health(&self, _runner: RunnerWorkload) -> BoxFuture<'_, Result<Vec<Finding>>> {
+            Box::pin(async move { Ok(Vec::new()) })
+        }
+    }
+
+    fn state(runner: RunnerWorkload, draining: bool) -> RunnerState {
+        RunnerState {
+            runner,
+            runner_id: Some(7),
+            version: "1.0.0".to_owned(),
+            activity: RunnerActivity::Idle,
+            draining,
+        }
+    }
+
+    #[tokio::test]
+    async fn runner_lifecycle_round_trips_through_the_op_wire() {
+        let host = Busy("rh-lifecycle");
+        let runner = serde_json::json!({ "workloadId": "w1", "forgeUrl": "https://forge.example" });
+        let reply = dispatch_op(&host, RunnerHostSeam::UPGRADE, serde_json::json!({ "workloadId": "w1", "forgeUrl": "https://forge.example", "version": "2.0.0" }))
+            .await
+            .unwrap();
+        let upgraded: RunnerState = serde_json::from_value(reply).unwrap();
+        assert_eq!(upgraded.version, "2.0.0");
+        let drained: RunnerState = serde_json::from_value(
+            dispatch_op(&host, RunnerHostSeam::DRAIN, runner.clone())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(drained.draining);
+        let removed: RunnerState = serde_json::from_value(
+            dispatch_op(&host, RunnerHostSeam::REMOVE, runner.clone())
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(removed.runner_id, None);
+        let findings: Vec<Finding> = serde_json::from_value(
+            dispatch_op(&host, RunnerHostSeam::HEALTH, runner)
+                .await
+                .unwrap(),
+        )
+        .unwrap();
+        assert!(findings.is_empty());
     }
 
     #[tokio::test]
