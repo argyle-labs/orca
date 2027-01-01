@@ -18,34 +18,32 @@ fn ctx_from(last: u8, home: &std::path::Path) -> ToolCtx {
     ctx
 }
 
-fn seed_admin_and_invite(conn: &db::Conn) -> anyhow::Result<()> {
-    identities::users::insert(
-        conn,
-        &identities::users::NewUser {
-            id: "u_admin",
-            username: "root-admin",
-            password_hash: "h",
-            role: "admin",
-            now: "t",
-        },
-    )?;
-    auth::invites::insert(
-        conn,
-        &auth::invites::NewInvite {
-            id: &utils::id::new(),
-            token_hash: &auth::invites::token_hash("tok-valid"),
-            created_by: "u_admin",
-            created_by_name: "root-admin",
-            note: None,
-            grants: &["role:user".to_owned()],
-            send_to: None,
-            device_access: None,
-            max_uses: 1,
-            created_at_ms: 0,
-            expires_at_ms: utils::time::now_millis_since_epoch() + 3_600_000,
-        },
-    )?;
-    Ok(())
+fn seed_admin_and_invite() -> anyhow::Result<()> {
+    db::pool::Db::process().write(|c| {
+        identities::users::insert(
+            c,
+            &identities::users::NewUser {
+                id: "u_admin",
+                username: "root-admin",
+                password_hash: "h",
+                role: "admin",
+                now: "t",
+            },
+        )
+    })?;
+    auth::invites::insert(&auth::invites::NewInvite {
+        id: &utils::id::new(),
+        token_hash: &auth::invites::token_hash("tok-valid"),
+        created_by: "u_admin",
+        created_by_name: "root-admin",
+        note: None,
+        grants: &["role:user".to_owned()],
+        send_to: None,
+        device_access: None,
+        max_uses: 1,
+        created_at_ms: 0,
+        expires_at_ms: utils::time::now_millis_since_epoch() + 3_600_000,
+    })
 }
 
 #[tokio::test]
@@ -54,9 +52,8 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
     db::consistent::testing::solo();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
-    let conn = db::open_unencrypted(&path).unwrap();
-    seed_admin_and_invite(&conn).unwrap();
-    drop(conn);
+    db::open_unencrypted(&path).unwrap();
+    db::with_thread_db_path(&path, || seed_admin_and_invite().unwrap());
 
     let mut last = auth::throttle::CheckOutcome::Allowed;
     for i in 0..300 {

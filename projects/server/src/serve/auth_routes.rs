@@ -55,7 +55,7 @@ pub struct NativeSigninParams {
 }
 
 fn allowed_redirect_uris() -> anyhow::Result<Vec<String>> {
-    db::pool::Db::process().read(|conn| Ok(auth::native_signin::allowed_redirect_uris(conn)))
+    db::pool::Db::process().read(|_| Ok(auth::native_signin::allowed_redirect_uris()))
 }
 
 fn native_authorize(

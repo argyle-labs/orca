@@ -104,8 +104,7 @@ impl std::fmt::Debug for UserRecoveryCodes {
 
 fn regenerate(key: &UserKey, ctx: &ToolCtx) -> anyhow::Result<UserRecoveryCodes> {
     let caller = crate::second_factor::own_caller(key, ctx)?;
-    let conn = db::open_default()?;
-    if !crate::second_factor::enrolled(&conn, &caller.user_id)? {
+    if !crate::second_factor::enrolled(&caller.user_id)? {
         return Err(OrcaError::invalid("enroll a TOTP factor first").into());
     }
     Ok(UserRecoveryCodes {
@@ -143,21 +142,6 @@ impl SubResource for UserRecoveryCodes {
 mod tests {
     use super::*;
 
-    fn seed_user(conn: &db::Conn) -> String {
-        identities::users::insert(
-            conn,
-            &identities::users::NewUser {
-                id: &utils::id::new(),
-                username: "alice",
-                password_hash: "$h$",
-                role: "admin",
-                now: "2026-12-31T00:00:00Z",
-            },
-        )
-        .unwrap()
-        .id
-    }
-
     #[test]
     fn a_code_is_normalised_for_typing() {
         assert_eq!(normalized(" abcde-fghjk "), "ABCDEFGHJK");
@@ -168,9 +152,9 @@ mod tests {
 
     #[test]
     fn a_recovery_code_works_once() {
-        let dir = tempfile::tempdir().unwrap();
-        db::with_thread_db_path(&dir.path().join("orca.db"), || {
-            let user_id = seed_user(&db::open_default().unwrap());
+        crate::testing::with_db(|| {
+            let user_id = "alice".to_owned();
+            crate::testing::seed_user(&user_id, "admin");
             let codes = replace_all(&user_id).unwrap();
             assert_eq!(codes.len(), COUNT);
             assert!(redeem(&user_id, &codes[0].to_lowercase()).unwrap());

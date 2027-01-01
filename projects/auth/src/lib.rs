@@ -14,6 +14,7 @@ pub mod second_factor;
 pub mod secret_refs;
 pub mod secrets;
 pub mod sessions;
+mod settings;
 pub mod signin;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

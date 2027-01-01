@@ -279,15 +279,16 @@ fn backend_epoch(backend: &str) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow!("no secrets backend '{backend}' is registered on this host"))
 }
 
-fn record_in(conn: &rusqlite::Connection, name: &str) -> anyhow::Result<secrets::SecretRecord> {
-    secrets::get(conn, name)?.ok_or_else(|| anyhow!("no secret named '{name}'"))
+fn registered(name: &str) -> anyhow::Result<Option<secrets::SecretRecord>> {
+    db::pool::Db::process().read(|c| secrets::get(c, name))
 }
 
-fn ensure_unchanged(
-    conn: &rusqlite::Connection,
-    before: &secrets::SecretRecord,
-) -> anyhow::Result<()> {
-    let after = secrets::get(conn, &before.name)?;
+fn record_in(name: &str) -> anyhow::Result<secrets::SecretRecord> {
+    registered(name)?.ok_or_else(|| anyhow!("no secret named '{name}'"))
+}
+
+fn ensure_unchanged(before: &secrets::SecretRecord) -> anyhow::Result<()> {
+    let after = registered(&before.name)?;
     if after
         .as_ref()
         .map(|r| (&r.backend, &r.ref_path, &r.updated_at))
@@ -312,7 +313,7 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
     }
     let _guard = lock_secret(name).await?;
     let row = db::pool::Db::process().tx(|c| {
-        let row = record_in(c, name)?;
+        let row = record_in(name)?;
         secrets::ensure_write_allowed(c, name)?;
         if row.backend == "inline" {
             secrets::put_inline_value(c, name, value)?;
@@ -323,7 +324,7 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
         let epoch = backend_epoch(&row.backend)?;
         contract::secrets_backend::put(&row.backend, &row.ref_path, value).await?;
         db::pool::Db::process().tx(|c| {
-            ensure_unchanged(c, &row)?;
+            ensure_unchanged(&row)?;
             secrets::arm_external_restore(c, &row, &epoch)
         })?;
     }
@@ -333,7 +334,7 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
 pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     let _guard = lock_secret(name).await?;
     let row = db::pool::Db::process().tx(|c| {
-        let row = record_in(c, name)?;
+        let row = record_in(name)?;
         if row.backend == "inline" {
             secrets::restore_inline_value(c, name)?;
         } else {
@@ -345,7 +346,7 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
         contract::secrets_backend::restore_previous(&row.backend, &row.ref_path).await?;
         db::pool::Db::process().tx(|c| {
             secrets::disarm_external_restore(c, name)?;
-            ensure_unchanged(c, &row)
+            ensure_unchanged(&row)
         })?;
     }
     Ok(row.backend)

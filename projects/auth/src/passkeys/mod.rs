@@ -167,13 +167,9 @@ struct PasskeyRequest {
 }
 
 fn request(ctx: &ToolCtx) -> anyhow::Result<PasskeyRequest> {
-    let (rp_id, origins, trusted) = db::pool::Db::process().read(|c| {
-        Ok((
-            db::settings::get(c, RP_ID_SETTING)?,
-            db::settings::get(c, ORIGIN_SETTING)?,
-            crate::client_addr::TrustedProxies::load(c),
-        ))
-    })?;
+    let rp_id = crate::settings::get(RP_ID_SETTING)?;
+    let origins = crate::settings::get(ORIGIN_SETTING)?;
+    let trusted = crate::client_addr::TrustedProxies::load();
     let client = crate::signin::client_ip(ctx, &trusted).ip;
     let transport = ctx.transport();
     let served = transport.as_ref().and_then(|t| {
@@ -537,7 +533,7 @@ fn credential_of(credential: Option<&PasskeyCredential>) -> anyhow::Result<&Pass
 }
 
 fn second_factor_once_enrolled(user_id: &str, ctx: &ToolCtx) -> anyhow::Result<()> {
-    if !db::pool::Db::process().read(|c| crate::second_factor::enrolled(c, user_id))? {
+    if !crate::second_factor::enrolled(user_id)? {
         return Ok(());
     }
     let needs = tool_registry::Needs {

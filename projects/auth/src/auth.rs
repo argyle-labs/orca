@@ -30,20 +30,16 @@ pub(crate) fn mint(
     let id = utils::id::new();
     let now = utils::time::now_rfc3339();
     let expires_at = compute_expires_at(utils::time::now(), expires_in_days);
-    let conn = db::open_default()?;
-    crate::api_tokens::insert(
-        &conn,
-        &crate::api_tokens::NewApiToken {
-            id: &id,
-            name,
-            token_hash: &token_hash,
-            role,
-            created_at: &now,
-            expires_at: expires_at.as_deref(),
-            user_id: Some(user_id),
-            can_mutate,
-        },
-    )?;
+    crate::api_tokens::insert(&crate::api_tokens::NewApiToken {
+        id: &id,
+        name,
+        token_hash: &token_hash,
+        role,
+        created_at: &now,
+        expires_at: expires_at.as_deref(),
+        user_id: Some(user_id),
+        can_mutate,
+    })?;
     Ok((id, plaintext))
 }
 

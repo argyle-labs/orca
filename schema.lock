@@ -714,3 +714,396 @@ nullable = true
 name = "checked_at"
 type = "text"
 nullable = false
+
+[table.credential_generation]
+indexes = []
+triggers = []
+
+[[table.credential_generation.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "key"
+
+[[table.credential_generation.columns]]
+name = "generation"
+type = "integer"
+nullable = false
+
+[table.bootstrap_token]
+indexes = []
+triggers = []
+
+[[table.bootstrap_token.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "key"
+
+[[table.bootstrap_token.columns]]
+name = "token_hash"
+type = "text"
+nullable = false
+
+[[table.bootstrap_token.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[[table.bootstrap_token.columns]]
+name = "used_at"
+type = "integer"
+nullable = true
+
+[table.api_tokens]
+triggers = []
+
+[[table.api_tokens.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.api_tokens.columns]]
+name = "name"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.api_tokens.columns]]
+name = "token_hash"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.api_tokens.columns]]
+name = "role"
+type = "text"
+nullable = false
+
+[[table.api_tokens.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+
+[[table.api_tokens.columns]]
+name = "last_used_at"
+type = "text"
+nullable = true
+
+[[table.api_tokens.columns]]
+name = "expires_at"
+type = "text"
+nullable = true
+
+[[table.api_tokens.columns]]
+name = "user_id"
+type = "text"
+nullable = true
+
+[[table.api_tokens.columns]]
+name = "can_mutate"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.api_tokens.indexes]]
+name = "idx_api_tokens_hash"
+columns = ["token_hash"]
+unique = false
+
+[table.invites]
+indexes = []
+triggers = []
+
+[[table.invites.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.invites.columns]]
+name = "token_hash"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.invites.columns]]
+name = "created_by"
+type = "text"
+nullable = false
+
+[[table.invites.columns]]
+name = "created_by_name"
+type = "text"
+nullable = false
+
+[[table.invites.columns]]
+name = "note"
+type = "text"
+nullable = true
+
+[[table.invites.columns]]
+name = "grants"
+type = "text"
+nullable = false
+
+[[table.invites.columns]]
+name = "send_to_kind"
+type = "text"
+nullable = true
+
+[[table.invites.columns]]
+name = "send_to"
+type = "text"
+nullable = true
+
+[[table.invites.columns]]
+name = "device_access"
+type = "text"
+nullable = true
+
+[[table.invites.columns]]
+name = "max_uses"
+type = "integer"
+nullable = false
+
+[[table.invites.columns]]
+name = "uses"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.invites.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[[table.invites.columns]]
+name = "expires_at"
+type = "integer"
+nullable = false
+
+[[table.invites.columns]]
+name = "revoked_at"
+type = "integer"
+nullable = true
+
+[table.invite_redemptions]
+triggers = []
+
+[[table.invite_redemptions.columns]]
+name = "invite_id"
+type = "text"
+nullable = false
+constraint = "key"
+references = "invites(id) ON DELETE CASCADE"
+
+[[table.invite_redemptions.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.invite_redemptions.columns]]
+name = "username"
+type = "text"
+nullable = false
+
+[[table.invite_redemptions.columns]]
+name = "redeemed_at"
+type = "integer"
+nullable = false
+
+[[table.invite_redemptions.indexes]]
+name = "idx_invite_redemptions_invite"
+columns = ["invite_id"]
+unique = false
+
+[table.passkey_verified_counts]
+indexes = []
+triggers = []
+
+[[table.passkey_verified_counts.columns]]
+name = "passkey_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.passkey_verified_counts.columns]]
+name = "sign_count"
+type = "integer"
+nullable = false
+
+[table.accounts]
+triggers = []
+
+[[table.accounts.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.accounts.columns]]
+name = "unit_id"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "name"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "kind"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "provider"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "roles"
+type = "text"
+nullable = false
+default = "'[]'"
+
+[[table.accounts.columns]]
+name = "secret_ref"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.accounts.columns]]
+name = "managed"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.accounts.columns]]
+name = "enabled"
+type = "integer"
+nullable = false
+default = "1"
+
+[[table.accounts.columns]]
+name = "state"
+type = "text"
+nullable = false
+
+[[table.accounts.columns]]
+name = "tags"
+type = "text"
+nullable = false
+default = "'[]'"
+
+[[table.accounts.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[[table.accounts.columns]]
+name = "updated_at"
+type = "integer"
+nullable = false
+
+[[table.accounts.columns]]
+name = "owner_user_id"
+type = "text"
+nullable = true
+
+[[table.accounts.indexes]]
+name = "idx_accounts_unit"
+columns = ["unit_id"]
+unique = false
+
+[table.account_holders]
+indexes = []
+triggers = []
+
+[[table.account_holders.columns]]
+name = "account_id"
+type = "text"
+nullable = false
+constraint = "key"
+references = "accounts(id)"
+
+[[table.account_holders.columns]]
+name = "consumer_unit_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.account_holders.columns]]
+name = "provider"
+type = "text"
+nullable = false
+
+[[table.account_holders.columns]]
+name = "setting"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.account_holders.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[table.account_rotations]
+triggers = []
+
+[[table.account_rotations.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.account_rotations.columns]]
+name = "account_id"
+type = "text"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "secret_ref"
+type = "text"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "step"
+type = "text"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "status"
+type = "text"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "error"
+type = "text"
+nullable = true
+
+[[table.account_rotations.columns]]
+name = "started_at"
+type = "integer"
+nullable = false
+
+[[table.account_rotations.columns]]
+name = "updated_at"
+type = "integer"
+nullable = false
+
+[[table.account_rotations.indexes]]
+name = "idx_account_rotations_running_account"
+columns = ["account_id"]
+unique = true
+filter = "status = 'running'"
+
+[[table.account_rotations.indexes]]
+name = "idx_account_rotations_running_secret"
+columns = ["secret_ref"]
+unique = true
+filter = "status = 'running'"

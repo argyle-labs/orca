@@ -1044,7 +1044,7 @@ async fn config_source_webhook_handler(
         .collect();
     let verdict = tokio::task::spawn_blocking(move || {
         let trusted = db::pool::Db::process()
-            .read(|conn| Ok(auth::client_addr::TrustedProxies::load(conn)))?;
+            .read(|_| Ok(auth::client_addr::TrustedProxies::load()))?;
         let client = auth::client_addr::client_key(
             peer.ip(),
             forwarded_for.iter().map(String::as_str),

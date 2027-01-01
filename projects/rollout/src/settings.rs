@@ -508,7 +508,7 @@ fn load(conn: &Connection) -> Result<Settings> {
             .collect::<Result<_>>()?,
         trusted_proxies: db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?
             .unwrap_or_default(),
-        second_factor_policy: SecondFactorPolicy::load(conn),
+        second_factor_policy: SecondFactorPolicy::load(),
         webauthn_rp_id: db::settings::get(conn, auth::passkeys::RP_ID_SETTING)?,
         webauthn_origin: db::settings::get(conn, auth::passkeys::ORIGIN_SETTING)?,
     })
@@ -532,7 +532,7 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
         )?;
         tracing::info!(target: "audit", caller = %actor, old = %old_proxies, new = %next.trusted_proxies, "trusted proxies update");
     }
-    let old_policy = SecondFactorPolicy::load(conn);
+    let old_policy = SecondFactorPolicy::load();
     if old_policy != next.second_factor_policy {
         db::settings::set(
             conn,

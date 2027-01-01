@@ -113,7 +113,7 @@ impl Session {
     }
 }
 
-fn session_sealed(conn: &rusqlite::Connection, before: Option<&Session>, row: &Session) -> bool {
+fn session_sealed(conn: &db::Conn, before: Option<&Session>, row: &Session) -> bool {
     let keeps_identity = before.is_none_or(|before| {
         before.user_id == row.user_id
             && before.flags == row.flags
@@ -420,18 +420,11 @@ mod tests {
             let token = "raw-bearer-token-value";
             insert(token, uid, "t0", "t30").unwrap();
             touch(token, "t1", "t31").unwrap();
-            let rows: Vec<String> = db::pool::Db::process()
-                .read(|conn| {
-                    let mut stmt = conn.prepare("SELECT * FROM sessions")?;
-                    let width = stmt.column_count();
-                    let rows = stmt.query_map([], |row| {
-                        (0..width)
-                            .map(|i| Ok(format!("{:?}", row.get_ref(i)?)))
-                            .collect::<rusqlite::Result<Vec<_>>>()
-                    })?;
-                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.concat())
-                })
-                .unwrap();
+            let rows: Vec<String> = Sessions::all()
+                .unwrap()
+                .iter()
+                .map(|row| format!("{row:?}"))
+                .collect();
             assert!(!rows.is_empty());
             assert!(rows.iter().all(|cell| !cell.contains(token)));
             assert_eq!(stored(token).id, key(token));

@@ -227,7 +227,7 @@ async fn targets_of(account: &Account, owner: &AccountRef) -> Result<Vec<Rotatio
         holding: None,
         unit_id: account.unit_id.clone(),
     }];
-    let bindings = db::pool::Db::process().read(|c| store::holders_of(c, &account.id))?;
+    let bindings = store::holders_of(&account.id)?;
     let bound = bindings.clone();
     let authorizer: ConsumerAuthorizer = Arc::new(move |provider: &str, unit: &Id| {
         bound
@@ -347,14 +347,12 @@ fn now() -> i64 {
 }
 
 fn journal(rotation: &Id, step: JournalStep, status: JournalStatus, error: Option<&str>) {
-    if let Err(e) = db::pool::Db::process().write(|c| {
-        let entry = store::RotationJournalEntry {
-            step,
-            status,
-            error,
-        };
-        store::record_rotation(c, rotation, entry, now())
-    }) {
+    let entry = store::RotationJournalEntry {
+        step,
+        status,
+        error,
+    };
+    if let Err(e) = store::record_rotation(rotation, entry, now()) {
         tracing::error!(target: "audit", rotation_id = %rotation, error = %e, "account rotation journal write failed");
     }
 }
@@ -407,7 +405,7 @@ async fn rotate_locked(account: &Account, dry_run: bool) -> Result<AccountRotate
     }
 
     let _guard = lock::lock_rotation(account.id.as_str(), &account.secret_ref).await?;
-    let rotation = db::pool::Db::process().tx(|c| store::begin_rotation(c, account, now()))?;
+    let rotation = db::table::in_transaction(|_| store::begin_rotation(account, now()))?;
     report.rotation_id = Some(rotation.id.clone());
 
     let previous = match crate::secrets::get_secret(&account.secret_ref).await {
@@ -689,8 +687,7 @@ async fn restore_vault_to(secret_ref: &str, previous: &Secret<String>) -> Result
 
 pub async fn recover(account: &Account) -> Result<AccountRotateReport> {
     let _guard = lock::try_lock_rotation(account.id.as_str(), &account.secret_ref)?;
-    let rotation = db::pool::Db::process()
-        .read(|c| store::running_rotation(c, &account.id))?
+    let rotation = store::running_rotation(&account.id)?
         .ok_or_else(|| anyhow!("account {} has no unfinished rotation", account.id))?;
     let owner = account.owner_ref()?;
     let targets = targets_of(account, &owner).await?;

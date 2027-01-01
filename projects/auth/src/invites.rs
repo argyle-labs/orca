@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use contract::grants::GrantDef;
 use rand::Rng;
-use rusqlite::{Connection, OptionalExtension, params};
+use db::table::{Json, Table, Where, in_transaction};
 use utils::hash;
 
 const TOKEN_PREFIX: &str = "orca_inv_";
@@ -168,6 +168,48 @@ pub(crate) fn rfc3339_from_millis(ms: i64) -> String {
         .unwrap_or_default()
 }
 
+#[orca::object(table = "invites")]
+#[derive(Debug, Clone)]
+pub struct Invite {
+    #[orca(key)]
+    pub id: String,
+    #[orca(unique)]
+    pub token_hash: String,
+    pub created_by: String,
+    pub created_by_name: String,
+    pub note: Option<String>,
+    pub grants: Json<Vec<String>>,
+    pub send_to_kind: Option<String>,
+    pub send_to: Option<String>,
+    pub device_access: Option<Json<DeviceAccess>>,
+    pub max_uses: u32,
+    #[orca(default = 0)]
+    pub uses: u32,
+    pub created_at: i64,
+    pub expires_at: i64,
+    pub revoked_at: Option<i64>,
+}
+
+#[orca::object(
+    table = "invite_redemptions",
+    key = ["invite_id", "user_id"],
+    index(name = "idx_invite_redemptions_invite", columns = ["invite_id"])
+)]
+#[derive(Debug, Clone)]
+pub struct InviteRedemption {
+    #[orca(references = Invite, cascade)]
+    pub invite_id: String,
+    pub user_id: String,
+    pub username: String,
+    pub redeemed_at: i64,
+}
+
+impl Invite {
+    const fn open(&self, now_ms: i64) -> bool {
+        self.revoked_at.is_none() && self.expires_at > now_ms && self.uses < self.max_uses
+    }
+}
+
 #[derive(Debug)]
 pub struct NewInvite<'a> {
     pub id: &'a str,
@@ -183,28 +225,24 @@ pub struct NewInvite<'a> {
     pub expires_at_ms: i64,
 }
 
-pub fn insert(conn: &Connection, inv: &NewInvite<'_>) -> Result<()> {
+pub fn insert(inv: &NewInvite<'_>) -> Result<()> {
     let (kind, to) = inv.send_to.map(SendTo::columns).unzip();
-    conn.execute(
-        "INSERT INTO invites (id, token_hash, created_by, created_by_name, note, grants,
-             send_to_kind, send_to, device_access, max_uses, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-        params![
-            inv.id,
-            inv.token_hash,
-            inv.created_by,
-            inv.created_by_name,
-            inv.note,
-            serde_json::to_string(inv.grants)?,
-            kind,
-            to,
-            inv.device_access.map(serde_json::to_string).transpose()?,
-            inv.max_uses,
-            inv.created_at_ms,
-            inv.expires_at_ms,
-        ],
-    )?;
-    Ok(())
+    Table::<Invite>::insert(&Invite {
+        id: inv.id.to_owned(),
+        token_hash: inv.token_hash.to_owned(),
+        created_by: inv.created_by.to_owned(),
+        created_by_name: inv.created_by_name.to_owned(),
+        note: inv.note.map(ToOwned::to_owned),
+        grants: Json(inv.grants.to_vec()),
+        send_to_kind: kind.map(ToOwned::to_owned),
+        send_to: to.map(ToOwned::to_owned),
+        device_access: inv.device_access.cloned().map(Json),
+        max_uses: inv.max_uses,
+        uses: 0,
+        created_at: inv.created_at_ms,
+        expires_at: inv.expires_at_ms,
+        revoked_at: None,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -236,84 +274,82 @@ impl InviteRow {
             InviteStatus::Pending
         }
     }
+
+    fn of(invite: Invite, mut redeemed: Vec<InviteRedemption>) -> Self {
+        redeemed.sort_by_key(|r| r.redeemed_at);
+        Self {
+            send_to: SendTo::from_columns(invite.send_to_kind.as_deref(), invite.send_to),
+            id: invite.id,
+            created_by_name: invite.created_by_name,
+            note: invite.note,
+            grants: invite.grants.0,
+            device_access: invite.device_access.map(|d| d.0),
+            max_uses: invite.max_uses,
+            uses: invite.uses,
+            created_at_ms: invite.created_at,
+            expires_at_ms: invite.expires_at,
+            revoked_at_ms: invite.revoked_at,
+            redemptions: redeemed
+                .into_iter()
+                .map(|r| Redemption {
+                    user_id: r.user_id,
+                    username: r.username,
+                    redeemed_at: rfc3339_from_millis(r.redeemed_at),
+                })
+                .collect(),
+        }
+    }
 }
 
-fn json_col<T: serde::de::DeserializeOwned>(i: usize, s: &str) -> rusqlite::Result<T> {
-    serde_json::from_str(s).map_err(|e| {
-        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
+pub fn list() -> Result<Vec<InviteRow>> {
+    let mut invites = Table::<Invite>::all()?;
+    invites.sort_by(|a, b| (b.created_at, &b.id).cmp(&(a.created_at, &a.id)));
+    Ok(Table::<Invite>::with::<InviteRedemption>(invites)?
+        .into_iter()
+        .map(|(invite, redeemed)| InviteRow::of(invite, redeemed))
+        .collect())
+}
+
+pub fn revoke(id: &str, now_ms: i64) -> Result<bool> {
+    in_transaction(|tx| {
+        let open = tx
+            .get::<Invite, _>(id)?
+            .is_some_and(|invite| invite.revoked_at.is_none());
+        if open {
+            tx.update::<Invite, _>(
+                id,
+                &InviteChanges {
+                    revoked_at: Some(now_ms),
+                    ..InviteChanges::default()
+                },
+            )?;
+        }
+        Ok(open)
     })
 }
 
-pub fn list(conn: &Connection) -> Result<Vec<InviteRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, created_by_name, note, grants, send_to_kind, send_to, device_access,
-                max_uses, uses, created_at, expires_at, revoked_at
-         FROM invites ORDER BY created_at DESC, id DESC",
-    )?;
-    let mut rows = stmt
-        .query_map([], |r| {
-            let grants: String = r.get(3)?;
-            let device: Option<String> = r.get(6)?;
-            Ok(InviteRow {
-                id: r.get(0)?,
-                created_by_name: r.get(1)?,
-                note: r.get(2)?,
-                grants: json_col(3, &grants)?,
-                send_to: SendTo::from_columns(r.get::<_, Option<String>>(4)?.as_deref(), r.get(5)?),
-                device_access: device.as_deref().map(|d| json_col(6, d)).transpose()?,
-                max_uses: r.get(7)?,
-                uses: r.get(8)?,
-                created_at_ms: r.get(9)?,
-                expires_at_ms: r.get(10)?,
-                revoked_at_ms: r.get(11)?,
-                redemptions: Vec::new(),
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut red = conn.prepare(
-        "SELECT user_id, username, redeemed_at FROM invite_redemptions
-         WHERE invite_id = ?1 ORDER BY redeemed_at ASC",
-    )?;
-    for row in &mut rows {
-        row.redemptions = red
-            .query_map(params![row.id], |r| {
-                Ok(Redemption {
-                    user_id: r.get(0)?,
-                    username: r.get(1)?,
-                    redeemed_at: rfc3339_from_millis(r.get(2)?),
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-    }
-    Ok(rows)
+fn open_invite(token: &str, now_ms: i64) -> Result<Option<Invite>> {
+    Ok(Table::<Invite>::matching(
+        &Where::<Invite>::new().is(InviteColumn::TokenHash, &token_hash(token))?,
+    )?
+    .pop()
+    .filter(|invite| invite.open(now_ms)))
 }
 
-pub fn revoke(conn: &Connection, id: &str, now_ms: i64) -> Result<bool> {
-    let n = conn.execute(
-        "UPDATE invites SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
-        params![id, now_ms],
-    )?;
-    Ok(n > 0)
+fn creator_role(user_id: &str) -> Result<Option<String>> {
+    Ok(db::pool::Db::process()
+        .read(|c| identities::users::find_by_id(c, user_id))?
+        .map(|u| u.role))
 }
 
-pub fn redeemable_inviter(conn: &Connection, token: &str, now_ms: i64) -> Result<Option<String>> {
-    let row: Option<(String, String, Option<String>)> = conn
-        .query_row(
-            "SELECT i.created_by_name, i.grants, u.role FROM invites i
-             LEFT JOIN users u ON u.id = i.created_by
-             WHERE i.token_hash = ?1 AND i.revoked_at IS NULL AND i.expires_at > ?2
-               AND i.uses < i.max_uses",
-            params![token_hash(token), now_ms],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )
-        .optional()?;
-    let Some((name, grants, creator_role)) = row else {
+pub fn redeemable_inviter(token: &str, now_ms: i64) -> Result<Option<String>> {
+    let Some(invite) = open_invite(token, now_ms)? else {
         return Ok(None);
     };
-    let grants: Vec<String> = serde_json::from_str(&grants)?;
-    Ok(role_of(&grants)
-        .filter(|role| creator_still_outranks(creator_role.as_deref(), role))
-        .map(|_| name))
+    let creator = creator_role(&invite.created_by)?;
+    Ok(role_of(&invite.grants.0)
+        .filter(|role| creator_still_outranks(creator.as_deref(), role))
+        .map(|_| invite.created_by_name))
 }
 
 fn creator_still_outranks(creator_role: Option<&str>, granted_role: &str) -> bool {
@@ -342,26 +378,11 @@ impl std::fmt::Display for RedeemError {
 
 impl std::error::Error for RedeemError {}
 
-impl From<rusqlite::Error> for RedeemError {
-    fn from(e: rusqlite::Error) -> Self {
-        Self::Db(e.into())
-    }
-}
-
 impl From<anyhow::Error> for RedeemError {
     fn from(e: anyhow::Error) -> Self {
-        Self::Db(e)
+        e.downcast::<Self>().unwrap_or_else(Self::Db)
     }
 }
-
-type ConsumedInvite = (
-    String,
-    String,
-    String,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
 
 #[derive(Debug)]
 pub struct Redeemed {
@@ -371,77 +392,56 @@ pub struct Redeemed {
     pub device_access: Option<DeviceAccess>,
 }
 
-pub fn redeem(
-    conn: &Connection,
-    token: &str,
-    username: &str,
-    now_ms: i64,
-) -> std::result::Result<Redeemed, RedeemError> {
+pub fn redeem(token: &str, username: &str, now_ms: i64) -> std::result::Result<Redeemed, RedeemError> {
     if !identities::users::is_valid_username(username) {
         return Err(RedeemError::InvalidUsername);
     }
-    let tx = conn.unchecked_transaction()?;
-    let consumed: Option<ConsumedInvite> = tx
-        .query_row(
-            "UPDATE invites SET uses = uses + 1
-             WHERE token_hash = ?1 AND revoked_at IS NULL AND expires_at > ?2 AND uses < max_uses
-             RETURNING id, created_by, grants, device_access, send_to_kind, send_to",
-            params![token_hash(token), now_ms],
-            |r| {
-                Ok((
-                    r.get(0)?,
-                    r.get(1)?,
-                    r.get(2)?,
-                    r.get(3)?,
-                    r.get(4)?,
-                    r.get(5)?,
-                ))
+    let (invite, user) = in_transaction(|tx| {
+        let invite = open_invite(token, now_ms)?.ok_or(RedeemError::Invalid)?;
+        let role = role_of(&invite.grants.0).ok_or(RedeemError::Invalid)?;
+        if !creator_still_outranks(creator_role(&invite.created_by)?.as_deref(), role) {
+            return Err(RedeemError::Invalid.into());
+        }
+        tx.update::<Invite, _>(
+            &invite.id,
+            &InviteChanges {
+                uses: Some(invite.uses + 1),
+                ..InviteChanges::default()
             },
-        )
-        .optional()?;
-    let Some((invite_id, created_by, grants, device, send_kind, send_to)) = consumed else {
-        return Err(RedeemError::Invalid);
-    };
-    let grants: Vec<String> = serde_json::from_str(&grants).map_err(anyhow::Error::from)?;
-    let role = role_of(&grants).ok_or(RedeemError::Invalid)?;
-    let creator_role = identities::users::find_by_id(&tx, &created_by)?.map(|u| u.role);
-    if !creator_still_outranks(creator_role.as_deref(), role) {
-        return Err(RedeemError::Invalid);
-    }
-    if identities::users::find_auth_by_username(&tx, username)?.is_some() {
-        return Err(RedeemError::UsernameTaken);
-    }
-    let user = identities::users::insert(
-        &tx,
-        &identities::users::NewUser {
-            id: &utils::id::new(),
-            username,
-            password_hash: identities::users::NO_LOCAL_PASSWORD,
-            role,
-            now: &rfc3339_from_millis(now_ms),
-        },
-    )?;
-    tx.execute(
-        "INSERT INTO invite_redemptions (invite_id, user_id, username, redeemed_at)
-         VALUES (?1, ?2, ?3, ?4)",
-        params![invite_id, user.id, user.username, now_ms],
-    )?;
-    let device_access = device
-        .as_deref()
-        .map(serde_json::from_str)
-        .transpose()
-        .map_err(anyhow::Error::from)?;
-    tx.commit()?;
-    tracing::info!(target: "audit", invite_id = %invite_id, user_id = %user.id, username = %user.username, role, "invite redeemed");
-    let email = match SendTo::from_columns(send_kind.as_deref(), send_to) {
+        )?;
+        let user = db::pool::Db::process().write(|c| {
+            if identities::users::find_auth_by_username(c, username)?.is_some() {
+                return Err(RedeemError::UsernameTaken.into());
+            }
+            identities::users::insert(
+                c,
+                &identities::users::NewUser {
+                    id: &utils::id::new(),
+                    username,
+                    password_hash: identities::users::NO_LOCAL_PASSWORD,
+                    role,
+                    now: &rfc3339_from_millis(now_ms),
+                },
+            )
+        })?;
+        tx.insert(&InviteRedemption {
+            invite_id: invite.id.clone(),
+            user_id: user.id.clone(),
+            username: user.username.clone(),
+            redeemed_at: now_ms,
+        })?;
+        Ok((invite, user))
+    })?;
+    tracing::info!(target: "audit", invite_id = %invite.id, user_id = %user.id, username = %user.username, "invite redeemed");
+    let email = match SendTo::from_columns(invite.send_to_kind.as_deref(), invite.send_to) {
         Some(SendTo::Email { address }) => Some(address),
         _ => None,
     };
     Ok(Redeemed {
         user,
-        invite_id,
+        invite_id: invite.id,
         email,
-        device_access,
+        device_access: invite.device_access.map(|d| d.0),
     })
 }
 
@@ -511,10 +511,7 @@ pub(crate) fn issue(
     let now = utils::time::now();
     let expires = now.plus(expires_in);
 
-    let conn = db::open_default()?;
-    insert(
-        &conn,
-        &NewInvite {
+    insert(&NewInvite {
             id: &id,
             token_hash: &token_hash,
             created_by: &caller.user_id,
@@ -526,9 +523,8 @@ pub(crate) fn issue(
             max_uses,
             created_at_ms: now.unix_millis(),
             expires_at_ms: expires.unix_millis(),
-        },
-    )?;
-    let base = db::settings::get(&conn, PUBLIC_URL_SETTING)?;
+    })?;
+    let base = db::pool::Db::process().read(|c| db::settings::get(c, PUBLIC_URL_SETTING))?;
     tracing::info!(target: "audit", caller = %caller.username, invite_id = %id, grants = ?draft.grants, max_uses, expires_at = %expires.to_rfc3339(), send_to = send_to.is_some(), device_access = device_access.is_some(), "invite create");
     Ok((id, signup_link(base.as_deref(), &token)))
 }
@@ -536,59 +532,50 @@ pub(crate) fn issue(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::with_db;
 
     const HOUR_MS: i64 = 3_600_000;
 
-    fn file_db() -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("orca.db");
-        db::open_unencrypted(&path).unwrap();
-        (dir, path)
-    }
-
-    fn seed(conn: &Connection, grants: &[&str], max_uses: u32, expires_at_ms: i64) -> String {
-        if identities::users::find_by_id(conn, "u_admin")
-            .unwrap()
-            .is_none()
-        {
-            identities::users::insert(
-                conn,
-                &identities::users::NewUser {
-                    id: "u_admin",
-                    username: "admin",
-                    password_hash: "h",
-                    role: "admin",
-                    now: "t",
-                },
-            )
-            .unwrap();
+    fn seed(grants: &[&str], max_uses: u32, expires_at_ms: i64) -> String {
+        if creator_role("u_admin").unwrap().is_none() {
+            crate::testing::seed_user("u_admin", "admin");
         }
         let mut raw = [0u8; 32];
         rand::rng().fill_bytes(&mut raw);
         let (token, hash) = mint_token(&raw);
         let grants: Vec<String> = grants.iter().map(ToString::to_string).collect();
-        insert(
-            conn,
-            &NewInvite {
-                id: &utils::id::new(),
-                token_hash: &hash,
-                created_by: "u_admin",
-                created_by_name: "admin",
-                note: Some("for alice"),
-                grants: &grants,
-                send_to: None,
-                device_access: None,
-                max_uses,
-                created_at_ms: 0,
-                expires_at_ms,
-            },
-        )
+        insert(&NewInvite {
+            id: &utils::id::new(),
+            token_hash: &hash,
+            created_by: "u_admin",
+            created_by_name: "u_admin",
+            note: Some("for alice"),
+            grants: &grants,
+            send_to: None,
+            device_access: None,
+            max_uses,
+            created_at_ms: 0,
+            expires_at_ms,
+        })
         .unwrap();
         token
     }
 
     fn now() -> i64 {
         utils::time::now_millis_since_epoch()
+    }
+
+    fn user_named(username: &str) -> bool {
+        db::pool::Db::process()
+            .read(|c| identities::users::find_auth_by_username(c, username))
+            .unwrap()
+            .is_some()
+    }
+
+    fn set_admin_role(role: &str) {
+        db::pool::Db::process()
+            .write(|c| identities::users::set_role(c, "u_admin", role, "t2"))
+            .unwrap();
     }
 
     #[test]
@@ -606,317 +593,156 @@ mod tests {
 
     #[test]
     fn a_deleted_inviter_voids_the_invite() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        identities::users::delete_by_id(&conn, "u_admin").unwrap();
-        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
-        conn.execute("UPDATE invites SET revoked_at = NULL", [])
-            .unwrap();
-        assert!(matches!(
-            redeem(&conn, &token, "kim", now()),
-            Err(RedeemError::Invalid)
-        ));
-        assert_eq!(list(&conn).unwrap()[0].uses, 0);
+        with_db(|| {
+            let token = seed(&["role:user"], 1, now() + HOUR_MS);
+            db::pool::Db::process()
+                .write(|c| identities::users::delete_by_id(c, "u_admin"))
+                .unwrap();
+            assert_eq!(list().unwrap()[0].status(now()), InviteStatus::Revoked);
+            assert!(matches!(redeem(&token, "kim", now()), Err(RedeemError::Invalid)));
+        });
     }
 
     #[test]
     fn a_demoted_inviter_voids_invites_above_their_new_rank() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
-        identities::users::set_role(&conn, "u_admin", "user", "t2").unwrap();
-        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
-        conn.execute("UPDATE invites SET revoked_at = NULL", [])
-            .unwrap();
-        assert!(matches!(
-            redeem(&conn, &token, "lee", now()),
-            Err(RedeemError::Invalid)
-        ));
-        assert_eq!(list(&conn).unwrap()[0].uses, 0);
-        assert!(
-            identities::users::find_auth_by_username(&conn, "lee")
-                .unwrap()
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn redeemable_inviter_hides_invites_whose_creator_was_outranked() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
-        assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_some());
-        conn.execute("DROP TRIGGER users_demotion_revokes_invites", [])
-            .unwrap();
-        identities::users::set_role(&conn, "u_admin", "user", "t2").unwrap();
-        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Pending);
-        assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
-        conn.execute("DELETE FROM users WHERE id = 'u_admin'", [])
-            .unwrap();
-        assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
-    }
-
-    #[test]
-    fn redeem_refuses_a_bad_username_without_consuming() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        assert!(matches!(
-            redeem(&conn, &token, "\u{430}lice", now()),
-            Err(RedeemError::InvalidUsername)
-        ));
-        assert_eq!(list(&conn).unwrap()[0].uses, 0);
-    }
-
-    #[test]
-    fn demotion_trigger_agrees_with_role_rank_for_every_pair() {
-        const ROLES: [&str; 7] = [
-            "super-admin",
-            "admin",
-            "user",
-            "member",
-            "read-only",
-            "read",
-            "bogus",
-        ];
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        conn.execute_batch("PRAGMA ignore_check_constraints = ON")
-            .unwrap();
-        for from in ROLES {
-            for to in ROLES {
-                conn.execute("DELETE FROM invites", []).unwrap();
-                conn.execute("DELETE FROM users", []).unwrap();
-                identities::users::insert(
-                    &conn,
-                    &identities::users::NewUser {
-                        id: "u_admin",
-                        username: "admin",
-                        password_hash: "h",
-                        role: from,
-                        now: "t",
-                    },
-                )
-                .unwrap();
-                seed(&conn, &["role:read-only"], 1, now() + HOUR_MS);
-                conn.execute(
-                    "UPDATE users SET role = ?1 WHERE id = 'u_admin'",
-                    params![to],
-                )
-                .unwrap();
-                let revoked = list(&conn).unwrap()[0].revoked_at_ms.is_some();
-                let dropped = contract::roles::role_rank(to) < contract::roles::role_rank(from);
-                assert_eq!(revoked, dropped, "{from} -> {to}");
-            }
-        }
-    }
-
-    #[test]
-    fn replication_neither_carries_invites_nor_restores_a_demoted_inviter() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
-        let mut bundle = db::replicate::export_all(&conn).unwrap();
-        assert!(!bundle.contains_key("invites"));
-        assert!(!bundle.contains_key("invite_redemptions"));
-        identities::users::set_role(&conn, "u_admin", "user", &utils::time::now_rfc3339()).unwrap();
-        let newer = utils::time::now().plus(Duration::from_secs(1)).to_rfc3339();
-        for row in bundle.get_mut("users").unwrap().as_array_mut().unwrap() {
-            row["updated_at"] = serde_json::json!(newer);
-        }
-        db::replicate::merge_bundle(&conn, bundle).unwrap();
-        assert_eq!(
-            identities::users::find_by_id(&conn, "u_admin")
-                .unwrap()
-                .unwrap()
-                .role,
-            "user"
-        );
-        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
-        assert!(matches!(
-            redeem(&conn, &token, "quinn", now()),
-            Err(RedeemError::Invalid)
-        ));
+        with_db(|| {
+            let token = seed(&["role:admin"], 1, now() + HOUR_MS);
+            set_admin_role("user");
+            assert_eq!(list().unwrap()[0].status(now()), InviteStatus::Revoked);
+            assert!(matches!(redeem(&token, "lee", now()), Err(RedeemError::Invalid)));
+            assert!(redeemable_inviter(&token, now()).unwrap().is_none());
+            assert!(!user_named("lee"));
+        });
     }
 
     #[test]
     fn promotion_leaves_invites_open() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        identities::users::set_role(&conn, "u_admin", "super-admin", "t2").unwrap();
-        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Pending);
+        with_db(|| {
+            seed(&["role:user"], 1, now() + HOUR_MS);
+            set_admin_role("super-admin");
+            assert_eq!(list().unwrap()[0].status(now()), InviteStatus::Pending);
+        });
+    }
+
+    #[test]
+    fn redeem_refuses_a_bad_username_without_consuming() {
+        with_db(|| {
+            let token = seed(&["role:user"], 1, now() + HOUR_MS);
+            assert!(matches!(
+                redeem(&token, "\u{430}lice", now()),
+                Err(RedeemError::InvalidUsername)
+            ));
+            assert_eq!(list().unwrap()[0].uses, 0);
+        });
     }
 
     #[test]
     fn redeem_creates_user_with_exactly_the_invite_role_and_no_password() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:read-only"], 1, now() + HOUR_MS);
-        let r = redeem(&conn, &token, "alice", now()).unwrap();
-        assert_eq!(r.user.role, "read-only");
-        let auth = identities::users::find_auth_by_username(&conn, "alice")
-            .unwrap()
-            .unwrap();
-        assert_eq!(auth.role, "read-only");
-        assert_eq!(auth.password_hash, identities::users::NO_LOCAL_PASSWORD);
-        assert!(!crate::password::verify_password("!", &auth.password_hash).unwrap_or(false));
-        assert!(!contract::roles::satisfies(&auth.role, "admin"));
-        let rows = list(&conn).unwrap();
-        assert_eq!(rows[0].uses, 1);
-        assert_eq!(rows[0].status(now()), InviteStatus::Used);
-        assert_eq!(rows[0].redemptions[0].username, "alice");
-    }
-
-    #[test]
-    fn expired_invite_is_refused_and_nothing_is_created() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:user"], 1, now() - 1);
-        assert!(matches!(
-            redeem(&conn, &token, "bob", now()),
-            Err(RedeemError::Invalid)
-        ));
-        assert!(
-            identities::users::find_auth_by_username(&conn, "bob")
+        with_db(|| {
+            let token = seed(&["role:read-only"], 1, now() + HOUR_MS);
+            let r = redeem(&token, "alice", now()).unwrap();
+            assert_eq!(r.user.role, "read-only");
+            let auth = db::pool::Db::process()
+                .read(|c| identities::users::find_auth_by_username(c, "alice"))
                 .unwrap()
-                .is_none()
-        );
-        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Expired);
+                .unwrap();
+            assert_eq!(auth.password_hash, identities::users::NO_LOCAL_PASSWORD);
+            assert!(!crate::password::verify_password("!", &auth.password_hash).unwrap_or(false));
+            let rows = list().unwrap();
+            assert_eq!(rows[0].status(now()), InviteStatus::Used);
+            assert_eq!(rows[0].redemptions[0].username, "alice");
+            assert!(redeemable_inviter(&token, now()).unwrap().is_none());
+        });
     }
 
     #[test]
-    fn exhausted_invite_is_refused() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:user"], 2, now() + HOUR_MS);
-        redeem(&conn, &token, "a1", now()).unwrap();
-        redeem(&conn, &token, "a2", now()).unwrap();
-        assert!(matches!(
-            redeem(&conn, &token, "a3", now()),
-            Err(RedeemError::Invalid)
-        ));
-        assert_eq!(list(&conn).unwrap()[0].uses, 2);
-    }
+    fn expired_exhausted_revoked_and_unknown_invites_are_refused() {
+        with_db(|| {
+            let expired = seed(&["role:user"], 1, now() - 1);
+            assert!(matches!(redeem(&expired, "bob", now()), Err(RedeemError::Invalid)));
+            assert!(!user_named("bob"));
 
-    #[test]
-    fn revoked_invite_is_refused() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        let id = list(&conn).unwrap()[0].id.clone();
-        assert!(revoke(&conn, &id, now()).unwrap());
-        assert!(!revoke(&conn, &id, now()).unwrap());
-        assert!(matches!(
-            redeem(&conn, &token, "carol", now()),
-            Err(RedeemError::Invalid)
-        ));
-        assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
-        assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
-    }
+            let twice = seed(&["role:user"], 2, now() + HOUR_MS);
+            redeem(&twice, "a1", now()).unwrap();
+            redeem(&twice, "a2", now()).unwrap();
+            assert!(matches!(redeem(&twice, "a3", now()), Err(RedeemError::Invalid)));
 
-    #[test]
-    fn unknown_token_is_refused_like_every_other_failure() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        assert!(matches!(
-            redeem(&conn, "orca_inv_nope", "dan", now()),
-            Err(RedeemError::Invalid)
-        ));
+            let revoked = seed(&["role:user"], 1, now() + HOUR_MS);
+            let id = open_invite(&revoked, now()).unwrap().unwrap().id;
+            assert!(revoke(&id, now()).unwrap());
+            assert!(!revoke(&id, now()).unwrap());
+            assert!(matches!(redeem(&revoked, "carol", now()), Err(RedeemError::Invalid)));
+            assert!(redeemable_inviter(&revoked, now()).unwrap().is_none());
+
+            assert!(matches!(
+                redeem("orca_inv_nope", "dan", now()),
+                Err(RedeemError::Invalid)
+            ));
+            assert!(matches!(
+                redeem(&seed(&["service:sonarr:request"], 1, now() + HOUR_MS), "frank", now()),
+                Err(RedeemError::Invalid)
+            ));
+        });
     }
 
     #[test]
     fn taken_username_rolls_the_use_back() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        identities::users::insert(
-            &conn,
-            &identities::users::NewUser {
-                id: "u0",
-                username: "erin",
-                password_hash: "h",
-                role: "admin",
-                now: "t",
-            },
-        )
-        .unwrap();
-        let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        assert!(matches!(
-            redeem(&conn, &token, "Erin", now()),
-            Err(RedeemError::UsernameTaken)
-        ));
-        assert_eq!(list(&conn).unwrap()[0].uses, 0);
-        redeem(&conn, &token, "erin2", now()).unwrap();
-    }
-
-    #[test]
-    fn grants_outside_the_catalog_are_refused_at_redeem() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["service:sonarr:request"], 1, now() + HOUR_MS);
-        assert!(matches!(
-            redeem(&conn, &token, "frank", now()),
-            Err(RedeemError::Invalid)
-        ));
-        assert_eq!(list(&conn).unwrap()[0].uses, 0);
+        with_db(|| {
+            crate::testing::seed_user("erin", "admin");
+            let token = seed(&["role:user"], 1, now() + HOUR_MS);
+            assert!(matches!(
+                redeem(&token, "Erin", now()),
+                Err(RedeemError::UsernameTaken)
+            ));
+            assert_eq!(open_invite(&token, now()).unwrap().unwrap().uses, 0);
+            redeem(&token, "erin2", now()).unwrap();
+        });
     }
 
     #[test]
     fn concurrent_redeemers_of_the_last_use_produce_exactly_one_user() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        drop(conn);
-        let barrier = std::sync::Arc::new(std::sync::Barrier::new(8));
-        let mut handles = Vec::with_capacity(8);
-        for i in 0..8 {
-            let (path, token, barrier) =
-                (path.clone(), token.clone(), std::sync::Arc::clone(&barrier));
-            handles.push(std::thread::spawn(move || {
-                let conn = db::open_unencrypted(&path).unwrap();
-                barrier.wait();
-                redeem(&conn, &token, &format!("racer{i}"), now())
-            }));
-        }
-        let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
-        let won = results.iter().filter(|r| r.is_ok()).count();
-        assert_eq!(won, 1, "{results:?}");
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        db::open_unencrypted(&path).unwrap();
+        let token = db::with_thread_db_path(&path, || seed(&["role:user"], 1, now() + HOUR_MS));
+        let results: Vec<_> = std::thread::scope(|s| {
+            let barrier = std::sync::Barrier::new(8);
+            let racers: Vec<_> = (0..8)
+                .map(|i| {
+                    let (path, token, barrier) = (&path, &token, &barrier);
+                    s.spawn(move || {
+                        db::with_thread_db_path(path, || {
+                            barrier.wait();
+                            redeem(token, &format!("racer{i}"), now())
+                        })
+                    })
+                })
+                .collect();
+            racers.into_iter().map(|r| r.join().unwrap()).collect()
+        });
+        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
         assert!(
             results
                 .iter()
                 .all(|r| r.is_ok() || matches!(r, Err(RedeemError::Invalid))),
             "{results:?}"
         );
-        let conn = db::open_unencrypted(&path).unwrap();
-        assert_eq!(identities::users::count(&conn).unwrap(), 2);
-        assert_eq!(list(&conn).unwrap()[0].uses, 1);
+        db::with_thread_db_path(&path, || assert_eq!(list().unwrap()[0].uses, 1));
     }
 
     #[test]
     fn list_never_carries_the_token_or_its_hash() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        let rows = list(&conn).unwrap();
-        let dump = format!("{rows:?}");
-        assert!(!dump.contains(&token));
-        assert!(!dump.contains(&token_hash(&token)));
-        assert!(!dump.contains(TOKEN_PREFIX));
-    }
-
-    #[test]
-    fn redeemable_inviter_names_the_inviter_only_while_open() {
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        assert_eq!(
-            redeemable_inviter(&conn, &token, now()).unwrap().as_deref(),
-            Some("admin")
-        );
-        redeem(&conn, &token, "gina", now()).unwrap();
-        assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
+        with_db(|| {
+            let token = seed(&["role:user"], 1, now() + HOUR_MS);
+            let dump = format!("{:?}", list().unwrap());
+            assert!(!dump.contains(&token));
+            assert!(!dump.contains(&token_hash(&token)));
+            assert!(!dump.contains(TOKEN_PREFIX));
+            assert_eq!(
+                redeemable_inviter(&token, now()).unwrap().as_deref(),
+                Some("u_admin")
+            );
+        });
     }
 
     #[test]

@@ -359,12 +359,8 @@ fn answerable(code: &str) -> Result<LoginApproval> {
 }
 
 fn second_factor_settled(approver_session: &str, user_id: &str, role: &str) -> Result<()> {
-    let needs = Db::process().read(|conn| {
-        Ok(
-            crate::second_factor::SecondFactorPolicy::load(conn).covers(role)
-                && crate::second_factor::enrolled(conn, user_id)?,
-        )
-    })?;
+    let needs = crate::second_factor::SecondFactorPolicy::load().covers(role)
+        && crate::second_factor::enrolled(user_id)?;
     if needs && !contract::transport::fresh_factors(approver_session).second_factor {
         return Err(OrcaError::forbidden(
             "prove your second factor in this browser, then approve again",
@@ -465,7 +461,7 @@ pub(crate) fn start_within(
     declared: Option<LoginClient>,
     ttl: Duration,
 ) -> Result<OrcaSession> {
-    Db::process().read(|conn| crate::signin::host_sign_in_allowed(conn, ctx))?;
+    crate::signin::host_sign_in_allowed(ctx)?;
     let client = declared.unwrap_or_else(|| LoginClient::of(ctx));
     let (code, poll_secret, row) = open(client, ttl)?;
     let prompt = LoginApprovalPrompt {
@@ -496,7 +492,7 @@ pub(crate) fn start_within(
 }
 
 pub(crate) async fn wait(ctx: &ToolCtx, code: &str, poll_secret: &str) -> Result<OrcaSession> {
-    Db::process().read(|conn| crate::signin::host_sign_in_allowed(conn, ctx))?;
+    crate::signin::host_sign_in_allowed(ctx)?;
     let approved = approved_session(&code_hash(code), poll_secret).await?;
     let (Some(user_id), Some(sid)) = (
         approved.user_id,

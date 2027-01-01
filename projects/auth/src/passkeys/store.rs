@@ -2,7 +2,6 @@ use anyhow::Result;
 use contract::OrcaError;
 use db::consistent::{Cell, Consistent, DeleteSeal, WriteOutcome};
 use db::table::Table;
-use rusqlite::{OptionalExtension, params};
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -40,29 +39,22 @@ pub struct StoredPasskey {
 
 type Passkeys = Consistent<StoredPasskey>;
 
+#[orca::object(table = "passkey_verified_counts")]
+#[derive(Debug, Clone)]
+pub struct VerifiedCount {
+    #[orca(key)]
+    pub passkey_id: String,
+    pub sign_count: u32,
+}
+
 pub fn verified_here(id: &str) -> Result<Option<u32>> {
-    let id = id.to_owned();
-    db::pool::Db::process().read(move |conn| {
-        let count = conn
-            .query_row(
-                "SELECT sign_count FROM passkey_verified_counts WHERE passkey_id = ?1",
-                params![id],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()?;
-        Ok(count.map(u32::try_from).transpose()?)
-    })
+    Ok(Table::<VerifiedCount>::get(id)?.map(|row| row.sign_count))
 }
 
 pub fn note_verified(id: &str, sign_count: u32) -> Result<()> {
-    let id = id.to_owned();
-    db::pool::Db::process().write(move |conn| {
-        conn.execute(
-            "INSERT INTO passkey_verified_counts (passkey_id, sign_count) VALUES (?1, ?2)
-             ON CONFLICT(passkey_id) DO UPDATE SET sign_count = excluded.sign_count",
-            params![id, sign_count],
-        )?;
-        Ok(())
+    Table::<VerifiedCount>::upsert(&VerifiedCount {
+        passkey_id: id.to_owned(),
+        sign_count,
     })
 }
 
@@ -176,7 +168,7 @@ const MAX_FIRST_SEEN_SIGN_COUNT: i64 = 1_000_000;
 const MAX_SIGN_COUNT_STEP: i64 = 1_000;
 
 fn seal_holds(
-    conn: &rusqlite::Connection,
+    conn: &db::Conn,
     before: Option<&StoredPasskey>,
     row: &StoredPasskey,
 ) -> bool {
@@ -192,7 +184,7 @@ fn seal_holds(
             .is_ok_and(|message| db::seal::seal_holds(conn, &row.sealed_by, &message, &row.seal))
 }
 
-fn owner_is_a_user(conn: &rusqlite::Connection, user_id: &str) -> bool {
+fn owner_is_a_user(conn: &db::Conn, user_id: &str) -> bool {
     identities::users::find_by_id(conn, user_id).is_ok_and(|found| found.is_some())
 }
 
@@ -256,31 +248,14 @@ pub fn delete(id: &str) -> Result<bool> {
     };
     let deleted = Passkeys::sealed_delete(&id, seal)? == WriteOutcome::Applied;
     if deleted {
-        let id = id.to_owned();
-        db::pool::Db::process().write(move |conn| {
-            conn.execute(
-                "DELETE FROM passkey_verified_counts WHERE passkey_id = ?1",
-                params![id],
-            )?;
-            Ok(())
-        })?;
+        Table::<VerifiedCount>::delete(id)?;
     }
     Ok(deleted)
 }
 
 pub fn user_handle(user_id: &str) -> Result<Vec<u8>> {
-    let user_id = user_id.to_owned();
-    db::pool::Db::process()
-        .read(move |conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT user_handle FROM users WHERE id = ?1",
-                    params![user_id],
-                    |r| r.get::<_, Option<Vec<u8>>>(0),
-                )
-                .optional()?
-                .flatten())
-        })?
+    Table::<identities::users::ReplicaUser>::get(user_id)?
+        .and_then(|user| user.user_handle)
         .ok_or_else(|| OrcaError::not_found("no such user").into())
 }
 

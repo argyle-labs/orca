@@ -2,7 +2,6 @@ use contract::api::Mutation;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
-use rusqlite::Connection;
 use utils::BoxFuture;
 use utils::id::Id;
 
@@ -64,7 +63,7 @@ fn caller_id(ctx: &ToolCtx) -> anyhow::Result<String> {
         .ok_or_else(|| OrcaError::unauthorized("profiles belong to a signed-in user").into())
 }
 
-fn of_user(conn: &Connection, user_id: &str) -> anyhow::Result<Vec<OrcaProfile>> {
+fn of_user(user_id: &str) -> anyhow::Result<Vec<OrcaProfile>> {
     let active = namespace::profiles::get_active(user_id)?;
     namespace::profiles::list_for_user(user_id)?
         .into_iter()
@@ -89,8 +88,7 @@ fn of_user(conn: &Connection, user_id: &str) -> anyhow::Result<Vec<OrcaProfile>>
 }
 
 fn one_of(user_id: &str, id: &Id) -> anyhow::Result<OrcaProfile> {
-    db::pool::Db::process()
-        .read(|conn| of_user(conn, user_id))?
+    of_user(user_id)?
         .into_iter()
         .find(|p| p.id == *id)
         .ok_or_else(|| {
@@ -120,7 +118,7 @@ impl ResourceStore<Self> for OrcaProfile {
         Box::pin(async move {
             let user_id = caller_id(ctx)?;
             Ok((
-                db::pool::Db::process().read(|conn| of_user(conn, &user_id))?,
+                of_user(&user_id)?,
                 Vec::new(),
             ))
         })

@@ -380,7 +380,7 @@ where
     let counted_key = key.clone();
     let (generation, resolved, fresh) = db::pool::Db::process()
         .read_async(move |conn| {
-            let generation = auth::credential_generation::current(conn)?;
+            let generation = auth::credential_generation::current()?;
             if let Some(hit) = cached
                 && hit.generation == generation
             {
@@ -525,7 +525,7 @@ async fn try_token_auth(token: &str) -> Option<ResolvedCredential> {
         let id = id.clone();
         let last_used = now.to_rfc3339();
         touch_in_background(key, move |conn| {
-            auth::api_tokens::touch(conn, &id, &last_used)
+            auth::api_tokens::touch(&id, &last_used)
         });
     }
     Some(resolved)
@@ -544,7 +544,7 @@ fn resolve_token_hash_with(
     hash: &str,
     now: utils::time::Timestamp,
 ) -> Option<ResolvedCredential> {
-    let row = auth::api_tokens::find_by_hash(conn, hash).ok()??;
+    let row = auth::api_tokens::find_by_hash(hash).ok()??;
     let expires_at = row
         .expires_at
         .as_deref()
@@ -589,7 +589,7 @@ pub(crate) fn caller_from_token(token: &str) -> Option<contract::CallerIdentity>
     if let AuthKind::Token { id, .. } = &resolved.ident.kind {
         let id = id.clone();
         let last_used = now.to_rfc3339();
-        let touch = move |conn: &db::Conn| auth::api_tokens::touch(conn, &id, &last_used);
+        let touch = move |conn: &db::Conn| auth::api_tokens::touch(&id, &last_used);
         if tokio::runtime::Handle::try_current().is_ok() {
             let key = format!("token:{}", sha256_hex(token.as_bytes()));
             touch_in_background(key, touch);
@@ -1382,7 +1382,6 @@ mod tests {
         let id = utils::id::new();
         write(|conn| {
             auth::api_tokens::insert(
-                conn,
                 &auth::api_tokens::NewApiToken {
                     id: &id,
                     name: "test-token",
@@ -1942,7 +1941,7 @@ mod tests {
 
         assert_eq!(status_with("authorization", bearer()).await, StatusCode::OK);
         assert_eq!(status_with("authorization", bearer()).await, StatusCode::OK);
-        assert!(write(|conn| auth::api_tokens::revoke(conn, &id)));
+        assert!(write(|_| auth::api_tokens::revoke(&id)));
         assert_eq!(
             status_with("authorization", bearer()).await,
             StatusCode::UNAUTHORIZED
@@ -2057,13 +2056,13 @@ mod tests {
             .to_rfc3339();
         let sid = insert_session(&uid, &expires);
         let token_id = insert_token("admin", "unused_hash", None);
-        let generation = || write(auth::credential_generation::current);
+        let generation = || write(|_| auth::credential_generation::current());
         let start = generation();
 
         let now = utils::time::now_rfc3339();
         auth::sessions::touch(&sid, &now, &expires).unwrap();
         write(|conn| {
-            auth::api_tokens::touch(conn, &token_id, &now)?;
+            auth::api_tokens::touch(&token_id, &now)?;
             identities::users::set_email(conn, &uid, None, &now)
         });
         assert_eq!(generation(), start);

@@ -8,3 +8,29 @@ pub fn member_pki() -> Result<PathBuf> {
     }
     Ok(pki)
 }
+
+#[cfg(test)]
+pub fn with_db<R>(f: impl FnOnce() -> R) -> R {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("orca.db");
+    db::open_unencrypted(&path).expect("migrate the test db");
+    db::with_thread_db_path(&path, f)
+}
+
+#[cfg(test)]
+pub fn seed_user(id: &str, role: &str) {
+    db::pool::Db::process()
+        .write(|c| {
+            identities::users::insert(
+                c,
+                &identities::users::NewUser {
+                    id,
+                    username: id,
+                    password_hash: "h",
+                    role,
+                    now: "t",
+                },
+            )
+        })
+        .expect("seed user");
+}

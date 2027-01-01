@@ -283,10 +283,8 @@ fn account(unit: &Id, name: &str, provider: &str, secret: &str) -> Account {
 fn fixture(tag: &str) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
-    let conn = db::open_unencrypted(&path).unwrap();
+    db::open_unencrypted(&path).unwrap();
     let secret = format!("acct-secret-{tag}");
-    secrets::upsert(&conn, &secret, "inline", "", None).unwrap();
-    secrets::write_inline_value(&conn, &secret, ORIGINAL).unwrap();
 
     let owner_unit = id();
     let consumer_unit = id();
@@ -302,18 +300,23 @@ fn fixture(tag: &str) -> Fixture {
     contract::account::register_provider(Arc::<FakeProvider>::clone(&consumer));
 
     let main = account(&owner_unit, "api", owner.name(), &secret);
-    store::insert(&conn, &main).unwrap();
-    store::insert_holder(
-        &conn,
-        &AccountHolder {
+    db::with_thread_db_path(&path, || {
+        db::pool::Db::process()
+            .write(|c| {
+                secrets::upsert(c, &secret, "inline", "", None)?;
+                secrets::write_inline_value(c, &secret, ORIGINAL)
+            })
+            .unwrap();
+        store::insert(&main).unwrap();
+        store::insert_holder(&AccountHolder {
             account_id: main.id.clone(),
             consumer_unit_id: consumer_unit,
             provider: consumer.name().to_owned(),
             setting: SETTING.to_owned(),
             created_at: utils::time::Timestamp::at_unix_millis(0),
-        },
-    )
-    .unwrap();
+        })
+        .unwrap();
+    });
     Fixture {
         _dir: dir,
         path,
@@ -347,9 +350,7 @@ impl Fixture {
     }
 
     fn journal(&self) -> Vec<store::Rotation> {
-        db::pool::Db::process()
-            .read(|c| store::rotations_of(c, &self.account.id))
-            .unwrap()
+        store::rotations_of(&self.account.id).unwrap()
     }
 
     fn assert_restored(&self) {
@@ -606,12 +607,7 @@ async fn a_provider_error_never_carries_the_value_or_its_encodings() {
 async fn an_unrecorded_holder_blocks_rotation() {
     let f = fixture("unbound");
     db::with_db_path(f.path.clone(), async {
-        db::pool::Db::process()
-            .write(|c| {
-                c.execute("DELETE FROM account_holders", [])?;
-                Ok(())
-            })
-            .unwrap();
+        assert!(store::delete_holder(&f.account.id, &f.consumer.holds.as_ref().unwrap().1, SETTING).unwrap());
         let err = rotate::rotate(f.account.clone(), false).await.unwrap_err();
         assert!(
             err.to_string().contains("no holder binding records it"),
@@ -670,28 +666,22 @@ async fn a_cancelled_request_does_not_abandon_the_rotation() {
 async fn recover_finishes_an_interrupted_rotation() {
     let f = fixture("recover");
     db::with_db_path(f.path.clone(), async {
-        let rotation = db::pool::Db::process()
-            .tx(|c| store::begin_rotation(c, &f.account, 0))
-            .unwrap();
+        let rotation = store::begin_rotation(&f.account, 0).unwrap();
         crate::secrets::put_secret(&f.account.secret_ref, "half-rotated-value")
             .await
             .unwrap();
         f.owner
             .seed(&owner_key(&f.account.unit_id, "api"), "half-rotated-value");
-        db::pool::Db::process()
-            .write(|c| {
-                store::record_rotation(
-                    c,
-                    &rotation.id,
-                    store::RotationJournalEntry {
-                        step: store::JournalStep::Applied,
-                        status: JournalStatus::Running,
-                        error: None,
-                    },
-                    1,
-                )
-            })
-            .unwrap();
+        store::record_rotation(
+            &rotation.id,
+            store::RotationJournalEntry {
+                step: store::JournalStep::Applied,
+                status: JournalStatus::Running,
+                error: None,
+            },
+            1,
+        )
+        .unwrap();
         assert!(rotate::rotate(f.account.clone(), false).await.is_err());
         let report = rotate::recover(&f.account).await.unwrap();
         assert_eq!(report.status, RotateStatus::Recovered, "{report:?}");
