@@ -17,10 +17,10 @@ pub use reconcile::{
 pub mod seam;
 pub use seam::{
     AddRequest, BlocklistRequest, Collection, CollectionDelete, CollectionKind, CollectionQuery,
-    CollectionSet, DedupeRequest, GrabRequest, ImportRequest, LibraryEntry, LibraryServer,
+    CollectionSet, DedupeRequest, GrabRequest, ImportRequest, LibraryEntry,
     LibraryState, MaintenanceChange, MaintenanceReport, MediaScanRequest, Metadata, MetadataSet,
     ParityEntry, ParityRequest, QualityPolicy, ReleaseRef, RenumberRequest, RequestState,
-    RequestStatus, Requester, Scope, SearchHit, SeriesAuditRequest, SeriesGapReport, SkipRequest,
+    RequestStatus, Scope, SearchHit, SeriesAuditRequest, SeriesGapReport, SkipRequest,
     WantedSearchRequest, series_audit_from_units,
 };
 
@@ -743,6 +743,9 @@ pub trait MediaBackend: Send + Sync {
             self.name().into(),
             MediaCapability::LibraryState,
         ))
+    }
+    fn unrequestable(&self, _identity: &MediaIdentity) -> Option<String> {
+        None
     }
     async fn want(&self, _req: &AddRequest) -> Result<RequestStatus, MediaError> {
         Err(MediaError::Unsupported(

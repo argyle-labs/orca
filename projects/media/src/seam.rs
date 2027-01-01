@@ -1,7 +1,5 @@
 use crate::{MediaError, MediaIdentity, MediaMutation, MediaType, MediaUnit, NumberRange};
 use std::collections::BTreeMap;
-use std::sync::{Arc, LazyLock, RwLock};
-use utils::sync::RwLockExt;
 
 #[orca_macros::object(
     aliases = snake,
@@ -87,7 +85,7 @@ pub struct RequestStatus {
 #[orca_macros::object(
     aliases = snake,
     eq,
-    description = "Args for [`Requester::add`] / [`crate::MediaBackend::want`] — add/monitor an item by identity under a policy.",
+    description = "Args for [`crate::MediaBackend::want`] — add/monitor an item by identity under a policy.",
 )]
 pub struct AddRequest {
     pub identity: MediaIdentity,
@@ -496,130 +494,6 @@ pub fn series_audit_from_units(
         .collect()
 }
 
-#[orca_macros::seam]
-pub trait Requester: Send + Sync {
-    fn name(&self) -> &str;
-    fn media_type(&self) -> MediaType;
-
-    async fn add(&self, req: &AddRequest) -> Result<RequestStatus, MediaError>;
-
-    fn unrequestable(&self, _identity: &MediaIdentity) -> Option<String> {
-        None
-    }
-
-    async fn search(&self, identity: &MediaIdentity) -> Result<Vec<SearchHit>, MediaError>;
-
-    async fn status(&self, identity: &MediaIdentity) -> Result<RequestStatus, MediaError>;
-
-    async fn blocklist(
-        &self,
-        identity: &MediaIdentity,
-        release: &ReleaseRef,
-    ) -> Result<RequestStatus, MediaError>;
-
-    async fn import_trigger(&self, identity: &MediaIdentity) -> Result<MediaMutation, MediaError>;
-}
-
-#[orca_macros::seam]
-pub trait LibraryServer: Send + Sync {
-    fn name(&self) -> &str;
-    fn media_type(&self) -> MediaType;
-
-    async fn scan(&self, scope: &Scope) -> Result<MediaMutation, MediaError>;
-
-    async fn collection_get(&self, id: &str) -> Result<Collection, MediaError>;
-
-    async fn collection_set(&self, collection: &Collection) -> Result<MediaMutation, MediaError>;
-
-    async fn metadata_get(&self, identity: &MediaIdentity) -> Result<Metadata, MediaError>;
-
-    async fn metadata_set(&self, metadata: &Metadata) -> Result<MediaMutation, MediaError>;
-
-    async fn library_state(&self, scope: &Scope) -> Result<LibraryState, MediaError>;
-}
-
-static REQUESTERS: LazyLock<RwLock<Vec<Arc<dyn Requester>>>> =
-    LazyLock::new(|| RwLock::new(Vec::new()));
-static SERVERS: LazyLock<RwLock<Vec<Arc<dyn LibraryServer>>>> =
-    LazyLock::new(|| RwLock::new(Vec::new()));
-
-pub fn register_requester(r: Arc<dyn Requester>) {
-    let mut g = REQUESTERS.write_now();
-    let (name, ty) = (r.name().to_owned(), r.media_type());
-    if let Some(slot) = g
-        .iter_mut()
-        .find(|b| b.name() == name && b.media_type() == ty)
-    {
-        *slot = r;
-    } else {
-        g.push(r);
-    }
-}
-
-pub fn register_server(s: Arc<dyn LibraryServer>) {
-    let mut g = SERVERS.write_now();
-    let (name, ty) = (s.name().to_owned(), s.media_type());
-    if let Some(slot) = g
-        .iter_mut()
-        .find(|b| b.name() == name && b.media_type() == ty)
-    {
-        *slot = s;
-    } else {
-        g.push(s);
-    }
-}
-
-pub fn requesters_for(media_type: MediaType) -> Vec<Arc<dyn Requester>> {
-    REQUESTERS
-        .read_now()
-        .iter()
-        .filter(|b| b.media_type() == media_type)
-        .cloned()
-        .collect()
-}
-
-pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn LibraryServer>> {
-    SERVERS
-        .read_now()
-        .iter()
-        .filter(|b| b.media_type() == media_type)
-        .cloned()
-        .collect()
-}
-
-pub fn requester(name: &str, media_type: MediaType) -> Option<Arc<dyn Requester>> {
-    REQUESTERS
-        .read_now()
-        .iter()
-        .find(|b| b.name() == name && b.media_type() == media_type)
-        .cloned()
-}
-
-pub fn server(name: &str, media_type: MediaType) -> Option<Arc<dyn LibraryServer>> {
-    SERVERS
-        .read_now()
-        .iter()
-        .find(|b| b.name() == name && b.media_type() == media_type)
-        .cloned()
-}
-
-pub fn deregister(name: &str) -> usize {
-    let mut removed = 0;
-    {
-        let mut g = REQUESTERS.write_now();
-        let before = g.len();
-        g.retain(|b| b.name() != name);
-        removed += before - g.len();
-    }
-    {
-        let mut g = SERVERS.write_now();
-        let before = g.len();
-        g.retain(|b| b.name() != name);
-        removed += before - g.len();
-    }
-    removed
-}
-
 pub const CONFORMANCE: &str = "\
 The checklist every adapter PR (#498, #504–#509, …) must satisfy. Kept in
 source so it travels with the seam and can be linked from each adapter PR.
@@ -628,8 +502,7 @@ Adapters implement [`crate::MediaBackend`] and register it with
 `Plugin::media`; every verb below is a default-`Unsupported` method the
 adapter overrides and advertises as a [`crate::MediaCapability`]. Core
 exposes each verb generically, so an adapter needs no bespoke tool for
-anything the seam covers. [`Requester`] / [`LibraryServer`] describe the same
-verb sets for in-process registration.
+anything the seam covers.
 
 Every adapter conforms iff:
 1. It exposes seam-covered functionality ONLY through the trait — no bespoke
@@ -657,143 +530,3 @@ A library server (`served_by`) additionally conforms iff:
 4. A backend advertising `units` gets `series_audit` for free; override it
    only when the backend knows series sizes or numbering the units do not carry.
 ";
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ExternalId;
-
-    fn id(title: &str, isbn: &str) -> MediaIdentity {
-        MediaIdentity {
-            title: title.into(),
-            year: None,
-            external_ids: vec![ExternalId {
-                source: "isbn".into(),
-                id: isbn.into(),
-            }],
-            series: None,
-        }
-    }
-
-    struct FakeReq;
-    #[orca_macros::seam]
-    impl Requester for FakeReq {
-        fn name(&self) -> &'static str {
-            "fake"
-        }
-        fn media_type(&self) -> MediaType {
-            MediaType::Ebooks
-        }
-        async fn add(&self, req: &AddRequest) -> Result<RequestStatus, MediaError> {
-            Ok(RequestStatus {
-                identity: req.identity.clone(),
-                state: RequestState::Wanted,
-                active_release: None,
-                detail: None,
-            })
-        }
-        async fn search(&self, _identity: &MediaIdentity) -> Result<Vec<SearchHit>, MediaError> {
-            Ok(vec![])
-        }
-        async fn status(&self, identity: &MediaIdentity) -> Result<RequestStatus, MediaError> {
-            Ok(RequestStatus {
-                identity: identity.clone(),
-                state: RequestState::Imported,
-                active_release: None,
-                detail: None,
-            })
-        }
-        async fn blocklist(
-            &self,
-            identity: &MediaIdentity,
-            _release: &ReleaseRef,
-        ) -> Result<RequestStatus, MediaError> {
-            Ok(RequestStatus {
-                identity: identity.clone(),
-                state: RequestState::Searching,
-                active_release: None,
-                detail: None,
-            })
-        }
-        async fn import_trigger(
-            &self,
-            _identity: &MediaIdentity,
-        ) -> Result<MediaMutation, MediaError> {
-            Ok(MediaMutation {
-                ok: true,
-                message: None,
-            })
-        }
-    }
-
-    struct FakeSrv;
-    #[orca_macros::seam]
-    impl LibraryServer for FakeSrv {
-        fn name(&self) -> &'static str {
-            "fake-srv"
-        }
-        fn media_type(&self) -> MediaType {
-            MediaType::Ebooks
-        }
-        async fn scan(&self, _scope: &Scope) -> Result<MediaMutation, MediaError> {
-            Ok(MediaMutation {
-                ok: true,
-                message: None,
-            })
-        }
-        async fn collection_get(&self, id: &str) -> Result<Collection, MediaError> {
-            Ok(Collection {
-                id: id.into(),
-                name: "s".into(),
-                kind: CollectionKind::Series,
-                items: vec![],
-                rule: None,
-            })
-        }
-        async fn collection_set(&self, _c: &Collection) -> Result<MediaMutation, MediaError> {
-            Ok(MediaMutation {
-                ok: true,
-                message: None,
-            })
-        }
-        async fn metadata_get(&self, identity: &MediaIdentity) -> Result<Metadata, MediaError> {
-            Ok(Metadata {
-                identity: identity.clone(),
-                fields: BTreeMap::new(),
-            })
-        }
-        async fn metadata_set(&self, _m: &Metadata) -> Result<MediaMutation, MediaError> {
-            Ok(MediaMutation {
-                ok: true,
-                message: None,
-            })
-        }
-        async fn library_state(&self, _scope: &Scope) -> Result<LibraryState, MediaError> {
-            Ok(LibraryState {
-                item_count: 0,
-                items: vec![],
-            })
-        }
-    }
-
-    #[tokio::test]
-    async fn registries_dedupe_and_lookup_by_identity() {
-        register_requester(Arc::new(FakeReq));
-        register_requester(Arc::new(FakeReq));
-        register_server(Arc::new(FakeSrv));
-
-        assert_eq!(requesters_for(MediaType::Ebooks).len(), 1);
-        assert_eq!(servers_for(MediaType::Ebooks).len(), 1);
-        assert!(requester("fake", MediaType::Ebooks).is_some());
-        assert!(server("fake-srv", MediaType::Ebooks).is_some());
-        assert!(requester("fake", MediaType::Comics).is_none());
-
-        let r = requester("fake", MediaType::Ebooks).unwrap();
-        let st = r.status(&id("Dune", "9780441172719")).await.unwrap();
-        assert_eq!(st.state, RequestState::Imported);
-
-        assert_eq!(deregister("fake"), 1);
-        assert_eq!(deregister("fake-srv"), 1);
-        assert_eq!(requesters_for(MediaType::Ebooks).len(), 0);
-    }
-}

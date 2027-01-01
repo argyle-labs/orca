@@ -1,7 +1,7 @@
 use crate::identity;
-use crate::seam::{AddRequest, LibraryServer, QualityPolicy, Requester, Scope};
+use crate::seam::{AddRequest, QualityPolicy, Scope};
 use crate::search_driver::Budget;
-use crate::{MediaError, MediaIdentity, MediaType, RequestStatus};
+use crate::{MediaBackend, MediaError, MediaIdentity, MediaType, RequestStatus};
 use std::collections::HashSet;
 
 struct MatchKeys {
@@ -140,8 +140,8 @@ pub struct MediaReconcilePlan<'a> {
 
 pub async fn reconcile_series(
     plan: MediaReconcilePlan<'_>,
-    server: &dyn LibraryServer,
-    requester: &dyn Requester,
+    server: &dyn MediaBackend,
+    requester: &dyn MediaBackend,
     budget: &mut Budget,
 ) -> Result<ReconcileOutcome, MediaError> {
     let MediaReconcilePlan {
@@ -181,7 +181,7 @@ pub(crate) struct Requested {
 
 pub(crate) async fn request_gaps(
     gaps: &[MediaIdentity],
-    requester: &dyn Requester,
+    requester: &dyn MediaBackend,
     quality: &QualityPolicy,
     budget: &mut Budget,
     dry_run: bool,
@@ -235,7 +235,7 @@ pub(crate) async fn request_gaps(
             search_now: true,
             dry_run: false,
         };
-        let (status, error) = match requester.add(&req).await {
+        let (status, error) = match requester.want(&req).await {
             Ok(status) => (Some(status), None),
             Err(e) => (None, Some(e.to_string())),
         };
@@ -261,9 +261,9 @@ pub(crate) async fn request_gaps(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::seam::{Collection, LibraryEntry, LibraryState, Metadata, RequestState};
+    use crate::seam::{LibraryEntry, LibraryState, RequestState};
     use crate::search_driver::SearchPolicy;
-    use crate::{ExternalId, MediaMutation, SeriesRef};
+    use crate::{ExternalId, SeriesRef};
 
     fn isbn(title: &str, isbn: &str) -> MediaIdentity {
         MediaIdentity {
@@ -331,39 +331,18 @@ mod tests {
         owned: Vec<MediaIdentity>,
     }
     #[orca_macros::seam]
-    impl LibraryServer for Srv {
+    impl MediaBackend for Srv {
         fn name(&self) -> &'static str {
             "calibre"
         }
         fn media_type(&self) -> MediaType {
             MediaType::Ebooks
         }
-        async fn scan(&self, _s: &Scope) -> Result<MediaMutation, MediaError> {
-            Ok(MediaMutation {
-                ok: true,
-                message: None,
-            })
+        fn capabilities(&self) -> Vec<crate::MediaCapability> {
+            vec![crate::MediaCapability::ServedBy, crate::MediaCapability::LibraryState]
         }
-        async fn collection_get(&self, _id: &str) -> Result<Collection, MediaError> {
-            Err(MediaError::NotFound("x".into()))
-        }
-        async fn collection_set(&self, _c: &Collection) -> Result<MediaMutation, MediaError> {
-            Ok(MediaMutation {
-                ok: true,
-                message: None,
-            })
-        }
-        async fn metadata_get(&self, id: &MediaIdentity) -> Result<Metadata, MediaError> {
-            Ok(Metadata {
-                identity: id.clone(),
-                fields: std::collections::BTreeMap::default(),
-            })
-        }
-        async fn metadata_set(&self, _m: &Metadata) -> Result<MediaMutation, MediaError> {
-            Ok(MediaMutation {
-                ok: true,
-                message: None,
-            })
+        fn endpoint(&self) -> String {
+            String::new()
         }
         async fn library_state(&self, _s: &Scope) -> Result<LibraryState, MediaError> {
             Ok(LibraryState {
@@ -395,14 +374,23 @@ mod tests {
         }
     }
     #[orca_macros::seam]
-    impl Requester for Req {
+    impl MediaBackend for Req {
         fn name(&self) -> &'static str {
             "lazylibrarian"
         }
         fn media_type(&self) -> MediaType {
             MediaType::Ebooks
         }
-        async fn add(&self, req: &AddRequest) -> Result<RequestStatus, MediaError> {
+        fn capabilities(&self) -> Vec<crate::MediaCapability> {
+            vec![crate::MediaCapability::DownloadedBy, crate::MediaCapability::Want]
+        }
+        fn endpoint(&self) -> String {
+            String::new()
+        }
+        fn unrequestable(&self, id: &MediaIdentity) -> Option<String> {
+            (self.unrequestable == Some(id.title.as_str())).then(|| "no backend id".into())
+        }
+        async fn want(&self, req: &AddRequest) -> Result<RequestStatus, MediaError> {
             self.added.lock().unwrap().push(req.identity.title.clone());
             if self.fail == Some(req.identity.title.as_str()) {
                 return Err(MediaError::Transport("unqueueable".into()));
@@ -412,38 +400,6 @@ mod tests {
                 state: RequestState::Wanted,
                 active_release: None,
                 detail: None,
-            })
-        }
-        fn unrequestable(&self, id: &MediaIdentity) -> Option<String> {
-            (self.unrequestable == Some(id.title.as_str())).then(|| "no backend id".into())
-        }
-        async fn search(&self, _id: &MediaIdentity) -> Result<Vec<crate::SearchHit>, MediaError> {
-            Ok(vec![])
-        }
-        async fn status(&self, id: &MediaIdentity) -> Result<RequestStatus, MediaError> {
-            Ok(RequestStatus {
-                identity: id.clone(),
-                state: RequestState::Unknown,
-                active_release: None,
-                detail: None,
-            })
-        }
-        async fn blocklist(
-            &self,
-            id: &MediaIdentity,
-            _r: &crate::ReleaseRef,
-        ) -> Result<RequestStatus, MediaError> {
-            Ok(RequestStatus {
-                identity: id.clone(),
-                state: RequestState::Searching,
-                active_release: None,
-                detail: None,
-            })
-        }
-        async fn import_trigger(&self, _id: &MediaIdentity) -> Result<MediaMutation, MediaError> {
-            Ok(MediaMutation {
-                ok: true,
-                message: None,
             })
         }
     }

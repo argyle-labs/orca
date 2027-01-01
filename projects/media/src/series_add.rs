@@ -1,7 +1,7 @@
 use crate::reconcile::{GapAction, Requested, SkipReason, compute_gaps, request_gaps};
-use crate::seam::{QualityPolicy, Requester};
+use crate::seam::QualityPolicy;
 use crate::search_driver::Budget;
-use crate::{MediaError, MediaIdentity};
+use crate::{MediaBackend, MediaError, MediaIdentity};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -149,7 +149,7 @@ impl SeriesAddReport {
 pub async fn add_series(
     ids: &[String],
     manager: &dyn SeriesManager,
-    requester: &dyn Requester,
+    requester: &dyn MediaBackend,
     plan: &SeriesAddPlan,
     budget: &mut Budget,
 ) -> Result<SeriesAddReport, MediaError> {
@@ -195,7 +195,7 @@ pub async fn add_series(
 
 async fn add_and_want(
     manager: &dyn SeriesManager,
-    requester: &dyn Requester,
+    requester: &dyn MediaBackend,
     plan: &SeriesAddPlan,
     budget: &mut Budget,
     row: &mut SeriesRow,
@@ -364,7 +364,7 @@ mod tests {
     use super::*;
     use crate::seam::{AddRequest, RequestState};
     use crate::search_driver::SearchPolicy;
-    use crate::{ExternalId, MediaMutation, MediaType, ReleaseRef, RequestStatus, SearchHit};
+    use crate::{ExternalId, MediaType, RequestStatus};
     use std::collections::{BTreeMap, VecDeque};
     use std::sync::Mutex;
 
@@ -484,39 +484,26 @@ mod tests {
     }
 
     #[orca_macros::seam]
-    impl Requester for Req {
+    impl MediaBackend for Req {
         fn name(&self) -> &'static str {
             "mylar3"
         }
         fn media_type(&self) -> MediaType {
             MediaType::Comics
         }
-        async fn add(&self, req: &AddRequest) -> Result<RequestStatus, MediaError> {
+        fn capabilities(&self) -> Vec<crate::MediaCapability> {
+            vec![crate::MediaCapability::DownloadedBy, crate::MediaCapability::Want]
+        }
+        fn endpoint(&self) -> String {
+            String::new()
+        }
+        async fn want(&self, req: &AddRequest) -> Result<RequestStatus, MediaError> {
             let id = req.identity.external_ids[0].id.clone();
             self.queued.lock().unwrap().push(id.clone());
             if self.fail == Some(id.as_str()) {
                 return Err(MediaError::Transport("nope".into()));
             }
             Ok(status(&req.identity, RequestState::Wanted))
-        }
-        async fn search(&self, _id: &MediaIdentity) -> Result<Vec<SearchHit>, MediaError> {
-            Ok(vec![])
-        }
-        async fn status(&self, id: &MediaIdentity) -> Result<RequestStatus, MediaError> {
-            Ok(status(id, RequestState::Unknown))
-        }
-        async fn blocklist(
-            &self,
-            id: &MediaIdentity,
-            _r: &ReleaseRef,
-        ) -> Result<RequestStatus, MediaError> {
-            Ok(status(id, RequestState::Searching))
-        }
-        async fn import_trigger(&self, _id: &MediaIdentity) -> Result<MediaMutation, MediaError> {
-            Ok(MediaMutation {
-                ok: true,
-                message: None,
-            })
         }
     }
 
