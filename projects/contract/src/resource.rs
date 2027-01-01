@@ -179,6 +179,18 @@ pub struct StdinField {
     pub flag: &'static str,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FollowUp {
+    pub prompt: &'static str,
+    pub carry: &'static [Carry],
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Carry {
+    pub from: &'static str,
+    pub into: &'static str,
+}
+
 #[orca_macros::object(partial_eq, no_schema, verbatim)]
 #[orca(untagged)]
 pub enum ColumnValue {
@@ -478,6 +490,7 @@ pub trait Resource: ResourceDecl {
     const CREATE_ROLE: &'static str = Self::WRITE_ROLE;
     const DELETE_ROLE: &'static str = Self::WRITE_ROLE;
     const STDIN_FIELDS: &'static [StdinField] = &[];
+    const CREATE_FOLLOW_UP: Option<FollowUp> = None;
 
     fn patch_role(_changes: &Self::Changes) -> &'static str {
         Self::WRITE_ROLE
