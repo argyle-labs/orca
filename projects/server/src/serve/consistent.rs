@@ -278,7 +278,7 @@ mod tests {
         install(Arc::<ConsistentStore>::clone(&store));
         let session = auth::sessions::insert("sess-e2e", "user-e2e", "t0", "t30")?;
         assert_eq!(
-            db::consistent::Consistent::<auth::sessions::Session>::get(&"sess-e2e")?,
+            db::consistent::Consistent::<auth::sessions::Session>::get(&session.id)?,
             Some(session)
         );
         let plain = db::Conn::open(db::default_db_path()?)?;

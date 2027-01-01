@@ -57,6 +57,7 @@ impl IsolatedEnv {
 
 pub(crate) fn with_isolated_env() -> anyhow::Result<IsolatedEnv> {
     let guard = env_lock();
+    auth::testing::member_pki()?;
     let dir = tempfile::tempdir()?;
     let home = dir.path().to_path_buf();
     let db_path = home.join("orca.db");

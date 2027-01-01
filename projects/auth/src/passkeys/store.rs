@@ -104,7 +104,7 @@ pub fn install_sealer(sealer: Box<dyn RowSealer>) {
     SEALER.set(sealer).ok();
 }
 
-fn sealer() -> &'static dyn RowSealer {
+pub(crate) fn sealer() -> &'static dyn RowSealer {
     SEALER.get_or_init(|| Box::new(PkiSealer(None))).as_ref()
 }
 

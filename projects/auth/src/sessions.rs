@@ -1,3 +1,4 @@
+use crate::passkeys::store::{RowSealer, sealer};
 use anyhow::Result;
 use db::consistent::{Consistent, WriteOutcome};
 
@@ -5,7 +6,7 @@ use db::consistent::{Consistent, WriteOutcome};
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, tier = "consistent", table = "sessions", mutable = "last_used_at,expires_at,revoked_at")
+    replicate(crate = ::orca, tier = "consistent", table = "sessions", mutable = "last_used_at,expires_at,revoked_at,sealed_by,sealed_at,seal", verify = session_sealed)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "sessions", key = "id")]
@@ -18,6 +19,9 @@ pub struct Session {
     pub revoked_at: Option<String>,
     pub flags: SessionFlags,
     pub client: Option<String>,
+    pub sealed_by: String,
+    pub sealed_at: String,
+    pub seal: String,
 }
 
 type Sessions = Consistent<Session>;
@@ -82,6 +86,53 @@ impl rusqlite::types::FromSql for SessionFlags {
     }
 }
 
+impl Session {
+    fn seal_message(&self) -> Result<Vec<u8>> {
+        orca::replicate_table::seal_message(
+            "sessions",
+            &[
+                ("id", serde_json::to_value(&self.id)?),
+                ("user_id", serde_json::to_value(&self.user_id)?),
+                ("created_at", serde_json::to_value(&self.created_at)?),
+                ("last_used_at", serde_json::to_value(&self.last_used_at)?),
+                ("expires_at", serde_json::to_value(&self.expires_at)?),
+                ("revoked_at", serde_json::to_value(&self.revoked_at)?),
+                ("flags", serde_json::to_value(self.flags.0)?),
+                ("client", serde_json::to_value(&self.client)?),
+            ],
+            &self.sealed_by,
+            &self.sealed_at,
+        )
+    }
+
+    fn sealed(mut self, sealer: &dyn RowSealer) -> Result<Self> {
+        self.sealed_by = sealer.member()?;
+        self.sealed_at = utils::time::now_rfc3339();
+        self.seal = sealer.seal(&self.seal_message()?)?;
+        Ok(self)
+    }
+}
+
+fn session_sealed(conn: &rusqlite::Connection, before: Option<&Session>, row: &Session) -> bool {
+    let keeps_identity = before.is_none_or(|before| {
+        before.user_id == row.user_id
+            && before.flags == row.flags
+            && before.client == row.client
+            && matches!(
+                (&before.revoked_at, &row.revoked_at),
+                (None, _) | (Some(_), Some(_))
+            )
+    });
+    keeps_identity
+        && row.seal_message().is_ok_and(|message| {
+            orca::replicate_table::seal_holds(conn, &row.sealed_by, &message, &row.seal)
+        })
+}
+
+fn key(token: &str) -> String {
+    utils::hash::sha256_hex(token.as_bytes())
+}
+
 pub fn insert(id: &str, user_id: &str, now: &str, expires_at: &str) -> Result<Session> {
     insert_for_client(&NewSession {
         id,
@@ -107,7 +158,7 @@ pub struct NewSession<'a> {
 
 pub fn insert_for_client(s: &NewSession<'_>) -> Result<Session> {
     let session = Session {
-        id: s.id.to_owned(),
+        id: key(s.id),
         user_id: s.user_id.to_owned(),
         created_at: s.now.to_owned(),
         last_used_at: s.now.to_owned(),
@@ -117,8 +168,12 @@ pub fn insert_for_client(s: &NewSession<'_>) -> Result<Session> {
             .with(SessionFlag::ClientVerified, s.client_verified)
             .with(SessionFlag::Insecure, s.insecure),
         client: s.client.map(str::to_owned),
-    };
-    Sessions::insert(&session)?.require(format_args!("session {}", s.id))?;
+        sealed_by: String::new(),
+        sealed_at: String::new(),
+        seal: String::new(),
+    }
+    .sealed(sealer())?;
+    Sessions::insert(&session)?.require(format_args!("session {}", session.id))?;
     Ok(session)
 }
 
@@ -131,7 +186,7 @@ pub fn find_active(id: &str) -> Result<Option<SessionWithUser>> {
     Ok(user
         .filter(|user| !user.disabled)
         .map(|user| SessionWithUser {
-            session_id: session.id,
+            session_id: id.to_owned(),
             user_id: session.user_id,
             username: user.username,
             role: user.role,
@@ -143,14 +198,14 @@ pub fn find_active(id: &str) -> Result<Option<SessionWithUser>> {
 }
 
 fn active(id: &str) -> Result<Option<Session>> {
-    Ok(Sessions::get(&id)?.filter(|s| s.revoked_at.is_none()))
+    Ok(Sessions::get(&key(id))?.filter(|s| s.revoked_at.is_none()))
 }
 
 pub fn touch(id: &str, now: &str, new_expires_at: &str) -> Result<()> {
     if let Some(mut session) = active(id)? {
         now.clone_into(&mut session.last_used_at);
         new_expires_at.clone_into(&mut session.expires_at);
-        Sessions::update(&session)?;
+        Sessions::update(&session.sealed(sealer())?)?;
     }
     Ok(())
 }
@@ -160,7 +215,7 @@ pub fn revoke(id: &str, now: &str) -> Result<bool> {
         return Ok(false);
     };
     session.revoked_at = Some(now.to_owned());
-    Ok(Sessions::update(&session)? == WriteOutcome::Applied)
+    Ok(Sessions::update(&session.sealed(sealer())?)? == WriteOutcome::Applied)
 }
 
 pub fn revoke_all_for_user(user_id: &str, now: &str) -> Result<usize> {
@@ -172,7 +227,7 @@ pub fn revoke_all_for_user(user_id: &str, now: &str) -> Result<usize> {
         live.iter().try_for_each(|session| {
             let mut revoked = session.clone();
             revoked.revoked_at = Some(now.to_owned());
-            batch.update(&revoked)
+            batch.update(&revoked.sealed(sealer())?)
         })
     })?;
     Ok(outcomes
@@ -186,6 +241,7 @@ mod tests {
     use super::*;
 
     fn in_db(test: impl FnOnce(&str)) {
+        crate::testing::member_pki().unwrap();
         db::consistent::testing::solo();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
@@ -258,6 +314,86 @@ mod tests {
             assert_eq!(revoke_all_for_user(uid, "t1").unwrap(), 3);
             assert!(find_active("s1").unwrap().is_none());
             assert_eq!(revoke_all_for_user(uid, "t2").unwrap(), 0);
+        });
+    }
+
+    fn stored(token: &str) -> Session {
+        Sessions::get(&key(token)).unwrap().unwrap()
+    }
+
+    #[test]
+    fn a_forged_unsealed_session_is_refused_at_apply() {
+        in_db(|uid| {
+            let forged = Session {
+                id: key("forged"),
+                user_id: uid.to_owned(),
+                created_at: "t0".into(),
+                last_used_at: "t0".into(),
+                expires_at: "t30".into(),
+                revoked_at: None,
+                flags: SessionFlags::default().with(SessionFlag::CanMutate, true),
+                client: None,
+                sealed_by: "member-a".into(),
+                sealed_at: "t0".into(),
+                seal: String::new(),
+            };
+            assert_eq!(Sessions::insert(&forged).unwrap(), WriteOutcome::Rejected);
+            assert!(find_active("forged").unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn a_revoked_session_cannot_be_unrevoked() {
+        in_db(|uid| {
+            insert("s1", uid, "t0", "t30").unwrap();
+            assert!(revoke("s1", "t1").unwrap());
+            let mut unrevoked = stored("s1");
+            unrevoked.revoked_at = None;
+            let unrevoked = unrevoked.sealed(sealer()).unwrap();
+            assert_eq!(
+                Sessions::update(&unrevoked).unwrap(),
+                WriteOutcome::Rejected
+            );
+            assert!(find_active("s1").unwrap().is_none());
+        });
+    }
+
+    #[test]
+    fn a_session_cannot_change_its_flags() {
+        in_db(|uid| {
+            insert("s1", uid, "t0", "t30").unwrap();
+            let mut escalated = stored("s1");
+            escalated.flags = escalated.flags.with(SessionFlag::CanMutate, true);
+            let escalated = escalated.sealed(sealer()).unwrap();
+            assert_eq!(
+                Sessions::update(&escalated).unwrap(),
+                WriteOutcome::Rejected
+            );
+            assert!(!find_active("s1").unwrap().unwrap().can_mutate);
+        });
+    }
+
+    #[test]
+    fn the_raw_token_never_reaches_the_database() {
+        in_db(|uid| {
+            let token = "raw-bearer-token-value";
+            insert(token, uid, "t0", "t30").unwrap();
+            touch(token, "t1", "t31").unwrap();
+            let rows: Vec<String> = db::pool::Db::process()
+                .read(|conn| {
+                    let mut stmt = conn.prepare("SELECT * FROM sessions")?;
+                    let width = stmt.column_count();
+                    let rows = stmt.query_map([], |row| {
+                        (0..width)
+                            .map(|i| Ok(format!("{:?}", row.get_ref(i)?)))
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                    })?;
+                    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?.concat())
+                })
+                .unwrap();
+            assert!(!rows.is_empty());
+            assert!(rows.iter().all(|cell| !cell.contains(token)));
+            assert_eq!(stored(token).id, key(token));
         });
     }
 }
