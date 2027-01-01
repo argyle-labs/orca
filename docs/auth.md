@@ -73,8 +73,13 @@ cookie:
 ## Step-up and second factor
 
 `POST /v1/sessions/current/step_up` re-proves the password;
-`POST /v1/sessions/current/second_factor` proves a second factor through the
-registered provider. Each stays fresh on that session for 5 minutes. A
+`POST /v1/sessions/current/second_factor` proves a TOTP code.
+
+A user manages their own TOTP with `POST /v1/users/{id}/second_factor`
+after a step-up: `enroll` returns the `otpauth://` URI once (HMAC-SHA256, 6
+digits, 30 seconds), `confirm` finishes it with a code, and `delete` removes
+it with a code. A code is accepted one step either side of now, and never
+twice. Each stays fresh on that session for 5 minutes. A
 sub-resource declared `step_up(...)` or `second_factor(...)` refuses with
 `403` without it; `users/{id}/credentials` needs both.
 `POST /v1/sessions/current/password` changes the password.
@@ -108,6 +113,12 @@ GET /signin?client=native&code_challenge=<S256>&code_challenge_method=S256&state
   codes. The client redeems it with `kind: code`. A wrong verifier burns the
   code, and failed exchanges are throttled per address. The session is
   `insecure` if either the sign-in or the exchange crossed plain http.
+
+## Certificates
+
+`GET /v1/certs` lists the CA and the plugin certificates in this host's PKI
+directory (admin). `POST /v1/certs` with `kind: ca` initializes the CA, and
+with `kind: plugin` and `pluginId` issues a plugin certificate (super-admin).
 
 ## Discovery
 

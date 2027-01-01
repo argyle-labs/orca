@@ -26,11 +26,14 @@ db = { workspace = true, default-features = true }
 identities = { workspace = true }
 namespace = { workspace = true }
 secrets = { workspace = true }
+pki = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 clap = { workspace = true }
 rand = { workspace = true }
 sha2 = { workspace = true }
+hmac = { workspace = true }
+subtle = { workspace = true }
 rusqlite = { workspace = true }
 argon2 = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }

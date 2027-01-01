@@ -169,3 +169,47 @@ async fn logout_with_no_session_is_not_found() {
     let err = logout(&h).await.unwrap_err();
     assert!(err.to_string().contains("no CLI session"), "got: {err}");
 }
+
+#[tokio::test(flavor = "current_thread")]
+async fn host_sign_in_is_refused_while_local_login_is_off() {
+    let h = fixture_home().unwrap();
+    seed_admin("bob", "hunter2").unwrap();
+    let conn = db::open_default().unwrap();
+    db::settings::set(&conn, auth::signin::LOCAL_LOGIN_SETTING, "false").unwrap();
+    drop(conn);
+    let err = login(&h, "bob", "hunter2").await.unwrap_err().to_string();
+    assert!(err.contains("local sign-in is turned off"), "{err}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn host_sign_in_is_refused_from_another_machine() {
+    let h = fixture_home().unwrap();
+    seed_admin("carol", "hunter2").unwrap();
+    let mut ctx = make_ctx(&h);
+    ctx.register_service(contract::transport::CallerTransport {
+        peer: std::net::SocketAddr::from(([203, 0, 113, 9], 40000)),
+        tls: true,
+        forwarded_for: Vec::new(),
+        session_id: None,
+    });
+    let err = OrcaSession::create(
+        SessionDraft {
+            kind: SessionKind::Host,
+            username: Some("carol".into()),
+            password: Some("hunter2".into()),
+            client: None,
+            redirect_uri: None,
+            state: None,
+            code_challenge: None,
+            code_challenge_method: None,
+            code: None,
+            code_verifier: None,
+            insecure_ok: false,
+        },
+        &ctx,
+    )
+    .await
+    .unwrap_err()
+    .to_string();
+    assert!(err.contains("on this host only"), "{err}");
+}

@@ -967,6 +967,253 @@ mod tests {
         assert!(!is_open_path("/v1/users"));
     }
 
+    fn ctx_for(caller: Option<contract::CallerIdentity>, unbound: bool) -> contract::ToolCtx {
+        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+            std::path::Path::new("/tmp"),
+        )));
+        ctx.set_verified_caller(caller.clone());
+        ctx.set_caller(caller);
+        if unbound {
+            ctx.set_caller(None);
+            ctx.set_unbound(true);
+        }
+        ctx
+    }
+
+    fn caller_of_role(role: &str) -> contract::CallerIdentity {
+        contract::CallerIdentity {
+            user_id: "u1".into(),
+            username: "u1".into(),
+            role: role.into(),
+            can_mutate: false,
+        }
+    }
+
+    fn v1_allows(tool: &str, ctx: &contract::ToolCtx) -> bool {
+        dispatch::authorize(tool, &serde_json::json!({}), ctx).is_ok()
+    }
+
+    async fn v1_gated(
+        axum::extract::Extension(tool): axum::extract::Extension<&'static str>,
+        caller: Option<axum::extract::Extension<contract::CallerIdentity>>,
+        unbound: Option<axum::extract::Extension<dispatch::UnboundCaller>>,
+    ) -> StatusCode {
+        let ctx = ctx_for(
+            caller.map(|axum::extract::Extension(c)| c),
+            unbound.is_some(),
+        );
+        if v1_allows(tool, &ctx) {
+            StatusCode::OK
+        } else {
+            StatusCode::FORBIDDEN
+        }
+    }
+
+    fn v1_router(tool: &'static str) -> axum::Router {
+        axum::Router::new()
+            .route("/v1/gated", axum::routing::post(v1_gated))
+            .layer(axum::Extension(tool))
+            .layer(axum::middleware::from_fn(require_tool_role))
+            .layer(axum::middleware::from_fn(require_auth))
+    }
+
+    fn assert_admin_only(tool: &str) {
+        for role in ["viewer", "member", "read"] {
+            assert!(
+                !v1_allows(tool, &ctx_for(Some(caller_of_role(role)), false)),
+                "{role} must be refused"
+            );
+            assert!(!mcp_tool_role_allows(tool, Some(role), false), "{role}");
+        }
+        assert!(v1_allows(
+            tool,
+            &ctx_for(Some(caller_of_role("admin")), false)
+        ));
+    }
+
+    #[tokio::test]
+    async fn admin_token_of_a_demoted_user_is_capped_to_the_users_role() {
+        let dir = tempfile::tempdir().unwrap();
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
+        let uid = insert_user(&conn, "admin");
+        let token = "admin_token_of_a_demoted_user";
+        insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
+        install_test_tools();
+        let router = v1_router(GATED_TOOL);
+        let call = || {
+            let mut req = AxumReq::builder()
+                .method("POST")
+                .uri("/v1/gated")
+                .header(axum::http::header::AUTHORIZATION, format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut()
+                .insert(ConnectInfo::<SocketAddr>("10.0.0.1:12345".parse().unwrap()));
+            router.clone().oneshot(req)
+        };
+        assert_eq!(call().await.unwrap().status(), StatusCode::OK);
+
+        identities::users::set_role(&conn, &uid, "read-only", &utils::time::now_rfc3339()).unwrap();
+        assert!(token_ident(&conn, token, utils::time::now()).is_none());
+        assert_eq!(call().await.unwrap().status(), StatusCode::UNAUTHORIZED);
+
+        insert_token_for_user(&conn, "admin", &sha256_hex(token.as_bytes()), Some(&uid));
+        let ident = token_ident(&conn, token, utils::time::now()).unwrap();
+        assert_eq!(ident.role, "read-only");
+        assert_eq!(
+            caller_from_token_with(&conn, token, utils::time::now())
+                .unwrap()
+                .role,
+            "read-only"
+        );
+        assert_eq!(call().await.unwrap().status(), StatusCode::FORBIDDEN);
+    }
+
+    #[test]
+    fn unbound_admin_token_authenticates_at_rank_zero() {
+        let (_d, c) = test_db();
+        let token = "unbound_admin_token";
+        insert_token(&c, "admin", &sha256_hex(token.as_bytes()), None);
+        let ident = token_ident(&c, token, utils::time::now()).unwrap();
+        assert_eq!(ident.role, UNBOUND_TOKEN_ROLE);
+        assert_eq!(contract::roles::role_rank(&ident.role), 0);
+        install_test_tools();
+        assert!(!mcp_tool_role_allows(
+            GATED_TOOL,
+            Some(&ident.role),
+            ident.can_mutate
+        ));
+        assert!(!v1_allows(GATED_TOOL, &ctx_for(None, true)));
+    }
+
+    #[test]
+    fn unbound_token_is_refused_role_gated_tools_even_as_admin() {
+        install_test_tools();
+        assert!(!v1_allows(GATED_TOOL, &ctx_for(None, true)));
+        assert!(!v1_allows("users.create", &ctx_for(None, true)));
+        assert!(v1_allows(OPEN_TOOL, &ctx_for(None, true)));
+    }
+
+    #[test]
+    fn check_tool_role_admin_branches() {
+        dispatch::tool_roles::install([("check_tool_role_test.admin_only", "admin")]);
+        if dispatch::tool_roles::required_role("check_tool_role_test.admin_only") != "admin" {
+            return;
+        }
+        assert_admin_only("check_tool_role_test.admin_only");
+    }
+
+    #[test]
+    fn plugin_tool_declared_admin_is_refused_for_non_admin_rest_and_mcp_callers() {
+        let tool = "check_tool_role_plugin_test.adopt";
+        dispatch::tool_roles::install_plugin_tools([(
+            tool.to_owned(),
+            dispatch::tool_roles::PluginToolPolicy::from_manifest(
+                dispatch::tool_roles::ToolRole::Admin,
+            )
+            .core_planned(true),
+        )]);
+        assert_admin_only(tool);
+        assert!(mcp_tool_role_allows(tool, Some("admin"), false));
+        dispatch::tool_roles::remove_plugin_tools([tool]);
+    }
+
+    struct StackProvider;
+
+    impl contract::unit::UnitProvider for StackProvider {
+        fn name(&self) -> &'static str {
+            "check-tool-role-unit"
+        }
+        fn declarations(&self) -> Vec<contract::unit::KindDeclaration> {
+            use contract::unit::{ActionDecl, KindDeclaration, Verb, VerbDecl};
+            vec![KindDeclaration {
+                kind: "ctr_stack".into(),
+                backup_spec: None,
+                verbs: vec![
+                    VerbDecl::list(),
+                    VerbDecl {
+                        verb: Verb::Update,
+                        query_schema: None,
+                        actions: vec![ActionDecl {
+                            action: "label_volumes".into(),
+                            payload_schema: None,
+                            response_schema: None,
+                        }],
+                    },
+                ],
+            }]
+        }
+        fn units(
+            &self,
+        ) -> contract::BoxFuture<'_, anyhow::Result<Vec<contract::unit::UnitDescriptor>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+        fn invoke(
+            &self,
+            _args: contract::unit::VerbArgs,
+        ) -> contract::BoxFuture<'_, anyhow::Result<contract::unit::VerbOutcome>> {
+            Box::pin(async { anyhow::bail!("not reached") })
+        }
+    }
+
+    #[test]
+    fn mutating_unit_ops_are_refused_for_non_admin_rest_and_mcp_callers() {
+        contract::unit::register_provider(std::sync::Arc::new(StackProvider));
+        assert_admin_only("ctr_stack.label_volumes");
+        assert!(v1_allows(
+            "ctr_stack.list",
+            &ctx_for(Some(caller_of_role("member")), false)
+        ));
+        contract::unit::deregister_provider("check-tool-role-unit");
+    }
+
+    #[test]
+    fn is_open_path_rejects_random_api_paths() {
+        assert!(!is_open_path("/v1/foo"));
+        assert!(!is_open_path("/v1/users"));
+        assert!(!is_open_path("/api/agents"));
+    }
+
+    #[tokio::test]
+    async fn sign_in_and_first_user_requests_reach_the_resource_without_auth() {
+        let dir = tempfile::tempdir().unwrap();
+        let _db_guard = override_default_db(&dir);
+        let router = axum::Router::new()
+            .route(
+                "/v1/users",
+                axum::routing::post(|| async { StatusCode::OK }).get(|| async { StatusCode::OK }),
+            )
+            .route(
+                "/v1/sessions",
+                axum::routing::post(|| async { StatusCode::OK }),
+            )
+            .layer(axum::middleware::from_fn(require_auth));
+        let send = |method: &str, uri: &str| {
+            let mut req = AxumReq::builder()
+                .method(method)
+                .uri(uri)
+                .body(Body::empty())
+                .unwrap();
+            req.extensions_mut().insert(ConnectInfo::<SocketAddr>(
+                "203.0.113.9:1234".parse().unwrap(),
+            ));
+            router.clone().oneshot(req)
+        };
+        assert_eq!(
+            send("POST", "/v1/users").await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("POST", "/v1/sessions").await.unwrap().status(),
+            StatusCode::OK
+        );
+        assert_eq!(
+            send("GET", "/v1/users").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
+        );
+    }
+
     #[test]
     fn only_the_sign_in_requests_skip_authentication() {
         use axum::http::Method;

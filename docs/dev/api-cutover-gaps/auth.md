@@ -175,7 +175,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** no role (default), no data mutation
 - **What it does:** `ca` runs `pki::init` on `$ORCA_HOME/pki`, creating the CA and the server certificate, and is idempotent. `cert` issues a plugin certificate with `pki::issue`. Both write files.
 - **Callers:** `mesh/src/wire_compat.rs:9` (the string `pki.create` in the arg-compat table, plus its tests) and `inventory-tests/tests/integration/id_args.rs:52`
-- **Status:** gap -> `system` sub-resource `certs` create
+- **Status:** replaced-by `certs.create` (`POST /v1/certs`, `kind` `ca` or `plugin`)
 
 ## pki.list
 - **Tool id:** `pki.list`, `/api/v1/pki.list`
@@ -185,7 +185,7 @@ Every account mutation writes an `audit` log line, and a failure is logged with 
 - **Flags:** no role (default), read-only
 - **What it does:** Lists the plugin certificates found in the PKI directory.
 - **Callers:** none
-- **Status:** replaced-by `system.certs.list`
+- **Status:** replaced-by `certs.list` and `certs.get` (`GET /v1/certs`, `GET /v1/certs/{id}`)
 
 ## auth.trusted_proxies.detail
 - **Tool id:** `auth.trusted_proxies.detail`, `/api/v1/auth.trusted_proxies.detail`
