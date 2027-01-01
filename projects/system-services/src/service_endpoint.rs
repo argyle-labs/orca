@@ -3,7 +3,6 @@ use std::collections::{BTreeSet, HashSet};
 use anyhow::{Result, anyhow, bail};
 pub use db::service_endpoints::validate_url;
 use db::service_endpoints::{self as store, ServiceEndpointRow};
-use rusqlite::Connection;
 use serde::Serialize;
 
 use crate::service_instance::endpoint_db;
@@ -144,7 +143,7 @@ pub struct NewEndpoint<'a> {
     pub label: Option<&'a str>,
 }
 
-fn require_system_for_loopback(conn: &Connection, url: &str, instance: &InstanceRef) -> Result<()> {
+fn require_system_for_loopback(url: &str, instance: &InstanceRef) -> Result<()> {
     if store::is_loopback(url) && system::system_id::resolve(&instance.host).is_none() {
         bail!(
             "a loopback url needs instance {:?} to have a host that names a known system",
@@ -154,14 +153,18 @@ fn require_system_for_loopback(conn: &Connection, url: &str, instance: &Instance
     Ok(())
 }
 
-pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
-    let origin_system_id = db::config_store::local_system_id(conn);
+fn local_system_id() -> Result<String> {
+    db::pool::Db::process().read(|c| Ok(db::config_store::local_system_id(c)))
+}
+
+pub fn create(new: NewEndpoint<'_>) -> Result<Endpoint> {
+    let origin_system_id = local_system_id()?;
     if origin_system_id.is_empty() {
         bail!("this system has no id yet; start the orca daemon before adding endpoints");
     }
     let instance = resolve_instance(new.instance)?;
     let url = validate_url(new.url)?;
-    require_system_for_loopback(conn, &url, &instance)?;
+    require_system_for_loopback(&url, &instance)?;
     let ep = Endpoint {
         id: utils::id::new(),
         instance_id: instance.id,
@@ -198,12 +201,12 @@ enum Owner {
     Origin(String),
 }
 
-fn owner_of(conn: &Connection, origin_system_id: &str) -> Owner {
-    if origin_system_id == db::config_store::local_system_id(conn) {
+fn owner_of(origin_system_id: &str) -> Result<Owner> {
+    Ok(if origin_system_id == local_system_id()? {
         Owner::Here
     } else {
         Owner::Origin(origin_system_id.to_owned())
-    }
+    })
 }
 
 fn reference(ctx: &contract::ToolCtx) -> String {
@@ -259,17 +262,13 @@ pub async fn update(
     if patch.is_empty() {
         bail!("no fields to update; pass at least one flag");
     }
-    let owner = {
-        let conn = db::open_default()?;
-        let ep = find(id)?;
-        if patch.is_label_only() {
-            Owner::Here
-        } else {
-            owner_of(&conn, &ep.origin_system_id)
-        }
+    let owner = if patch.is_label_only() {
+        Owner::Here
+    } else {
+        owner_of(&find(id)?.origin_system_id)?
     };
     match owner {
-        Owner::Here => update_here(&db::open_default()?, id, patch),
+        Owner::Here => update_here(id, patch),
         Owner::Origin(origin) => {
             let args = ForwardedUpdate { id, patch: &patch };
             let out: EndpointUpdateOutput =
@@ -279,16 +278,12 @@ pub async fn update(
     }
 }
 
-fn update_here(
-    conn: &Connection,
-    id: &str,
-    patch: EndpointPatch<'_>,
-) -> Result<(Endpoint, Vec<String>)> {
+fn update_here(id: &str, patch: EndpointPatch<'_>) -> Result<(Endpoint, Vec<String>)> {
     let mut ep = find(id)?;
     let mut applied = Vec::new();
     if let Some(u) = patch.url {
         ep.url = validate_url(u)?;
-        require_system_for_loopback(conn, &ep.url, &resolve_instance(&ep.instance_id)?)?;
+        require_system_for_loopback(&ep.url, &resolve_instance(&ep.instance_id)?)?;
         applied.push("url".to_owned());
     }
     if let Some(p) = patch.protocol {
@@ -313,12 +308,9 @@ fn update_here(
 }
 
 pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
-    let owner = {
-        let conn = db::open_default()?;
-        match store::get(id)? {
-            None => return Ok(false),
-            Some(row) => owner_of(&conn, &row.origin_system_id),
-        }
+    let owner = match store::get(id)? {
+        None => return Ok(false),
+        Some(row) => owner_of(&row.origin_system_id)?,
     };
     match owner {
         Owner::Here if ctx.dry_run() => Ok(true),
@@ -374,13 +366,10 @@ async fn delete_on_origin(
 pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> Result<usize> {
     let mut by_origin = std::collections::BTreeMap::<String, Vec<String>>::new();
     let mut here = Vec::new();
-    {
-        let conn = db::open_default()?;
-        for row in store::list(Some(instance_id))? {
-            match owner_of(&conn, &row.origin_system_id) {
-                Owner::Here => here.push(row.id),
-                Owner::Origin(origin) => by_origin.entry(origin).or_default().push(row.id),
-            }
+    for row in store::list(Some(instance_id))? {
+        match owner_of(&row.origin_system_id)? {
+            Owner::Here => here.push(row.id),
+            Owner::Origin(origin) => by_origin.entry(origin).or_default().push(row.id),
         }
     }
     for (origin, ids) in &by_origin {
@@ -593,17 +582,24 @@ mod tests {
         ep
     }
 
-    fn stamp_local_system(conn: &Connection) {
-        db::settings::set(conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE).unwrap();
+    fn stamp_local_system() {
+        db::pool::Db::process()
+            .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE))
+            .unwrap();
     }
 
-    fn with_db(f: impl FnOnce(&Connection)) {
+    fn corrupt(sql: &str) {
+        db::pool::Db::process()
+            .write(|c| Ok(c.execute(sql, [])?))
+            .unwrap();
+    }
+
+    fn with_db(f: impl FnOnce()) {
         db::consistent::testing::solo();
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
-            let conn = db::open_default().unwrap();
-            stamp_local_system(&conn);
-            f(&conn);
+            stamp_local_system();
+            f();
         });
     }
 
@@ -637,7 +633,7 @@ mod tests {
 
     #[test]
     fn an_endpoint_round_trips_by_instance_name_or_id() {
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
             let inst = resolve_instance("ollama/main").unwrap();
             assert!(utils::id::is_uuidv7(&inst.id));
@@ -646,7 +642,7 @@ mod tests {
             let tags = vec!["llm".to_owned()];
             let mut n = new("ollama/main", "http://10.0.10.21:1234/v1", "ollama", &tags);
             n.label = Some("  gpu box ");
-            let ep = create(conn, n).unwrap();
+            let ep = create(n).unwrap();
             assert!(utils::id::is_uuidv7(&ep.id));
             assert_eq!(ep.instance_id, inst.id);
             assert_eq!(ep.label.as_deref(), Some("gpu box"));
@@ -688,19 +684,18 @@ mod tests {
     fn create_refuses_until_this_system_has_an_id() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
-            let conn = db::open_default().unwrap();
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
-            let refused = create(&conn, new("ollama/main", "https://a.example", "http", &[]));
+            let refused = create(new("ollama/main", "https://a.example", "http", &[]));
             assert!(refused.unwrap_err().to_string().contains("no id yet"));
-            stamp_local_system(&conn);
-            let ep = create(&conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            stamp_local_system();
+            let ep = create(new("ollama/main", "https://a.example", "http", &[])).unwrap();
             assert_eq!(ep.origin_system_id, HERE);
         });
     }
 
     #[test]
     fn an_unreachable_origin_refuses_the_change_and_leaves_the_row() {
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             let ep = foreign_endpoint("ollama/main");
             let ctx = ctx_reaching(std::sync::Arc::new(FakeOrigin {
@@ -736,9 +731,9 @@ mod tests {
     #[test]
     fn one_unreachable_origin_stops_an_instance_delete_before_anything_is_deleted() {
         const DOWN: &str = "sys-down";
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
-            let mine = create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            let mine = create(new("ollama/main", "https://a.example", "http", &[])).unwrap();
             let reachable = foreign_endpoint("ollama/main");
             let stranded = Endpoint {
                 id: utils::id::new(),
@@ -779,9 +774,9 @@ mod tests {
     #[test]
     fn a_real_delete_failing_on_one_origin_names_what_was_deleted_and_a_rerun_finishes() {
         const FLAKY: &str = "sys-quirky";
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
-            let mine = create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            let mine = create(new("ollama/main", "https://a.example", "http", &[])).unwrap();
             let first = foreign_endpoint("ollama/main");
             let second = foreign_endpoint("ollama/main");
             let flaky = Endpoint {
@@ -821,7 +816,7 @@ mod tests {
 
     #[test]
     fn an_empty_patch_is_refused_even_for_a_foreign_endpoint() {
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             let ep = foreign_endpoint("ollama/main");
             let origin = std::sync::Arc::new(FakeOrigin::default());
@@ -838,24 +833,24 @@ mod tests {
 
     #[test]
     fn create_refuses_an_unknown_instance_or_invalid_fields() {
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
-            assert!(create(conn, new("nope/x", "https://a.example", "http", &[])).is_err());
+            assert!(create(new("nope/x", "https://a.example", "http", &[])).is_err());
             assert!(
-                create(
-                    conn,
-                    new("ollama/main", "https://u:p@a.example", "http", &[])
+                create(new("ollama/main", "https://u:p@a.example", "http", &[])
                 )
                 .is_err()
             );
-            assert!(create(conn, new("ollama/main", "https://a.example", "", &[])).is_err());
+            assert!(create(new("ollama/main", "https://a.example", "", &[])).is_err());
             assert!(list(None).unwrap().is_empty());
         });
     }
 
-    fn seed_llm_endpoints(conn: &Connection) -> (String, Endpoint, Endpoint, Endpoint) {
+    fn seed_llm_endpoints() -> (String, Endpoint, Endpoint, Endpoint) {
         let node_12 = utils::id::new();
-        db::mesh::peerdb::upsert_peer(
+        db::pool::Db::process()
+            .write(|conn| {
+                db::mesh::peerdb::upsert_peer(
             conn,
             db::mesh::peerdb::PeerEndpoint {
                 peer_id: &node_12,
@@ -866,7 +861,8 @@ mod tests {
             None,
             "",
         )
-        .unwrap();
+            })
+            .unwrap();
         endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
         endpoint_db::insert(&instance("vllm/off", "node-11", false)).unwrap();
         endpoint_db::insert(&instance("unknown/main", "no-such-host", true)).unwrap();
@@ -877,14 +873,10 @@ mod tests {
         assert_eq!(system::system_id::resolve(&utils::id::new()), None);
         endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
         let llm = vec!["llm".to_owned()];
-        let tagged = create(
-            conn,
-            new("ollama/main", "http://127.0.0.1:11434", "ollama", &llm),
+        let tagged = create(new("ollama/main", "http://127.0.0.1:11434", "ollama", &llm),
         )
         .unwrap();
-        let compat = create(
-            conn,
-            new(
+        let compat = create(new(
                 "syncthing/main",
                 "https://openai.example.com/v1",
                 OPENAI_COMPATIBLE,
@@ -892,14 +884,10 @@ mod tests {
             ),
         )
         .unwrap();
-        create(
-            conn,
-            new("syncthing/main", "https://sync.example.com", "http", &[]),
+        create(new("syncthing/main", "https://sync.example.com", "http", &[]),
         )
         .unwrap();
-        create(
-            conn,
-            new(
+        create(new(
                 "vllm/off",
                 "https://vllm.example.com/v1",
                 OPENAI_COMPATIBLE,
@@ -907,9 +895,7 @@ mod tests {
             ),
         )
         .unwrap();
-        let unresolved = create(
-            conn,
-            new(
+        let unresolved = create(new(
                 "unknown/main",
                 "https://unknown.example.com/v1",
                 OPENAI_COMPATIBLE,
@@ -918,9 +904,7 @@ mod tests {
         )
         .unwrap();
 
-        create(
-            conn,
-            new(
+        create(new(
                 "unknown/main",
                 "http://localhost:1234",
                 OPENAI_COMPATIBLE,
@@ -933,8 +917,8 @@ mod tests {
 
     #[test]
     fn llm_providers_are_llm_tagged_or_openai_compatible_on_live_instances() {
-        with_db(|conn| {
-            let (node_12, tagged, compat, unresolved) = seed_llm_endpoints(conn);
+        with_db(|| {
+            let (node_12, tagged, compat, unresolved) = seed_llm_endpoints();
             let mut got = llm_providers().unwrap();
             got.sort_by(|a, b| a.base_url.cmp(&b.base_url));
             let ollama = resolve_instance("ollama/main").unwrap();
@@ -971,12 +955,12 @@ mod tests {
 
     #[test]
     fn deleting_an_instance_takes_its_endpoints_with_it() {
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             endpoint_db::insert(&instance("vllm/main", "", true)).unwrap();
             let doomed = resolve_instance("ollama/main").unwrap();
-            create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
-            let kept = create(conn, new("vllm/main", "https://b.example", "http", &[])).unwrap();
+            create(new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            let kept = create(new("vllm/main", "https://b.example", "http", &[])).unwrap();
 
             let remove = |key: &str| run(crate::service_instance::remove(&ctx(), key)).unwrap();
             assert!(remove("ollama/main"));
@@ -992,20 +976,12 @@ mod tests {
 
     #[test]
     fn a_corrupt_instance_row_does_not_hide_its_siblings() {
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
             endpoint_db::insert(&instance("vllm/broken", "", true)).unwrap();
             endpoint_db::insert(&instance("lmstudio/old", "", true)).unwrap();
-            conn.execute(
-                "UPDATE endpoints SET config = '{not json' WHERE name = 'vllm/broken'",
-                [],
-            )
-            .unwrap();
-            conn.execute(
-                "UPDATE endpoints SET config = '{\"host\": 5, \"runtime\": \"docker\"}' WHERE name = 'lmstudio/old'",
-                [],
-            )
-            .unwrap();
+            corrupt("UPDATE endpoints SET config = '{not json' WHERE name = 'vllm/broken'");
+            corrupt("UPDATE endpoints SET config = '{\"host\": 5, \"runtime\": \"docker\"}' WHERE name = 'lmstudio/old'");
 
             let names: Vec<String> = instances().unwrap().into_iter().map(|i| i.name).collect();
             assert_eq!(names, vec!["lmstudio/old", "ollama/main"]);
@@ -1020,19 +996,17 @@ mod tests {
 
     #[test]
     fn a_corrupt_instance_row_can_still_be_deleted() {
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("vllm/broken", "", true)).unwrap();
-            conn.execute(
-                "UPDATE endpoints SET config = '{not json' WHERE name = 'vllm/broken'",
-                [],
-            )
-            .unwrap();
-            let id: String = conn
-                .query_row(
-                    "SELECT id FROM endpoints WHERE name = 'vllm/broken'",
-                    [],
-                    |r| r.get(0),
-                )
+            corrupt("UPDATE endpoints SET config = '{not json' WHERE name = 'vllm/broken'");
+            let id: String = db::pool::Db::process()
+                .read(|c| {
+                    Ok(c.query_row(
+                        "SELECT id FROM endpoints WHERE name = 'vllm/broken'",
+                        [],
+                        |r| r.get(0),
+                    )?)
+                })
                 .unwrap();
             assert!(run(crate::service_instance::remove(&ctx(), &id)).unwrap());
             assert!(endpoint_db::get("vllm/broken").unwrap().is_none());
@@ -1041,9 +1015,9 @@ mod tests {
 
     #[test]
     fn endpoints_of_a_vanished_instance_are_not_listed() {
-        with_db(|conn| {
+        with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
-            create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
+            create(new("ollama/main", "https://a.example", "http", &[])).unwrap();
             endpoint_db::remove("ollama/main").unwrap();
             assert!(list(None).unwrap().is_empty());
         });
