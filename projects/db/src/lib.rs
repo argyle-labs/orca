@@ -7,7 +7,7 @@ pub mod cache;
 pub mod changes;
 pub mod config_store;
 pub mod consistent;
-pub mod endpoints_replication;
+pub mod endpoints;
 pub mod feature_flags;
 pub mod host_addressing;
 pub mod maintenance;
@@ -2389,7 +2389,7 @@ mod registry_tests {
     #[test]
     fn service_endpoints_migration_adds_then_drops_the_table() {
         let has_table = |c: &Connection| {
-            c.prepare("SELECT id, origin_system_id, deleted_at FROM service_endpoints")
+            c.prepare("SELECT id, origin_system_id FROM service_endpoints")
                 .is_ok()
         };
         let conn = test_conn().unwrap();

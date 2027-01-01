@@ -33,7 +33,7 @@ impl From<ServiceEndpointRow> for Endpoint {
             instance_id: r.instance_id,
             url: r.url,
             protocol: r.protocol,
-            tags: r.tags.into_iter().collect(),
+            tags: r.tags.0.into_iter().collect(),
             label: r.label,
             origin_system_id: r.origin_system_id,
         }
@@ -47,7 +47,7 @@ impl From<&Endpoint> for ServiceEndpointRow {
             instance_id: e.instance_id.clone(),
             url: e.url.clone(),
             protocol: e.protocol.clone(),
-            tags: e.tags.iter().cloned().collect(),
+            tags: db::table::Json(e.tags.iter().cloned().collect()),
             label: e.label.clone(),
             origin_system_id: e.origin_system_id.clone(),
         }
@@ -126,9 +126,9 @@ pub fn resolve_instance(key: &str) -> Result<InstanceRef> {
         .ok_or_else(|| anyhow!("service instance {key:?} not found"))
 }
 
-pub fn list(conn: &Connection, instance_id: Option<&str>) -> Result<Vec<Endpoint>> {
+pub fn list(instance_id: Option<&str>) -> Result<Vec<Endpoint>> {
     let live: HashSet<String> = instances()?.into_iter().map(|i| i.id).collect();
-    Ok(store::list(conn, instance_id)?
+    Ok(store::list(instance_id)?
         .into_iter()
         .filter(|e| live.contains(&e.instance_id))
         .map(Endpoint::from)
@@ -171,7 +171,7 @@ pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
         label: validate_label(new.label),
         origin_system_id,
     };
-    store::upsert(conn, &(&ep).into())?;
+    store::insert(&(&ep).into())?;
     Ok(ep)
 }
 
@@ -245,8 +245,8 @@ struct ForwardedUpdate<'a> {
     patch: &'a EndpointPatch<'a>,
 }
 
-fn find(conn: &Connection, id: &str) -> Result<Endpoint> {
-    Ok(store::get(conn, id)?
+fn find(id: &str) -> Result<Endpoint> {
+    Ok(store::get(id)?
         .ok_or_else(|| anyhow!("service endpoint {id:?} not found"))?
         .into())
 }
@@ -261,7 +261,7 @@ pub async fn update(
     }
     let owner = {
         let conn = db::open_default()?;
-        let ep = find(&conn, id)?;
+        let ep = find(id)?;
         if patch.is_label_only() {
             Owner::Here
         } else {
@@ -284,7 +284,7 @@ fn update_here(
     id: &str,
     patch: EndpointPatch<'_>,
 ) -> Result<(Endpoint, Vec<String>)> {
-    let mut ep = find(conn, id)?;
+    let mut ep = find(id)?;
     let mut applied = Vec::new();
     if let Some(u) = patch.url {
         ep.url = validate_url(u)?;
@@ -306,7 +306,7 @@ fn update_here(
     if applied.is_empty() {
         bail!("no fields to update; pass at least one flag");
     }
-    if !store::update(conn, &(&ep).into())? {
+    if !store::update(&(&ep).into())? {
         bail!("service endpoint {id:?} not found");
     }
     Ok((ep, applied))
@@ -315,14 +315,14 @@ fn update_here(
 pub async fn delete(ctx: &contract::ToolCtx, id: &str) -> Result<bool> {
     let owner = {
         let conn = db::open_default()?;
-        match store::get(&conn, id)? {
+        match store::get(id)? {
             None => return Ok(false),
             Some(row) => owner_of(&conn, &row.origin_system_id),
         }
     };
     match owner {
         Owner::Here if ctx.dry_run() => Ok(true),
-        Owner::Here => store::delete(&db::open_default()?, id),
+        Owner::Here => store::delete(id),
         Owner::Origin(origin) => {
             let out: EndpointDeleteOutput = on_origin(
                 ctx,
@@ -376,7 +376,7 @@ pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> 
     let mut here = Vec::new();
     {
         let conn = db::open_default()?;
-        for row in store::list(&conn, Some(instance_id))? {
+        for row in store::list(Some(instance_id))? {
             match owner_of(&conn, &row.origin_system_id) {
                 Owner::Here => here.push(row.id),
                 Owner::Origin(origin) => by_origin.entry(origin).or_default().push(row.id),
@@ -415,9 +415,8 @@ pub async fn delete_for_instance(ctx: &contract::ToolCtx, instance_id: &str) -> 
             }
         }
     }
-    let conn = db::open_default()?;
     for id in here {
-        deleted += usize::from(store::delete(&conn, &id)?);
+        deleted += usize::from(store::delete(&id)?);
     }
     Ok(deleted)
 }
@@ -437,14 +436,14 @@ pub struct LlmProvider {
     pub protocol: String,
 }
 
-pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
+pub fn llm_providers() -> Result<Vec<LlmProvider>> {
     let live: std::collections::HashMap<String, InstanceRef> = instances()?
         .into_iter()
         .filter(|i| i.enabled)
         .map(|i| (i.id.clone(), i))
         .collect();
     let known = system::system_id::KnownSystems::load();
-    Ok(list(conn, None)?
+    Ok(list(None)?
         .into_iter()
         .filter(Endpoint::is_llm)
         .filter_map(|e| {
@@ -580,7 +579,7 @@ mod tests {
         ctx
     }
 
-    fn foreign_endpoint(conn: &Connection, instance: &str) -> Endpoint {
+    fn foreign_endpoint(instance: &str) -> Endpoint {
         let ep = Endpoint {
             id: utils::id::new(),
             instance_id: resolve_instance(instance).unwrap().id,
@@ -590,7 +589,7 @@ mod tests {
             label: None,
             origin_system_id: PEER.into(),
         };
-        store::upsert(conn, &(&ep).into()).unwrap();
+        store::insert(&(&ep).into()).unwrap();
         ep
     }
 
@@ -599,6 +598,7 @@ mod tests {
     }
 
     fn with_db(f: impl FnOnce(&Connection)) {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
             let conn = db::open_default().unwrap();
@@ -650,7 +650,7 @@ mod tests {
             assert!(utils::id::is_uuidv7(&ep.id));
             assert_eq!(ep.instance_id, inst.id);
             assert_eq!(ep.label.as_deref(), Some("gpu box"));
-            assert_eq!(list(conn, Some(&inst.id)).unwrap(), vec![ep.clone()]);
+            assert_eq!(list(Some(&inst.id)).unwrap(), vec![ep.clone()]);
 
             let (updated, applied) = run(update(
                 &ctx(),
@@ -665,7 +665,7 @@ mod tests {
             assert_eq!(applied, vec!["protocol", "label"]);
             assert_eq!(updated.protocol, "openai-compatible");
             assert_eq!(updated.label, None);
-            assert_eq!(list(conn, None).unwrap(), vec![updated]);
+            assert_eq!(list(None).unwrap(), vec![updated]);
 
             let (cleared, _) = run(update(
                 &ctx(),
@@ -680,7 +680,7 @@ mod tests {
 
             assert!(run(update(&ctx(), &ep.id, EndpointPatch::default())).is_err());
             assert!(run(delete(&ctx(), &ep.id)).unwrap());
-            assert!(list(conn, None).unwrap().is_empty());
+            assert!(list(None).unwrap().is_empty());
         });
     }
 
@@ -702,7 +702,7 @@ mod tests {
     fn an_unreachable_origin_refuses_the_change_and_leaves_the_row() {
         with_db(|conn| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
-            let ep = foreign_endpoint(conn, "ollama/main");
+            let ep = foreign_endpoint("ollama/main");
             let ctx = ctx_reaching(std::sync::Arc::new(FakeOrigin {
                 unreachable: true,
                 ..Default::default()
@@ -720,7 +720,7 @@ mod tests {
             assert!(!err.contains(PEER) && !err.contains(&ep.id), "{err}");
             assert!(run(delete(&ctx, &ep.id)).is_err());
             assert!(run(crate::service_instance::remove(&ctx, "ollama/main")).is_err());
-            assert_eq!(list(conn, None).unwrap(), vec![ep.clone()]);
+            assert_eq!(list(None).unwrap(), vec![ep.clone()]);
             assert!(resolve_instance("ollama/main").is_ok());
 
             let label = EndpointPatch {
@@ -739,13 +739,13 @@ mod tests {
         with_db(|conn| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             let mine = create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
-            let reachable = foreign_endpoint(conn, "ollama/main");
+            let reachable = foreign_endpoint("ollama/main");
             let stranded = Endpoint {
                 id: utils::id::new(),
                 origin_system_id: DOWN.into(),
                 ..reachable.clone()
             };
-            store::upsert(conn, &(&stranded).into()).unwrap();
+            store::insert(&(&stranded).into()).unwrap();
             let origin = std::sync::Arc::new(FakeOrigin {
                 down: Some(DOWN),
                 ..Default::default()
@@ -770,7 +770,7 @@ mod tests {
                 "{calls:?}"
             );
             for ep in [&mine, &reachable, &stranded] {
-                assert!(store::get(conn, &ep.id).unwrap().is_some());
+                assert!(store::get(&ep.id).unwrap().is_some());
             }
             assert!(resolve_instance("ollama/main").is_ok());
         });
@@ -782,14 +782,14 @@ mod tests {
         with_db(|conn| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             let mine = create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
-            let first = foreign_endpoint(conn, "ollama/main");
-            let second = foreign_endpoint(conn, "ollama/main");
+            let first = foreign_endpoint("ollama/main");
+            let second = foreign_endpoint("ollama/main");
             let flaky = Endpoint {
                 id: utils::id::new(),
                 origin_system_id: FLAKY.into(),
                 ..first.clone()
             };
-            store::upsert(conn, &(&flaky).into()).unwrap();
+            store::insert(&(&flaky).into()).unwrap();
             let origin = std::sync::Arc::new(FakeOrigin::default());
             *origin.fails_real_delete.lock().unwrap() = Some(FLAKY);
             let ctx = ctx_reaching(std::sync::Arc::clone(&origin));
@@ -815,7 +815,7 @@ mod tests {
             assert!(run(crate::service_instance::remove(&ctx, "ollama/main")).unwrap());
             assert!(resolve_instance("ollama/main").is_err());
             assert!(origin.gone.lock().unwrap().contains(&flaky.id));
-            assert!(store::get(conn, &mine.id).unwrap().is_none());
+            assert!(store::get(&mine.id).unwrap().is_none());
         });
     }
 
@@ -823,7 +823,7 @@ mod tests {
     fn an_empty_patch_is_refused_even_for_a_foreign_endpoint() {
         with_db(|conn| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
-            let ep = foreign_endpoint(conn, "ollama/main");
+            let ep = foreign_endpoint("ollama/main");
             let origin = std::sync::Arc::new(FakeOrigin::default());
             let err = run(update(
                 &ctx_reaching(std::sync::Arc::clone(&origin)),
@@ -849,7 +849,7 @@ mod tests {
                 .is_err()
             );
             assert!(create(conn, new("ollama/main", "https://a.example", "", &[])).is_err());
-            assert!(list(conn, None).unwrap().is_empty());
+            assert!(list(None).unwrap().is_empty());
         });
     }
 
@@ -935,7 +935,7 @@ mod tests {
     fn llm_providers_are_llm_tagged_or_openai_compatible_on_live_instances() {
         with_db(|conn| {
             let (node_12, tagged, compat, unresolved) = seed_llm_endpoints(conn);
-            let mut got = llm_providers(conn).unwrap();
+            let mut got = llm_providers().unwrap();
             got.sort_by(|a, b| a.base_url.cmp(&b.base_url));
             let ollama = resolve_instance("ollama/main").unwrap();
             let sync = resolve_instance("syncthing/main").unwrap();
@@ -980,12 +980,12 @@ mod tests {
 
             let remove = |key: &str| run(crate::service_instance::remove(&ctx(), key)).unwrap();
             assert!(remove("ollama/main"));
-            assert_eq!(list(conn, None).unwrap(), vec![kept.clone()]);
-            assert!(store::list(conn, Some(&doomed.id)).unwrap().is_empty());
+            assert_eq!(list(None).unwrap(), vec![kept.clone()]);
+            assert!(store::list(Some(&doomed.id)).unwrap().is_empty());
             assert!(!remove("ollama/main"));
 
             assert!(remove(&kept.instance_id));
-            assert!(list(conn, None).unwrap().is_empty());
+            assert!(list(None).unwrap().is_empty());
             assert!(resolve_instance("vllm/main").is_err());
         });
     }
@@ -1045,7 +1045,7 @@ mod tests {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             create(conn, new("ollama/main", "https://a.example", "http", &[])).unwrap();
             endpoint_db::remove("ollama/main").unwrap();
-            assert!(list(conn, None).unwrap().is_empty());
+            assert!(list(None).unwrap().is_empty());
         });
     }
 }
