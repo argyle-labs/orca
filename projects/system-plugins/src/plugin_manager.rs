@@ -3481,6 +3481,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!([])))
             .mount(&server)
             .await;
+        db::table::reading(|_| Ok(())).unwrap();
         let tmp = tempfile::tempdir().unwrap();
         let mut ctx = guard_ctx(&tmp);
         ctx.register_service(PluginCatalog::with_discovery_source(test_source(
