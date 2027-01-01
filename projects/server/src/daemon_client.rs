@@ -5,13 +5,34 @@ use std::future::Future;
 use std::pin::Pin;
 use tool_registry::resource::V1Call;
 use utils::json::JsonRpcValue;
+use utils::secret::Secret;
 
-#[derive(Debug, Clone, Copy)]
-pub struct HttpDaemonClient;
+#[derive(Debug, Clone)]
+pub struct HttpDaemonClient {
+    env_token: Option<Secret<String>>,
+}
 
 impl HttpDaemonClient {
-    pub fn install() {
-        dispatch::cli::set_daemon_client(Box::new(Self));
+    pub fn install(env_token: Option<Secret<String>>) {
+        dispatch::cli::set_daemon_client(Box::new(Self { env_token }));
+    }
+
+    fn credential(&self, daemon: &DaemonEndpoint) -> Option<(&'static str, String)> {
+        resolve_credential(
+            daemon.state_dir(),
+            self.env_token.as_ref().map(|t| t.expose_secret().as_str()),
+        )
+    }
+
+    fn authorized(
+        &self,
+        daemon: &DaemonEndpoint,
+        req: net::http::RequestBuilder,
+    ) -> net::http::RequestBuilder {
+        match self.credential(daemon) {
+            Some((name, value)) => req.header(name, value),
+            None => req,
+        }
     }
 }
 
@@ -35,24 +56,18 @@ fn read_loopback_token(dir: &std::path::Path) -> Option<String> {
     }
 }
 
-fn credential(daemon: &DaemonEndpoint) -> Option<(&'static str, String)> {
-    daemon.state_dir().and_then(credential_in)
+fn bearer(token: &str) -> (&'static str, String) {
+    ("authorization", format!("Bearer {token}"))
 }
 
-fn credential_in(dir: &std::path::Path) -> Option<(&'static str, String)> {
-    read_session_id(dir)
+fn resolve_credential(
+    dir: Option<&std::path::Path>,
+    env_token: Option<&str>,
+) -> Option<(&'static str, String)> {
+    dir.and_then(read_session_id)
         .map(|sid| ("cookie", format!("orca_session={sid}")))
-        .or_else(|| read_loopback_token(dir).map(|tok| ("authorization", format!("Bearer {tok}"))))
-}
-
-fn authorized(
-    daemon: &DaemonEndpoint,
-    req: net::http::RequestBuilder,
-) -> net::http::RequestBuilder {
-    match credential(daemon) {
-        Some((name, value)) => req.header(name, value),
-        None => req,
-    }
+        .or_else(|| env_token.map(str::trim).filter(|t| !t.is_empty()).map(bearer))
+        .or_else(|| dir.and_then(read_loopback_token).map(|tok| bearer(&tok)))
 }
 
 fn api_error(status: u16, text: &str) -> anyhow::Error {
@@ -87,7 +102,8 @@ impl DaemonClient for HttpDaemonClient {
             if let Some(cid) = correlation_id {
                 req = req.header("x-correlation-id", cid);
             }
-            let resp = authorized(daemon, local_request(req))
+            let resp = self
+                .authorized(daemon, local_request(req))
                 .send_raw()
                 .await
                 .map_err(|e| anyhow::anyhow!("{url}: {e}"))?;
@@ -121,7 +137,7 @@ impl DaemonClient for HttpDaemonClient {
             let base = daemon.url().replacen("http", "ws", 1);
             let url = format!("{base}{}?{}", call.path, query.join("&"));
             let mut request = url.as_str().into_client_request()?;
-            if let Some((name, value)) = credential(daemon) {
+            if let Some((name, value)) = self.credential(daemon) {
                 request.headers_mut().insert(name, value.parse()?);
             }
             let (mut socket, _) = tokio_tungstenite::connect_async(request)
@@ -164,16 +180,42 @@ mod tests {
     fn a_session_file_is_the_only_credential_even_beside_the_loopback_token() {
         let dir = state_dir(Some("revoked-sid\n"));
         assert_eq!(
-            credential_in(dir.path()),
+            resolve_credential(Some(dir.path()), Some("env-tok")),
             Some(("cookie", "orca_session=revoked-sid".to_owned()))
         );
     }
 
     #[test]
-    fn without_a_session_the_loopback_token_is_presented() {
+    fn without_a_session_the_env_token_wins_over_the_loopback_token() {
         let dir = state_dir(None);
         assert_eq!(
-            credential_in(dir.path()),
+            resolve_credential(Some(dir.path()), Some("env-tok")),
+            Some(("authorization", "Bearer env-tok".to_owned()))
+        );
+    }
+
+    #[test]
+    fn the_env_token_authenticates_a_daemon_without_a_state_dir() {
+        assert_eq!(
+            resolve_credential(None, Some("env-tok")),
+            Some(("authorization", "Bearer env-tok".to_owned()))
+        );
+    }
+
+    #[test]
+    fn a_blank_env_token_falls_through_to_the_loopback_token() {
+        let dir = state_dir(None);
+        assert_eq!(
+            resolve_credential(Some(dir.path()), Some("  ")),
+            Some(("authorization", "Bearer tok-1".to_owned()))
+        );
+    }
+
+    #[test]
+    fn without_a_session_or_env_token_the_loopback_token_is_presented() {
+        let dir = state_dir(None);
+        assert_eq!(
+            resolve_credential(Some(dir.path()), None),
             Some(("authorization", "Bearer tok-1".to_owned()))
         );
     }
