@@ -85,6 +85,7 @@ fn open_with_schema(
     path: &Path,
     connect: impl FnOnce() -> Result<Connection>,
 ) -> Result<Connection> {
+    refuse_live_db(path, live_db_allowed())?;
     ::replicate::replicate_table::install_seal_check(mesh::row_seal::holds);
     let guard = schema_guard(path);
     let mut migrated = guard.locked();
@@ -431,6 +432,9 @@ pub fn default_db_path_from(env_db_path: Option<String>) -> Result<std::path::Pa
 static LIVE_DB_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn allow_live_db() {
+    if utils::TEST_SCOPE {
+        return;
+    }
     LIVE_DB_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -1440,6 +1444,15 @@ mod registry_tests {
     fn the_opted_in_binary_may_open_any_db() {
         let live = Path::new("/Users/someone/.orca").join(APP_DB_FILE);
         refuse_live_db(&live, true).unwrap();
+    }
+
+    #[test]
+    fn a_test_scope_build_refuses_to_open_a_real_home_db_even_after_opting_in() {
+        allow_live_db();
+        let live = Path::new("/Users/someone/.orca").join(APP_DB_FILE);
+        let err = open(&live).unwrap_err();
+        assert!(err.to_string().contains("refusing a live"), "{err}");
+        assert!(!live.exists());
     }
 
     #[test]

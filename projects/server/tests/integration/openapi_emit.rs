@@ -26,6 +26,7 @@ mod openapi_emit_tests {
         .args(["openapi", "emit"])
         .env("HOME", home.path())
         .env("ORCA_HOME", home.path().join(".orca"))
+        .env_remove("ORCA_DB_PATH")
         .output()
         .expect("run orca openapi emit");
         assert!(
