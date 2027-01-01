@@ -78,8 +78,12 @@ pub fn deregister_provider(name: &str) -> bool {
 }
 
 pub async fn collect() -> HostFacts {
+    collect_from(&providers()).await
+}
+
+pub async fn collect_from(providers: &[Arc<dyn HostFactsProvider>]) -> HostFacts {
     let mut out = HostFacts::default();
-    for provider in providers() {
+    for provider in providers {
         match provider.get_facts().await {
             Ok(f) => out.merge(f),
             Err(e) => tracing::warn!(
@@ -137,10 +141,8 @@ mod tests {
             used: 40,
             free: 60,
         };
-        let provider = Arc::new(FixedDisks(vec![root.clone()]));
-        register_provider(provider.clone());
-        let facts = collect().await;
-        deregister_provider(provider.name());
+        let local: Vec<Arc<dyn HostFactsProvider>> = vec![Arc::new(FixedDisks(vec![root.clone()]))];
+        let facts = collect_from(&local).await;
         assert_eq!(facts.disks, vec![root]);
     }
 }
