@@ -319,15 +319,16 @@ mod tests {
     fn page_findings_are_omitted_when_empty_and_kept_when_set() {
         let bare = serde_json::to_value(Page::from_slice(vec![1], &PageParams::default()));
         assert!(bare.is_ok_and(|v| v.get("findings").is_none()));
-        let finding = crate::api::Finding {
-            id: "network.unlisted".into(),
-            cause: "a provider could not be read".into(),
-            remediation: Vec::new(),
-            dismissed: false,
-        };
+        let finding = crate::diagnostics::finding(
+            "unlisted",
+            "network",
+            crate::Severity::Warn,
+            "a provider could not be read",
+            "",
+        );
         let page = Page::from_slice(vec![1], &PageParams::default()).with_findings(vec![finding]);
         let shown = serde_json::to_value(&page);
-        assert!(shown.is_ok_and(|v| v["findings"][0]["id"] == "network.unlisted"));
+        assert!(shown.is_ok_and(|v| v["findings"][0]["kind"] == "unlisted"));
     }
 
     #[test]

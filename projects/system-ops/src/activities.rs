@@ -1,8 +1,9 @@
-use contract::api::{Finding, Health, HealthState, Mutation};
+use contract::api::{Health, HealthState, Mutation};
 use contract::plan::{Confirmation, PlanRefusal, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
 use contract::{ActionItem, ActionState, OrcaError, ToolCtx};
+use contract::{Severity, diagnostics::finding};
 use dispatch::plan_store::RecordedPlanView;
 use utils::BoxFuture;
 use utils::id::Id;
@@ -145,15 +146,19 @@ fn of_action(item: ActionItem) -> anyhow::Result<ActivityItem> {
     let health = if item.state == ActionState::Pending {
         Health {
             state: HealthState::Degraded,
-            findings: vec![Finding {
-                id: "activities.waiting".to_owned(),
-                cause: format!(
-                    "A call to `{}` waits on a person: {}",
-                    item.tool, item.detail
-                ),
-                remediation: vec![item.steps.clone().into()],
-                dismissed: false,
-            }],
+            findings: vec![
+                finding(
+                    "waiting",
+                    item.id.clone(),
+                    Severity::Info,
+                    format!(
+                        "A call to `{}` waits on a person: {}",
+                        item.tool, item.detail
+                    ),
+                    "",
+                )
+                .fix(item.steps.clone()),
+            ],
         }
     } else {
         calm()

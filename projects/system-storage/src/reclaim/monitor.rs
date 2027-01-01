@@ -4,7 +4,9 @@ use std::time::Duration;
 
 use anyhow::Result;
 use contract::BoxFuture;
-use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
+use contract::diagnostics::{
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind, Severity, finding,
+};
 use contract::host_reclaim::HostUsage;
 use system::periodic::{self, PeriodicSpec, Record};
 
@@ -60,40 +62,36 @@ fn filesystem_findings(policy: &ReclaimPolicy, usage: &HostUsage) -> Vec<Finding
             } else {
                 return None;
             };
-            Some(Finding {
-                source: PROVIDER_NAME.to_owned(),
-                kind: "low-free".to_owned(),
-                subject: format!("{}:{}", usage.provider, fs.path),
+            Some(finding(
+                "low-free",
+                format!("{}:{}", usage.provider, fs.path),
                 severity,
-                cause: format!("{} has {free_pct}% free", fs.path),
-                detail: format!(
+                format!("{} has {free_pct}% free", fs.path),
+                format!(
                     "{} ({}) has {:.1} GiB of {:.1} GiB free. Review `orca reclaim plan` and apply it to free engine space.",
                     fs.path,
                     usage.provider,
                     gib(fs.available_bytes),
                     gib(fs.total_bytes)
                 ),
-                remediation: Some(remediation()),
-            })
+            ).fix(remediation()))
         })
         .collect()
 }
 
 fn reclaimable_finding(policy: &ReclaimPolicy, plan: &ProviderReclaim) -> Option<Finding> {
-    (plan.bytes >= policy.warn_reclaimable()).then(|| Finding {
-        source: PROVIDER_NAME.to_owned(),
-        kind: "reclaimable".to_owned(),
-        subject: plan.provider.clone(),
-        severity: Severity::Warn,
-        cause: format!("{:.1} GiB reclaimable on {}", gib(plan.bytes), plan.provider),
-        detail: format!(
+    (plan.bytes >= policy.warn_reclaimable()).then(|| finding(
+        "reclaimable",
+        plan.provider.clone(),
+        Severity::Warn,
+        format!("{:.1} GiB reclaimable on {}", gib(plan.bytes), plan.provider),
+        format!(
             "The reclaim policy would remove {} resources and shrink the build cache, freeing about {:.1} GiB ({} more unmeasured).",
             plan.reclaimed.len(),
             gib(plan.bytes),
             plan.unmeasured
         ),
-        remediation: Some(remediation()),
-    })
+    ).fix(remediation()))
 }
 
 #[must_use]
@@ -131,6 +129,10 @@ pub struct ReclaimDiagnostics;
 impl DiagnosticsProvider for ReclaimDiagnostics {
     fn name(&self) -> &str {
         PROVIDER_NAME
+    }
+
+    fn kinds(&self) -> Vec<FindingKind> {
+        vec!["low-free".into(), "reclaimable".into()]
     }
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
@@ -205,8 +207,8 @@ mod tests {
         let warn = findings(&p, &[usage(10)], &[]);
         assert_eq!(warn[0].severity, Severity::Warn);
         assert!(matches!(
-            warn[0].remediation,
-            Some(contract::Remediation::Manual(_))
+            warn[0].remediation[..],
+            [contract::Remediation::Manual(_)]
         ));
         assert_eq!(findings(&p, &[usage(2)], &[])[0].severity, Severity::Crit);
     }

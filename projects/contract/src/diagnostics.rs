@@ -26,29 +26,44 @@ pub enum Severity {
 }
 
 #[orca_macros::object(
+    eq,
+    description = "What is wrong; one of the kinds its source declared."
+)]
+#[orca(transparent)]
+pub struct FindingKind(pub String);
+
+impl From<&str> for FindingKind {
+    fn from(kind: &str) -> Self {
+        Self(kind.to_owned())
+    }
+}
+
+#[orca_macros::object(
     verbatim,
     description = "One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an alert that resolves in place once the condition clears."
 )]
-#[schemars(rename = "DiagnosticFinding")]
 pub struct Finding {
-    #[orca(
-        default,
-        description = "Provider that reported it; stamped by core from the registry key."
-    )]
+    #[orca(default)]
     pub source: String,
-    #[orca(description = "What is wrong, stable within its source (e.g. `\"write-denied\"`).")]
-    pub kind: String,
-    #[orca(description = "What it is wrong with (e.g. a share id or mount target).")]
+    pub kind: FindingKind,
     pub subject: String,
     pub severity: Severity,
     pub cause: String,
     #[orca(default)]
     pub detail: String,
     #[orca(
-        optional,
-        description = "The way out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`."
+        default,
+        description = "The ways out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`."
     )]
-    pub remediation: Option<crate::Remediation>,
+    pub remediation: Vec<crate::Remediation>,
+}
+
+impl Finding {
+    #[must_use]
+    pub fn fix(mut self, remediation: impl Into<crate::Remediation>) -> Self {
+        self.remediation.push(remediation.into());
+        self
+    }
 }
 
 #[orca_macros::object(
@@ -70,9 +85,12 @@ pub struct DiagnoseArgs {
     domain = "diagnostics",
     register = register_provider,
     deregister = deregister_provider,
+    state(kinds: Vec<FindingKind> = binding_kinds),
 )]
 pub trait DiagnosticsProvider: Send + Sync {
     fn name(&self) -> &str;
+
+    fn kinds(&self) -> Vec<FindingKind>;
 
     fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>>;
 }
@@ -88,6 +106,10 @@ pub struct Audit {
 impl DiagnosticsProvider for Audit {
     fn name(&self) -> &str {
         self.name
+    }
+
+    fn kinds(&self) -> Vec<FindingKind> {
+        vec![self.name.into()]
     }
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
@@ -123,9 +145,14 @@ pub fn register_audit(name: &'static str, run: AuditRun) {
     register_provider(Arc::new(Audit { name, run }));
 }
 
+fn binding_kinds(binding: &crate::seam::SeamBinding<'_>) -> Vec<FindingKind> {
+    let declared = &binding.def.capabilities;
+    declared.iter().cloned().map(FindingKind).collect()
+}
+
 #[must_use]
 pub fn finding(
-    kind: impl Into<String>,
+    kind: impl Into<FindingKind>,
     subject: impl Into<String>,
     severity: Severity,
     cause: impl Into<String>,
@@ -138,7 +165,7 @@ pub fn finding(
         severity,
         cause: cause.into(),
         detail: detail.into(),
-        remediation: None,
+        remediation: Vec::new(),
     }
 }
 
@@ -175,21 +202,24 @@ pub async fn diagnose(args: DiagnoseArgs) -> Vec<Finding> {
             continue;
         }
         let source = p.name().to_owned();
-        match p.diagnose(args.clone()).await {
-            Ok(findings) => out.extend(findings.into_iter().map(|f| Finding {
-                source: source.clone(),
-                ..f
-            })),
-            Err(e) => out.push(Finding {
-                source: source.clone(),
-                kind: "provider-error".to_owned(),
-                subject: source.clone(),
-                severity: Severity::Crit,
-                cause: format!("Provider '{source}' failed to diagnose"),
-                detail: e.to_string(),
-                remediation: None,
-            }),
-        }
+        let kinds = p.kinds();
+        let found = match p.diagnose(args.clone()).await {
+            Ok(found) => found
+                .into_iter()
+                .filter(|f| kinds.contains(&f.kind))
+                .collect(),
+            Err(e) => vec![finding(
+                "provider-error",
+                &source,
+                Severity::Crit,
+                format!("Provider '{source}' failed to diagnose"),
+                e.to_string(),
+            )],
+        };
+        out.extend(found.into_iter().map(|f| Finding {
+            source: source.clone(),
+            ..f
+        }));
     }
     out
 }
@@ -224,6 +254,9 @@ mod tests {
         fn name(&self) -> &str {
             "diag-failing"
         }
+        fn kinds(&self) -> Vec<FindingKind> {
+            Vec::new()
+        }
         fn diagnose(&self, _a: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
             Box::pin(async { Err(anyhow::anyhow!("boom")) })
         }
@@ -235,20 +268,25 @@ mod tests {
         fn name(&self) -> &str {
             "diag-reporting"
         }
+        fn kinds(&self) -> Vec<FindingKind> {
+            vec!["write-denied".into()]
+        }
         fn diagnose(&self, _a: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
             Box::pin(async {
-                let mut f = finding("write-denied", "share-a", Severity::Warn, "denied", "");
-                f.remediation = Some(crate::Remediation::Automatic {
-                    tool: "shares.patch".into(),
-                    args: serde_json::json!({ "id": "share-a" }).into(),
-                });
-                Ok(vec![f])
+                let f = finding("write-denied", "share-a", Severity::Warn, "denied", "").fix(
+                    crate::Remediation::Automatic {
+                        tool: "shares.patch".into(),
+                        args: serde_json::json!({ "id": "share-a" }).into(),
+                    },
+                );
+                Ok(vec![f, finding("undeclared", "x", Severity::Warn, "", "")])
             })
         }
     }
 
     #[tokio::test]
     async fn diagnose_stamps_the_source_and_reports_a_failing_provider() {
+        register_provider(Arc::new(Reporting));
         register_provider(Arc::new(Reporting));
         register_provider(Arc::new(Failing));
         let reported = diagnose(DiagnoseArgs {
@@ -258,14 +296,14 @@ mod tests {
         assert_eq!(reported.len(), 1);
         assert_eq!(reported[0].source, "diag-reporting");
         assert!(matches!(
-            reported[0].remediation,
-            Some(crate::Remediation::Automatic { .. })
+            reported[0].remediation[..],
+            [crate::Remediation::Automatic { .. }]
         ));
         let failed = diagnose(DiagnoseArgs {
             provider: Some("diag-failing".into()),
         })
         .await;
-        assert_eq!(failed[0].kind, "provider-error");
+        assert_eq!(failed[0].kind.0, "provider-error");
         assert_eq!(failed[0].subject, "diag-failing");
         assert_eq!(failed[0].severity, Severity::Crit);
         assert!(deregister_provider("diag-reporting"));

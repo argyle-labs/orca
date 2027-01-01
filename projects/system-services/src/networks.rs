@@ -344,7 +344,7 @@ pub(crate) mod tests {
     }
 
     fn page_ids(page: &Page<NetworkItem>) -> Vec<&str> {
-        page.findings.iter().map(|f| f.id.as_str()).collect()
+        page.findings.iter().map(|f| f.kind.0.as_str()).collect()
     }
 
     fn ids(network: &NetworkItem) -> Vec<&str> {
@@ -352,7 +352,7 @@ pub(crate) mod tests {
             .health
             .findings
             .iter()
-            .map(|f| f.id.as_str())
+            .map(|f| f.kind.0.as_str())
             .collect()
     }
 
@@ -376,7 +376,7 @@ pub(crate) mod tests {
                     .unwrap(),
             );
             assert_eq!(network.health.state, HealthState::Degraded);
-            assert_eq!(ids(&network), vec!["networks.unrealized"]);
+            assert_eq!(ids(&network), vec!["unrealized"]);
             assert!(!network.health.findings[0].remediation.is_empty());
             let all = listed().await;
             assert_eq!(all.len(), 1);
@@ -540,7 +540,7 @@ pub(crate) mod tests {
                     .unwrap(),
             );
             assert_eq!(network.health.state, HealthState::Degraded);
-            assert_eq!(ids(&network), vec!["networks.refused"]);
+            assert_eq!(ids(&network), vec!["refused"]);
             assert!(!network.health.findings[0].cause.contains("switch"));
             assert!(named("lab").await.is_none());
             CACHE.forget();
@@ -569,7 +569,7 @@ pub(crate) mod tests {
                     .await
                     .unwrap(),
             );
-            assert_eq!(ids(&kept), vec!["networks.refused"]);
+            assert_eq!(ids(&kept), vec!["refused"]);
             let remedy = serde_json::to_string(&kept.health.findings[0].remediation).unwrap();
             assert!(remedy.contains("Retry the delete"));
             assert!(!remedy.contains("stubborn"));
@@ -620,12 +620,12 @@ pub(crate) mod tests {
             CACHE.forget();
             let cold = listing().await;
             assert_eq!(cold.items.len(), 2);
-            assert_eq!(page_ids(&cold), vec!["networks.refreshing"]);
+            assert_eq!(page_ids(&cold), vec!["refreshing"]);
             assert!(cold.items.iter().all(|n| ids(n).is_empty()));
             refresh::<NetworkItem>().await;
             let warm = listed().await;
             let lab = warm.iter().find(|n| n.network.name == "lab").unwrap();
-            assert_eq!(ids(lab), vec!["networks.unrealized"]);
+            assert_eq!(ids(lab), vec!["unrealized"]);
             let remedy = serde_json::to_string(&lab.health.findings[0].remediation).unwrap();
             assert!(remedy.contains("Patch or retry"));
             let guest = warm.iter().find(|n| n.network.name == "guest").unwrap();
@@ -647,7 +647,7 @@ pub(crate) mod tests {
             refresh::<NetworkItem>().await;
             let all = listed().await;
             assert_eq!(all.len(), 1);
-            assert_eq!(ids(&all[0]), vec!["networks.drift"]);
+            assert_eq!(ids(&all[0]), vec!["drift"]);
             let shown = serde_json::to_string(&all[0].health).unwrap();
             assert!(!shown.contains("alpha"));
             assert!(!shown.contains("bravo"));
@@ -672,7 +672,7 @@ pub(crate) mod tests {
             assert_eq!(page.items.len(), 1);
             assert_eq!(page.items[0].network.name, "iot");
             assert!(ids(&page.items[0]).is_empty());
-            assert_eq!(page_ids(&page), vec!["networks.invalid"]);
+            assert_eq!(page_ids(&page), vec!["invalid"]);
             let shown = serde_json::to_string(&page).unwrap();
             assert!(!shown.contains("rm -rf"));
             reset();
@@ -722,7 +722,7 @@ pub(crate) mod tests {
             let page = listing().await;
             assert_eq!(page.items.len(), 1);
             assert!(ids(&page.items[0]).is_empty());
-            assert_eq!(page_ids(&page), vec!["networks.unlisted"]);
+            assert_eq!(page_ids(&page), vec!["unlisted"]);
             assert!(!page.findings[0].cause.contains("stubborn"));
             reset();
         });

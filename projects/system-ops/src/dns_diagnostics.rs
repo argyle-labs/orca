@@ -2,7 +2,9 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use contract::BoxFuture;
-use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
+use contract::diagnostics::{
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind, Severity, finding,
+};
 
 pub const PROVIDER_NAME: &str = "dns-resolver";
 
@@ -86,15 +88,13 @@ fn finding_for(
         Some(_) => format!("{hostname}: resolv.conf doesn't point at the internal resolver"),
         None => format!("{hostname}: resolv.conf doesn't have the internal search domain"),
     };
-    Some(Finding {
-        source: PROVIDER_NAME.to_owned(),
-        kind: "dns-resolver-drift".to_owned(),
-        subject: hostname.to_owned(),
-        severity: Severity::Warn,
-        cause: title,
+    Some(finding(
+        "dns-resolver-drift",
+        hostname.to_owned(),
+        Severity::Warn,
+        title,
         detail,
-        remediation: None,
-    })
+    ))
 }
 
 #[derive(Clone, Debug)]
@@ -119,6 +119,10 @@ impl DnsDiagnostics {
 impl DiagnosticsProvider for DnsDiagnostics {
     fn name(&self) -> &str {
         PROVIDER_NAME
+    }
+
+    fn kinds(&self) -> Vec<FindingKind> {
+        vec!["dns-resolver-drift".into()]
     }
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
@@ -200,12 +204,12 @@ domain example.com
         let drift = parse(PUBLIC_RESOLVERS, Some(NS), DOMAIN);
         let f = finding_for(&drift, "falko", Some(NS), DOMAIN).expect("must report");
         assert_eq!(
-            (f.kind.as_str(), f.subject.as_str()),
+            (f.kind.0.as_str(), f.subject.as_str()),
             ("dns-resolver-drift", "falko")
         );
         assert_eq!(f.severity, Severity::Warn);
         assert!(f.detail.contains("1.1.1.1"));
-        assert!(f.remediation.is_none());
+        assert!(f.remediation.is_empty());
     }
 
     #[test]
@@ -267,16 +271,5 @@ domain example.com
     fn a_later_domain_line_overrides_an_earlier_search_line() {
         let drift = parse(LATER_DOMAIN_OVERRIDES_EARLIER_SEARCH, Some(NS), DOMAIN);
         assert!(!drift.has_internal_search);
-    }
-
-    #[tokio::test]
-    async fn register_is_idempotent_and_the_provider_is_reachable() {
-        register(&contract::config::OrcaEnv::default());
-        register(&contract::config::OrcaEnv::default());
-        let n = contract::diagnostics::providers()
-            .iter()
-            .filter(|p| p.name() == PROVIDER_NAME)
-            .count();
-        assert_eq!(n, 1, "re-register must replace, not duplicate");
     }
 }

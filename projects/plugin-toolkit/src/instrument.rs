@@ -353,10 +353,12 @@ pub const fn process_rss_bytes() -> Option<u64> {
 #[cfg(feature = "tools")]
 pub mod diag {
     use super::{JemallocSource, StatsSource, inventory_stats, open_fd_count, process_rss_bytes};
-    use crate::contract::diagnostics::{DiagnoseArgs, DiagnosticsProviderSeam};
+    use crate::contract::diagnostics::{DiagnoseArgs, DiagnosticsProviderSeam, finding};
     use crate::contract::{Finding, Severity};
     use crate::serde_json;
     use utils::json::JsonRpcValue;
+
+    const KINDS: [&str; 4] = ["jemalloc", "open-fds", "rss", "poll-inventory"];
 
     #[must_use]
     pub fn provider_name(plugin: &str) -> String {
@@ -374,6 +376,7 @@ pub mod diag {
             "domain": "diagnostics",
             "name": provider_name(plugin),
             "invoke_prefix": invoke_prefix(plugin),
+            "capabilities": KINDS,
         })
     }
 
@@ -382,42 +385,36 @@ pub mod diag {
         let mut out = Vec::new();
 
         if let Some(s) = stats.read() {
-            out.push(Finding {
-                source: provider.clone(),
-                kind: "jemalloc".into(),
-                subject: provider.clone(),
-                severity: Severity::Info,
-                cause: "jemalloc heap stats".into(),
-                detail: format!(
+            out.push(finding(
+                "jemalloc",
+                provider.clone(),
+                Severity::Info,
+                "jemalloc heap stats",
+                format!(
                     "allocated={} active={} resident={} retained={} mapped={} (bytes)",
                     s.allocated, s.active, s.resident, s.retained, s.mapped
                 ),
-                remediation: None,
-            });
+            ));
         }
 
         if let Some(fds) = open_fd_count() {
-            out.push(Finding {
-                source: provider.clone(),
-                kind: "open-fds".into(),
-                subject: provider.clone(),
-                severity: Severity::Info,
-                cause: "open file descriptors".into(),
-                detail: format!("{fds} open fds"),
-                remediation: None,
-            });
+            out.push(finding(
+                "open-fds",
+                provider.clone(),
+                Severity::Info,
+                "open file descriptors",
+                format!("{fds} open fds"),
+            ));
         }
 
         if let Some(rss) = process_rss_bytes() {
-            out.push(Finding {
-                source: provider.clone(),
-                kind: "rss".into(),
-                subject: provider.clone(),
-                severity: Severity::Info,
-                cause: "process RSS".into(),
-                detail: format!("{rss} bytes resident"),
-                remediation: None,
-            });
+            out.push(finding(
+                "rss",
+                provider.clone(),
+                Severity::Info,
+                "process RSS",
+                format!("{rss} bytes resident"),
+            ));
         }
 
         for inv in inventory_stats() {
@@ -426,19 +423,17 @@ pub mod diag {
                 .map(|c| format!(", capacity={c}"))
                 .unwrap_or_default();
             let near_cap = inv.capacity.is_some_and(|c| c > 0 && inv.len >= c);
-            out.push(Finding {
-                source: provider.clone(),
-                kind: format!("poll-inventory:{}", inv.name),
-                subject: provider.clone(),
-                severity: if near_cap {
+            out.push(finding(
+                "poll-inventory",
+                inv.name.clone(),
+                if near_cap {
                     Severity::Warn
                 } else {
                     Severity::Info
                 },
-                cause: format!("poll inventory '{}'", inv.name),
-                detail: format!("len={}{cap}", inv.len),
-                remediation: None,
-            });
+                format!("poll inventory '{}'", inv.name),
+                format!("len={}{cap}", inv.len),
+            ));
         }
 
         out
@@ -579,9 +574,9 @@ mod diag_tests {
         let findings = diag::findings("demo", &src);
         let jem = findings
             .iter()
-            .find(|f| f.kind == "jemalloc")
+            .find(|f| f.kind.0 == "jemalloc")
             .expect("jemalloc finding present");
-        assert_eq!(jem.source, "demo-instrument");
+        assert_eq!(jem.subject, "demo-instrument");
         assert_eq!(jem.severity, Severity::Info);
         assert!(jem.detail.contains("retained=40"), "{}", jem.detail);
     }
@@ -589,7 +584,7 @@ mod diag_tests {
     #[test]
     fn findings_omit_jemalloc_when_source_none() {
         let findings = diag::findings("demo", &MockStats(None));
-        assert!(!findings.iter().any(|f| f.kind == "jemalloc"));
+        assert!(!findings.iter().any(|f| f.kind.0 == "jemalloc"));
     }
 
     #[test]

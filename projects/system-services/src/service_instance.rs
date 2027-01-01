@@ -145,27 +145,27 @@ fn audit_findings() -> utils::BoxFuture<'static, Result<Vec<contract::diagnostic
         let conn = db::open_default()?;
         Ok(loopback_upstreams(&views(&conn)?)
             .into_iter()
-            .map(|u| contract::diagnostics::Finding {
-                source: AUDIT.to_owned(),
-                kind: "loopback-upstream".to_owned(),
-                subject: format!("{}:{}", u.instance, u.route_value),
-                severity: contract::diagnostics::Severity::Warn,
-                cause: format!("{} routes to loopback on {}", u.instance, u.host),
-                detail: u.fix.map_or_else(
-                    || {
-                        format!(
-                            "route {} {} points at loopback",
-                            u.route_kind, u.route_value
-                        )
-                    },
-                    |fix| {
-                        format!(
-                            "route {} {} points at loopback; run `{fix}`",
-                            u.route_kind, u.route_value
-                        )
-                    },
-                ),
-                remediation: None,
+            .map(|u| {
+                contract::diagnostics::finding(
+                    AUDIT,
+                    format!("{}:{}", u.instance, u.route_value),
+                    contract::diagnostics::Severity::Warn,
+                    format!("{} routes to loopback on {}", u.instance, u.host),
+                    u.fix.map_or_else(
+                        || {
+                            format!(
+                                "route {} {} points at loopback",
+                                u.route_kind, u.route_value
+                            )
+                        },
+                        |fix| {
+                            format!(
+                                "route {} {} points at loopback; run `{fix}`",
+                                u.route_kind, u.route_value
+                            )
+                        },
+                    ),
+                )
             })
             .collect())
     })

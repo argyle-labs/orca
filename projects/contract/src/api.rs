@@ -247,20 +247,7 @@ pub enum HealthState {
     Unknown,
 }
 
-#[orca_macros::object(
-    description = "Something about a resource that needs attention, with its cause and the actions that resolve it."
-)]
-pub struct Finding {
-    pub id: String,
-    pub cause: String,
-    #[orca(default)]
-    pub remediation: Vec<Remediation>,
-    #[orca(
-        default,
-        description = "Dismissed by an operator; dismissing is a PATCH on the resource."
-    )]
-    pub dismissed: bool,
-}
+pub use crate::diagnostics::Finding;
 
 #[orca_macros::object(
     default,

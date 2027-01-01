@@ -4,7 +4,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use contract::BoxFuture;
 use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, Severity, register_provider,
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind, Severity, finding, register_provider,
 };
 use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::MountHealth;
@@ -14,6 +14,7 @@ use crate::{mounts, shares};
 use system::host_identity;
 
 const PROVIDER: &str = "storage-permissions";
+const WRITE_DENIED: &str = "write-denied";
 
 pub fn register() {
     register_provider(Arc::new(StoragePermissions));
@@ -24,6 +25,10 @@ struct StoragePermissions;
 impl DiagnosticsProvider for StoragePermissions {
     fn name(&self) -> &str {
         PROVIDER
+    }
+
+    fn kinds(&self) -> Vec<FindingKind> {
+        vec![WRITE_DENIED.into()]
     }
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
@@ -112,15 +117,14 @@ fn build_finding(
         format!("Restore write access on {server}:{path}"),
         format!("`{repair_cmd}`"),
     );
-    Finding {
-        source: PROVIDER.to_owned(),
-        kind: "write-denied".to_owned(),
-        subject: target.to_owned(),
-        severity: Severity::Warn,
-        cause: format!("Share write-denied (permission drift): {target}"),
+    finding(
+        WRITE_DENIED,
+        target,
+        Severity::Warn,
+        format!("Share write-denied (permission drift): {target}"),
         detail,
-        remediation: Some(remediation.into()),
-    }
+    )
+    .fix(remediation)
 }
 
 #[cfg(test)]
@@ -179,14 +183,13 @@ mod tests {
             "10.0.0.10",
             Some("/mnt/user/data"),
         );
-        assert_eq!(f.source, PROVIDER);
         assert_eq!(f.severity, Severity::Warn);
         assert_eq!(
-            (f.kind.as_str(), f.subject.as_str()),
+            (f.kind.0.as_str(), f.subject.as_str()),
             ("write-denied", "/mnt/data/photos")
         );
         assert!(
-            matches!(f.remediation, Some(contract::Remediation::Manual(_))),
+            matches!(f.remediation[..], [contract::Remediation::Manual(_)]),
             "server-side fix is carried out by hand on the server"
         );
         assert!(f.detail.contains("10.0.0.10"));

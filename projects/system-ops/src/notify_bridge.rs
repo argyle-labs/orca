@@ -18,14 +18,14 @@ const fn map_severity(s: DiagSeverity) -> Option<NotifySeverity> {
 fn raise_input_for(f: &Finding) -> Option<RaiseInput> {
     let severity = map_severity(f.severity)?;
     Some(RaiseInput {
-        key: store::finding_key(&f.source, &f.kind, &f.subject),
+        key: store::finding_key(&f.source, &f.kind.0, &f.subject),
         source: format!("{SOURCE_PREFIX}{}", f.source),
-        kind: f.kind.clone(),
+        kind: f.kind.0.clone(),
         subject: f.subject.clone(),
         source_ref: Some(f.subject.clone()),
         severity,
-        actionable: f.remediation.is_some(),
-        fix: f.remediation.clone().map(|r| Fix {
+        actionable: !f.remediation.is_empty(),
+        fix: f.remediation.first().cloned().map(|r| Fix {
             url: None,
             remediation: Some(r),
         }),
@@ -135,8 +135,7 @@ mod tests {
 
     #[test]
     fn a_finding_is_keyed_by_source_kind_and_subject_and_carries_its_remediation() {
-        let mut f = finding("share-a", DiagSeverity::Crit);
-        f.remediation = Some(contract::Remediation::Automatic {
+        let f = finding("share-a", DiagSeverity::Crit).fix(contract::Remediation::Automatic {
             tool: "shares.patch".into(),
             args: serde_json::json!({ "id": "share-a" }).into(),
         });

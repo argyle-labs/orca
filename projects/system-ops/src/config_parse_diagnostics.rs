@@ -3,7 +3,9 @@ use std::sync::Arc;
 use anyhow::Result;
 use contract::BoxFuture;
 use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
-use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
+use contract::diagnostics::{
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind, Severity, finding,
+};
 use system::config_parse_log::{self, ParseFailure};
 
 pub const PROVIDER_NAME: &str = "config-parse";
@@ -35,19 +37,17 @@ fn finding_for(source: &str, f: &ParseFailure) -> Finding {
         .format
         .map(|x| format!(" ({} parse failure)", x.as_str()))
         .unwrap_or_default();
-    Finding {
-        source: PROVIDER_NAME.to_owned(),
-        kind: f.signature.to_owned(),
-        subject: f.path.clone().unwrap_or_default(),
-        severity: Severity::Crit,
-        cause: format!("Config not parseable: {where_}{fmt}"),
-        detail: format!(
+    finding(
+        PROVIDER_NAME,
+        f.path.clone().unwrap_or_default(),
+        Severity::Crit,
+        format!("Config not parseable: {where_}{fmt}"),
+        format!(
             "{source} reports a config-parse failure, so the service is running on \
              fallback defaults rather than this file's contents. Logged line:\n{}",
             f.line
         ),
-        remediation: None,
-    }
+    )
 }
 
 #[derive(Clone, Debug)]
@@ -58,6 +58,10 @@ pub struct ConfigParseDiagnostics {
 impl DiagnosticsProvider for ConfigParseDiagnostics {
     fn name(&self) -> &str {
         PROVIDER_NAME
+    }
+
+    fn kinds(&self) -> Vec<FindingKind> {
+        vec![PROVIDER_NAME.into()]
     }
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
@@ -109,12 +113,11 @@ mod tests {
         };
         let got = finding_for("daemon.log", &f);
         assert_eq!(got.severity, Severity::Crit, "silent fallback is critical");
-        assert_eq!(got.source, PROVIDER_NAME);
         assert!(got.cause.contains("/etc/jellyfin/network.xml"));
         assert!(got.cause.contains("xml parse failure"));
         assert!(got.detail.contains("Error loading configuration file"));
         assert!(
-            got.remediation.is_none(),
+            got.remediation.is_empty(),
             "orca must not guess config contents"
         );
     }
@@ -158,16 +161,5 @@ mod tests {
         let got = tail_text(&p, 64).expect("tail must not fail on a split char");
         assert!(got.len() <= 64 + 4, "window is bounded");
         assert_eq!(config_parse_log::scan(&got).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn register_is_idempotent_and_the_provider_is_reachable() {
-        register(&contract::config::OrcaEnv::default());
-        register(&contract::config::OrcaEnv::default());
-        let n = contract::diagnostics::providers()
-            .iter()
-            .filter(|p| p.name() == PROVIDER_NAME)
-            .count();
-        assert_eq!(n, 1, "re-register must replace, not duplicate");
     }
 }

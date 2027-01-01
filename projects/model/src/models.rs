@@ -251,13 +251,9 @@ fn probed(endpoint: &str) -> Option<BackendModels> {
         .map(|(_, served)| served.clone())
 }
 
-fn finding(id: &str, cause: String, title: &str, step: &str) -> Finding {
-    Finding {
-        id: id.to_owned(),
-        cause,
-        remediation: vec![ManualSteps::new(title).step(title, step).into()],
-        dismissed: false,
-    }
+fn finding(kind: &str, subject: &str, cause: String, title: &str, step: &str) -> Finding {
+    contract::diagnostics::finding(kind, subject, contract::Severity::Warn, cause, "")
+        .fix(ManualSteps::new(title).step(title, step))
 }
 
 fn health(row: &ModelRow, api_key_masked: Option<&String>) -> Health {
@@ -265,7 +261,8 @@ fn health(row: &ModelRow, api_key_masked: Option<&String>) -> Health {
     let mut findings = Vec::new();
     if provider == ModelProvider::Backend && api_key_masked.is_none() {
         findings.push(finding(
-            "models.no_api_key",
+            "no-api-key",
+            &row.model_name,
             "A backend model has no API key, so its backend may refuse it.".to_owned(),
             "Store an API key",
             "Run `orca models patch --id <id> --api-key <key>`.",
@@ -278,14 +275,16 @@ fn health(row: &ModelRow, api_key_masked: Option<&String>) -> Health {
         .and_then(probed);
     match served {
         Some(Err(error)) => findings.push(finding(
-            "models.backend_unreachable",
+            "backend-unreachable",
+            &row.model_name,
             format!("The model's server did not answer the last probe: {error}"),
             "Start the server",
             "Start the model server at the endpoint, or patch the model's `endpoint`.",
         )),
         Some(Ok(ids)) if !row.model_name.is_empty() && !ids.contains(&row.model_name) => {
             findings.push(finding(
-                "models.not_served",
+                "not-served",
+                &row.model_name,
                 format!("The model's server does not serve `{}`.", row.model_name),
                 "Load the model",
                 "Load the model on its server, or patch the model's `modelName`.",

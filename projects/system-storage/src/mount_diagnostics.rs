@@ -2,10 +2,18 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use contract::BoxFuture;
-use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
+use contract::diagnostics::{
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind, Severity, finding,
+};
 use plugin_toolkit::storage::mount_audit::{self, MountFinding, MountKind, MountSpec, Risk};
 
 pub const PROVIDER_NAME: &str = "mounts";
+
+const KINDS: [&str; 3] = [
+    "mount-unbounded-on-host-root",
+    "mount-unbounded-scratch",
+    "mount-unused-provisioned",
+];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParsedMount {
@@ -120,32 +128,24 @@ fn to_spec(p: &ParsedMount) -> MountSpec {
 }
 
 fn finding_for(f: &MountFinding) -> Finding {
-    let (id, severity, title) = match f.risk {
+    let (kind, severity, title) = match f.risk {
         Risk::UnboundedOnHostRootFs => (
-            "mount-unbounded-on-host-root",
+            KINDS[0],
             Severity::Crit,
             format!("{}: uncapped bind mount on the host root filesystem", f.id),
         ),
         Risk::UnboundedScratch => (
-            "mount-unbounded-scratch",
+            KINDS[1],
             Severity::Warn,
             format!("{}: uncapped writable bind mount", f.id),
         ),
         Risk::UnusedProvisioned => (
-            "mount-unused-provisioned",
+            KINDS[2],
             Severity::Info,
             format!("{}: provisioned mount with no known consumer", f.id),
         ),
     };
-    Finding {
-        source: PROVIDER_NAME.to_owned(),
-        kind: id.to_owned(),
-        subject: f.id.clone(),
-        severity,
-        cause: title,
-        detail: f.detail.clone(),
-        remediation: None,
-    }
+    finding(kind, f.id.clone(), severity, title, f.detail.clone())
 }
 
 const PCT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
@@ -184,6 +184,10 @@ pub struct MountDiagnostics;
 impl DiagnosticsProvider for MountDiagnostics {
     fn name(&self) -> &str {
         PROVIDER_NAME
+    }
+
+    fn kinds(&self) -> Vec<FindingKind> {
+        KINDS.map(FindingKind::from).to_vec()
     }
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
@@ -308,7 +312,6 @@ swap: 512
 
         let f = finding_for(&findings[0]);
         assert_eq!(f.severity, Severity::Crit);
-        assert_eq!(f.source, PROVIDER_NAME);
         assert_eq!(finding_for(&findings[1]).severity, Severity::Warn);
     }
 

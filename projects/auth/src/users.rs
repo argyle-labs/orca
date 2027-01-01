@@ -1,12 +1,13 @@
 use contract::api::Finding;
 use contract::api::{Mutation, parse_json};
+use contract::diagnostics::finding;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::remediation::ManualSteps;
 use contract::resource::{
     Listed, Resource, ResourceDecl, ResourceStore, StdinField, SubResource, SubResourceDecl,
 };
 use contract::roles::{RoleName, role_rank};
-use contract::{CallerIdentity, OrcaError, ToolCtx};
+use contract::{CallerIdentity, OrcaError, Severity, ToolCtx};
 use rusqlite::Connection;
 use utils::BoxFuture;
 use utils::id::{Id, StoredId};
@@ -369,14 +370,22 @@ pub struct UserTokenBody {
     pub can_mutate: bool,
 }
 
-#[orca::object(args, no_default, no_debug, description = "A new password for the user.")]
+#[orca::object(
+    args,
+    no_default,
+    no_debug,
+    description = "A new password for the user."
+)]
 pub struct UserPasswordBody {
     #[arg(long)]
     #[orca(description = "At least 8 characters. Write-only: it is never returned.")]
     #[schemars(extend("x-orca-secret" = true))]
     pub password: String,
     #[arg(long, default_value_t = true, action = clap::ArgAction::Set)]
-    #[orca(default, description = "Revoke every session the user holds. Defaults to true.")]
+    #[orca(
+        default,
+        description = "Revoke every session the user holds. Defaults to true."
+    )]
     pub revoke_sessions: bool,
 }
 
@@ -490,19 +499,17 @@ fn invited(row: crate::invites::InviteRow) -> anyhow::Result<OrcaUser> {
 }
 
 fn unaddressable(username: &str) -> Finding {
-    Finding {
-        id: "users.legacy_id".to_owned(),
-        cause: format!("User `{username}` has an id that is not a UUID, so it is not listed."),
-        remediation: vec![
-            ManualSteps::new("Recreate the user")
-                .step(
-                    "Invite them again",
-                    "Run `orca users create --role <role>`, then remove the old account from the host's database.",
-                )
-                .into(),
-        ],
-        dismissed: false,
-    }
+    finding(
+        "legacy-id",
+        username,
+        Severity::Warn,
+        format!("User `{username}` has an id that is not a UUID, so it is not listed."),
+        "",
+    )
+    .fix(ManualSteps::new("Recreate the user").step(
+        "Invite them again",
+        "Run `orca users create --role <role>`, then remove the old account from the host's database.",
+    ))
 }
 
 fn all_in(conn: &Connection) -> anyhow::Result<Listed<OrcaUser>> {

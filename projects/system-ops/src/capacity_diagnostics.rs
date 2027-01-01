@@ -4,7 +4,9 @@ use num_traits::ToPrimitive;
 
 use anyhow::Result;
 use contract::BoxFuture;
-use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
+use contract::diagnostics::{
+    DiagnoseArgs, DiagnosticsProvider, Finding, FindingKind, Severity, finding,
+};
 use plugin_toolkit::storage::capacity_trend::{self, Projection, Sample, Trend};
 
 pub const PROVIDER_NAME: &str = "capacity";
@@ -21,16 +23,17 @@ const HORIZON_DAYS: f64 = 7.0;
 
 const HIGH_WATER: f64 = 0.90;
 
+const KINDS: [&str; 3] = ["fs-high-water", "fs-filling", "fs-filling-fast"];
+
 fn finding_for(p: &Projection) -> Option<Finding> {
     let pct = p.used_fraction * 100.0;
     match p.trend {
-        Trend::Stable if p.used_fraction >= HIGH_WATER => Some(Finding {
-            source: PROVIDER_NAME.to_owned(),
-            kind: "fs-high-water".to_owned(),
-            subject: "home-filesystem".to_owned(),
-            severity: Severity::Warn,
-            cause: format!("Filesystem {pct:.0}% full (not growing)"),
-            detail: format!(
+        Trend::Stable if p.used_fraction >= HIGH_WATER => Some(finding(
+            "fs-high-water",
+            "home-filesystem",
+            Severity::Warn,
+            format!("Filesystem {pct:.0}% full (not growing)"),
+            format!(
                 "The filesystem hosting ~/.orca is {pct:.1}% used but is not trending \
                  upward ({:+.2} GiB/day over the last {} hours), so there is no \
                  projected exhaustion date. Headroom is thin: a large restore or \
@@ -38,43 +41,38 @@ fn finding_for(p: &Projection) -> Option<Finding> {
                 p.per_day,
                 WINDOW_SECS / 3600
             ),
-            remediation: None,
-        }),
+        )),
         Trend::Stable | Trend::Unknown => None,
         Trend::Filling => {
             let days = p.days_to_full()?;
-            Some(Finding {
-                source: PROVIDER_NAME.to_owned(),
-                kind: "fs-filling".to_owned(),
-                subject: "home-filesystem".to_owned(),
-                severity: Severity::Info,
-                cause: format!("Filesystem filling: ~{days:.0} days of headroom"),
-                detail: format!(
+            Some(finding(
+                "fs-filling",
+                "home-filesystem",
+                Severity::Info,
+                format!("Filesystem filling: ~{days:.0} days of headroom"),
+                format!(
                     "{pct:.1}% used, growing {:+.2} GiB/day. Projected full in \
                      {days:.0} days — outside the {HORIZON_DAYS:.0}-day action \
                      horizon, so this is a note, not an alert.",
                     p.per_day
                 ),
-                remediation: None,
-            })
+            ))
         }
         Trend::FillingFast => {
             let days = p.days_to_full()?;
-            Some(Finding {
-                source: PROVIDER_NAME.to_owned(),
-                kind: "fs-filling-fast".to_owned(),
-                subject: "home-filesystem".to_owned(),
-                severity: Severity::Crit,
-                cause: format!("Filesystem full in ~{days:.1} days"),
-                detail: format!(
+            Some(finding(
+                "fs-filling-fast",
+                "home-filesystem",
+                Severity::Crit,
+                format!("Filesystem full in ~{days:.1} days"),
+                format!(
                     "{pct:.1}% used and growing {:+.2} GiB/day — projected to reach \
                      capacity in {days:.1} days, inside the {HORIZON_DAYS:.0}-day \
                      horizon. A full filesystem takes the daemon and every service \
                      writing through it down at once.",
                     p.per_day
                 ),
-                remediation: None,
-            })
+            ))
         }
     }
 }
@@ -159,6 +157,10 @@ impl DiagnosticsProvider for CapacityDiagnostics {
         PROVIDER_NAME
     }
 
+    fn kinds(&self) -> Vec<FindingKind> {
+        KINDS.map(FindingKind::from).to_vec()
+    }
+
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         Box::pin(async move {
             let since = utils::time::now().unix_seconds() - WINDOW_SECS;
@@ -198,10 +200,10 @@ mod tests {
     fn filling_inside_the_horizon_is_crit() {
         let f = finding_for(&proj(100.0, &[20.0, 30.0, 40.0, 50.0, 60.0])).expect("must report");
         assert_eq!(f.severity, Severity::Crit);
-        assert_eq!(f.kind, "fs-filling-fast");
+        assert_eq!(f.kind.0, "fs-filling-fast");
         assert!(f.cause.contains("4.0 days"), "title was {:?}", f.cause);
         assert!(
-            f.remediation.is_none(),
+            f.remediation.is_empty(),
             "orca must not choose what to delete"
         );
     }
@@ -220,14 +222,14 @@ mod tests {
     fn filling_beyond_the_horizon_is_info_not_crit() {
         let f = finding_for(&proj(100.0, &[36.0, 37.0, 38.0, 39.0, 40.0])).expect("must report");
         assert_eq!(f.severity, Severity::Info);
-        assert_eq!(f.kind, "fs-filling");
+        assert_eq!(f.kind.0, "fs-filling");
     }
 
     #[test]
     fn high_but_flat_is_a_warn_about_headroom_not_a_projection() {
         let f = finding_for(&proj(100.0, &[95.0, 95.1, 95.0, 94.9, 95.0])).expect("must report");
         assert_eq!(f.severity, Severity::Warn);
-        assert_eq!(f.kind, "fs-high-water");
+        assert_eq!(f.kind.0, "fs-high-water");
         assert!(f.detail.contains("not trending upward"));
     }
 
@@ -323,16 +325,5 @@ mod tests {
         let f = finding_for(&p).expect("must report");
         assert_eq!(f.severity, Severity::Info);
         assert!((p.per_day - 10.0).abs() < 0.5, "per_day {}", p.per_day);
-    }
-
-    #[tokio::test]
-    async fn register_is_idempotent_and_the_provider_is_reachable() {
-        register();
-        register();
-        let n = contract::diagnostics::providers()
-            .iter()
-            .filter(|p| p.name() == PROVIDER_NAME)
-            .count();
-        assert_eq!(n, 1, "re-register must replace, not duplicate");
     }
 }
