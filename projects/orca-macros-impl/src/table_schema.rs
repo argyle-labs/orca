@@ -385,10 +385,7 @@ fn kept_by_the_lock(table: &LitStr, parts: &TableParts) -> syn::Result<()> {
             ));
         }
     }
-    let path = path.to_string_lossy().into_owned();
-    Ok(quote!(
-        const _: &[u8] = ::core::include_bytes!(#path);
-    ))
+    Ok(())
 }
 
 pub(crate) fn expand(
