@@ -49,8 +49,11 @@ struct Ledger {
 }
 
 impl Invariants for Ledger {
-    fn admit(&self, _view: &View<'_>) -> bool {
-        self.amount >= 0
+    fn admit(&self, _view: &View<'_>) -> Result<(), String> {
+        if self.amount < 0 {
+            return Err(format!("amount {} is negative", self.amount));
+        }
+        Ok(())
     }
 }
 

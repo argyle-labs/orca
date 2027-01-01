@@ -404,7 +404,7 @@ mod tests {
 
     fn finished(tx: Tx<'_>, i: u32) -> Result<String> {
         let mut done = crate::plan::tests::orca_plan();
-        done.version = format!("0.2.9-rc.{i}");
+        done.version = format!("0.2.8-rc.{i}");
         done.created_at = format!("2026-01-0{}T00:00:00Z", i + 1);
         done.state = PlanState::Completed;
         insert_plan(tx, &done)?;
@@ -439,7 +439,7 @@ mod tests {
                     finished(tx, i)?;
                 }
                 let newest = plans_in(tx, &[PlanState::Completed])?;
-                assert_eq!(newest[0].plan.version, "0.2.9-rc.3");
+                assert_eq!(newest[0].plan.version, "0.2.8-rc.3");
                 assert_eq!(prune(tx, 2)?, 2);
                 assert!(
                     get_plan(tx, &oldest)?.is_none(),

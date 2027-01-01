@@ -10,7 +10,7 @@ use rusqlite::{Connection, ErrorCode, OptionalExtension, params, params_from_ite
 
 pub type ApplyFn = fn(&Connection);
 
-pub type AdmitFn = fn(&Connection, &[Value]) -> bool;
+pub type AdmitFn = fn(&Connection, &[Value]) -> Result<(), String>;
 
 pub type VerifyFn = fn(&Connection, Option<&[Value]>, Option<&[Value]>) -> bool;
 
@@ -841,10 +841,11 @@ impl ConsistentTables {
                 .iter()
                 .zip(cells)
                 .try_for_each(|(name, cell)| column(name)?.admit(table, cell))?;
-            anyhow::ensure!(
-                spec.admit.is_none_or(|admit| admit(conn, &values(cells))),
-                "`{table}` refuses this row"
-            );
+            if let Some(admit) = spec.admit
+                && let Err(reason) = admit(conn, &values(cells))
+            {
+                anyhow::bail!("`{table}` refuses row {:?}: {reason}", spec.key_of(cells));
+            }
             Ok(())
         };
         match &op.op {

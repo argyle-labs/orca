@@ -154,21 +154,33 @@ fn holds_json(_: &Connection, _: Option<&OwnedRow>, row: Option<&OwnedRow>) -> b
     row.is_none_or(|row| serde_json::from_str::<serde::de::IgnoredAny>(&row.json).is_ok())
 }
 
-fn owned_by_a_member(conn: &Connection, row: &OwnedRow) -> bool {
-    !row.noun.is_empty() && !row.name.is_empty() && is_member(conn, &row.host_owner)
+fn owned_by_a_member(conn: &Connection, row: &OwnedRow) -> Result<(), String> {
+    if row.noun.is_empty() {
+        return Err("the row names no noun".to_owned());
+    }
+    if row.name.is_empty() {
+        return Err("the row names no name".to_owned());
+    }
+    if row.host_owner.is_empty() {
+        return Err("no system id on this node".to_owned());
+    }
+    if is_member(conn, &row.host_owner) {
+        Ok(())
+    } else {
+        Err(format!("owner {} is not a member", row.host_owner))
+    }
 }
 
 fn is_member(conn: &Connection, system_id: &str) -> bool {
-    !system_id.is_empty()
-        && (system_id == local_system_id(conn)
-            || conn
-                .query_row(
-                    "SELECT 1 FROM mesh_peers WHERE peer_id = ?1",
-                    params![system_id],
-                    |_| Ok(()),
-                )
-                .optional()
-                .is_ok_and(|found| found.is_some()))
+    system_id == local_system_id(conn)
+        || conn
+            .query_row(
+                "SELECT 1 FROM mesh_peers WHERE peer_id = ?1",
+                params![system_id],
+                |_| Ok(()),
+            )
+            .optional()
+            .is_ok_and(|found| found.is_some())
 }
 
 const SELECT_ROW: &str = "SELECT id, host_owner, noun, name, json,

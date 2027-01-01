@@ -114,9 +114,8 @@ fn valid<U: Stored>(row: &U) -> StoreResult<()> {
 }
 
 pub trait Invariants: Stored {
-    #[must_use]
-    fn admit(&self, _view: &View<'_>) -> bool {
-        true
+    fn admit(&self, _view: &View<'_>) -> Result<(), String> {
+        Ok(())
     }
 
     #[must_use]
@@ -871,9 +870,11 @@ pub fn valid_hook<T: Stored>(conn: &Connection, row: &[Value]) -> bool {
 }
 
 #[doc(hidden)]
-pub fn admit_hook<T: Invariants>(conn: &Connection, row: &[Value]) -> bool {
-    consistent::row_of::<T>(conn, row)
-        .is_ok_and(|row| row.validate().is_ok() && row.admit(&View(Tx::on(conn))))
+pub fn admit_hook<T: Invariants>(conn: &Connection, row: &[Value]) -> Result<(), String> {
+    let row =
+        consistent::row_of::<T>(conn, row).map_err(|e| format!("the row does not decode: {e}"))?;
+    row.validate()?;
+    row.admit(&View(Tx::on(conn)))
 }
 
 #[doc(hidden)]

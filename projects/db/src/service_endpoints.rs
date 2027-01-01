@@ -101,8 +101,15 @@ const fn is_v6_link_local(ip: Ipv6Addr) -> bool {
     (ip.segments()[0] & 0xffc0) == 0xfe80
 }
 
-fn well_formed(_: &Connection, row: &ServiceEndpointRow) -> bool {
-    utils::id::is_uuidv7(&row.id) && validate_url(&row.url).is_ok_and(|url| url == row.url)
+fn well_formed(_: &Connection, row: &ServiceEndpointRow) -> Result<(), String> {
+    if !utils::id::is_uuidv7(&row.id) {
+        return Err(format!("id {} is not a UUIDv7", row.id));
+    }
+    match validate_url(&row.url) {
+        Ok(url) if url == row.url => Ok(()),
+        Ok(url) => Err(format!("url {} is not canonical (want {url})", row.url)),
+        Err(e) => Err(format!("url {} is invalid: {e}", row.url)),
+    }
 }
 
 fn origin_stays(

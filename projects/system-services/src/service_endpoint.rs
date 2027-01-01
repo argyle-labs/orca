@@ -682,6 +682,9 @@ mod tests {
     fn create_refuses_until_this_system_has_an_id() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
+            db::pool::Db::process()
+                .write(db::testing::clear_system_id)
+                .unwrap();
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             let refused = create(new("ollama/main", "https://a.example", "http", &[]));
             assert!(refused.unwrap_err().to_string().contains("no id yet"));

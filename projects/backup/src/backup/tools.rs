@@ -617,13 +617,16 @@ mod tests {
     }
 
     fn set_targets_row(json: &str) {
-        let key = db::config_store::RowKey {
-            host_owner: "h",
-            noun: "backup",
-            name: "targets",
-        };
         db::pool::Db::process()
-            .write(|conn| db::config_store::set(conn, "h", key, json, "h"))
+            .write(|conn| {
+                let here = db::config_store::local_system_id(conn);
+                let key = db::config_store::RowKey {
+                    host_owner: &here,
+                    noun: "backup",
+                    name: "targets",
+                };
+                db::config_store::set(conn, &here, key, json, &here)
+            })
             .expect("set config row");
     }
 

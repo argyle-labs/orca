@@ -2741,8 +2741,12 @@ mod tests {
         );
     }
 
-    fn component<'s>(spec: &'s JsonSchemaDoc, schema: &JsonSchemaDoc) -> &'s JsonSchemaDoc {
-        let name = component_name(schema).unwrap_or_else(|| panic!("not a $ref: {schema}"));
+    fn component<'s>(
+        spec: &'s JsonSchemaDoc,
+        at: &str,
+        schema: &JsonSchemaDoc,
+    ) -> &'s JsonSchemaDoc {
+        let name = component_name(schema).unwrap_or_else(|| panic!("{at}: not a $ref: {schema}"));
         let found = &spec["components"]["schemas"][name];
         assert!(found.is_object(), "{name} is not a component");
         found
@@ -2820,9 +2824,9 @@ mod tests {
                 "{at}: {status} is not the error component"
             );
         }
-        component(spec, &media(&op["responses"], "200"));
+        component(spec, at, &media(&op["responses"], "200"));
         if op["requestBody"].is_object() {
-            let body = component(spec, &media(op, "requestBody"));
+            let body = component(spec, at, &media(op, "requestBody"));
             assert!(
                 method != "patch" || body.get("required").is_none(),
                 "{at}: patch body has required fields"
@@ -2941,16 +2945,25 @@ mod tests {
         pub(super) tint: String,
     }
 
+    #[orca_macros::object(description = "One shade of a lamp.")]
+    pub(super) struct Shade {
+        pub(super) name: String,
+    }
+
     #[derive(Debug, Clone, Copy)]
     pub(super) struct LampShade;
 
     impl SubGet for LampShade {
         type Of = Lamp;
         type Query = ShadeQuery;
-        type Output = String;
+        type Output = Shade;
 
-        fn get(key: LampKey, query: ShadeQuery, _ctx: &ToolCtx) -> BoxFuture<'_, Result<String>> {
-            Box::pin(async move { Ok(format!("{}-{}", key.id, query.tint)) })
+        fn get(key: LampKey, query: ShadeQuery, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Shade>> {
+            Box::pin(async move {
+                Ok(Shade {
+                    name: format!("{}-{}", key.id, query.tint),
+                })
+            })
         }
     }
 
@@ -2970,7 +2983,7 @@ mod tests {
             query: ShadeQuery { tint: "red".into() },
         };
         let shade = SubGetTool::<LampShade>::run(args, &owner()).await.unwrap();
-        assert_eq!(shade, "ab-red");
+        assert_eq!(shade.name, "ab-red");
     }
 
     fn flashes_route() -> Option<&'static RestRoute> {

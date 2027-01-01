@@ -18,7 +18,6 @@ fn valid_instance(pk: &str) -> bool {
 }
 
 pub fn migrate_secret_columns(
-    conn: &Connection,
     principal: &str,
     decl: &SchemaDecl,
     dry_run: bool,
@@ -37,24 +36,23 @@ pub fn migrate_secret_columns(
             decl.namespace
         );
     }
-    let tx = conn.unchecked_transaction()?;
-    let mut migration = ColumnMigration {
-        tx: &tx,
-        namespace: &decl.namespace,
-        dry_run,
-        seen: HashSet::new(),
-        report,
-    };
-    for table in &decl.tables {
-        migration.migrate_table(table)?;
-    }
-    let report = migration.report;
-    tx.commit()?;
-    Ok(report)
+    db::pool::Db::process().tx(|tx| {
+        let mut migration = ColumnMigration {
+            tx,
+            namespace: &decl.namespace,
+            dry_run,
+            seen: HashSet::new(),
+            report,
+        };
+        for table in &decl.tables {
+            migration.migrate_table(table)?;
+        }
+        Ok(migration.report)
+    })
 }
 
 struct ColumnMigration<'a> {
-    tx: &'a rusqlite::Transaction<'a>,
+    tx: &'a Connection,
     namespace: &'a str,
     dry_run: bool,
     seen: HashSet<String>,
@@ -207,7 +205,7 @@ mod tests {
     #[test]
     fn moves_value_into_store_and_nulls_column() {
         let conn = seeded();
-        let r = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
+        let r = migrate_secret_columns("acme", &decl(), false).unwrap();
         assert_eq!(r.moved, 1);
         assert_eq!(r.names, vec!["acme.a.token".to_owned()]);
         assert_eq!(
@@ -220,8 +218,8 @@ mod tests {
     #[test]
     fn is_idempotent() {
         let conn = seeded();
-        migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
-        let again = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
+        migrate_secret_columns("acme", &decl(), false).unwrap();
+        let again = migrate_secret_columns("acme", &decl(), false).unwrap();
         assert_eq!(again, SecretColumnMigration::default());
     }
 
@@ -230,7 +228,7 @@ mod tests {
         let conn = seeded();
         crate::upsert(&conn, "acme.a.token", "inline", "", None).unwrap();
         crate::write_inline_value(&conn, "acme.a.token", "kept").unwrap();
-        let r = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
+        let r = migrate_secret_columns("acme", &decl(), false).unwrap();
         assert_eq!((r.moved, r.already_stored), (0, 1));
         assert_eq!(
             crate::read_inline_value("acme.a.token").unwrap().as_deref(),
@@ -242,7 +240,7 @@ mod tests {
     #[test]
     fn refuses_namespace_other_than_principal() {
         let conn = seeded();
-        assert!(migrate_secret_columns(&conn, "evil", &decl(), false).is_err());
+        assert!(migrate_secret_columns("evil", &decl(), false).is_err());
         assert!(crate::get(&conn, "acme.a.token").unwrap().is_none());
         assert_eq!(column(&conn, "a").as_deref(), Some("tok-a"));
     }
@@ -255,7 +253,7 @@ mod tests {
              ('x.y', 'tok-dot'), ('', 'tok-empty'), ('..', 'tok-dots')",
         )
         .unwrap();
-        let r = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
+        let r = migrate_secret_columns("acme", &decl(), false).unwrap();
         assert_eq!((r.moved, r.skipped), (1, 3));
         assert_eq!(column(&conn, "x.y").as_deref(), Some("tok-dot"));
         assert!(crate::get(&conn, "acme.x.y.token").unwrap().is_none());
@@ -271,7 +269,7 @@ mod tests {
         db::plugin_tables::apply_decl(&conn, &d.namespace, &d).unwrap();
         conn.execute_batch("INSERT INTO plug__acme__mirrors (name, token) VALUES ('a', 'tok-m')")
             .unwrap();
-        assert!(migrate_secret_columns(&conn, "acme", &d, false).is_err());
+        assert!(migrate_secret_columns("acme", &d, false).is_err());
         assert!(crate::get(&conn, "acme.a.token").unwrap().is_none());
         assert_eq!(column(&conn, "a").as_deref(), Some("tok-a"));
     }
@@ -279,7 +277,7 @@ mod tests {
     #[test]
     fn dry_run_reports_without_writing() {
         let conn = seeded();
-        let r = migrate_secret_columns(&conn, "acme", &decl(), true).unwrap();
+        let r = migrate_secret_columns("acme", &decl(), true).unwrap();
         assert_eq!(r.moved, 1);
         assert_eq!(r.names, vec!["acme.a.token".to_owned()]);
         assert!(crate::get(&conn, "acme.a.token").unwrap().is_none());

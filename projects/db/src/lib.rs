@@ -135,7 +135,15 @@ pub struct PluginSearchTool {
 pub(crate) const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 
 fn apply_tuning_pragmas(conn: &Connection) -> Result<()> {
-    let durability = durability_pragmas(fast_test_mode());
+    let fast = fast_test_mode();
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .context("failed to read journal_mode")?;
+    let durability = if journal_mode.eq_ignore_ascii_case(journal_mode_name(fast)) {
+        synchronous_pragma(fast)
+    } else {
+        durability_pragmas(fast)
+    };
     conn.execute_batch(&format!(
         "
         {durability}
@@ -200,9 +208,21 @@ const fn durability_pragmas(fast: bool) -> &'static str {
     }
 }
 
+const fn journal_mode_name(fast: bool) -> &'static str {
+    if fast { "memory" } else { "delete" }
+}
+
+const fn synchronous_pragma(fast: bool) -> &'static str {
+    if fast {
+        "PRAGMA synchronous = OFF;"
+    } else {
+        "PRAGMA synchronous = FULL;"
+    }
+}
+
 #[cfg(test)]
 fn expected_open_journal_mode() -> &'static str {
-    if fast_test_mode() { "memory" } else { "delete" }
+    journal_mode_name(fast_test_mode())
 }
 
 const fn kdf_iter_value(fast: bool) -> u32 {
@@ -1398,6 +1418,22 @@ pub mod testing {
                 crate::config_store::LOCAL_SYSTEM_ID_SETTING,
                 utils::id::new()
             ],
+        )?;
+        Ok(())
+    }
+
+    pub fn set_system_id(conn: &Connection, id: &str) -> Result<()> {
+        conn.execute(
+            "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![crate::config_store::LOCAL_SYSTEM_ID_SETTING, id],
+        )?;
+        Ok(())
+    }
+
+    pub fn clear_system_id(conn: &Connection) -> Result<()> {
+        conn.execute(
+            "DELETE FROM settings WHERE key = ?1",
+            rusqlite::params![crate::config_store::LOCAL_SYSTEM_ID_SETTING],
         )?;
         Ok(())
     }
