@@ -141,7 +141,6 @@ rcgen = { version = "0.14", default-features = false, features = ["pem"] }
 aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys"] }
 pem = "4"
 regress = "0.12"
-rpassword = "7"
 syn = { version = "2", features = ["full"] }
 time = { version = "0.3", default-features = false, features = ["std"] }
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }

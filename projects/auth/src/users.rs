@@ -119,7 +119,7 @@ impl std::fmt::Debug for UserInvite {
     filter(name = UserFilter, description = "Which users a list returns."),
     sort(name = UserSortKey, description = "What a user list is ordered by."),
     resource = "users",
-    verbs(list, get, create, patch, delete),
+    verbs(list, get, create, patch(step_up), delete(step_up)),
     sub(
         tokens = UserTokenSecret,
         credentials = crate::accounts::credential::UserCredential,
@@ -1213,7 +1213,6 @@ impl SubResource for UserPasswordReset {
     type Body = UserPasswordBody;
     type Output = Self;
     const REQUIRED_ROLE: &'static str = "super-admin";
-    const SENSITIVE: bool = true;
 
     fn post(
         key: UserKey,
@@ -1342,6 +1341,16 @@ impl SubResource for UserTokenSecret {
 mod tests {
     use super::*;
     use contract::resource::Query;
+
+    #[test]
+    fn changing_deleting_and_resetting_a_user_need_step_up() {
+        use contract::OrcaToolDef;
+        use tool_registry::resource::{DeleteTool, PatchTool, SubPostTool};
+        const { assert!(<PatchTool<OrcaUser> as OrcaToolDef>::REQUIRES_STEP_UP) };
+        const { assert!(<DeleteTool<OrcaUser> as OrcaToolDef>::REQUIRES_STEP_UP) };
+        const { assert!(<SubPostTool<UserPasswordReset> as OrcaToolDef>::REQUIRES_STEP_UP) };
+        const { assert!(<SubPostTool<UserPasswordReset> as OrcaToolDef>::REQUIRES_SECOND_FACTOR) };
+    }
 
     #[test]
     fn minting_a_token_needs_step_up_and_a_fresh_second_factor() {

@@ -752,7 +752,6 @@ pub enum SystemState {
     ),
     sub(
         init = systems::Init,
-        leave = systems::Leave,
         accept = systems::Accept,
         join_token = systems::JoinToken,
         rejoin = systems::Rejoin,
@@ -1260,19 +1259,6 @@ pub struct MeshLeaveOutput {
     pub peer_id: String,
     pub notify_result: String,
     pub rows_removed: u32,
-}
-
-#[orca::object(aliases = snake)]
-pub struct MeshLeaveSelfResult {
-    pub peer_id: String,
-    pub notify_result: String,
-}
-
-#[orca::object(aliases = snake)]
-pub struct MeshLeaveSelfOutput {
-    #[orca(description = "Number of peer rows removed from `mesh_peers` (one per paired peer).")]
-    pub rows_removed: u32,
-    pub peers: Vec<MeshLeaveSelfResult>,
 }
 
 #[orca::object(aliases = camel, verbatim)]

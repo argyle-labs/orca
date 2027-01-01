@@ -238,31 +238,6 @@ enum AdminAction {
         about = "`plugin-trust` with the signature required and the plugin name read from stdin, so its sudoers grant names no argument wildcard. Invoked by the daemon via `sudo -n` after a catalog install saves a signature."
     )]
     PluginTrustSigned,
-    #[command(
-        about = "List all users (id, username, role, updated_at). Local-only; requires shell + DB access. Used to diagnose replicated user-id divergence."
-    )]
-    ListUsers,
-    #[command(
-        about = "Delete a single user row by id. Local-only. Used to remove a divergent duplicate user (same username, different id) that is blocking `users` replication merge (UNIQUE(username_lower))."
-    )]
-    PruneUser {
-        #[arg(help = "The exact `users.id` to delete")]
-        id: String,
-        #[arg(long, default_value_t = false)]
-        #[arg(
-            help = "Delete even if it is the last admin on this host. Safe in a mesh: a fleet-canonical admin backfills via replication once the colliding row is gone."
-        )]
-        force: bool,
-    },
-    #[command(
-        about = "Set a user's role. Local-only. The only way to grant `super-admin` — there is deliberately no REST/MCP path to self-promote."
-    )]
-    SetRole {
-        #[arg(help = "The exact `users.id` to update (see `list-users`)")]
-        id: String,
-        #[arg(help = "One of `read-only`, `user`, `admin`, `super-admin`")]
-        role: String,
-    },
 }
 
 fn daemon_log_path() -> Option<String> {
@@ -812,9 +787,6 @@ async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
             cmd_admin_plugin_trust(&name, unsigned, config)
         }
         AdminAction::PluginTrustSigned => cmd_admin_plugin_trust_signed(config),
-        AdminAction::ListUsers => cmd_admin_list_users(),
-        AdminAction::PruneUser { id, force } => cmd_admin_prune_user(&id, force),
-        AdminAction::SetRole { id, role } => cmd_admin_set_role(&id, &role),
     };
     if is_privileged_op {
         let _marked = utils::privileged::mark_done();
@@ -840,68 +812,8 @@ const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time:
         AdminAction::LxcExec
         | AdminAction::CronApply
         | AdminAction::PluginApply
-        | AdminAction::PluginTrust { .. }
-        | AdminAction::ListUsers
-        | AdminAction::PruneUser { .. }
-        | AdminAction::SetRole { .. } => None,
+        | AdminAction::PluginTrust { .. } => None,
     }
-}
-
-fn cmd_admin_list_users() -> Result<()> {
-    let conn = db::open_default().context("open orca.db")?;
-    let users = identities::users::list_full(&conn).context("list users")?;
-    for (id, username, role, updated_at) in &users {
-        say(format_args!("{id}\t{username}\t{role}\t{updated_at}"))?;
-    }
-    say(format_args!("{} user(s)", users.len()))?;
-    Ok(())
-}
-
-fn cmd_admin_prune_user(id: &str, force: bool) -> Result<()> {
-    let conn = db::open_default().context("open orca.db")?;
-    let target = identities::users::find_by_id(&conn, id)
-        .context("lookup user")?
-        .ok_or_else(|| anyhow::anyhow!("no such user id: {id}"))?;
-
-    if (target.role == "admin" || target.role == "super-admin")
-        && identities::users::count_admins(&conn).context("count admins")? <= 1
-        && !force
-    {
-        anyhow::bail!(
-            "refusing to delete the last admin user without --force (a divergent \
-             replicated admin will backfill from the mesh once the collision clears)"
-        );
-    }
-    if target.role == "super-admin"
-        && identities::users::count_super_admins(&conn).context("count super-admins")? <= 1
-        && !force
-    {
-        anyhow::bail!("refusing to delete the last super-admin on this system without --force");
-    }
-
-    let deleted = identities::users::delete_by_id(&conn, id).context("delete user")?;
-    anyhow::ensure!(deleted, "user row vanished mid-operation");
-
-    say(format_args!(
-        "pruned user {id} (username={}, role={})",
-        target.username, target.role
-    ))?;
-    Ok(())
-}
-
-fn cmd_admin_set_role(id: &str, role: &str) -> Result<()> {
-    let conn = db::open_default().context("open orca.db")?;
-    let target = identities::users::find_by_id(&conn, id)
-        .context("lookup user")?
-        .ok_or_else(|| anyhow::anyhow!("no such user id: {id}"))?;
-    let now = utils::time::now_rfc3339();
-    let updated = identities::users::set_role(&conn, id, role, &now).context("set role")?;
-    anyhow::ensure!(updated, "user row vanished mid-operation");
-    say(format_args!(
-        "set role for {id} (username={}): {} -> {role}",
-        target.username, target.role
-    ))?;
-    Ok(())
 }
 
 async fn cmd_admin_storage_apply() -> Result<()> {
@@ -1372,112 +1284,6 @@ mod tests {
             env: OrcaEnv::default(),
             dev_mode: DevMode::Off,
         }
-    }
-
-    fn seed_user(conn: &db::Conn, username: &str, role: &str) -> String {
-        let id = utils::id::new();
-        let now = utils::time::now_rfc3339();
-        identities::users::insert(
-            conn,
-            &identities::users::NewUser {
-                id: &id,
-                username,
-                password_hash: "x-hash",
-                role,
-                now: &now,
-            },
-        )
-        .unwrap();
-        id
-    }
-
-    #[test]
-    fn prune_user_errors_on_unknown_id() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let err = cmd_admin_prune_user("nope-does-not-exist", false).unwrap_err();
-            assert!(err.to_string().contains("no such user id"), "got: {err}");
-        });
-    }
-
-    #[test]
-    fn prune_user_refuses_last_admin_without_force() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let conn = db::open_default().unwrap();
-            let admin_id = seed_user(&conn, "solo-admin", "admin");
-            drop(conn);
-
-            let err = cmd_admin_prune_user(&admin_id, false).unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("refusing to delete the last admin"),
-                "got: {err}"
-            );
-            let conn = db::open_default().unwrap();
-            assert!(
-                identities::users::find_by_id(&conn, &admin_id)
-                    .unwrap()
-                    .is_some()
-            );
-        });
-    }
-
-    #[test]
-    fn prune_user_deletes_last_admin_with_force() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let conn = db::open_default().unwrap();
-            let admin_id = seed_user(&conn, "forced-admin", "admin");
-            drop(conn);
-
-            cmd_admin_prune_user(&admin_id, true).unwrap();
-            let conn = db::open_default().unwrap();
-            assert!(
-                identities::users::find_by_id(&conn, &admin_id)
-                    .unwrap()
-                    .is_none()
-            );
-        });
-    }
-
-    #[test]
-    fn prune_user_deletes_non_admin_without_force() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let conn = db::open_default().unwrap();
-            seed_user(&conn, "keep-admin", "admin");
-            let user_id = seed_user(&conn, "regular-user", "member");
-            drop(conn);
-
-            cmd_admin_prune_user(&user_id, false).unwrap();
-            let conn = db::open_default().unwrap();
-            assert!(
-                identities::users::find_by_id(&conn, &user_id)
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(identities::users::count_admins(&conn).unwrap(), 1);
-        });
-    }
-
-    #[test]
-    fn list_users_succeeds_and_counts_rows() {
-        let dir = tempfile::tempdir().unwrap();
-        let db_path = dir.path().join("orca.db");
-        db::with_thread_db_path(&db_path, || {
-            let conn = db::open_default().unwrap();
-            seed_user(&conn, "alice", "admin");
-            seed_user(&conn, "bob", "member");
-            let rows = identities::users::list_full(&conn).unwrap();
-            drop(conn);
-            assert_eq!(rows.len(), 2);
-            cmd_admin_list_users().unwrap();
-        });
     }
 
     #[test]

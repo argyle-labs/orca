@@ -767,42 +767,6 @@ fn dev_overlay_status(env: &DevEnv) -> Result<DevOverlayStatus> {
     })
 }
 
-pub fn dev_overlay_exec_env(env: &OrcaEnv) -> Result<Vec<(String, String)>> {
-    overlay_exec_env_for(&DevEnv::from_env(env))
-}
-
-fn overlay_exec_env_for(env: &DevEnv) -> Result<Vec<(String, String)>> {
-    let overlay =
-        read_overlay(env)?.context("no dev overlay running — run `orca dev enable` first")?;
-    overlay_exec_env(&overlay, env.path.clone())
-}
-
-fn overlay_exec_env(
-    overlay: &DevOverlay,
-    inherited_path: Option<OsString>,
-) -> Result<Vec<(String, String)>> {
-    let bin_dir = &overlay.bin_dir;
-    anyhow::ensure!(
-        bin_dir.join("orca").is_file(),
-        "no orca binary in {} — build the checkout first",
-        bin_dir.display()
-    );
-    let inherited = inherited_path.unwrap_or_default();
-    let rest = std::env::split_paths(&inherited).filter(|p| p != bin_dir);
-    let path = std::env::join_paths(std::iter::once(bin_dir.clone()).chain(rest))
-        .context("join PATH with the checkout's build dir")?;
-    Ok(vec![
-        ("PATH".into(), path.to_string_lossy().into()),
-        (
-            "ORCA_HOME".into(),
-            overlay.dev_home.to_string_lossy().into(),
-        ),
-        ("ORCA_HTTP_PORT".into(), overlay.http_port.to_string()),
-        ("ORCA_HTTPS_PORT".into(), overlay.https_port.to_string()),
-        ("ORCA_MESH_PORT".into(), overlay.mesh_port.to_string()),
-    ])
-}
-
 fn checkout_bin_dir(target_dir: &Path, build_target: Option<&str>) -> PathBuf {
     match build_target {
         Some(triple) if !triple.is_empty() => target_dir.join(triple).join("debug"),
@@ -1516,73 +1480,6 @@ mod tests {
         assert!(!s.running);
         assert!(s.pid.is_none());
         assert!(s.checkout.is_none());
-    }
-
-    #[test]
-    fn dev_overlay_exec_env_errors_without_overlay() {
-        let home = tempfile::tempdir().unwrap();
-        let env = env_at(home.path());
-        let err = overlay_exec_env_for(&env).unwrap_err();
-        assert!(err.to_string().contains("no dev overlay running"));
-    }
-
-    fn overlay_with_bin(bin_dir: &Path) -> DevOverlay {
-        DevOverlay {
-            checkout: PathBuf::from("/src/orca"),
-            bin_dir: bin_dir.to_path_buf(),
-            dev_home: PathBuf::from("/dev/home"),
-            http_port: 13000,
-            https_port: 13001,
-            mesh_port: 13002,
-            pid: 1,
-            pgid: 1,
-            started_at: utils::time::now(),
-        }
-    }
-
-    fn bin_dir_with_orca() -> tempfile::TempDir {
-        let bin = tempfile::tempdir().unwrap();
-        std::fs::write(bin.path().join("orca"), b"").unwrap();
-        bin
-    }
-
-    #[test]
-    fn overlay_exec_env_projects_home_and_ports() {
-        let bin = bin_dir_with_orca();
-        let pairs = overlay_exec_env(&overlay_with_bin(bin.path()), None).unwrap();
-        let map: std::collections::HashMap<_, _> = pairs.into_iter().collect();
-        assert_eq!(map["ORCA_HOME"], "/dev/home");
-        assert_eq!(map["ORCA_HTTP_PORT"], "13000");
-        assert_eq!(map["ORCA_MESH_PORT"], "13002");
-    }
-
-    #[test]
-    fn overlay_exec_env_leads_path_with_the_recorded_bin_dir_once() {
-        let bin = bin_dir_with_orca();
-        let inherited = std::env::join_paths([
-            PathBuf::from("/usr/bin"),
-            bin.path().to_path_buf(),
-            PathBuf::from("/bin"),
-        ])
-        .unwrap();
-        let pairs = overlay_exec_env(&overlay_with_bin(bin.path()), Some(inherited)).unwrap();
-        let map: std::collections::HashMap<_, _> = pairs.into_iter().collect();
-        let path: Vec<PathBuf> = std::env::split_paths(&map["PATH"]).collect();
-        assert_eq!(
-            path,
-            [
-                bin.path().to_path_buf(),
-                PathBuf::from("/usr/bin"),
-                PathBuf::from("/bin")
-            ]
-        );
-    }
-
-    #[test]
-    fn overlay_exec_env_errors_without_a_built_orca() {
-        let empty = tempfile::tempdir().unwrap();
-        let err = overlay_exec_env(&overlay_with_bin(empty.path()), None).unwrap_err();
-        assert!(err.to_string().contains("no orca binary"), "{err}");
     }
 
     fn cargo_config(dir: &Path, body: &str) -> PathBuf {

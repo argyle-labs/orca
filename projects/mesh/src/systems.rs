@@ -25,6 +25,12 @@ use crate::{
 pub struct SystemKey {
     #[arg(long)]
     pub id: SystemId,
+    #[arg(long, value_enum)]
+    #[orca(
+        optional,
+        description = "On a delete of this system's own id: also wipe the secrets (`secrets`) or every plugin and credential table (`all`)."
+    )]
+    pub wipe: Option<crate::cli::LeaveWipe>,
 }
 
 #[orca::object(
@@ -261,7 +267,7 @@ async fn system(id: &str, ctx: &ToolCtx) -> Result<MeshInstance> {
 
 impl Watchable for MeshInstance {
     fn changes() -> Box<dyn ChangeFeed> {
-        db::replicate::changes(&["mesh_peers"])
+        db::changes::changes(&["mesh_peers"])
     }
 }
 
@@ -322,7 +328,7 @@ impl Resource for MeshInstance {
             applied(Self::TOOLS.delete.name, &key.id, summary, ctx, async {
                 crate::cert_rotation::revoke_system(key.id.as_str(), ctx).await?;
                 if is_local(&key.id) {
-                    crate::exec::leave_self().await?;
+                    crate::cli::cmd_mesh_leave(key.wipe.unwrap_or_default()).await?;
                 } else {
                     crate::exec::leave_peer(key.id.as_str()).await?;
                 }
@@ -450,42 +456,10 @@ fn found() -> Result<MeshFounding> {
     })
 }
 
-#[orca::object(args, default, description = "Leave the mesh and wipe its state here.")]
-pub struct LeaveBody {
-    #[arg(long, value_enum, default_value_t)]
-    #[orca(default)]
-    pub wipe: crate::cli::LeaveWipe,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Leave;
-
-impl SubResource for Leave {
-    type Of = MeshInstance;
-    type Body = LeaveBody;
-    type Output = LeaveBody;
-    const REQUIRED_ROLE: &'static str = "super-admin";
-
-    fn post(
-        key: SystemKey,
-        body: LeaveBody,
-        ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<Mutation<LeaveBody>>> {
-        Box::pin(async move {
-            let summary = format!("system `{}` would leave the mesh, wiping {:?}", key.id, body.wipe);
-            let wipe = body.wipe;
-            on_system::<Self, _>(key, &body, summary, ctx, async move {
-                crate::cli::cmd_mesh_leave(wipe).await?;
-                Ok(LeaveBody { wipe })
-            })
-            .await
-        })
-    }
-}
-
 impl SubList for crate::MeshDiscoveryRowDto {
     type Of = MeshInstance;
     type Item = Self;
+    const READ_ROLE: &'static str = MeshInstance::READ_ROLE;
 
     fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
         Box::pin(async move {
@@ -501,6 +475,7 @@ impl SubList for crate::MeshDiscoveryRowDto {
 impl SubList for crate::MeshPendingOfferDto {
     type Of = MeshInstance;
     type Item = Self;
+    const READ_ROLE: &'static str = MeshInstance::READ_ROLE;
 
     fn list(key: SystemKey, page: PageParams, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self>>> {
         Box::pin(async move {
@@ -1109,5 +1084,114 @@ impl SubResource for RequireBound {
             )
             .await
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use contract::OrcaToolDef;
+    use orca::tool_registry::resource::{SubListTool, SubPostTool};
+
+    fn local_key() -> SystemKey {
+        let dir = tempfile::tempdir().unwrap();
+        drop(system::host_identity::init(dir.path()));
+        SystemKey {
+            id: system::host_identity::machine_id().parse().unwrap(),
+            wipe: None,
+        }
+    }
+
+    fn ctx() -> ToolCtx {
+        ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+            std::path::Path::new("/tmp"),
+        )))
+    }
+
+    #[test]
+    fn founding_and_leaving_a_mesh_need_super_admin() {
+        assert_eq!(<SubPostTool<Init> as OrcaToolDef>::REQUIRED_ROLE, "super-admin");
+        assert_eq!(MeshInstance::DELETE_ROLE, "super-admin");
+    }
+
+    #[test]
+    fn discovered_and_offers_are_as_visible_as_the_list() {
+        assert_eq!(
+            <SubListTool<crate::MeshDiscoveryRowDto> as OrcaToolDef>::REQUIRED_ROLE,
+            MeshInstance::READ_ROLE
+        );
+        assert_eq!(
+            <SubListTool<crate::MeshPendingOfferDto> as OrcaToolDef>::REQUIRED_ROLE,
+            MeshInstance::READ_ROLE
+        );
+    }
+
+    #[tokio::test]
+    async fn discovered_pages_the_candidates_this_system_saw() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let key = local_key();
+            let page = PageParams::default();
+            let empty = crate::MeshDiscoveryRowDto::list(key.clone(), page.clone(), &ctx())
+                .await
+                .unwrap();
+            assert!(empty.items.is_empty());
+            db::pool::with_pooled_or_open(|conn| {
+                db::mesh::upsert_discovery(
+                    conn,
+                    db::mesh::DiscoveredPeer {
+                        pubkey_fp: "fp-1",
+                        peer_id: None,
+                        hostname: "host-x",
+                        addr: "10.0.0.7",
+                        port: 12002,
+                        state: "unclaimed",
+                        can_invite: true,
+                    },
+                )
+            })
+            .unwrap();
+            let found = crate::MeshDiscoveryRowDto::list(key, page, &ctx())
+                .await
+                .unwrap();
+            assert_eq!(found.items.len(), 1);
+            assert_eq!(found.items[0].hostname, "host-x");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn offers_pages_the_inbound_offers_awaiting_accept() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let key = local_key();
+            db::pool::with_pooled_or_open(|conn| {
+                db::mesh::insert_pending_offer(
+                    conn,
+                    db::mesh::NewPendingOffer {
+                        offer_id: "offer-in",
+                        direction: "in",
+                        peer_pubkey_fp: "fp-in",
+                        peer_hostname: "host-in",
+                        peer_addr: "10.0.0.8",
+                        peer_port: 12002,
+                        code_hash: "hash-in",
+                        mesh_ca_cert_pem: None,
+                        inviter_peer_id: Some("inviter-1"),
+                        mesh_id: Some("mesh-1"),
+                        ttl_secs: 3600,
+                        code_plain: None,
+                        candidate_addrs: &[],
+                    },
+                )
+            })
+            .unwrap();
+            let offers = crate::MeshPendingOfferDto::list(key, PageParams::default(), &ctx())
+                .await
+                .unwrap();
+            assert_eq!(offers.items.len(), 1);
+            assert_eq!(offers.items[0].offer_id, "offer-in");
+        })
+        .await;
     }
 }

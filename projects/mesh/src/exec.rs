@@ -561,25 +561,6 @@ pub async fn retire_superseded_identities() {
     }
 }
 
-pub async fn leave_self() -> Result<crate::MeshLeaveSelfOutput> {
-    let peers = db::pool::with_pooled_or_open(pdb::list_peers)?;
-    let mut results = Vec::with_capacity(peers.len());
-    for p in &peers {
-        let r = leave_peer(&p.peer_id).await;
-        results.push(crate::MeshLeaveSelfResult {
-            peer_id: p.peer_id.clone(),
-            notify_result: match &r {
-                Ok(o) => o.notify_result.clone(),
-                Err(e) => format!("error: {e:#}"),
-            },
-        });
-    }
-    Ok(crate::MeshLeaveSelfOutput {
-        rows_removed: u32::try_from(results.len()).unwrap_or(u32::MAX),
-        peers: results,
-    })
-}
-
 pub fn status() -> Result<MeshCertStatusOutput> {
     let mut out = cert_status()?;
     out.secure = get_secure().unwrap_or(false);
@@ -2089,17 +2070,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn leave_self_on_empty_db_removes_nothing() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let out = leave_self().await.unwrap();
-            assert_eq!(out.rows_removed, 0);
-            assert!(out.peers.is_empty());
-        })
-        .await;
-    }
-
-    #[tokio::test]
     async fn forget_unknown_peer_removes_zero_rows_and_notifies_none() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
@@ -2184,26 +2154,6 @@ mod tests {
                 .collect();
             assert!(!ids.contains(&target), "target must be forgotten");
             assert!(ids.contains(&member), "member must survive");
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn leave_self_iterates_all_paired_peers() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let a = utils::id::new();
-            let b = utils::id::new();
-            let conn = db::open_default().unwrap();
-            seed_peer(&conn, &a);
-            seed_peer(&conn, &b);
-            drop(conn);
-
-            let out = leave_self().await.unwrap();
-            assert_eq!(out.rows_removed, 2);
-            assert_eq!(out.peers.len(), 2);
-            let conn = db::open_default().unwrap();
-            assert!(pdb::list_peers(&conn).unwrap().is_empty());
         })
         .await;
     }
@@ -2310,22 +2260,6 @@ mod tests {
         let back: crate::MeshForgetOutput = serde_json::from_str(&s).unwrap();
         assert_eq!(back.notified.len(), 1);
         assert_eq!(back.notified[0].peer_id, "member-1");
-    }
-
-    #[test]
-    fn leave_self_output_round_trips() {
-        let out = crate::MeshLeaveSelfOutput {
-            rows_removed: 1,
-            peers: vec![crate::MeshLeaveSelfResult {
-                peer_id: "abc".into(),
-                notify_result: "warn: refused".into(),
-            }],
-        };
-        let s = serde_json::to_string(&out).unwrap();
-        let back: crate::MeshLeaveSelfOutput = serde_json::from_str(&s).unwrap();
-        assert_eq!(back.rows_removed, 1);
-        assert_eq!(back.peers.len(), 1);
-        assert_eq!(back.peers[0].notify_result, "warn: refused");
     }
 
     #[test]
