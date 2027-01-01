@@ -751,9 +751,11 @@ fn write_row(
         let cells = spec
             .columns
             .iter()
-            .map(|column| match row.get(*column) {
-                Some(value) => Ok(cell_of(value)),
-                None => unwritten(conn, spec, column, &key),
+            .map(|column| {
+                row.get(*column).map_or_else(
+                    || unwritten(conn, spec, column, &key),
+                    |value| Ok(cell_of(value)),
+                )
             })
             .collect::<Result<Vec<_>>>()?;
         let op = if replace {
