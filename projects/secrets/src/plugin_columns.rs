@@ -217,7 +217,7 @@ mod tests {
 
     #[test]
     fn is_idempotent() {
-        let conn = seeded();
+        drop(seeded());
         migrate_secret_columns("acme", &decl(), false).unwrap();
         let again = migrate_secret_columns("acme", &decl(), false).unwrap();
         assert_eq!(again, SecretColumnMigration::default());
