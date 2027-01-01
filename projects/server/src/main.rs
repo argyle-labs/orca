@@ -110,6 +110,12 @@ enum Command {
         action: OpenapiAction,
     },
 
+    #[command(about = "Maintain the spec/since field baseline")]
+    Spec {
+        #[command(subcommand)]
+        action: SpecAction,
+    },
+
     #[command(about = "Schema migrations generated from the declared tables")]
     Db {
         #[command(subcommand)]
@@ -230,6 +236,17 @@ enum DbAction {
             help = "Write nothing; fail when the declarations and schema.lock disagree"
         )]
         check: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum SpecAction {
+    #[command(
+        about = "Record every unrecorded field in spec/since at the workspace version; existing entries are never rewritten"
+    )]
+    Stamp {
+        #[arg(long, default_value = "projects/tool-registry/spec/since")]
+        dir: std::path::PathBuf,
     },
 }
 
@@ -546,6 +563,15 @@ async fn run() -> Result<()> {
         return cmd_db_migrate(name.as_deref(), check);
     }
 
+    if let Ok(Cli {
+        command: Some(Command::Spec {
+            action: SpecAction::Stamp { dir },
+        }),
+    }) = Cli::try_parse()
+    {
+        return cmd_spec_stamp(&dir);
+    }
+
     if let Some(result) = route_registered_op(&env, dev_mode).await {
         return result;
     }
@@ -604,6 +630,7 @@ async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -
             system_lifecycle::commands::system_delete(uninstall, ctx)
         }),
         Some(Command::Db { .. }) => anyhow::bail!("`orca db` runs before startup"),
+        Some(Command::Spec { .. }) => anyhow::bail!("`orca spec` runs before startup"),
         Some(Command::Openapi {
             action: OpenapiAction::Emit,
         }) => cmd_openapi_emit(),
@@ -727,6 +754,15 @@ fn cmd_docs_generate(spec: &std::path::Path, out: &std::path::Path) -> Result<()
         .join(api_docs::CUTOVER_DIR)
         .join(api_docs::cutover::LEGACY_SPEC_FILE);
     api_docs::write_tree(out, &docs_tree(&read(spec)?, &read(&legacy)?)?)
+}
+
+fn cmd_spec_stamp(dir: &std::path::Path) -> Result<()> {
+    let fields = tool_registry::resource::field_paths(&tool_registry::resource::openapi());
+    let stamped = orca_server::spec_stamp::stamp(dir, &fields, env!("CARGO_PKG_VERSION"))?;
+    say(format_args!(
+        "stamped {stamped} field(s) in {}",
+        dir.display()
+    ))
 }
 
 fn cmd_openapi_emit() -> Result<()> {

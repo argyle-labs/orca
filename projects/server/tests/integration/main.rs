@@ -4,7 +4,6 @@ mod declared_routes;
 mod http;
 mod http_api_v1;
 mod http_open_endpoints;
-mod invite_global_cap;
 mod llm_integration;
 mod lmstudio_smoke;
 mod member_session;

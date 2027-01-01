@@ -16,6 +16,10 @@ testing = []
 name = "login_e2e"
 required-features = ["testing"]
 
+[[test]]
+name = "invite_global_cap"
+required-features = ["testing"]
+
 [dependencies]
 subtle = { workspace = true }
 orca = { workspace = true }
