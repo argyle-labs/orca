@@ -69,6 +69,7 @@ pub struct PluginCatalog {
     filled: Arc<tokio::sync::watch::Sender<()>>,
     first_fill: Arc<tokio::sync::Mutex<()>>,
     source: DiscoverySource,
+    fill_budget: std::time::Duration,
 }
 
 enum CatalogState {
@@ -101,6 +102,7 @@ impl PluginCatalog {
             filled: Arc::new(tokio::sync::watch::Sender::new(())),
             first_fill: Arc::default(),
             source,
+            fill_budget: CATALOG_FIRST_FILL_BUDGET,
         }
     }
 
@@ -231,7 +233,7 @@ async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
         CatalogState::Fresh(cached) => cached,
         CatalogState::Stale(previous) => discover_into(&catalog, previous, &ctx.config).await,
         CatalogState::Filling(_) | CatalogState::Cold => tokio::time::timeout(
-            CATALOG_FIRST_FILL_BUDGET,
+            catalog.fill_budget,
             first_catalog_fill(&catalog, &ctx.config, FillNeed::Discovered),
         )
         .await
@@ -251,7 +253,7 @@ async fn catalog_current(ctx: &ToolCtx) -> Vec<CatalogEntry> {
         CatalogState::Filling(_) | CatalogState::Cold => {}
     }
     tokio::time::timeout(
-        CATALOG_FIRST_FILL_BUDGET,
+        catalog.fill_budget,
         first_catalog_fill(&catalog, &ctx.config, FillNeed::AnyKnownCatalog),
     )
     .await
@@ -3486,9 +3488,10 @@ mod tests {
             .await;
         let tmp = tempfile::tempdir().unwrap();
         let mut ctx = guard_ctx(&tmp);
-        ctx.register_service(PluginCatalog::with_discovery_source(test_source(
-            &server.uri(),
-        )));
+        ctx.register_service(PluginCatalog {
+            fill_budget: std::time::Duration::MAX,
+            ..PluginCatalog::with_discovery_source(test_source(&server.uri()))
+        });
         (server, tmp, Arc::new(ctx))
     }
 
