@@ -521,7 +521,10 @@ fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
             second_factor: crate::tool_roles::requires_fresh_second_factor(name),
         },
         ..tool_registry::CallNeeds::role(
-            crate::tool_roles::known_role(name).unwrap_or("any"),
+            crate::tool_roles::known_role(name).map_or(
+                Ok(contract::roles::RoleName::Any),
+                contract::roles::RoleName::parse,
+            )?,
             crate::tool_roles::is_data_mutation(name),
         )
     };

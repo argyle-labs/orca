@@ -33,7 +33,7 @@ rust_checks() {
   check clippy env CLIPPY_CONF_DIR="$ORCA_ROOT" cargo clippy --workspace --all-targets --locked -- -D warnings "${flags[@]}" -A clippy::multiple_crate_versions
   local deny_config
   deny_config="$(mktemp)"
-  if node_ts "$ORCA_ROOT/lint/deny-config.ts" "$ORCA_ROOT/.config/lint/deny.toml" "$REPO_ROOT/.config/lint/deny.toml" "$deny_config"; then
+  if node_ts "$ORCA_ROOT/lint/deny-config.ts" - "$REPO_ROOT/.config/lint/deny.toml" "$deny_config"; then
     check cargo-deny cargo deny --manifest-path "$REPO_ROOT/Cargo.toml" --config "$deny_config" check
   else
     failed+=(deny-config)

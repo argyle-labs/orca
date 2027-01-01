@@ -3,7 +3,7 @@ use std::time::Duration;
 use anyhow::{Result, bail};
 use contract::grants::GrantDef;
 use rand::Rng;
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, params};
 use utils::hash;
 
 const TOKEN_PREFIX: &str = "orca_inv_";
@@ -372,7 +372,7 @@ pub struct Redeemed {
 }
 
 pub fn redeem(
-    conn: &mut Connection,
+    conn: &Connection,
     token: &str,
     username: &str,
     now_ms: i64,
@@ -380,7 +380,7 @@ pub fn redeem(
     if !identities::users::is_valid_username(username) {
         return Err(RedeemError::InvalidUsername);
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let tx = conn.unchecked_transaction()?;
     let consumed: Option<ConsumedInvite> = tx
         .query_row(
             "UPDATE invites SET uses = uses + 1
@@ -607,14 +607,14 @@ mod tests {
     #[test]
     fn a_deleted_inviter_voids_the_invite() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         identities::users::delete_by_id(&conn, "u_admin").unwrap();
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
         conn.execute("UPDATE invites SET revoked_at = NULL", [])
             .unwrap();
         assert!(matches!(
-            redeem(&mut conn, &token, "kim", now()),
+            redeem(&conn, &token, "kim", now()),
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
@@ -623,14 +623,14 @@ mod tests {
     #[test]
     fn a_demoted_inviter_voids_invites_above_their_new_rank() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
         identities::users::set_role(&conn, "u_admin", "user", "t2").unwrap();
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
         conn.execute("UPDATE invites SET revoked_at = NULL", [])
             .unwrap();
         assert!(matches!(
-            redeem(&mut conn, &token, "lee", now()),
+            redeem(&conn, &token, "lee", now()),
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
@@ -660,10 +660,10 @@ mod tests {
     #[test]
     fn redeem_refuses_a_bad_username_without_consuming() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert!(matches!(
-            redeem(&mut conn, &token, "\u{430}lice", now()),
+            redeem(&conn, &token, "\u{430}lice", now()),
             Err(RedeemError::InvalidUsername)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
@@ -715,7 +715,7 @@ mod tests {
     #[test]
     fn replication_neither_carries_invites_nor_restores_a_demoted_inviter() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
         let mut bundle = db::replicate::export_all(&conn).unwrap();
         assert!(!bundle.contains_key("invites"));
@@ -735,7 +735,7 @@ mod tests {
         );
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
         assert!(matches!(
-            redeem(&mut conn, &token, "quinn", now()),
+            redeem(&conn, &token, "quinn", now()),
             Err(RedeemError::Invalid)
         ));
     }
@@ -752,9 +752,9 @@ mod tests {
     #[test]
     fn redeem_creates_user_with_exactly_the_invite_role_and_no_password() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:read-only"], 1, now() + HOUR_MS);
-        let r = redeem(&mut conn, &token, "alice", now()).unwrap();
+        let r = redeem(&conn, &token, "alice", now()).unwrap();
         assert_eq!(r.user.role, "read-only");
         let auth = identities::users::find_auth_by_username(&conn, "alice")
             .unwrap()
@@ -772,10 +772,10 @@ mod tests {
     #[test]
     fn expired_invite_is_refused_and_nothing_is_created() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() - 1);
         assert!(matches!(
-            redeem(&mut conn, &token, "bob", now()),
+            redeem(&conn, &token, "bob", now()),
             Err(RedeemError::Invalid)
         ));
         assert!(
@@ -789,12 +789,12 @@ mod tests {
     #[test]
     fn exhausted_invite_is_refused() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 2, now() + HOUR_MS);
-        redeem(&mut conn, &token, "a1", now()).unwrap();
-        redeem(&mut conn, &token, "a2", now()).unwrap();
+        redeem(&conn, &token, "a1", now()).unwrap();
+        redeem(&conn, &token, "a2", now()).unwrap();
         assert!(matches!(
-            redeem(&mut conn, &token, "a3", now()),
+            redeem(&conn, &token, "a3", now()),
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 2);
@@ -803,13 +803,13 @@ mod tests {
     #[test]
     fn revoked_invite_is_refused() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         let id = list(&conn).unwrap()[0].id.clone();
         assert!(revoke(&conn, &id, now()).unwrap());
         assert!(!revoke(&conn, &id, now()).unwrap());
         assert!(matches!(
-            redeem(&mut conn, &token, "carol", now()),
+            redeem(&conn, &token, "carol", now()),
             Err(RedeemError::Invalid)
         ));
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
@@ -819,10 +819,10 @@ mod tests {
     #[test]
     fn unknown_token_is_refused_like_every_other_failure() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert!(matches!(
-            redeem(&mut conn, "orca_inv_nope", "dan", now()),
+            redeem(&conn, "orca_inv_nope", "dan", now()),
             Err(RedeemError::Invalid)
         ));
     }
@@ -830,7 +830,7 @@ mod tests {
     #[test]
     fn taken_username_rolls_the_use_back() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         identities::users::insert(
             &conn,
             &identities::users::NewUser {
@@ -844,20 +844,20 @@ mod tests {
         .unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert!(matches!(
-            redeem(&mut conn, &token, "Erin", now()),
+            redeem(&conn, &token, "Erin", now()),
             Err(RedeemError::UsernameTaken)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
-        redeem(&mut conn, &token, "erin2", now()).unwrap();
+        redeem(&conn, &token, "erin2", now()).unwrap();
     }
 
     #[test]
     fn grants_outside_the_catalog_are_refused_at_redeem() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["service:sonarr:request"], 1, now() + HOUR_MS);
         assert!(matches!(
-            redeem(&mut conn, &token, "frank", now()),
+            redeem(&conn, &token, "frank", now()),
             Err(RedeemError::Invalid)
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
@@ -875,9 +875,9 @@ mod tests {
             let (path, token, barrier) =
                 (path.clone(), token.clone(), std::sync::Arc::clone(&barrier));
             handles.push(std::thread::spawn(move || {
-                let mut conn = db::open_unencrypted(&path).unwrap();
+                let conn = db::open_unencrypted(&path).unwrap();
                 barrier.wait();
-                redeem(&mut conn, &token, &format!("racer{i}"), now())
+                redeem(&conn, &token, &format!("racer{i}"), now())
             }));
         }
         let results: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
@@ -909,13 +909,13 @@ mod tests {
     #[test]
     fn redeemable_inviter_names_the_inviter_only_while_open() {
         let (_d, path) = file_db();
-        let mut conn = db::open_unencrypted(&path).unwrap();
+        let conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert_eq!(
             redeemable_inviter(&conn, &token, now()).unwrap().as_deref(),
             Some("admin")
         );
-        redeem(&mut conn, &token, "gina", now()).unwrap();
+        redeem(&conn, &token, "gina", now()).unwrap();
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
     }
 

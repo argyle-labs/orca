@@ -124,7 +124,7 @@ pub type OwnerCheck<'a> = &'a dyn Fn(&contract::CallerIdentity) -> anyhow::Resul
 
 #[derive(Clone, Copy)]
 pub struct CallNeeds<'a> {
-    pub role: &'a str,
+    pub role: contract::roles::RoleName,
     pub data_mutation: bool,
     pub factors: Needs,
     pub owner: Option<OwnerCheck<'a>>,
@@ -141,9 +141,9 @@ impl std::fmt::Debug for CallNeeds<'_> {
     }
 }
 
-impl<'a> CallNeeds<'a> {
+impl CallNeeds<'_> {
     #[must_use]
-    pub const fn role(role: &'a str, data_mutation: bool) -> Self {
+    pub const fn role(role: contract::roles::RoleName, data_mutation: bool) -> Self {
         Self {
             role,
             data_mutation,
@@ -157,7 +157,7 @@ impl<'a> CallNeeds<'a> {
 }
 
 pub fn authorize_call(name: &str, needs: CallNeeds<'_>, caller: &CallerView) -> anyhow::Result<()> {
-    if needs.role != "any" {
+    if needs.role != contract::roles::RoleName::Any {
         match &caller.identity {
             None if !caller.owner_cli => {
                 return Err(contract::refusal::denied(
@@ -173,7 +173,7 @@ pub fn authorize_call(name: &str, needs: CallNeeds<'_>, caller: &CallerView) -> 
             Some(identity)
                 if !authorize(
                     CallerGrant::new(&identity.role, identity.can_mutate),
-                    ToolRequirement::new(needs.role, needs.data_mutation),
+                    ToolRequirement::new(needs.role.as_str(), needs.data_mutation),
                 ) =>
             {
                 let Some(owner) = needs.owner else {

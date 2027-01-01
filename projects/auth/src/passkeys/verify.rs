@@ -398,8 +398,29 @@ pub fn register(
     })
 }
 
-pub const fn sign_count(stored: u32, new: u32) -> Result<(), PasskeyRefusal> {
-    if (stored != 0 || new != 0) && new <= stored {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SignCounters {
+    pub stored: u32,
+    pub verified_here: u32,
+}
+
+impl SignCounters {
+    #[must_use]
+    pub const fn local(count: u32) -> Self {
+        Self {
+            stored: count,
+            verified_here: count,
+        }
+    }
+}
+
+pub const fn sign_count(counters: SignCounters, new: u32) -> Result<(), PasskeyRefusal> {
+    let SignCounters {
+        stored,
+        verified_here,
+    } = counters;
+    let raised_by_peer = verified_here < stored && new > verified_here;
+    if (stored != 0 || new != 0) && new <= stored && !raised_by_peer {
         return Err(PasskeyRefusal::CounterRollback);
     }
     Ok(())
@@ -415,7 +436,7 @@ pub struct Assertion<'a> {
 pub fn assert(
     expected: Expected<'_>,
     key: &CredentialKey,
-    stored_count: u32,
+    counters: SignCounters,
     assertion: Assertion<'_>,
 ) -> Result<Authenticated, PasskeyRefusal> {
     client_data(assertion.client_data_json, ClientDataType::Get, expected)?;
@@ -428,6 +449,6 @@ pub fn assert(
         assertion.client_data_json,
         assertion.signature,
     )?;
-    sign_count(stored_count, authenticated.sign_count)?;
+    sign_count(counters, authenticated.sign_count)?;
     Ok(authenticated)
 }

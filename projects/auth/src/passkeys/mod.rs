@@ -719,7 +719,10 @@ fn asserted(
             challenge: &challenge,
         },
         &key,
-        u32::try_from(row.sign_count)?,
+        verify::SignCounters {
+            stored: u32::try_from(row.sign_count)?,
+            verified_here: store::verified_here(&row.id)?.unwrap_or_default(),
+        },
         Assertion {
             client_data_json: &client_data_json,
             authenticator_data: &authenticator_data,
@@ -737,7 +740,8 @@ fn asserted(
         }
         other => other.map_err(refused)?,
     };
-    row.sign_count = i64::from(authenticated.sign_count);
+    store::note_verified(&row.id, authenticated.sign_count)?;
+    row.sign_count = row.sign_count.max(i64::from(authenticated.sign_count));
     row.backup = authenticated.backup;
     row.last_used_at = Some(now.clone());
     row.updated_at = now;

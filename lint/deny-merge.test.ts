@@ -9,7 +9,7 @@ function parse(toml: string): unknown {
   return JSON.parse(JSON.stringify(parseToml(toml)));
 }
 
-const POLICY = readFileSync(join(import.meta.dirname, "rules", "deny.toml"), "utf8");
+const POLICY = readFileSync(join(import.meta.dirname, "..", ".config", "lint", "deny.toml"), "utf8");
 
 await test("merge appends baseline ignores and skips to the shared policy", () => {
   const merged = parse(
@@ -23,8 +23,15 @@ await test("merge appends baseline ignores and skips to the shared policy", () =
       ].join("\n"),
     ),
   ) as { advisories: { ignore: unknown[]; yanked: string }; bans: { skip: unknown[] } };
-  assert.deepEqual(merged.advisories.ignore, [{ id: "RUSTSEC-2025-0001", reason: "unreachable; cleared by #12" }]);
-  assert.deepEqual(merged.bans.skip, [{ crate: "syn@1.0.109", reason: "duplicate; cleared by #34" }]);
+  const policy = parse(POLICY) as { advisories: { ignore?: unknown[] }; bans: { skip?: unknown[] } };
+  assert.deepEqual(merged.advisories.ignore, [
+    ...(policy.advisories.ignore ?? []),
+    { id: "RUSTSEC-2025-0001", reason: "unreachable; cleared by #12" },
+  ]);
+  assert.deepEqual(merged.bans.skip, [
+    ...(policy.bans.skip ?? []),
+    { crate: "syn@1.0.109", reason: "duplicate; cleared by #34" },
+  ]);
   assert.equal(merged.advisories.yanked, "deny");
 });
 

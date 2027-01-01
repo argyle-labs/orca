@@ -44,6 +44,8 @@ pub fn federation_server_config(
             pins: CaPins::Admitted(admitted),
         }))
         .with_cert_resolver(Arc::new(resolver));
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
     config.alpn_protocols = crate::mesh_tls::alpn_list(alpn);
     Ok(config)
 }
@@ -166,7 +168,9 @@ impl ClientCertVerifier for PinnedCa {
         )
         .build()
         .map_err(other_error)?
-        .verify_client_cert(end_entity, &[], now)
+        .verify_client_cert(end_entity, &[], now)?;
+        crate::mesh_tls::refuse_revoked(end_entity)?;
+        Ok(ClientCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
@@ -208,5 +212,50 @@ mod tests {
         assert!(pinned_roots(std::slice::from_ref(&ca), &["other".to_owned()]).is_err());
         assert!(pinned_roots(&[], std::slice::from_ref(&pin)).is_err());
         assert_eq!(chain_ca_fp(std::slice::from_ref(&ca)), Some(pin));
+    }
+
+    #[test]
+    fn a_revoked_client_leaf_is_refused_even_under_a_pinned_ca() {
+        tls::ensure_crypto_provider();
+        let pki = tempfile::tempdir().expect("tempdir");
+        crate::init_mesh_ca(pki.path(), "fed-host").expect("init mesh ca");
+        let ca_pem = std::fs::read_to_string(crate::mesh_ca_cert_path(pki.path())).expect("ca");
+        let ca = crate::first_cert_der(&ca_pem).expect("der");
+        let client_pem =
+            std::fs::read_to_string(crate::mesh_client_cert_path(pki.path())).expect("client");
+        let leaf = crate::parse_cert_chain(&client_pem).expect("chain")[0].clone();
+        let verifier = PinnedCa {
+            pins: CaPins::Fixed(crate::mesh_ca_pin(&ca_pem).expect("pin")),
+        };
+        let now = UnixTime::now();
+        assert!(
+            verifier
+                .verify_client_cert(&leaf, std::slice::from_ref(&ca), now)
+                .is_ok()
+        );
+        let window = crate::leaf::LeafWindow::of_der(leaf.as_ref()).expect("window");
+        crate::revocation::install(vec![crate::revocation::Revocation::of_serial(&window)]);
+        let refused = verifier.verify_client_cert(&leaf, std::slice::from_ref(&ca), now);
+        crate::revocation::install(Vec::new());
+        assert!(matches!(
+            refused,
+            Err(rustls::Error::InvalidCertificate(
+                rustls::CertificateError::Revoked
+            ))
+        ));
+    }
+
+    fn none_admitted() -> Vec<String> {
+        Vec::new()
+    }
+
+    #[test]
+    fn the_federation_server_never_resumes_a_session() {
+        tls::ensure_crypto_provider();
+        let pki = tempfile::tempdir().expect("tempdir");
+        crate::init_mesh_ca(pki.path(), "fed-host").expect("init mesh ca");
+        let config = federation_server_config(pki.path(), none_admitted, &[]).expect("config");
+        assert_eq!(config.send_tls13_tickets, 0);
+        assert!(!config.session_storage.can_cache());
     }
 }
