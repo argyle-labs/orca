@@ -2,7 +2,7 @@ const TOOL: &str = "systems.patch";
 
 use crate::support::caller_ctx as ctx;
 
-fn demote() -> serde_json::Value {
+fn demote() -> utils::json::JsonRpcValue {
     serde_json::json!({
         "id": "019f0000-0000-7000-8000-0000000000d2",
         "tier": "insecure",

@@ -444,7 +444,13 @@ pub trait Resource: ResourceDecl {
     type Changes: ResourceData + clap::Args;
     const READ_ROLE: &'static str = "any";
     const WRITE_ROLE: &'static str = "admin";
+    const CREATE_ROLE: &'static str = Self::WRITE_ROLE;
+    const DELETE_ROLE: &'static str = Self::WRITE_ROLE;
     const STDIN_FIELDS: &'static [StdinField] = &[];
+
+    fn patch_role(_changes: &Self::Changes) -> &'static str {
+        Self::WRITE_ROLE
+    }
 
     fn list(query: Query<Self>, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
         Box::pin(async move {

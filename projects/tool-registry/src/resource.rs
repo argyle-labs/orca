@@ -345,10 +345,11 @@ macro_rules! resource_tool {
             const ID: &'static str = R::TOOLS.of(Method::$method).name;
             const NAME: &'static str = R::TOOLS.of(Method::$method).name;
             const DESCRIPTION: &'static str = R::TOOLS.of(Method::$method).summary;
-            const REQUIRED_ROLE: &'static str = if Method::$method.writes() {
-                R::WRITE_ROLE
-            } else {
-                R::READ_ROLE
+            const REQUIRED_ROLE: &'static str = match Method::$method {
+                Method::Create => R::CREATE_ROLE,
+                Method::Delete => R::DELETE_ROLE,
+                Method::Patch | Method::BulkPatch => R::WRITE_ROLE,
+                Method::List | Method::Get => R::READ_ROLE,
             };
             const DRY_RUN_AWARE: bool = Method::$method.writes();
             const RISK: contract::Risk = if Method::$method.writes() {
@@ -391,14 +392,22 @@ resource_tool!(
     Patch,
     PatchArgs<R::Key, R::Changes>,
     Mutation<R::Item>,
-    |args, ctx| R::patch(args.key, args.changes, ctx)
+    |args, ctx| async move {
+        authorize_patch::<R>(&args.changes, ctx)?;
+        R::patch(args.key, args.changes, ctx).await
+    }
 );
 resource_tool!(
     BulkPatchTool,
     BulkPatch,
     BulkPatchArgs<R::Filter, R::Changes>,
     Mutation<BulkResult<R::Item>>,
-    |args, ctx| bulk_patch::<R>(args, ctx)
+    |args, ctx| async move {
+        if let Some(changes) = &args.changes {
+            authorize_patch::<R>(changes, ctx)?;
+        }
+        bulk_patch::<R>(args, ctx).await
+    }
 );
 resource_tool!(DeleteTool, Delete, R::Key, Mutation<R::Item>, |key, ctx| {
     R::delete(key, ctx)
@@ -468,6 +477,22 @@ fn reveal_outcome(error: Option<&anyhow::Error>) -> RevealOutcome {
         }
         Some(_) => RevealOutcome::Error,
     }
+}
+
+fn authorize_patch<R: Resource>(changes: &R::Changes, ctx: &ToolCtx) -> Result<()> {
+    let needed = R::patch_role(changes);
+    let allowed = ctx
+        .relay_caller()
+        .is_some_and(|caller| contract::roles::satisfies(&caller.role, needed));
+    if allowed {
+        return Ok(());
+    }
+    Err(contract::refusal::denied(
+        R::TOOLS.patch.name,
+        &format!("these changes need role '{needed}'"),
+    )
+    .with_code(contract::ErrorCode::AuthForbidden)
+    .into())
 }
 
 fn authorize_factors<S: SubResource>(ctx: &ToolCtx) -> Result<()> {
@@ -727,7 +752,12 @@ pub fn v1_call(tool: &str, args: JsonRpcValue) -> Result<V1Call> {
     let mut args: JsonRpcObject = match args {
         JsonRpcValue::Object(fields) => fields,
         JsonRpcValue::Null => JsonRpcObject::new(),
-        other => anyhow::bail!("{tool} takes an object of arguments, not {other}"),
+        other @ (JsonRpcValue::Bool(_)
+        | JsonRpcValue::Number(_)
+        | JsonRpcValue::String(_)
+        | JsonRpcValue::Array(_)) => {
+            anyhow::bail!("{tool} takes an object of arguments, not {other}")
+        }
     };
     let path = if route.item {
         let id = args
@@ -738,7 +768,7 @@ pub fn v1_call(tool: &str, args: JsonRpcValue) -> Result<V1Call> {
                     .with_code(contract::ErrorCode::ArgsInvalid)
                     .with_field(ID_FIELD)
             })?;
-        route.path.replace("{id}", &id)
+        route.path.replace(&format!("{{{ID_FIELD}}}"), &id)
     } else {
         route.path.to_owned()
     };
@@ -857,7 +887,7 @@ const ID_FIELD: &str = "id";
 
 pub const WATCH_FIELD: &str = "watch";
 
-fn rest_args<T: ResourceTool>(request: RestRequest) -> Result<utils::json::JsonRpcValue> {
+fn rest_args<T: ResourceTool>(request: RestRequest) -> Result<JsonRpcValue> {
     let mut args: serde_json::Map<String, _> = if request.body.is_empty() {
         serde_json::Map::new()
     } else {
@@ -1919,8 +1949,7 @@ mod tests {
     async fn a_watch_streams_the_listed_rows_to_an_authorized_caller() {
         let (result, frames) = watched(usize::MAX, 1).await;
         assert!(result.is_ok(), "{result:?}");
-        let change: utils::json::JsonRpcValue =
-            serde_json::from_slice(&frames.received[0]).unwrap();
+        let change: JsonRpcValue = serde_json::from_slice(&frames.received[0]).unwrap();
         assert_eq!(change["value"]["id"], "a");
     }
 
@@ -2376,65 +2405,76 @@ mod tests {
                     ids.insert(id.to_owned()),
                     "{at}: duplicate operationId {id}"
                 );
-                for field in ["summary", "description"] {
-                    assert!(
-                        op[field].as_str().is_some_and(|text| !text.is_empty()),
-                        "{at}: no {field}"
-                    );
-                }
-                assert!(
-                    op["security"].as_array().is_some_and(|s| !s.is_empty()),
-                    "{at}: no security"
-                );
-                for status in ["4XX", "5XX"] {
-                    let error = media(&op["responses"], status);
-                    assert_eq!(
-                        component_name(&error),
-                        Some(ERROR_COMPONENT),
-                        "{at}: {status} is not the error component"
-                    );
-                }
-                component(&spec, &media(&op["responses"], "200"));
-                if op["requestBody"].is_object() {
-                    let body = component(&spec, &media(op, "requestBody"));
-                    if method == "patch" {
-                        assert!(
-                            body.get("required").is_none(),
-                            "{at}: patch body has required fields"
-                        );
-                    }
-                }
+                assert_operation_documented(&spec, &at, method, op);
                 let route =
                     rest_routes().find(|r| r.path == path && r.method.http().as_str() == method);
                 let route = route.unwrap_or_else(|| panic!("{at}: no route"));
                 if matches!(route.method, Method::List) && !route.item {
-                    let params: Vec<&str> = op["parameters"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|p| p["name"].as_str())
-                        .collect();
-                    for name in ["q", "limit", "cursor"] {
-                        assert!(params.contains(&name), "{at}: no {name} parameter");
-                    }
-                    for param in op["parameters"].as_array().into_iter().flatten() {
-                        let schema = &param["schema"];
-                        assert!(
-                            ["type", "enum", "anyOf", "oneOf", "const"]
-                                .iter()
-                                .any(|key| schema.get(key).is_some()),
-                            "{at}: parameter {} has no type",
-                            param["name"]
-                        );
-                    }
-                    assert_eq!(
-                        op["x-orca-watch"].as_bool().unwrap_or(false),
-                        watch_route(route.path).is_some(),
-                        "{at}: x-orca-watch"
-                    );
+                    assert_list_parameters(&at, op, route);
                 }
             }
         }
+    }
+
+    fn assert_operation_documented(
+        spec: &JsonSchemaDoc,
+        at: &str,
+        method: &str,
+        op: &JsonSchemaDoc,
+    ) {
+        for field in ["summary", "description"] {
+            assert!(
+                op[field].as_str().is_some_and(|text| !text.is_empty()),
+                "{at}: no {field}"
+            );
+        }
+        assert!(
+            op["security"].as_array().is_some_and(|s| !s.is_empty()),
+            "{at}: no security"
+        );
+        for status in ["4XX", "5XX"] {
+            let error = media(&op["responses"], status);
+            assert_eq!(
+                component_name(&error),
+                Some(ERROR_COMPONENT),
+                "{at}: {status} is not the error component"
+            );
+        }
+        component(spec, &media(&op["responses"], "200"));
+        if op["requestBody"].is_object() {
+            let body = component(spec, &media(op, "requestBody"));
+            assert!(
+                method != "patch" || body.get("required").is_none(),
+                "{at}: patch body has required fields"
+            );
+        }
+    }
+
+    fn assert_list_parameters(at: &str, op: &JsonSchemaDoc, route: &RestRoute) {
+        let params: Vec<&str> = op["parameters"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|p| p["name"].as_str())
+            .collect();
+        for name in ["q", "limit", "cursor"] {
+            assert!(params.contains(&name), "{at}: no {name} parameter");
+        }
+        for param in op["parameters"].as_array().into_iter().flatten() {
+            let schema = &param["schema"];
+            assert!(
+                ["type", "enum", "anyOf", "oneOf", "const"]
+                    .iter()
+                    .any(|key| schema.get(key).is_some()),
+                "{at}: parameter {} has no type",
+                param["name"]
+            );
+        }
+        assert_eq!(
+            op["x-orca-watch"].as_bool().unwrap_or(false),
+            watch_route(route.path).is_some(),
+            "{at}: x-orca-watch"
+        );
     }
 
     #[test]

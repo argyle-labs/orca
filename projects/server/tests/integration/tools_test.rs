@@ -268,7 +268,7 @@ fn collect_typeless(node: &JsonRpcValue, path: &str, out: &mut Vec<String>) {
 
 fn force_link_registry_crates() {
     assert!(size_of::<spec::SpecUpdateArgs>() < usize::MAX);
-    assert!(size_of::<plugins::plugins::PluginUpdateArgs>() < usize::MAX);
+    assert!(size_of::<system_plugins::plugin_manager::PluginUpdateArgs>() < usize::MAX);
 }
 
 #[test]

@@ -27,8 +27,16 @@ fn last_step_key(user_id: &str) -> String {
     format!("auth.totp_last_step.{user_id}")
 }
 
+const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+
+fn symbol(index: u32) -> char {
+    usize::try_from(index & 31)
+        .ok()
+        .and_then(|i| ALPHABET.get(i))
+        .map_or('A', |b| char::from(*b))
+}
+
 fn base32(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     let mut out = String::with_capacity(bytes.len().div_ceil(5) * 8);
     let mut buffer: u32 = 0;
     let mut bits = 0;
@@ -37,11 +45,11 @@ fn base32(bytes: &[u8]) -> String {
         bits += 8;
         while bits >= 5 {
             bits -= 5;
-            out.push(char::from(ALPHABET[((buffer >> bits) & 31) as usize]));
+            out.push(symbol(buffer >> bits));
         }
     }
     if bits > 0 {
-        out.push(char::from(ALPHABET[((buffer << (5 - bits)) & 31) as usize]));
+        out.push(symbol(buffer << (5 - bits)));
     }
     out
 }
@@ -51,8 +59,8 @@ fn code_at(secret: &[u8], step: i64) -> Option<String> {
     mac.update(&step.to_be_bytes());
     let digest = mac.finalize().into_bytes();
     let offset = usize::from(digest.last()? & 0x0f);
-    let word = digest.get(offset..offset + 4)?;
-    let binary = u32::from_be_bytes([word[0] & 0x7f, word[1], word[2], word[3]]);
+    let word: [u8; 4] = digest.get(offset..offset + 4)?.try_into().ok()?;
+    let binary = u32::from_be_bytes(word) & 0x7fff_ffff;
     Some(format!("{:06}", binary % 10u32.pow(DIGITS)))
 }
 
@@ -69,7 +77,6 @@ fn matching_step(secret: &[u8], code: &str, now: i64) -> Option<i64> {
 }
 
 fn decode_secret(stored: &str) -> Vec<u8> {
-    const ALPHABET: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
     let mut out = Vec::new();
     let mut buffer: u32 = 0;
     let mut bits = 0;
@@ -81,7 +88,7 @@ fn decode_secret(stored: &str) -> Vec<u8> {
         bits += 5;
         if bits >= 8 {
             bits -= 8;
-            out.push(((buffer >> bits) & 0xff) as u8);
+            out.push((buffer >> bits).to_be_bytes()[3]);
         }
     }
     out
@@ -279,10 +286,10 @@ impl SubResource for UserSecondFactor {
             let result = act(&key, &body, ctx);
             match &result {
                 Ok(_) => {
-                    tracing::info!(target: "audit", user_id = %key.id.as_str(), action = ?action, "second factor")
+                    tracing::info!(target: "audit", user_id = %key.id.as_str(), action = ?action, "second factor");
                 }
                 Err(e) => {
-                    tracing::warn!(target: "audit", user_id = %key.id.as_str(), action = ?action, error = %e, "second factor refused")
+                    tracing::warn!(target: "audit", user_id = %key.id.as_str(), action = ?action, error = %e, "second factor refused");
                 }
             }
             Ok(Mutation::Applied { value: result? })

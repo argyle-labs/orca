@@ -3,7 +3,6 @@ use std::path::{Path, PathBuf};
 
 use contract::plan::{ExecutionPlan, PlannedChange};
 use system::host::DiskTone;
-use system::policy_scope::ScopeWrite;
 
 use crate::storage_quota::{
     self, ClassBudget, EvictionOutcome, PathClass, QuotaConfig, StorageQuotaEnforceOutput,
@@ -12,16 +11,34 @@ use crate::storage_quota::{
 pub const CONFIG_NOUN: &str = "disk.guard";
 pub const REPAIR_ACTION: &str = "systems.repair.create";
 
+#[orca::object(no_clone)]
+pub struct RepairCall {
+    pub id: String,
+    pub kind: String,
+    pub reason: String,
+    #[orca(flatten)]
+    pub cleanup: DiskCleanupArgs,
+    #[orca(flatten)]
+    pub logs: crate::log_guard::DiskLogsRepairArgs,
+}
+
 #[must_use]
-pub fn repair(kind: &str, reason: &str, mut args: serde_json::Value) -> contract::Remediation {
-    if let Some(map) = args.as_object_mut() {
-        map.insert("id".into(), system::host_identity::machine_id().into());
-        map.insert("kind".into(), kind.into());
-        map.insert("reason".into(), reason.into());
-    }
+pub fn repair(
+    kind: &str,
+    reason: &str,
+    cleanup: DiskCleanupArgs,
+    logs: crate::log_guard::DiskLogsRepairArgs,
+) -> contract::Remediation {
+    let call = RepairCall {
+        id: system::host_identity::machine_id().to_owned(),
+        kind: kind.to_owned(),
+        reason: reason.to_owned(),
+        cleanup,
+        logs,
+    };
     contract::Remediation::Automatic {
         tool: REPAIR_ACTION.into(),
-        args: args.into(),
+        args: serde_json::to_value(call).unwrap_or_default().into(),
     }
 }
 
@@ -337,36 +354,6 @@ fn check_ci_root(root: &Path, home: Option<&Path>) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn validate(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::Result<()> {
-    for (name, pct) in [
-        ("warnFreePct", cfg.warn_free_pct),
-        ("critFreePct", cfg.crit_free_pct),
-    ] {
-        if let Some(p) = pct
-            && p > MAX_FREE_PCT
-        {
-            anyhow::bail!("{name} {p} exceeds the maximum of {MAX_FREE_PCT}");
-        }
-    }
-    let t = cfg.thresholds();
-    if t.crit_free_pct > t.warn_free_pct || t.crit_free_bytes > t.warn_free_bytes {
-        anyhow::bail!("critical thresholds must not exceed the warn thresholds");
-    }
-    let mut roots = cfg.dev_roots();
-    roots.extend([cfg.ci_cache().to_owned(), cfg.sccache_dir().to_owned()]);
-    for root in &roots {
-        if let Err(reason) = storage_quota::check_base_structure(root, home) {
-            anyhow::bail!("`{root}` {reason}");
-        }
-    }
-    for root in &cfg.ci_cache_roots {
-        if let Err(reason) = check_ci_root(Path::new(root), home) {
-            anyhow::bail!("ciCacheRoots `{root}` {reason}");
-        }
-    }
-    Ok(())
-}
-
 #[orca::object(omit_empty, args, no_clone)]
 #[orca(default)]
 pub struct DiskGuardConfigUpsertArgs {
@@ -476,11 +463,25 @@ pub struct PinnedItem {
     pub detail: String,
 }
 
+impl DiskCleanupArgs {
+    #[must_use]
+    pub fn selected(&self) -> Vec<CleanupClass> {
+        if self.classes.is_empty() {
+            CleanupClass::SAFE.to_vec()
+        } else {
+            let mut c = self.classes.clone();
+            c.sort_unstable();
+            c.dedup();
+            c
+        }
+    }
+}
+
 fn parse_item(s: &str) -> Result<PinnedItem, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid item JSON: {e}"))
 }
 
-#[orca::object(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args)]
 #[orca(default)]
 pub struct DiskCleanupArgs {
     #[arg(long = "class", value_enum)]
@@ -493,19 +494,6 @@ pub struct DiskCleanupArgs {
         description = "The exact items a dry run pinned. The plan fills these in and `activities.patch` replays them; without items the verb only plans."
     )]
     pub items: Vec<PinnedItem>,
-}
-
-impl DiskCleanupArgs {
-    fn selected(&self) -> Vec<CleanupClass> {
-        if self.classes.is_empty() {
-            CleanupClass::SAFE.to_vec()
-        } else {
-            let mut c = self.classes.clone();
-            c.sort_unstable();
-            c.dedup();
-            c
-        }
-    }
 }
 
 #[orca::object(copy, eq)]
@@ -1331,6 +1319,22 @@ pub async fn clean(
     execute(items, cfg, env).await
 }
 
+pub async fn surveyed_plan(
+    args: DiskCleanupArgs,
+    cfg: DiskGuardConfig,
+    env: CleanupEnv,
+) -> anyhow::Result<ExecutionPlan> {
+    refuse_root()?;
+    if !args.items.is_empty() {
+        return cleanup_plan(&args);
+    }
+    let items = pinned_survey(args.selected(), cfg, env).await?;
+    cleanup_plan(&DiskCleanupArgs {
+        classes: args.classes,
+        items,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1465,36 +1469,6 @@ mod tests {
         assert_eq!(t.tone(tb, 40 * GIB), DiskTone::Critical);
         assert_eq!(t.tone(100 * GIB, 25 * GIB), DiskTone::Warn);
         assert_eq!(t.tone(100 * GIB, 9 * GIB), DiskTone::Critical);
-    }
-
-    #[test]
-    fn validation_refuses_crit_above_warn_and_roots_outside_home() {
-        let home = Path::new("/Users/me");
-        assert!(validate(&cfg_json(r#"{"critFreeGb":40}"#), Some(home)).is_err());
-        assert!(validate(&cfg_json(r#"{"devRoots":["/Users/me"]}"#), Some(home)).is_err());
-        assert!(validate(&cfg_json(r#"{"devRoots":["/Users/me/code"]}"#), Some(home)).is_ok());
-    }
-
-    #[test]
-    fn ci_cache_roots_refuse_system_dirs_and_relative_paths() {
-        let home = Path::new("/home/orca");
-        let with = |roots: &str| cfg_json(&format!(r#"{{"ciCacheRoots":{roots}}}"#));
-        for refused in [
-            "/",
-            "/etc",
-            "/usr",
-            "/var",
-            "/var/lib/docker/orca-ci",
-            "/boot",
-            "/home",
-        ] {
-            assert!(
-                validate(&with(&format!(r#"["{refused}"]"#)), Some(home)).is_err(),
-                "{refused}"
-            );
-        }
-        assert!(validate(&with(r#"["srv/ci-cache"]"#), Some(home)).is_err());
-        assert!(validate(&with(r#"["/srv/ci-cache/cargo"]"#), Some(home)).is_ok());
     }
 
     #[test]

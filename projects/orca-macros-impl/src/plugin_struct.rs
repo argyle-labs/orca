@@ -801,14 +801,50 @@ fn literal_defaults(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Res
     })
 }
 
+fn field_roles(item: &mut DeriveInput) -> syn::Result<TokenStream2> {
+    let ident = item.ident.clone();
+    let mut gated: Vec<(Ident, syn::LitStr)> = Vec::new();
+    for field in named_fields_mut(item) {
+        let name = field.ident.clone();
+        split_orca_metas(&mut field.attrs, |meta| match meta {
+            Meta::NameValue(nv) if nv.path.is_ident("role") => {
+                let role = crate::lit_str(&nv.value)?;
+                let name = name.clone().ok_or_else(|| {
+                    syn::Error::new_spanned(&nv.path, "`role` needs a named field")
+                })?;
+                gated.push((name, role));
+                Ok(None)
+            }
+            other @ (Meta::Path(_) | Meta::List(_) | Meta::NameValue(_)) => Ok(Some(other)),
+        })?;
+    }
+    if gated.is_empty() {
+        return Ok(TokenStream2::new());
+    }
+    let contract = crate::crate_path("contract");
+    let (fields, roles): (Vec<_>, Vec<_>) = gated.into_iter().unzip();
+    Ok(quote! {
+        impl #ident {
+            #[must_use]
+            pub fn required_role(&self) -> Option<&'static str> {
+                [#( (self.#fields.is_some(), #roles) ),*]
+                    .into_iter()
+                    .filter_map(|(set, role)| set.then_some(role))
+                    .max_by_key(|role| #contract::roles::role_rank(role))
+            }
+        }
+    })
+}
+
 fn companions(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<TokenStream2> {
     reject_raw_serde(item)?;
     let listing = crate::listing::generate(attr, item)?;
     let patching = crate::patching::generate(attr, item)?;
     let defaults = literal_defaults(attr, item)?;
+    let roles = field_roles(item)?;
     let strings = crate::enum_strings::generate(attr, item)?;
     prepare_item(attr, item)?;
-    Ok(quote! { #listing #patching #defaults #strings })
+    Ok(quote! { #listing #patching #defaults #roles #strings })
 }
 
 #[must_use]

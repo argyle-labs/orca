@@ -152,10 +152,10 @@ mod tests {
 
     fn nested_root() -> Command {
         Command::new("orca").subcommand(
-            Command::new("system")
+            Command::new("systems")
                 .subcommand_required(true)
                 .subcommand(
-                    Command::new("mesh")
+                    Command::new("status")
                         .subcommand_required(true)
                         .subcommand(Command::new("list")),
                 )
@@ -173,17 +173,17 @@ mod tests {
 
     #[test]
     fn walk_to_verb_nested_domain() {
-        let m = nested_root().get_matches_from(["orca", "system", "mesh", "list"]);
+        let m = nested_root().get_matches_from(["orca", "systems", "status", "list"]);
         let (domain, verb, _) = walk_to_verb(&m).unwrap();
-        assert_eq!(domain, "system.mesh");
+        assert_eq!(domain, "systems.status");
         assert_eq!(verb, "list");
     }
 
     #[test]
     fn walk_to_verb_mixed_tree_resolves_shallow_verb() {
-        let m = nested_root().get_matches_from(["orca", "system", "list"]);
+        let m = nested_root().get_matches_from(["orca", "systems", "list"]);
         let (domain, verb, _) = walk_to_verb(&m).unwrap();
-        assert_eq!(domain, "system");
+        assert_eq!(domain, "systems");
         assert_eq!(verb, "list");
     }
 
@@ -519,7 +519,7 @@ mod tests {
             ctx.register_service(transport);
             ctx.set_correlation_id(Some("cid-1".into()));
             ctx.set_dry_run(true);
-            ctx.set_call_chain(vec!["system.list".into()]);
+            ctx.set_call_chain(vec!["systems.list".into()]);
             let shared = ctx.for_shared_fetch();
             exec_remote::<WireProbe>("peer-a", (), &ctx).await.unwrap();
             exec_remote::<WireProbe>("peer-a", (), &shared)

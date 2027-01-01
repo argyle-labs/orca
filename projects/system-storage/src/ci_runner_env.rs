@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
-use contract::plan::ExecutionPlan;
 use contract::runner_host::RunnerActivity;
 use system::supervisor::Init;
 

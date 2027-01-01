@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use contract::BoxFuture;
 use contract::guest_exec::{
     ExecOutput, ExecRequest, GuestExec, GuestRef, WriteFileRequest, register_provider,

@@ -486,23 +486,6 @@ fn log_tee_path() -> Option<String> {
     daemon_log_path()
 }
 
-const BUILTIN_COMMANDS: &[&str] = &[
-    "mcp-serve",
-    "serve",
-    "daemon",
-    "dev",
-    "dev-serve",
-    "mesh",
-    "install",
-    "uninstall",
-    "openapi",
-    "docs",
-    "admin",
-    "hook",
-    "db",
-    "help",
-];
-
 fn names_static_op(rest_args: &[String]) -> bool {
     (1..=rest_args.len()).any(|depth| {
         let Some(domain_words) = rest_args.get(..depth) else {
@@ -593,8 +576,11 @@ async fn run() -> Result<()> {
     if let Err(e) = bootstrap_default_profile(&config) {
         tracing::warn!("profile bootstrap failed: {e}");
     }
+    run_command(cli.command, config).await
+}
 
-    match cli.command {
+async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -> Result<()> {
+    match command {
         Some(Command::McpServe) => {
             serve::install_panic_hook();
             mcp::serve(&config).await
@@ -617,12 +603,12 @@ async fn run() -> Result<()> {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
         Some(Command::Mesh { action }) => cmd_mesh(action, &config.env).await,
-        Some(Command::Install(args)) => {
-            run_local::<system_lifecycle::commands::SystemCreate>(args, config).await
-        }
-        Some(Command::Uninstall(args)) => {
-            run_local::<system_lifecycle::commands::SystemDelete>(args, config).await
-        }
+        Some(Command::Install(install)) => run_local(config, |ctx| {
+            system_lifecycle::commands::system_create(install, ctx)
+        }),
+        Some(Command::Uninstall(uninstall)) => run_local(config, |ctx| {
+            system_lifecycle::commands::system_delete(uninstall, ctx)
+        }),
         Some(Command::Db { .. }) => anyhow::bail!("`orca db` runs before startup"),
         Some(Command::Openapi {
             action: OpenapiAction::Emit,
@@ -716,7 +702,7 @@ fn mcp_tools() -> Result<Vec<api_docs::mcp::McpTool>> {
             if tool_registry::resource::is_resource_tool(&source) {
                 definition.name = tool_registry::resource::mcp_name(&source);
             }
-            let operation_id = dispatch::openapi::operation_id_for(&source);
+            let operation_id = tool_registry::resource::mcp_name(&source);
             Ok(api_docs::mcp::McpTool::new(
                 definition,
                 source,
@@ -727,7 +713,7 @@ fn mcp_tools() -> Result<Vec<api_docs::mcp::McpTool>> {
 }
 
 fn docs_tree(api_spec: &str) -> Result<api_docs::DocTree> {
-    let live_spec = api_docs::parse_spec(&orca_server::serve::openapi::committed_spec()?)?;
+    let live_spec = api_docs::parse_spec(&serve::openapi::committed_spec()?)?;
     let mcp_tools = mcp_tools()?;
     let seams = contract::seam::seam_docs()
         .map(api_docs::seams::Seam::from_doc)
@@ -747,7 +733,7 @@ fn cmd_docs_generate(spec: &std::path::Path, out: &std::path::Path) -> Result<()
 }
 
 fn cmd_openapi_emit() -> Result<()> {
-    say(orca_server::serve::openapi::committed_spec()?)
+    say(serve::openapi::committed_spec()?)
 }
 
 fn stamp_system_id_and_reconcile_config(config: &Config) {
@@ -774,13 +760,13 @@ fn bootstrap_default_profile(config: &Config) -> Result<()> {
     Ok(())
 }
 
-async fn run_local<T: contract::OrcaTool>(
-    args: T::Args,
+fn run_local<O: serde::Serialize>(
     config: std::sync::Arc<Config>,
+    run: impl FnOnce(&contract::ToolCtx) -> O,
 ) -> Result<()> {
     let mut ctx = mcp::build_local_tool_ctx(config);
     ctx.set_owner_cli(true);
-    let out = serde_json::to_value(T::run(args, &ctx).await?)?;
+    let out = serde_json::to_value(run(&ctx))?;
     Ok(dispatch::cli::print(
         &out,
         dispatch::cli::OutputFormat::Json,
@@ -1468,6 +1454,23 @@ mod tests {
         ));
     }
     use clap::CommandFactory;
+
+    const BUILTIN_COMMANDS: &[&str] = &[
+        "mcp-serve",
+        "serve",
+        "daemon",
+        "dev",
+        "dev-serve",
+        "mesh",
+        "install",
+        "uninstall",
+        "openapi",
+        "docs",
+        "admin",
+        "hook",
+        "db",
+        "help",
+    ];
     use contract::config::{Config, DevMode, Model, Ports};
     use std::path::PathBuf;
 

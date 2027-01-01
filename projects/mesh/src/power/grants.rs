@@ -102,10 +102,15 @@ pub fn wol_helper_ready(path: &std::path::Path) -> anyhow::Result<()> {
         .map_err(|e| anyhow::anyhow!("refusing {}: {e}", path.display()))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Grants {
     pub granted: Vec<String>,
     pub not_granted: Vec<String>,
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn install(_user: &str) -> anyhow::Result<Grants> {
+    Ok(Grants::default())
 }
 
 #[cfg(target_os = "linux")]

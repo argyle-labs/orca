@@ -47,12 +47,19 @@ struct ObjectAttr {
     subs: Vec<Sub>,
     guards: Guards,
     parent: Option<Parent>,
+    parent_guards: ParentGuards,
     table_extras: Vec<MetaList>,
 }
 
 struct Parent {
     path: LitStr,
     listed: bool,
+}
+
+#[derive(Default, Clone, Copy)]
+struct ParentGuards {
+    step_up: bool,
+    second_factor: bool,
 }
 
 impl ObjectAttr {
@@ -63,6 +70,10 @@ impl ObjectAttr {
                 Meta::Path(p) if p.is_ident("error") => out.body = ObjectKind::Error,
                 Meta::Path(p) if p.is_ident("plain") => out.body = ObjectKind::Plain,
                 Meta::Path(p) if p.is_ident("singleton") => out.kind = p.get_ident().cloned(),
+                Meta::Path(p) if p.is_ident("step_up") => out.parent_guards.step_up = true,
+                Meta::Path(p) if p.is_ident("second_factor") => {
+                    out.parent_guards.second_factor = true;
+                }
                 Meta::NameValue(nv) if nv.path.is_ident("aliases") => {
                     out.aliases = Some(parse_case(&nv.value)?);
                 }
@@ -213,7 +224,7 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
     let parent = attr
         .parent
         .as_ref()
-        .map(|parent| parent_registration(parent, &input.ident))
+        .map(|parent| parent_registration(parent, attr.parent_guards, &input.ident))
         .transpose()?;
     Ok(quote! {
         #body
@@ -256,7 +267,11 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
     }
 }
 
-fn parent_registration(parent: &Parent, ty: &Ident) -> syn::Result<TokenStream2> {
+fn parent_registration(
+    parent: &Parent,
+    guards: ParentGuards,
+    ty: &Ident,
+) -> syn::Result<TokenStream2> {
     let value = parent.path.value();
     let (of, sub) = value.split_once('/').ok_or_else(|| {
         syn::Error::new_spanned(
@@ -265,9 +280,13 @@ fn parent_registration(parent: &Parent, ty: &Ident) -> syn::Result<TokenStream2>
         )
     })?;
     let registry = crate::crate_path("tool_registry");
+    let ParentGuards {
+        step_up,
+        second_factor,
+    } = guards;
     Ok(if parent.listed {
         quote!(#registry::__orca_sublist!(#ty = #of / #sub);)
     } else {
-        quote!(#registry::__orca_subresource!(#ty = #of / #sub);)
+        quote!(#registry::__orca_subresource!(#ty = #of / #sub, step_up = #step_up, second_factor = #second_factor);)
     })
 }

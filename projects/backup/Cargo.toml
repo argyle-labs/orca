@@ -10,7 +10,6 @@ name = "backup"
 path = "src/lib.rs"
 
 [dependencies]
-mesh = { workspace = true }
 system-services = { workspace = true }
 system-storage = { workspace = true }
 system = { workspace = true }
@@ -24,11 +23,9 @@ utils = { workspace = true, features = ["reactor"] }
 pki = { workspace = true }
 db = { workspace = true, default-features = true }
 hosts = { workspace = true }
-notifications = { workspace = true, default-features = true }
 rusqlite = { workspace = true }
 anyhow = { workspace = true }
 clap = { workspace = true }
-async-trait = { workspace = true }
 tokio = { workspace = true, features = ["rt", "time"] }
 tracing = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }

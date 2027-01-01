@@ -164,10 +164,7 @@ fn fleet_hook(ctx: &ToolCtx) -> Option<Arc<dyn PluginFleetUpdateHook + Send + Sy
 }
 
 fn pin_of(name: &str, ctx: &ToolCtx) -> Result<Option<String>> {
-    match fleet_hook(ctx) {
-        Some(hook) => hook.fleet_pin(name),
-        None => Ok(None),
-    }
+    fleet_hook(ctx).map_or_else(|| Ok(None), |hook| hook.fleet_pin(name))
 }
 
 fn ids<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<HashMap<String, Id>> {
@@ -196,8 +193,14 @@ fn update_action(id: &Id) -> contract::Remediation {
 impl Plugin {
     #[must_use]
     pub fn of(detail: &PluginDetailOutput, id: Id, enabled: bool, pin: Option<String>) -> Self {
+        let remedy = detail.remedy.clone().map(|mut remedy| {
+            if !detail.sideloaded {
+                remedy.actions.insert(0, update_action(&id));
+            }
+            remedy
+        });
         Self {
-            id: id.clone(),
+            id,
             name: detail.name.clone(),
             status: detail.status,
             installed_version: detail.installed_version.clone(),
@@ -206,12 +209,7 @@ impl Plugin {
             enabled,
             pin,
             load_error: detail.load_error.clone(),
-            remedy: detail.remedy.clone().map(|mut remedy| {
-                if !detail.sideloaded {
-                    remedy.actions.insert(0, update_action(&id));
-                }
-                remedy
-            }),
+            remedy,
         }
     }
 
@@ -471,7 +469,7 @@ impl SubResource for PluginDataWrites {
             }
             if ctx.dry_run() {
                 return Ok(Mutation::planned(
-                    PluginDataWrites::TOOL.name,
+                    Self::TOOL.name,
                     Plugin::NAME,
                     &name,
                     format!("plugin `{name}` data `{}` would be written", body.key),

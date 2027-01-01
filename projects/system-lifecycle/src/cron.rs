@@ -705,7 +705,7 @@ pub fn line_diff(before: &str, after: &str) -> Vec<String> {
     out
 }
 
-#[orca::object(args, no_clone)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct SystemCronListArgs {
     #[arg(long)]
@@ -713,7 +713,7 @@ pub struct SystemCronListArgs {
     pub user: String,
 }
 
-#[orca::object(no_clone)]
+#[orca::object]
 pub struct SystemCronListOutput {
     pub user: String,
     #[orca(
@@ -739,7 +739,7 @@ async fn cron_list(
     })
 }
 
-#[orca::object(args, no_clone)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct CronEditArgs {
     #[arg(long)]
@@ -812,7 +812,7 @@ impl CronEditArgs {
     }
 }
 
-#[orca::object(no_clone)]
+#[orca::object]
 pub struct CronChangeOutput {
     pub user: String,
     #[orca(description = "False when the edit was a no-op.")]

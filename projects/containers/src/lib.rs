@@ -272,7 +272,7 @@ fn claim_of(c: &Container) -> contract::TopologyClaim {
 
 #[orca::async_trait::async_trait]
 impl contract::topology::TopologyCollector for LocalContainerClaims {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "containers"
     }
 

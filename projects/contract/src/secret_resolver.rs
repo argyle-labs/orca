@@ -7,6 +7,13 @@ pub trait SecretResolver: Send + Sync {
 #[derive(Clone, Copy)]
 pub struct SecretResolverRegistration(pub &'static dyn SecretResolver);
 
+impl std::fmt::Debug for SecretResolverRegistration {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SecretResolverRegistration")
+            .finish_non_exhaustive()
+    }
+}
+
 inventory::collect!(SecretResolverRegistration);
 
 pub async fn scoped(scope: &str) -> Result<Vec<(String, String)>> {

@@ -1,5 +1,3 @@
-use plugin_toolkit::service::{BackupArtifact, ServiceProvider};
-
 #[orca::object(args, no_debug)]
 #[orca(default)]
 pub struct EndpointArgs {
@@ -46,20 +44,6 @@ impl std::fmt::Debug for EndpointArgs {
     }
 }
 
-#[orca::object(
-    args,
-    copy,
-    eq,
-    rename_all = "snake_case",
-    description = "What a service create does."
-)]
-#[orca::object(
-    args,
-    copy,
-    eq,
-    rename_all = "snake_case",
-    description = "What a service update does."
-)]
 #[orca::object(args, no_clone, no_debug)]
 #[orca(default)]
 pub struct ServiceHealthArgs {

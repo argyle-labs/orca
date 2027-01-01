@@ -545,6 +545,7 @@ mod tests {
             config_repo: None,
             secret_sources: Vec::new(),
             allowed_refs: BTreeMap::from([("onepassword".to_owned(), vec!["orca".to_owned()])]),
+            trusted_proxies: String::new(),
         }
     }
 

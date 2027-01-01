@@ -71,7 +71,7 @@ pub struct OrcaError {
         optional,
         description = "Caller-correlatable context (request id, tool name) — populated by the surface layer (axum middleware / cli wrapper / mcp handler)."
     )]
-    pub context: Option<String>,
+    pub context: Option<Box<str>>,
     #[orca(
         optional,
         description = "The argument the failure is about, as a dotted path into the request body, when there is one."
@@ -87,7 +87,7 @@ pub struct OrcaError {
         description = "Why a refusal was made. It reaches a caller only through `ApiError`, and only for admins and super-admins."
     )]
     #[orca(skip_serializing)]
-    pub detail: Option<String>,
+    pub detail: Option<Box<str>>,
 }
 
 impl OrcaError {
@@ -111,7 +111,7 @@ impl OrcaError {
 
     #[must_use]
     pub fn with_detail(mut self, detail: impl Into<String>) -> Self {
-        self.detail = Some(detail.into());
+        self.detail = Some(detail.into().into_boxed_str());
         self
     }
 
@@ -148,7 +148,7 @@ impl OrcaError {
 
     #[must_use]
     pub fn with_context(mut self, context: impl Into<String>) -> Self {
-        self.context = Some(context.into());
+        self.context = Some(context.into().into_boxed_str());
         self
     }
 

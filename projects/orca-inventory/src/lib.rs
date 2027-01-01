@@ -1113,6 +1113,10 @@ mod tests {
             alerts: None,
             running: None,
             uptime_secs: None,
+            asleep_since: None,
+            wake_macs: Vec::new(),
+            remediation: None,
+            last_roll: None,
         }
     }
 

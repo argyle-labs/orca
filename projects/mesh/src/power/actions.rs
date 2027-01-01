@@ -18,7 +18,7 @@ fn required_provider() -> Result<Arc<dyn PowerProvider>> {
     provider::provider().ok_or_else(|| anyhow::anyhow!("power control is not available on this OS"))
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Wake;
 
 impl SubResource for Wake {
@@ -44,21 +44,21 @@ impl SubResource for Wake {
             })?;
             let summary = format!("a magic packet would be sent to wake {id}");
             applied(Self::TOOL.name, &key.id, summary, ctx, async move {
-                Ok(tokio::task::spawn_blocking(move || {
+                tokio::task::spawn_blocking(move || {
                     magic_packet::send_wake(
                         &target,
                         &magic_packet::local_nets(),
                         &magic_packet::UdpBroadcast,
                     )
                 })
-                .await??)
+                .await?
             })
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct ForgetAsleep;
 
 impl SubResource for ForgetAsleep {
@@ -98,7 +98,7 @@ pub struct ArmBody {
     pub iface: Option<String>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Arm;
 
 impl SubResource for Arm {
@@ -114,7 +114,7 @@ impl SubResource for Arm {
         Box::pin(async move {
             let summary = format!("wake-on-LAN would be armed on {}", key.id);
             let iface = body.iface.clone();
-            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+            on_system::<Self, _>(key, &body, summary, ctx, async move {
                 let reports = required_provider()?.arm_wol(iface.as_deref()).await?;
                 record_armed_macs(&reports)?;
                 Ok(reports)
@@ -136,7 +136,7 @@ pub struct SleepBody {
     pub force: bool,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Sleep;
 
 impl SubResource for Sleep {
@@ -151,7 +151,7 @@ impl SubResource for Sleep {
     ) -> BoxFuture<'_, Result<Mutation<super::PowerSleepOutput>>> {
         Box::pin(async move {
             let summary = format!("{} would announce sleep and suspend", key.id);
-            on_system(Self::TOOL.name, key, body, summary, ctx, async move {
+            on_system::<Self, _>(key, body, summary, ctx, async move {
                 go_to_sleep(required_provider()?.as_ref(), body.force).await
             })
             .await
@@ -160,7 +160,6 @@ impl SubResource for Sleep {
 }
 
 #[orca::object(
-    no_clone,
     description = "A system's power: wake-on-LAN modes, its policy and what it can inspect."
 )]
 pub struct PowerReport {

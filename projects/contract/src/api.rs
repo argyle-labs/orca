@@ -146,7 +146,13 @@ impl From<&anyhow::Error> for ApiError {
             .find_map(|c| c.downcast_ref::<crate::OrcaError>())
             .map_or_else(
                 || (ErrorKind::Internal, err.to_string(), None),
-                |oe| (oe.kind, oe.message.clone(), oe.detail.clone()),
+                |oe| {
+                    (
+                        oe.kind,
+                        oe.message.clone(),
+                        oe.detail.as_deref().map(str::to_owned),
+                    )
+                },
             );
         Self {
             code,

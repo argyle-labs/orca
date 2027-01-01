@@ -1,7 +1,8 @@
 use anyhow::Result;
 use contract::api::Mutation;
 use contract::paging::Page;
-use serde_json::{Value, json};
+use serde_json::json;
+use utils::json::JsonRpcValue as Value;
 
 use crate::systems::RosterEntry;
 use crate::{MeshListOutput, MeshMember};

@@ -939,6 +939,7 @@ async fn spawn_all_runtime_tasks(pki_dir: &std::path::Path) {
         Err(e) => tracing::warn!("[mesh] restore asleep systems: {e:#}"),
     }
     mesh::power_state::spawn_expiry();
+    mesh::roster_facts::spawn_refresh();
     system_lifecycle::maintenance::spawn_periodic();
     system_ops::notify_bridge::spawn_periodic();
     crate::bulk_plans::spawn_prune();
@@ -2017,7 +2018,7 @@ mod tests {
     fn a_tools_call_without_a_meta_reads_as_absent() {
         let req = serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-            "params": {"name": "system.update", "arguments": {"scope": "fleet"}}
+            "params": {"name": "systems.patch", "arguments": {"scope": "fleet"}}
         });
         assert_eq!(progress_token_probe(&req), Some("absent"));
     }
@@ -2031,7 +2032,7 @@ mod tests {
         ] {
             let req = serde_json::json!({
                 "jsonrpc": "2.0", "id": 1, "method": "tools/call",
-                "params": {"name": "system.update", "_meta": {"progressToken": tok}}
+                "params": {"name": "systems.patch", "_meta": {"progressToken": tok}}
             });
             assert_eq!(progress_token_probe(&req), Some(want));
         }
@@ -2330,34 +2331,6 @@ mod tests {
                 .unwrap()
                 .as_nanos()
         ))
-    }
-
-    #[tokio::test]
-    async fn bootstrap_status_available_for_loopback_with_no_tokens() {
-        let db_path = scratch_db_path("boot-loopback");
-        let addr: SocketAddr = "127.0.0.1:5555".parse().unwrap();
-        let cleanup = db_path.clone();
-        let axum::Json(status) = db::with_db_path(db_path, async move {
-            bootstrap_status_handler(axum::extract::ConnectInfo(addr)).await
-        })
-        .await;
-        let json = serde_json::to_string(&status).unwrap();
-        assert_eq!(json, r#"{"available":true}"#);
-        std::fs::remove_file(cleanup).ok();
-    }
-
-    #[tokio::test]
-    async fn bootstrap_status_unavailable_for_remote_peer() {
-        let db_path = scratch_db_path("boot-remote");
-        let addr: SocketAddr = "203.0.113.7:5555".parse().unwrap();
-        let cleanup = db_path.clone();
-        let axum::Json(status) = db::with_db_path(db_path, async move {
-            bootstrap_status_handler(axum::extract::ConnectInfo(addr)).await
-        })
-        .await;
-        let json = serde_json::to_string(&status).unwrap();
-        assert_eq!(json, r#"{"available":false}"#);
-        std::fs::remove_file(cleanup).ok();
     }
 
     #[tokio::test]

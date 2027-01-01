@@ -331,7 +331,10 @@ impl LogFinding {
             remedy.action(crate::disk_guard::repair(
                 "log_repair",
                 &self.cause,
-                serde_json::json!({ "actions": self.actions }),
+                crate::disk_guard::DiskCleanupArgs::default(),
+                DiskLogsRepairArgs {
+                    actions: self.actions.clone(),
+                },
             ))
         };
         remedy.action(

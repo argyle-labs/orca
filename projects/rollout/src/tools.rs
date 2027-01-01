@@ -1,5 +1,4 @@
-use crate::policy::{PolicyDocument, RolloutPolicy};
-use anyhow::Context;
+use crate::policy::PolicyDocument;
 
 #[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum PolicyChangeKind {
@@ -127,7 +126,7 @@ mod tests {
     const NAS: &str = "01a2a399-c9ff-7c4f-acc3-6f0aba71b0b7";
 
     fn doc(extra: &str) -> PolicyDocument {
-        RolloutPolicy::parse(&format!("controller = \"{CONTROLLER}\"\n{extra}"))
+        crate::policy::RolloutPolicy::parse(&format!("controller = \"{CONTROLLER}\"\n{extra}"))
             .unwrap()
             .document()
             .clone()

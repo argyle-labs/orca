@@ -68,7 +68,7 @@ pub struct LogindState {
     pub idle_action_usec: u64,
 }
 
-#[orca::object(default, no_clone)]
+#[orca::object(default)]
 pub struct PowerInspectOutput {
     pub mem_sleep: Option<MemSleep>,
     #[orca(description = "`/sys/power/state`: the sleep states the kernel offers.")]
@@ -82,6 +82,7 @@ pub struct PowerInspectOutput {
     pub errors: Vec<String>,
 }
 
+#[must_use]
 pub fn parse_mem_sleep(text: &str) -> MemSleep {
     let mut out = MemSleep::default();
     for word in text.split_whitespace() {

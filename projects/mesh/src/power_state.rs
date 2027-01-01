@@ -262,6 +262,7 @@ pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
         Ok(())
     })?;
     db::reachability::mark_asleep(peer_id, Instant::now());
+    crate::roster_facts::refresh();
     tracing::info!("[mesh] system {peer_id} is asleep; no traffic goes to it until it wakes");
     Ok(())
 }
@@ -271,6 +272,7 @@ pub fn record_awake(peer_id: &str) -> Result<()> {
         db::settings::delete(conn, &format!("{ASLEEP_PREFIX}{peer_id}"))?;
         Ok(())
     })?;
+    crate::roster_facts::refresh();
     if db::reachability::mark_awake(peer_id, Instant::now()) {
         tracing::info!("[mesh] system {peer_id} is awake");
         db::reachability::notify_reachable(peer_id);
@@ -369,6 +371,35 @@ pub fn asleep_since(peer_id: &str) -> Result<Option<i64>> {
         db::settings::get(conn, &format!("{ASLEEP_PREFIX}{peer_id}"))
     })?;
     Ok(raw.and_then(|s| s.parse().ok()))
+}
+
+pub fn all_asleep_since() -> Result<std::collections::HashMap<String, i64>> {
+    let rows =
+        db::pool::with_pooled_or_open(|conn| db::settings::list_prefix(conn, ASLEEP_PREFIX))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(key, since)| {
+            Some((
+                key.strip_prefix(ASLEEP_PREFIX)?.to_owned(),
+                since.parse().ok()?,
+            ))
+        })
+        .collect())
+}
+
+pub fn all_wake_macs() -> Result<std::collections::HashMap<String, Vec<String>>> {
+    let rows =
+        db::pool::with_pooled_or_open(|conn| db::settings::list_prefix(conn, WAKE_TARGET_PREFIX))?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(key, raw)| {
+            let target: WakeTarget = serde_json::from_str(&raw).ok()?;
+            Some((
+                key.strip_prefix(WAKE_TARGET_PREFIX)?.to_owned(),
+                target.macs,
+            ))
+        })
+        .collect())
 }
 
 pub fn wake_target(peer_id: &str) -> Result<Option<WakeTarget>> {

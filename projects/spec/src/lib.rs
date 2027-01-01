@@ -3,9 +3,7 @@ pub mod surfaces;
 
 use anyhow::{Context, Result, anyhow};
 
-use db::openapi_specs_registry::{
-    self as registry, RegisterSpecResult, SpecMetaRow, SyncMcpSpecsResult,
-};
+use db::openapi_specs_registry::{self as registry, RegisterSpecResult, SyncMcpSpecsResult};
 use graphql::introspection::{
     GraphQlEnum as GqlEnum, GraphQlInfo as GqlInfo, GraphQlOperation as GqlOp,
     GraphQlType as GqlType,

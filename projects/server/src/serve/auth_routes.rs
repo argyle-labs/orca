@@ -26,6 +26,7 @@ pub(crate) fn err(status: StatusCode, msg: &str) -> Response {
         code: error_kind(status),
         message: msg.into(),
         remediation: Vec::new(),
+        detail: None,
     };
     (status, Json(body)).into_response()
 }
@@ -182,7 +183,6 @@ pub fn native_signin_start(req: &Request) -> Option<Response> {
         state: query.state,
         code_challenge: query.code_challenge,
         code_challenge_method: query.code_challenge_method,
-        client: None,
     };
     let native = match native_authorize(&conn, &params) {
         Ok(native) => native,
@@ -250,7 +250,6 @@ pub async fn native_signin_decide(req: Request) -> Response {
         state: form.state,
         code_challenge: form.code_challenge,
         code_challenge_method: form.code_challenge_method,
-        client: None,
     };
     let native = match native_authorize(&conn, &params) {
         Ok(native) => native,

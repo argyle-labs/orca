@@ -29,6 +29,7 @@ dispatch = { workspace = true, default-features = true, features = ["server"] }
 plugin-loader = { workspace = true }
 orca = { workspace = true }
 scrub = { workspace = true }
+secrets = { workspace = true }
 contract = { workspace = true, default-features = true }
 db = { workspace = true, default-features = true }
 identities = { workspace = true }
@@ -54,7 +55,6 @@ dev = { workspace = true }
 namespace = { workspace = true }
 spec = { workspace = true }
 agents = { workspace = true, default-features = true }
-plugins = { workspace = true }
 files = { workspace = true }
 mcp = { workspace = true, features = ["db"] }
 model = { workspace = true }

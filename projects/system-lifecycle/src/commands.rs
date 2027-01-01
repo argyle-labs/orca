@@ -75,7 +75,8 @@ pub struct SystemInstallArgs {
     pub port: Option<u16>,
 }
 
-fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallReport {
+#[must_use]
+pub fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallReport {
     let SystemCreateAction::Install = args.action;
     let mut report = cmd_install_report(&ctx.config.env);
     if let Some(user) = &args.service_user {
@@ -139,7 +140,8 @@ pub enum SystemDeleteOutput {
     Kill(SystemKillOutput),
 }
 
-fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDeleteOutput {
+#[must_use]
+pub fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDeleteOutput {
     match args.action {
         SystemDeleteAction::Remove => {
             let mut report = cmd_uninstall_report(&ctx.config.env);
@@ -162,7 +164,10 @@ pub(crate) fn bootstrap_command<A: clap::Args>(
     A::augment_args(clap::Command::new(verb).about(about))
 }
 
-pub(crate) fn bootstrap_run<A: clap::FromArgMatches, O: serde::Serialize>(
+pub(crate) fn bootstrap_run<
+    A: clap::FromArgMatches + Send + 'static,
+    O: serde::Serialize + 'static,
+>(
     m: &clap::ArgMatches,
     ctx: Arc<contract::ToolCtx>,
     run: fn(A, &contract::ToolCtx) -> Result<O>,
@@ -202,7 +207,6 @@ inventory::submit! {
 #[orca::object(
     args,
     verbatim,
-    no_clone,
     description = "Args for [`system_fetch_release_asset`]."
 )]
 pub struct FetchReleaseAssetArgs {
@@ -229,7 +233,6 @@ pub struct FetchReleaseAssetArgs {
     aliases = camel,
     default,
     verbatim,
-    no_clone,
     description = "Result of [`system_fetch_release_asset`]. `asset_b64` is base64-STANDARD of the raw binary bytes; `sha256` is the hex digest the holder verified against the release `.sha256` blob (callers MUST re-verify after decode before swapping).",
 )]
 pub struct FetchReleaseAssetOutput {
@@ -344,7 +347,6 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
     omit_empty,
     args,
     verbatim,
-    no_clone,
     description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`",
 )]
 pub struct SystemUpdateArgs {
@@ -511,13 +513,6 @@ pub struct SystemUpdateArgs {
     #[arg(long)]
     #[orca(description = "`component=web`: the provider to serve `webPath`.")]
     pub web_owner: Option<String>,
-
-    #[orca(default)]
-    #[arg(long)]
-    #[orca(
-        description = "After updating another system, re-read its runtime until it answers, so its roster row shows the new version."
-    )]
-    pub refresh_runtime: bool,
 
     #[orca(optional)]
     #[arg(long, value_enum)]
@@ -692,7 +687,6 @@ pub enum SystemUpdateAction {
 
 #[orca::object(
     verbatim,
-    no_clone,
     description = "Untagged so the default (`action` omitted) `Update` variant serializes as a bare `SystemUpdateOutput` — preserving every existing wire decoder (the mesh `peer_update_state` cache decodes `SystemUpdateOutput` straight from a `{}` call)."
 )]
 #[orca(untagged)]
@@ -782,12 +776,11 @@ pub async fn update_on(
     body: SystemUpdateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<SystemUpdateResult> {
-    let refresh = body.refresh_runtime;
     let key = SystemKey { id: id.clone() };
     let args = orca::tool_registry::resource::PostArgs { key, body };
     match dispatch::cli::exec_remote::<SubPostTool<SystemsUpdate>>(id, args, ctx).await? {
         Mutation::Applied { value } => {
-            if refresh && let Ok(remote) = ctx.service::<Arc<dyn RemoteExec>>() {
+            if let Ok(remote) = ctx.service::<Arc<dyn RemoteExec>>() {
                 refresh_runtime(remote, id.to_string());
             }
             Ok(value)

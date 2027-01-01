@@ -432,7 +432,6 @@ pub enum RepairKind {
 
 #[orca::object(
     args,
-    no_clone,
     no_default,
     description = "Repair one thing on a system; `dryRun` returns the plan."
 )]
@@ -469,7 +468,7 @@ pub struct PrivilegeRepair {
     pub not_granted: Vec<String>,
 }
 
-#[orca::object(verbatim, no_clone, description = "What a repair did, by kind.")]
+#[orca::object(verbatim, description = "What a repair did, by kind.")]
 #[orca(untagged)]
 pub enum RepairOutput {
     Privilege(PrivilegeRepair),
@@ -481,15 +480,9 @@ pub enum RepairOutput {
 #[derive(Debug, Clone, Copy)]
 pub struct SystemsRepair;
 
-#[cfg(target_os = "linux")]
 fn power_grants(user: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
     let grants = mesh::power::grants::install(user)?;
     Ok((grants.granted, grants.not_granted))
-}
-
-#[cfg(not(target_os = "linux"))]
-fn power_grants(_user: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
-    Ok((Vec::new(), Vec::new()))
 }
 
 fn repair_privilege(user: Option<String>, execute: bool) -> anyhow::Result<PrivilegeRepair> {
@@ -527,13 +520,17 @@ async fn repair_here(
             body.service_user,
             execute,
         )?)),
-        RepairKind::DiskCleanup if !execute => planned(disk_guard::cleanup_plan(&body.cleanup)?),
         RepairKind::DiskCleanup => {
             let cfg = tokio::task::spawn_blocking(disk_guard::load).await?;
             let env = disk_guard::CleanupEnv::from_ctx(ctx)
                 .ok_or_else(|| anyhow::anyhow!("this system has no home directory to clean"))?;
+            if !execute {
+                return Ok(planned(
+                    disk_guard::surveyed_plan(body.cleanup, cfg, env).await?,
+                ));
+            }
             let report = if body.cleanup.items.is_empty() {
-                disk_guard::clean(body.cleanup.classes, cfg, env).await?
+                disk_guard::clean(body.cleanup.selected(), cfg, env).await?
             } else {
                 disk_guard::execute(body.cleanup.items, cfg, env).await?
             };

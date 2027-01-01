@@ -789,15 +789,6 @@ pub(crate) fn requirement_allows(
     })
 }
 
-pub(crate) fn tool_role_allows(
-    tool: &str,
-    required: &'static str,
-    caller_role: Option<&str>,
-    can_mutate: bool,
-) -> bool {
-    role_allows(tool, required, caller_role, can_mutate)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1908,44 +1899,6 @@ mod tests {
         let resp = auth_router().oneshot(req).await.unwrap();
         if auth::loopback_token::get() == Some("x-lb-fixture") {
             assert_eq!(resp.status(), StatusCode::OK);
-        }
-    }
-
-    struct StackProvider;
-
-    impl contract::unit::UnitProvider for StackProvider {
-        fn name(&self) -> &'static str {
-            "check-tool-role-unit"
-        }
-        fn declarations(&self) -> Vec<contract::unit::KindDeclaration> {
-            use contract::unit::{ActionDecl, KindDeclaration, Verb, VerbDecl};
-            vec![KindDeclaration {
-                kind: "ctr_stack".into(),
-                backup_spec: None,
-                verbs: vec![
-                    VerbDecl::list(),
-                    VerbDecl {
-                        verb: Verb::Update,
-                        query_schema: None,
-                        actions: vec![ActionDecl {
-                            action: "label_volumes".into(),
-                            payload_schema: None,
-                            response_schema: None,
-                        }],
-                    },
-                ],
-            }]
-        }
-        fn units(
-            &self,
-        ) -> contract::BoxFuture<'_, anyhow::Result<Vec<contract::unit::UnitDescriptor>>> {
-            Box::pin(async { Ok(Vec::new()) })
-        }
-        fn invoke(
-            &self,
-            _args: contract::unit::VerbArgs,
-        ) -> contract::BoxFuture<'_, anyhow::Result<contract::unit::VerbOutcome>> {
-            Box::pin(async { anyhow::bail!("not reached") })
         }
     }
 

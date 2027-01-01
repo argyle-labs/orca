@@ -4,7 +4,7 @@ use anyhow::{Result, bail};
 use contract::ToolCtx;
 use contract::api::Mutation;
 use contract::guest_exec::{ExecOutput, ExecRequest, GuestRef, WriteFileRequest};
-use contract::resource::SubResource;
+use contract::resource::{SubResource, SubResourceDecl};
 use orca::tool_registry::resource::{PostArgs, SubPostTool};
 use orca_inventory::workload::{Workload, WorkloadKey};
 use utils::BoxFuture;
@@ -85,7 +85,6 @@ where
 
 #[orca::object(
     args,
-    no_clone,
     no_default,
     description = "Run an allowlisted command inside a guest."
 )]
@@ -113,7 +112,7 @@ pub struct GuestExecBody {
     pub node: Option<String>,
 }
 
-#[orca::object(plain, sub_of = "workloads/exec")]
+#[orca::object(plain, sub_of = "workloads/exec", step_up)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadExec;
 
@@ -122,7 +121,6 @@ impl SubResource for WorkloadExec {
     type Body = GuestExecBody;
     type Output = ExecOutput;
     const SENSITIVE: bool = true;
-    const STEP_UP: bool = true;
 
     fn reason(body: &GuestExecBody) -> Option<&str> {
         Some(&body.reason)
@@ -185,7 +183,6 @@ pub struct GuestPackagesOutput {
 
 #[orca::object(
     args,
-    no_clone,
     no_default,
     description = "Read a guest's OS release and package databases."
 )]
@@ -201,7 +198,7 @@ pub struct GuestPackagesBody {
     pub node: Option<String>,
 }
 
-#[orca::object(plain, sub_of = "workloads/packages")]
+#[orca::object(plain, sub_of = "workloads/packages", step_up)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadPackages;
 
@@ -210,7 +207,6 @@ impl SubResource for WorkloadPackages {
     type Body = GuestPackagesBody;
     type Output = GuestPackagesOutput;
     const SENSITIVE: bool = true;
-    const STEP_UP: bool = true;
 
     fn reason(body: &GuestPackagesBody) -> Option<&str> {
         Some(&body.reason)
@@ -258,13 +254,7 @@ impl SubResource for WorkloadPackages {
     }
 }
 
-#[orca::object(
-    args,
-    no_clone,
-    no_debug,
-    no_default,
-    description = "Write a file into a guest."
-)]
+#[orca::object(args, no_debug, no_default, description = "Write a file into a guest.")]
 pub struct GuestWriteBody {
     #[arg(long)]
     #[orca(description = "Why the file is written; kept in the audit log.")]
@@ -314,7 +304,7 @@ fn check_contents_parse(path: &str, contents: &[u8], allow_unparseable: bool) ->
     Ok(())
 }
 
-#[orca::object(plain, sub_of = "workloads/files")]
+#[orca::object(plain, sub_of = "workloads/files", step_up)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadFiles;
 
@@ -323,7 +313,6 @@ impl SubResource for WorkloadFiles {
     type Body = GuestWriteBody;
     type Output = contract::api::Singleton;
     const SENSITIVE: bool = true;
-    const STEP_UP: bool = true;
 
     fn reason(body: &GuestWriteBody) -> Option<&str> {
         Some(&body.reason)
@@ -385,7 +374,7 @@ pub struct DeviceBody {
     pub dev_path: String,
 }
 
-#[orca::object(plain, sub_of = "workloads/devices")]
+#[orca::object(plain, sub_of = "workloads/devices", step_up)]
 #[derive(Debug, Clone, Copy)]
 pub struct WorkloadDevices;
 
@@ -394,7 +383,6 @@ impl SubResource for WorkloadDevices {
     type Body = DeviceBody;
     type Output = contract::api::Singleton;
     const SENSITIVE: bool = true;
-    const STEP_UP: bool = true;
 
     fn reason(body: &DeviceBody) -> Option<&str> {
         Some(&body.reason)

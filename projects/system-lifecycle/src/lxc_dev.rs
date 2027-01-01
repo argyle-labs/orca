@@ -31,7 +31,7 @@ impl LxcDevPassthroughResult {
     }
 }
 
-pub fn validate(op: &LxcDevPassthroughOp) -> std::result::Result<(), String> {
+pub fn validate(op: &LxcDevPassthroughOp) -> Result<(), String> {
     if op.dev_path.is_empty() {
         return Err("dev_path is empty".to_owned());
     }

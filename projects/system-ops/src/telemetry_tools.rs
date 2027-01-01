@@ -1,4 +1,3 @@
-use system::system_id::SystemId;
 use system::system_info_types::SystemInfoReport;
 
 #[orca::object(aliases = snake)]
@@ -21,13 +20,3 @@ pub struct TelemetrySnapshotRow {
 #[orca::object(verbatim, no_clone)]
 #[orca(transparent)]
 pub struct TelemetrySnapshots(pub Vec<TelemetrySnapshotRow>);
-
-fn refuse_peer_id<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<()>, D::Error> {
-    match <Option<serde::de::IgnoredAny> as serde::Deserialize>::deserialize(d)? {
-        None => Ok(None),
-        Some(_) => Err(serde::de::Error::custom(
-            "`peerId` is not an argument of system.telemetry.list: it reads the telemetry of \
-             the system named by `id`; pass that system's id as `id`",
-        )),
-    }
-}

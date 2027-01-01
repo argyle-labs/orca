@@ -145,6 +145,14 @@ pub(crate) fn load(id: &Id) -> Result<Account> {
     db::pool::Db::process().read(|c| store::require(c, id))
 }
 
+fn insert_foreign_holder(c: &db::Conn, holder: &AccountHolder) -> Result<()> {
+    let account = store::require(c, &holder.account_id)?;
+    if account.unit_id == holder.consumer_unit_id {
+        bail!("the owning unit cannot also hold its own account");
+    }
+    store::insert_holder(c, holder)
+}
+
 fn now() -> i64 {
     utils::time::now_millis_since_epoch()
 }
@@ -214,7 +222,7 @@ async fn create(draft: AccountDraft) -> Result<Account> {
         ensure_owner_allowed(draft.kind, owner)?;
     }
     ensure_provider_serves(&draft.provider, draft.kind).await?;
-    let now = now();
+    let stamped = now();
     let mut account = Account {
         id: Id::mint(),
         unit_id: draft.unit_id,
@@ -231,8 +239,8 @@ async fn create(draft: AccountDraft) -> Result<Account> {
             AccountState::Active
         },
         tags: draft.tags,
-        created_at: now,
-        updated_at: now,
+        created_at: stamped,
+        updated_at: stamped,
         owner_user_id: draft.owner_user_id,
     };
     db::pool::Db::process().tx(|c| {
@@ -403,8 +411,8 @@ async fn delete(id: &Id) -> Result<Account> {
     Ok(account)
 }
 
-impl ResourceStore<Account> for Account {
-    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Account>>> {
+impl ResourceStore<Self> for Account {
+    fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
         Box::pin(async {
             let accounts = db::pool::Db::process()
                 .read(|c| store::list(c, &store::AccountFilter::default()))?;
@@ -608,13 +616,7 @@ impl SubResource for AccountBind {
                     setting: setting.to_string(),
                     created_at: now(),
                 };
-                db::pool::Db::process().tx(|c| {
-                    let account = store::require(c, &holder.account_id)?;
-                    if account.unit_id == holder.consumer_unit_id {
-                        bail!("the owning unit cannot also hold its own account");
-                    }
-                    store::insert_holder(c, &holder)
-                })?;
+                db::pool::Db::process().tx(|c| insert_foreign_holder(c, &holder))?;
                 Ok(holder)
             }
             .await;

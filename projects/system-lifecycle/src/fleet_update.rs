@@ -457,26 +457,53 @@ async fn run_plugins(
 
     if mode.execute {
         for p in installed {
-            let row =
-                probe_or_apply(t, &p.id, &p.name, p.installed_version.clone(), mode, ctx).await;
+            let row = probe_or_apply(
+                t,
+                PluginLeg {
+                    id: &p.id,
+                    name: &p.name,
+                    installed: p.installed_version.clone(),
+                },
+                mode,
+                ctx,
+            )
+            .await;
             out.plugins.push(row);
         }
         return;
     }
-    let probes = installed
-        .iter()
-        .map(|p| probe_or_apply(t, &p.id, &p.name, p.installed_version.clone(), mode, ctx));
+    let probes = installed.iter().map(|p| {
+        probe_or_apply(
+            t,
+            PluginLeg {
+                id: &p.id,
+                name: &p.name,
+                installed: p.installed_version.clone(),
+            },
+            mode,
+            ctx,
+        )
+    });
     out.plugins.extend(futures::future::join_all(probes).await);
+}
+
+struct PluginLeg<'a> {
+    id: &'a utils::id::Id,
+    name: &'a str,
+    installed: Option<String>,
 }
 
 async fn probe_or_apply(
     t: &Target,
-    id: &utils::id::Id,
-    name: &str,
-    installed: Option<String>,
+    leg: PluginLeg<'_>,
     mode: RollMode<'_>,
     ctx: &contract::ToolCtx,
 ) -> FleetPluginResult {
+    let PluginLeg {
+        id,
+        name,
+        installed,
+    } = leg;
     let args = PluginUpdateArgs {
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
         expected_digests: Vec::new(),
@@ -1200,9 +1227,11 @@ mod tests {
             contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
         let row = probe_or_apply(
             &target,
-            &utils::id::Id::mint(),
-            "bazarr",
-            Some("0".into()),
+            PluginLeg {
+                id: &utils::id::Id::mint(),
+                name: "bazarr",
+                installed: Some("0".into()),
+            },
             RollMode {
                 execute: true,
                 prerelease: false,

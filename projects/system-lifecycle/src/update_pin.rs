@@ -174,6 +174,7 @@ mod tests {
 
     const SYSTEM: &str = "019f0000-0000-7000-8000-0000000000d1";
 
+    #[derive(Debug)]
     struct Listed {
         pins: Vec<UpdatePin>,
     }
@@ -184,17 +185,17 @@ mod tests {
         })
     }
 
-    fn system(id: Option<&str>) -> Option<SystemId> {
-        id.map(|i| i.parse().expect("system id"))
+    fn system(id: &str) -> SystemId {
+        id.parse().expect("system id")
     }
 
     fn set(version: &str, id: Option<&str>, _ctx: &contract::ToolCtx) -> Result<Listed> {
-        set_pin(version, system(id).as_ref())?;
+        set_pin(version, id.map(system).as_ref())?;
         listed()
     }
 
     fn clear(id: Option<&str>, _ctx: &contract::ToolCtx) -> Result<Listed> {
-        clear_pin(system(id).as_ref())?;
+        clear_pin(id.map(system).as_ref())?;
         listed()
     }
 

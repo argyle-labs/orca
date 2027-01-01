@@ -56,7 +56,7 @@ fn in_units(value: i64, unit: i32) -> f64 {
     f64::from(whole) + f64::from(part) / f64::from(unit)
 }
 
-#[orca::object(args, no_clone)]
+#[orca::object(args)]
 #[orca(default)]
 pub struct RetentionSetArgs {
     #[arg(long = "retention-peer")]
@@ -91,7 +91,7 @@ pub struct RetentionSetArgs {
     pub unset: bool,
 }
 
-#[orca::object(no_clone)]
+#[orca::object]
 pub struct RetentionSetOutput {
     pub effective: RetentionView,
 }

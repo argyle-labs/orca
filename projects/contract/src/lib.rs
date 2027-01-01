@@ -49,7 +49,7 @@ pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
             break;
         };
         if !outer.is_empty() {
-            outer.extend(oe.context.clone());
+            outer.extend(oe.context.as_deref().map(str::to_owned));
             if let Some(fields) = wire.as_object_mut() {
                 fields.insert(
                     "context".to_owned(),
@@ -66,6 +66,7 @@ pub fn invoke_error_value(e: &anyhow::Error) -> serde_json::Value {
     clippy::disallowed_types,
     reason = "the backend error wire carries untyped JSON from plugins"
 )]
+#[must_use]
 pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
     let inner = err.get(ORCA_ERROR_ENVELOPE)?;
     let mut oe: OrcaError = serde_json::from_value(scrub::redact_json(inner.clone())).ok()?;
@@ -74,14 +75,17 @@ pub fn invoke_error_kind(err: &serde_json::Value) -> Option<OrcaError> {
         .code
         .as_ref()
         .map(|code| ErrorCode::from(redact_error_text(code.as_str())));
-    oe.context = oe.context.as_deref().map(redact_error_text);
+    oe.context = oe
+        .context
+        .as_deref()
+        .map(|context| redact_error_text(context).into_boxed_str());
     if matches!(oe.kind, ErrorKind::Forbidden | ErrorKind::Unauthorized) {
         let detail = match oe.context.take() {
             Some(context) => format!("{context}: {}", oe.message),
             None => oe.message.clone(),
         };
         oe.message = refusal::reason("plugin backend", &detail);
-        oe.detail = Some(detail);
+        oe.detail = Some(detail.into_boxed_str());
     }
     Some(oe)
 }

@@ -42,87 +42,114 @@ pub fn spawn_periodic() {
     if SPAWNED.set(()).is_err() {
         return;
     }
-    drop(periodic::spawn(
-        PeriodicSpec {
-            name: "system.maintenance.sweep",
-            initial_delay: Duration::from_mins(1),
-            interval: SWEEP_INTERVAL,
-            record: Record::Every,
-        },
-        periodic::boxed(sweep_tick),
-    ));
-    drop(periodic::spawn(
-        PeriodicSpec {
-            name: "system.maintenance.db_size",
-            initial_delay: Duration::from_secs(90),
-            interval: DB_SIZE_INTERVAL,
-            record: Record::Every,
-        },
-        periodic::boxed(db_size_tick),
-    ));
-    drop(periodic::spawn(
-        PeriodicSpec {
-            name: "system.maintenance.disk",
-            initial_delay: Duration::from_secs(5),
-            interval: DISK_CHECK_INTERVAL,
-            record: Record::Every,
-        },
-        periodic::boxed(disk_tick),
-    ));
-    drop(periodic::spawn(
-        PeriodicSpec {
-            name: LOG_GUARD_SOURCE,
-            initial_delay: Duration::from_mins(2),
-            interval: DISK_CHECK_INTERVAL,
-            record: Record::Every,
-        },
-        periodic::boxed(logs_tick),
-    ));
-    drop(periodic::spawn(
-        PeriodicSpec {
-            name: "system.maintenance.guest_disk",
-            initial_delay: Duration::from_mins(3),
-            interval: DISK_CHECK_INTERVAL,
-            record: Record::Every,
-        },
-        periodic::boxed(guest_disk_tick),
-    ));
-    drop(periodic::spawn(
-        PeriodicSpec {
-            name: crate::reconcile::SOURCE,
-            initial_delay: Duration::from_mins(2),
-            interval: Duration::from_mins(5),
-            record: Record::FailuresAndChanges,
-        },
-        periodic::boxed(crate::reconcile::tick),
-    ));
-    drop(periodic::spawn(
-        PeriodicSpec {
-            name: "system.maintenance.ci_cache_prune",
-            initial_delay: Duration::from_mins(2),
-            interval: CI_CACHE_PRUNE_INTERVAL,
-            record: Record::Every,
-        },
-        periodic::boxed(ci_cache_prune_tick),
-    ));
-    drop(periodic::spawn(
-        PeriodicSpec {
-            name: "system.maintenance.runner_wedge",
-            initial_delay: Duration::from_mins(5),
-            interval: DISK_CHECK_INTERVAL,
-            record: Record::Every,
-        },
-        periodic::boxed(runner_wedge_tick),
-    ));
-    drop(periodic::spawn(
-        PeriodicSpec {
-            name: "system.maintenance.baseline_plugin",
-            initial_delay: Duration::from_secs(150),
-            interval: BASELINE_PLUGIN_INTERVAL,
-            record: Record::Every,
-        },
-        periodic::boxed(baseline_plugin_tick),
-    ));
+    for (spec, tick) in maintenance_loops().into_iter().chain(guard_loops()) {
+        drop(periodic::spawn(spec, tick));
+    }
+}
+
+fn maintenance_loops() -> [(PeriodicSpec, periodic::TickFn); 5] {
+    [
+        (
+            spec(
+                "system.maintenance.sweep",
+                Duration::from_mins(1),
+                SWEEP_INTERVAL,
+                Record::Every,
+            ),
+            periodic::boxed(sweep_tick),
+        ),
+        (
+            spec(
+                "system.maintenance.db_size",
+                Duration::from_secs(90),
+                DB_SIZE_INTERVAL,
+                Record::Every,
+            ),
+            periodic::boxed(db_size_tick),
+        ),
+        (
+            spec(
+                "system.maintenance.disk",
+                Duration::from_secs(5),
+                DISK_CHECK_INTERVAL,
+                Record::Every,
+            ),
+            periodic::boxed(disk_tick),
+        ),
+        (
+            spec(
+                LOG_GUARD_SOURCE,
+                Duration::from_mins(2),
+                DISK_CHECK_INTERVAL,
+                Record::Every,
+            ),
+            periodic::boxed(logs_tick),
+        ),
+        (
+            spec(
+                "system.maintenance.guest_disk",
+                Duration::from_mins(3),
+                DISK_CHECK_INTERVAL,
+                Record::Every,
+            ),
+            periodic::boxed(guest_disk_tick),
+        ),
+    ]
+}
+
+fn guard_loops() -> [(PeriodicSpec, periodic::TickFn); 4] {
+    [
+        (
+            spec(
+                crate::reconcile::SOURCE,
+                Duration::from_mins(2),
+                Duration::from_mins(5),
+                Record::FailuresAndChanges,
+            ),
+            periodic::boxed(crate::reconcile::tick),
+        ),
+        (
+            spec(
+                "system.maintenance.ci_cache_prune",
+                Duration::from_mins(2),
+                CI_CACHE_PRUNE_INTERVAL,
+                Record::Every,
+            ),
+            periodic::boxed(ci_cache_prune_tick),
+        ),
+        (
+            spec(
+                "system.maintenance.runner_wedge",
+                Duration::from_mins(5),
+                DISK_CHECK_INTERVAL,
+                Record::Every,
+            ),
+            periodic::boxed(runner_wedge_tick),
+        ),
+        (
+            spec(
+                "system.maintenance.baseline_plugin",
+                Duration::from_secs(150),
+                BASELINE_PLUGIN_INTERVAL,
+                Record::Every,
+            ),
+            periodic::boxed(baseline_plugin_tick),
+        ),
+    ]
+}
+
+const fn spec(
+    name: &'static str,
+    initial_delay: Duration,
+    interval: Duration,
+    record: Record,
+) -> PeriodicSpec {
+    PeriodicSpec {
+        name,
+        initial_delay,
+        interval,
+        record,
+    }
 }
 
 const fn should_install_baseline(present: bool) -> bool {
@@ -439,7 +466,11 @@ fn low_disk_remedy(host: &str, s: &VolumeSample) -> contract::Remedy {
         .action(system_storage::disk_guard::repair(
             "disk_cleanup",
             &s.cause,
-            serde_json::json!({ "classes": system_storage::disk_guard::CleanupClass::SAFE }),
+            system_storage::disk_guard::DiskCleanupArgs {
+                classes: system_storage::disk_guard::CleanupClass::SAFE.to_vec(),
+                items: Vec::new(),
+            },
+            system_storage::log_guard::DiskLogsRepairArgs::default(),
         ))
         .action(
             contract::ManualSteps::new("the cleanup removes only rebuildable data")
@@ -491,7 +522,8 @@ fn filling_remedy(host: &str, s: &VolumeSample, hours: u64) -> contract::Remedy 
         .action(system_storage::disk_guard::repair(
             "log_repair",
             &filling_cause(s, hours),
-            serde_json::json!({}),
+            system_storage::disk_guard::DiskCleanupArgs::default(),
+            system_storage::log_guard::DiskLogsRepairArgs::default(),
         ))
 }
 

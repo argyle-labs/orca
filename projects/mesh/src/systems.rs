@@ -4,7 +4,8 @@ use anyhow::Result;
 use contract::api::{Mutation, Singleton};
 use contract::paging::{Page, PageParams};
 use contract::resource::{
-    ChangeFeed, Listed, Resource, ResourceStore, SubList, SubResource, SubResourceDecl, Watchable,
+    ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, SubList, SubResource,
+    SubResourceDecl, Watchable,
 };
 use contract::{OrcaError, ToolCtx};
 use serde::Serialize;
@@ -49,6 +50,7 @@ pub struct SystemChanges {
     #[arg(long)]
     #[orca(
         optional,
+        role = "super-admin",
         description = "`secure` promotes the system with a mesh-CA-signed grant; `insecure` demotes it. Runs on a secure member."
     )]
     pub tier: Option<SystemTier>,
@@ -85,6 +87,7 @@ pub struct SystemJoin {
 
 #[orca::object(
     args,
+    copy,
     default,
     description = "Push a membership offer to a discovered system."
 )]
@@ -139,6 +142,12 @@ pub struct GrantBody {
     pub grant: Option<PromotionGrant>,
 }
 
+fn store_remediation(policy: RemediationPolicy) -> Result<()> {
+    db::pool::with_pooled_or_open(|conn| db::settings::set(conn, POLICY_KEY, policy.as_str()))?;
+    crate::roster_facts::refresh();
+    Ok(())
+}
+
 pub(crate) fn is_local(id: &SystemId) -> bool {
     id.as_str() == system::host_identity::machine_id()
 }
@@ -162,8 +171,7 @@ pub(crate) async fn applied<T>(
     Ok(Mutation::Applied { value: run.await? })
 }
 
-pub(crate) async fn on_system<T: DeserializeOwned>(
-    tool: &str,
+pub(crate) async fn on_system<S: SubResourceDecl, T: DeserializeOwned>(
     key: SystemKey,
     body: impl Serialize,
     summary: String,
@@ -171,18 +179,20 @@ pub(crate) async fn on_system<T: DeserializeOwned>(
     run: impl Future<Output = Result<T>>,
 ) -> Result<Mutation<T>> {
     if is_local(&key.id) {
-        return applied(tool, &key.id, summary, ctx, run).await;
+        return applied(S::TOOL.name, &key.id, summary, ctx, run).await;
     }
-    forward(&key.id, tool, serde_json::to_value(body)?, ctx).await
+    forward(&key.id, S::TOOL.name, serde_json::to_value(body)?, ctx).await
 }
 
 pub(crate) async fn forward<T: DeserializeOwned>(
     id: &SystemId,
     tool: &str,
-    mut args: serde_json::Value,
+    mut args: utils::json::JsonRpcValue,
     ctx: &ToolCtx,
 ) -> Result<T> {
-    args["id"] = serde_json::Value::String(id.as_str().to_owned());
+    if let Some(fields) = args.as_object_mut() {
+        fields.insert("id".to_owned(), id.as_str().into());
+    }
     let reply = crate::exec::exec(id.as_str(), tool, args, CallOrigin::of(ctx), None).await?;
     Ok(serde_json::from_value(reply.result)?)
 }
@@ -227,7 +237,11 @@ impl Resource for MeshInstance {
     type Key = SystemKey;
     type Draft = SystemJoin;
     type Changes = SystemChanges;
-    const WRITE_ROLE: &'static str = "super-admin";
+    const DELETE_ROLE: &'static str = "super-admin";
+
+    fn patch_role(changes: &SystemChanges) -> &'static str {
+        changes.required_role().unwrap_or(Self::WRITE_ROLE)
+    }
 
     fn get(key: SystemKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move { system(key.id.as_str(), ctx).await })
@@ -235,9 +249,7 @@ impl Resource for MeshInstance {
 
     fn create(draft: SystemJoin, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            let local = SystemId::from(utils::id::Id::from(
-                system::host_identity::machine_id().to_owned(),
-            ));
+            let local: SystemId = system::host_identity::machine_id().parse()?;
             let summary = format!("this system would join the mesh through `{}`", draft.addr);
             applied(Self::TOOLS.create.name, &local, summary, ctx, async {
                 crate::mesh_create(
@@ -290,9 +302,7 @@ impl Resource for MeshInstance {
                     return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
                 }
                 return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
-                    db::pool::with_pooled_or_open(|conn| {
-                        db::settings::set(conn, POLICY_KEY, policy.as_str())
-                    })?;
+                    store_remediation(policy)?;
                     system(key.id.as_str(), ctx).await
                 })
                 .await;
@@ -325,7 +335,7 @@ impl Resource for MeshInstance {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Forget;
 
 impl SubResource for Forget {
@@ -397,7 +407,7 @@ fn restart_here(service: &str) -> Result<ServiceRestart> {
     })
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Restart;
 
 impl SubResource for Restart {
@@ -413,9 +423,13 @@ impl SubResource for Restart {
         Box::pin(async move {
             let summary = format!("`{}` would be restarted on {}", body.service, key.id);
             let service = body.service.clone();
-            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
-                restart_here(&service)
-            })
+            on_system::<Self, _>(
+                key,
+                &body,
+                summary,
+                ctx,
+                async move { restart_here(&service) },
+            )
             .await
         })
     }
@@ -459,7 +473,7 @@ impl SubList for RosterEntry {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Offer;
 
 impl SubResource for Offer {
@@ -479,7 +493,7 @@ impl SubResource for Offer {
                 &key.id,
                 summary,
                 ctx,
-                crate::mesh_create(
+                Box::pin(crate::mesh_create(
                     MeshCreateArgs {
                         action: MeshCreateAction::Offer,
                         id: Some(key.id.clone()),
@@ -487,14 +501,14 @@ impl SubResource for Offer {
                         ..MeshCreateArgs::default()
                     },
                     ctx,
-                ),
+                )),
             )
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Accept;
 
 impl SubResource for Accept {
@@ -509,27 +523,26 @@ impl SubResource for Accept {
     ) -> BoxFuture<'_, Result<Mutation<MeshCreateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would accept the offer", key.id);
-            on_system(
-                Self::TOOL.name,
+            on_system::<Self, _>(
                 key,
                 &body,
                 summary,
                 ctx,
-                crate::mesh_create(
+                Box::pin(crate::mesh_create(
                     MeshCreateArgs {
                         action: MeshCreateAction::Accept,
                         code: Some(body.code.clone()),
                         ..MeshCreateArgs::default()
                     },
                     ctx,
-                ),
+                )),
             )
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct JoinToken;
 
 impl SubResource for JoinToken {
@@ -544,20 +557,22 @@ impl SubResource for JoinToken {
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would issue a join token", key.id);
-            on_system(
-                Self::TOOL.name,
+            on_system::<Self, _>(
                 key,
                 &body,
                 summary,
                 ctx,
-                crate::mesh_update(update(MeshUpdateAction::JoinToken, None), ctx),
+                Box::pin(crate::mesh_update(
+                    update(MeshUpdateAction::JoinToken, None),
+                    ctx,
+                )),
             )
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Rejoin;
 
 impl SubResource for Rejoin {
@@ -572,27 +587,26 @@ impl SubResource for Rejoin {
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would rejoin the mesh", key.id);
-            on_system(
-                Self::TOOL.name,
+            on_system::<Self, _>(
                 key,
                 &body,
                 summary,
                 ctx,
-                crate::mesh_update(
+                Box::pin(crate::mesh_update(
                     MeshUpdateArgs {
                         addr: Some(body.addr.clone()),
                         token: Some(body.token.clone()),
                         ..update(MeshUpdateAction::Rejoin, None)
                     },
                     ctx,
-                ),
+                )),
             )
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Recover;
 
 impl SubResource for Recover {
@@ -602,7 +616,7 @@ impl SubResource for Recover {
 
     fn post(
         key: SystemKey,
-        body: Singleton,
+        _body: Singleton,
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
@@ -612,14 +626,17 @@ impl SubResource for Recover {
                 &key.id,
                 summary,
                 ctx,
-                crate::mesh_update(update(MeshUpdateAction::Recover, Some(key.id.clone())), ctx),
+                Box::pin(crate::mesh_update(
+                    update(MeshUpdateAction::Recover, Some(key.id.clone())),
+                    ctx,
+                )),
             )
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Unpin;
 
 impl SubResource for Unpin {
@@ -629,7 +646,7 @@ impl SubResource for Unpin {
 
     fn post(
         key: SystemKey,
-        body: Singleton,
+        _body: Singleton,
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
@@ -639,14 +656,17 @@ impl SubResource for Unpin {
                 &key.id,
                 summary,
                 ctx,
-                crate::mesh_update(update(MeshUpdateAction::Unpin, Some(key.id.clone())), ctx),
+                Box::pin(crate::mesh_update(
+                    update(MeshUpdateAction::Unpin, Some(key.id.clone())),
+                    ctx,
+                )),
             )
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct CancelOffer;
 
 impl SubResource for CancelOffer {
@@ -666,20 +686,20 @@ impl SubResource for CancelOffer {
                 &key.id,
                 summary,
                 ctx,
-                crate::mesh_update(
+                Box::pin(crate::mesh_update(
                     MeshUpdateArgs {
                         addr: body.addr,
                         ..update(MeshUpdateAction::CancelOffer, Some(key.id.clone()))
                     },
                     ctx,
-                ),
+                )),
             )
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Sync;
 
 impl SubResource for Sync {
@@ -689,7 +709,7 @@ impl SubResource for Sync {
 
     fn post(
         key: SystemKey,
-        body: Singleton,
+        _body: Singleton,
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
@@ -699,20 +719,20 @@ impl SubResource for Sync {
                 &key.id,
                 summary,
                 ctx,
-                crate::mesh_update(
+                Box::pin(crate::mesh_update(
                     MeshUpdateArgs {
                         peer: (!is_local(&key.id)).then(|| key.id.to_string()),
                         ..update(MeshUpdateAction::Sync, None)
                     },
                     ctx,
-                ),
+                )),
             )
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Grant;
 
 impl SubResource for Grant {
@@ -727,27 +747,26 @@ impl SubResource for Grant {
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would accept the promotion grant", key.id);
-            on_system(
-                Self::TOOL.name,
+            on_system::<Self, _>(
                 key,
                 &body,
                 summary,
                 ctx,
-                crate::mesh_update(
+                Box::pin(crate::mesh_update(
                     MeshUpdateArgs {
                         secure: Some(true),
                         grant: body.grant.clone(),
                         ..update(MeshUpdateAction::Settings, None)
                     },
                     ctx,
-                ),
+                )),
             )
             .await
         })
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RequireBound;
 
 impl SubResource for RequireBound {
@@ -762,13 +781,15 @@ impl SubResource for RequireBound {
     ) -> BoxFuture<'_, Result<Mutation<MeshUpdateOutput>>> {
         Box::pin(async move {
             let summary = format!("system `{}` would require identity-bound certs", key.id);
-            on_system(
-                Self::TOOL.name,
+            on_system::<Self, _>(
                 key,
                 &body,
                 summary,
                 ctx,
-                crate::mesh_update(update(MeshUpdateAction::RequireBound, None), ctx),
+                Box::pin(crate::mesh_update(
+                    update(MeshUpdateAction::RequireBound, None),
+                    ctx,
+                )),
             )
             .await
         })

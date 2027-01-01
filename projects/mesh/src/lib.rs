@@ -142,7 +142,6 @@ pub struct MeshPeerDto {
 }
 
 #[orca::object(
-    no_clone,
     rename_all = "lowercase",
     description = "Unified mesh-membership view. Every row carries a `state` discriminant so callers see joined members, in-flight handshakes, and mDNS-discovered candidates in one shape. Replaces the previous trio of `system.peer.list`, `system.peer.discovery.list`, and `system.peer.handshake.list` (2026-05-28 consolidation)."
 )]
@@ -195,7 +194,7 @@ mod legacy_id {
         T: LegacyPeerId,
         S: serde::Serializer,
     {
-        #[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_debug)]
         struct WithLegacyId<'a, T> {
             peer_id: Option<&'a str>,
             #[orca(flatten)]
@@ -230,7 +229,7 @@ mod legacy_id {
     }
 }
 
-#[orca::object(aliases = camel, verbatim, no_clone)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct MeshListOutput {
     pub members: Vec<MeshMember>,
     #[orca(
@@ -252,7 +251,7 @@ pub struct MeshListOutput {
     pub snapshot_at: Option<i64>,
 }
 
-#[orca::object(aliases = camel, omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshCandidate {
     pub pubkey_fp: String,
     #[orca(
@@ -266,7 +265,7 @@ pub struct MeshCandidate {
     pub can_invite: bool,
 }
 
-#[orca::object(aliases = camel, omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshStaleRow {
     pub id: String,
     pub peer_id: String,
@@ -279,7 +278,7 @@ pub struct MeshStaleRow {
     pub last_seen_at: Option<i64>,
 }
 
-#[orca::object(aliases = camel, omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshInboundOffer {
     pub offer_id: String,
     pub peer_hostname: String,
@@ -292,7 +291,7 @@ pub struct MeshInboundOffer {
     pub ttl_secs: i64,
 }
 
-#[orca::object(aliases = camel, verbatim, no_clone)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct MeshSnapshotOutput {
     #[orca(description = "Same shape as `system.list.members` — the UI reuses the existing type.")]
     pub members: Vec<MeshMember>,
@@ -815,7 +814,7 @@ pub struct MeshInstance {
     pub last_roll: Option<system::fleet::RollStatus>,
 }
 
-#[orca::object(aliases = camel, verbatim, no_clone)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct MeshInstancesOutput {
     pub members: Vec<MeshInstance>,
     pub candidates: Vec<MeshCandidate>,
@@ -823,7 +822,31 @@ pub struct MeshInstancesOutput {
     pub inbound_offers: Vec<MeshInboundOffer>,
 }
 
+fn row_health(p: &MeshPeerDto, is_local: bool) -> &'static str {
+    if is_local {
+        "unknown"
+    } else if p.asleep {
+        "asleep"
+    } else if p.status == "active" {
+        "up"
+    } else {
+        "down"
+    }
+}
+
+fn instance_addresses(p: &MeshPeerDto) -> Vec<MeshInstanceAddress> {
+    p.routes
+        .iter()
+        .map(|a| MeshInstanceAddress {
+            kind: a.kind.clone(),
+            kind_label: a.kind_label.clone().unwrap_or_default(),
+            value: a.value.clone(),
+        })
+        .collect()
+}
+
 fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstance {
+    let facts = roster_facts::current();
     let role = if is_local { "local" } else { "system" };
     let peer_id = p.peer_id.clone();
     let id = p.peer_id.clone();
@@ -837,24 +860,8 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
     } else {
         format!("{}:{}", p.addr, p.port)
     };
-    let health = if is_local {
-        "unknown".to_owned()
-    } else if p.asleep {
-        "asleep".to_owned()
-    } else if p.status == "active" {
-        "up".to_owned()
-    } else {
-        "down".to_owned()
-    };
-    let addresses: Vec<MeshInstanceAddress> = p
-        .routes
-        .iter()
-        .map(|a| MeshInstanceAddress {
-            kind: a.kind.clone(),
-            kind_label: a.kind_label.clone().unwrap_or_default(),
-            value: a.value.clone(),
-        })
-        .collect();
+    let health = row_health(p, is_local).to_owned();
+    let addresses = instance_addresses(p);
     let reachable_addrs = reachable_addrs(
         &AddrFallback {
             label: &label,
@@ -901,19 +908,17 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         running: None,
         uptime_secs: None,
         asleep_since: if p.asleep {
-            power_state::asleep_since(&p.peer_id).ok().flatten()
+            facts.asleep_since.get(&p.peer_id).copied()
         } else {
             None
         },
-        wake_macs: power_state::wake_target(&p.peer_id)
-            .ok()
-            .flatten()
-            .map(|t| t.macs)
-            .unwrap_or_default(),
-        remediation: is_local
-            .then(|| ::db::pool::with_read_pooled_or_open(system::remediation::policy).ok())
-            .flatten(),
-        last_roll: is_local.then(system::fleet::last_roll).flatten(),
+        wake_macs: facts.wake_macs.get(&p.peer_id).cloned().unwrap_or_default(),
+        remediation: if is_local { facts.remediation } else { None },
+        last_roll: if is_local {
+            facts.last_roll.clone()
+        } else {
+            None
+        },
     }
 }
 
@@ -1041,7 +1046,6 @@ pub enum MeshCreateAction {
 
 #[orca::object(
     args,
-    no_clone,
     description = "Union of args across the three pairing paths. Required fields are validated per `action` at dispatch (`join`/`offer` need `addr`; `accept` needs `code`)."
 )]
 #[orca(default)]
@@ -1072,7 +1076,6 @@ pub struct MeshCreateArgs {
 
 #[orca::object(
     verbatim,
-    no_clone,
     description = "Tagged result of `system.join`: `join`/`accept` return the membership accept payload; `offer` returns the minted pairing code."
 )]
 #[orca(untagged)]
@@ -1081,7 +1084,7 @@ pub enum MeshCreateOutput {
     Offer(MeshOfferOutput),
 }
 
-#[orca::object(aliases = snake, no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshAcceptOutput {
     pub mesh_id: String,
     pub inviter_peer_id: String,
@@ -1091,12 +1094,12 @@ pub struct MeshAcceptOutput {
     pub secure: bool,
 }
 
-#[orca::object(verbatim, no_clone)]
+#[orca::object(verbatim)]
 pub struct MeshSyncOutput {
     pub peers: Vec<PeerSyncReport>,
 }
 
-#[orca::object(aliases = snake, omit_empty, no_clone)]
+#[orca::object(aliases = snake, omit_empty)]
 pub struct MeshPingOutput {
     pub ok: bool,
     pub latency_ms: u32,
@@ -1106,7 +1109,7 @@ pub struct MeshPingOutput {
     pub version: Option<String>,
 }
 
-#[orca::object(aliases = camel, omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshDiscoveryRowDto {
     pub pubkey_fp: String,
     #[orca(
@@ -1133,11 +1136,11 @@ pub struct MeshDiscoveryRowDto {
     pub last_seen_at: i64,
 }
 
-#[orca::object(verbatim, no_clone)]
+#[orca::object(verbatim)]
 #[orca(transparent)]
 pub struct MeshDiscoveryListOutput(pub Vec<MeshDiscoveryRowDto>);
 
-#[orca::object(aliases = camel, omit_empty, verbatim, no_clone)]
+#[orca::object(aliases = camel, omit_empty, verbatim)]
 pub struct MeshPendingOfferDto {
     pub offer_id: String,
     pub direction: String,
@@ -1152,11 +1155,11 @@ pub struct MeshPendingOfferDto {
     pub created_at: i64,
 }
 
-#[orca::object(verbatim, no_clone)]
+#[orca::object(verbatim)]
 #[orca(transparent)]
 pub struct MeshPendingListOutput(pub Vec<MeshPendingOfferDto>);
 
-#[orca::object(aliases = snake, no_clone, no_debug)]
+#[orca::object(aliases = snake, no_debug)]
 pub struct MeshOfferOutput {
     #[orca(
         description = "Pairing code minted for this offer; show to the operator so they can run `system.join --action accept` on the joiner side."
@@ -1184,7 +1187,7 @@ impl std::fmt::Debug for MeshOfferOutput {
     }
 }
 
-#[orca::object(aliases = snake, no_clone, no_debug)]
+#[orca::object(aliases = snake, no_debug)]
 pub struct MeshJoinTokenOutput {
     #[orca(
         description = "Single-use token a joiner passes to `system.join --action join --token`."
@@ -1202,27 +1205,27 @@ impl std::fmt::Debug for MeshJoinTokenOutput {
     }
 }
 
-#[orca::object(aliases = snake, no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshLeaveOutput {
     pub peer_id: String,
     pub notify_result: String,
     pub rows_removed: u32,
 }
 
-#[orca::object(aliases = snake, no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshLeaveSelfResult {
     pub peer_id: String,
     pub notify_result: String,
 }
 
-#[orca::object(aliases = snake, no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshLeaveSelfOutput {
     #[orca(description = "Number of peer rows removed from `mesh_peers` (one per paired peer).")]
     pub rows_removed: u32,
     pub peers: Vec<MeshLeaveSelfResult>,
 }
 
-#[orca::object(aliases = camel, verbatim, no_clone)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct MeshRecoverOutput {
     pub peer_id: String,
     #[orca(
@@ -1231,14 +1234,14 @@ pub struct MeshRecoverOutput {
     pub cleared: bool,
 }
 
-#[orca::object(aliases = snake, no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshUnpinOutput {
     pub id: String,
     #[orca(description = "`false` when the peer was not pinned or is not on this host's roster.")]
     pub cleared: bool,
 }
 
-#[orca::object(aliases = snake, no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshForgetNotice {
     #[orca(description = "A live member we asked to forget the target.")]
     pub peer_id: String,
@@ -1246,7 +1249,7 @@ pub struct MeshForgetNotice {
     pub result: String,
 }
 
-#[orca::object(aliases = snake, no_clone)]
+#[orca::object(aliases = snake)]
 pub struct MeshForgetOutput {
     pub peer_id: String,
     #[orca(description = "Rows deleted on THIS host across mesh_peers/mesh_discovery/offers.")]
@@ -1255,7 +1258,7 @@ pub struct MeshForgetOutput {
     pub notified: Vec<MeshForgetNotice>,
 }
 
-#[orca::object(no_clone)]
+#[orca::object]
 pub struct MeshCancelOfferOutput {
     pub addr: String,
     #[orca(description = "Rows removed from `mesh_pending_offers`.")]
@@ -1320,7 +1323,6 @@ pub enum MeshTierAction {
 
 #[orca::object(
     args,
-    no_clone,
     description = "Args for `system.mesh.tier.update`; required fields are validated per `action` at dispatch."
 )]
 #[orca(default)]
@@ -1346,7 +1348,6 @@ pub enum MeshTierOutput {
 
 #[orca::object(
     args,
-    no_clone,
     description = "Union of args across the mesh-update operations; required fields are validated per `action` at dispatch."
 )]
 #[orca(default)]
@@ -1405,7 +1406,6 @@ pub struct MeshSettingsOutput {
 
 #[orca::object(
     verbatim,
-    no_clone,
     description = "Tagged result of `system.mesh.update`, one variant per action."
 )]
 #[orca(untagged)]
@@ -1739,14 +1739,6 @@ pub async fn visible_systems(
 fn may_see_update_state(ctx: &contract::ToolCtx) -> bool {
     let required = dispatch::required_role("systems.update.create").unwrap_or("super-admin");
     ctx.owner_cli() || ctx.relay_caller().is_some_and(|c| c.satisfies(required))
-}
-
-impl MeshPeerDto {
-    fn hide_update_state(&mut self) {
-        self.update_latest = None;
-        self.update_available = None;
-        self.update_checked_secs = None;
-    }
 }
 
 impl MeshInstance {
@@ -2095,7 +2087,8 @@ mod tests {
         use contract::OrcaToolDef;
         use contract::config::{Config, Model};
         use dispatch::ErasedTool;
-        assert_eq!(<MeshCreate as OrcaToolDef>::REQUIRED_ROLE, "admin");
+        type Join = orca::tool_registry::resource::CreateTool<MeshInstance>;
+        assert_eq!(<Join as OrcaToolDef>::REQUIRED_ROLE, "admin");
         let dir = tempfile::tempdir().unwrap();
         let mut ctx = contract::ToolCtx::new(Arc::new(Config {
             lmstudio_url: String::new(),
@@ -2111,7 +2104,7 @@ mod tests {
             env: contract::config::OrcaEnv::default(),
             dev_mode: contract::config::DevMode::Off,
         }));
-        let tool = dispatch::ToolWrapper::<MeshCreate>(std::marker::PhantomData);
+        let tool = dispatch::ToolWrapper::<Join>(std::marker::PhantomData);
         for (role, can_mutate) in [("user", false), ("user", true), ("read", true)] {
             ctx.set_caller(Some(contract::CallerIdentity {
                 user_id: "u-test".into(),
@@ -2121,7 +2114,7 @@ mod tests {
             }));
             let err = tool
                 .run_json(
-                    serde_json::json!({ "action": "join", "addr": "127.0.0.1:1", "token": "t" }),
+                    serde_json::json!({ "addr": "127.0.0.1:1", "token": "t" }),
                     &ctx,
                 )
                 .await
@@ -2372,6 +2365,7 @@ pub mod mesh_listener;
 pub mod peer_info;
 pub mod power_state;
 pub mod refusal;
+pub mod roster_facts;
 pub mod roster_sync;
 pub mod route_health;
 pub mod scheduler;
@@ -3960,14 +3954,15 @@ mod mesh_snapshot_tests {
         peer.update_latest = Some("v2".into());
         peer.update_available = Some(true);
         peer.update_checked_secs = Some(5);
-        peer.hide_update_state();
+        let mut member = build_instance(&peer, false, 0);
+        member.hide_update_state();
         assert_eq!(
             (
-                peer.update_latest,
-                peer.update_available,
-                peer.update_checked_secs
+                member.update_latest,
+                member.update_available,
+                member.update_checked_secs
             ),
-            (None, None, None)
+            (None, false, None)
         );
     }
 
@@ -5043,8 +5038,6 @@ mod handler_dispatch_tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
-    const GHOST: &str = "019f0000-0000-7000-8000-000000000000";
-
     fn empty_ctx() -> ToolCtx {
         ToolCtx::new(Arc::new(Config {
             lmstudio_url: String::new(),
@@ -5767,7 +5760,7 @@ mod rc14_roster_compat_tests {
     )]
     mod rc14 {
 
-        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_debug)]
         pub(super) struct MeshPeerDto {
             pub peer_id: String,
             pub hostname: String,
@@ -5798,13 +5791,7 @@ mod rc14_roster_compat_tests {
             pub pubkey_fp: Option<String>,
         }
 
-        #[orca::object(
-            deserialize_only,
-            no_schema,
-            no_clone,
-            no_debug,
-            rename_all = "lowercase"
-        )]
+        #[orca::object(deserialize_only, no_schema, no_debug, rename_all = "lowercase")]
         #[orca(tag = "state")]
         pub(super) enum MeshMember {
             Joined(Box<MeshPeerDto>),
@@ -5812,14 +5799,14 @@ mod rc14_roster_compat_tests {
             Discovered(MeshDiscoveryRowDto),
         }
 
-        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_debug)]
         pub(super) struct MeshListOutput {
             pub members: Vec<MeshMember>,
             pub next_cursor: Option<String>,
             pub total: Option<u64>,
         }
 
-        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_debug)]
         pub(super) struct MeshDiscoveryRowDto {
             pub pubkey_fp: String,
             pub peer_id: Option<String>,
@@ -5832,7 +5819,7 @@ mod rc14_roster_compat_tests {
             pub last_seen_at: i64,
         }
 
-        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(aliases = camel, deserialize_only, no_schema, verbatim, no_debug)]
         pub(super) struct MeshPendingOfferDto {
             pub offer_id: String,
             pub direction: String,

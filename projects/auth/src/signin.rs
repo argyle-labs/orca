@@ -4,9 +4,7 @@ use std::time::{Duration, Instant};
 
 use contract::api::{Mutation, NoFilter, NoSortKey};
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::resource::{
-    NoStore, Resource, ResourceDecl, StdinField, SubResource, SubResourceDecl,
-};
+use contract::resource::{NoStore, Resource, ResourceDecl, StdinField, SubResource};
 use contract::roles::RoleName;
 use contract::transport::{CallerTransport, FreshFactors};
 use contract::{OrcaError, ToolCtx};
@@ -269,7 +267,7 @@ enum LoginTransport {
 }
 
 impl LoginTransport {
-    fn of(transport: Option<&CallerTransport>) -> Self {
+    const fn of(transport: Option<&CallerTransport>) -> Self {
         match transport {
             None => Self::Loopback,
             Some(t) if t.peer.ip().is_loopback() => Self::Loopback,
@@ -284,7 +282,7 @@ impl LoginTransport {
 }
 
 #[must_use]
-pub fn insecure_transport(peer: std::net::SocketAddr, tls: bool) -> bool {
+pub const fn insecure_transport(peer: std::net::SocketAddr, tls: bool) -> bool {
     !peer.ip().is_loopback() && !tls
 }
 
@@ -684,6 +682,12 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     }
 }
 
+fn set_active_profile(conn: &db::Conn, user_id: &str, profile: &str) -> anyhow::Result<()> {
+    namespace::profiles::role_for_user(conn, profile, user_id)?
+        .ok_or_else(|| OrcaError::invalid_field("profile", "no profile of yours has this id"))?;
+    namespace::profiles::set_active(conn, user_id, profile)
+}
+
 fn current_only(key: &SessionKey) -> anyhow::Result<()> {
     if key.id == CURRENT {
         return Ok(());
@@ -828,13 +832,8 @@ impl Resource for OrcaSession {
                 ));
             }
             if let Some(profile) = &changes.profile {
-                db::pool::Db::process().write(|conn| {
-                    namespace::profiles::role_for_user(conn, profile, &session.user_id)?
-                        .ok_or_else(|| {
-                            OrcaError::invalid_field("profile", "no profile of yours has this id")
-                        })?;
-                    namespace::profiles::set_active(conn, &session.user_id, profile)
-                })?;
+                db::pool::Db::process()
+                    .write(|conn| set_active_profile(conn, &session.user_id, profile))?;
                 tracing::info!(target: "audit", user_id = %session.user_id, profile = %profile, "active profile set");
             }
             Ok(Mutation::Applied {
@@ -863,8 +862,9 @@ impl Resource for OrcaSession {
     }
 }
 
-static FRESH: LazyLock<Mutex<HashMap<String, (Option<Instant>, Option<Instant>)>>> =
-    LazyLock::new(Mutex::default);
+type FreshWindows = HashMap<String, (Option<Instant>, Option<Instant>)>;
+
+static FRESH: LazyLock<Mutex<FreshWindows>> = LazyLock::new(Mutex::default);
 
 fn mark_fresh(session_id: &str, second_factor: bool) -> String {
     let now = Instant::now();
@@ -882,6 +882,7 @@ fn mark_fresh(session_id: &str, second_factor: bool) -> String {
     } else {
         entry.0 = Some(until);
     }
+    drop(fresh);
     utils::time::now().plus(FRESH_FACTOR_TTL).to_rfc3339()
 }
 
@@ -983,13 +984,11 @@ impl SubResource for SessionSecondFactor {
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let (sid, caller) = session_for_action(ctx, &key)?;
+            let none: &dyn contract::step_up::StepUp = &contract::step_up::NoneProvider;
             let provider = inventory::iter::<SecondFactorProvider>
                 .into_iter()
                 .next()
-                .map_or(
-                    &contract::step_up::NoneProvider as &dyn contract::step_up::StepUp,
-                    |p| p.0,
-                );
+                .map_or(none, |p| p.0);
             contract::step_up::verify(
                 provider,
                 &contract::step_up::ApprovalCaller::User {

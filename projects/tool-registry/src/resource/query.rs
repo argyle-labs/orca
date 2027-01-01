@@ -219,7 +219,10 @@ fn encode_into(pairs: &mut Vec<(String, String)>, prefix: &str, level: &JsonRpcO
             JsonRpcValue::Array(items) => {
                 pairs.extend(items.iter().filter_map(raw).map(|text| (key.clone(), text)));
             }
-            scalar => pairs.extend(raw(scalar).map(|text| (key, text))),
+            scalar @ (JsonRpcValue::Null
+            | JsonRpcValue::Bool(_)
+            | JsonRpcValue::Number(_)
+            | JsonRpcValue::String(_)) => pairs.extend(raw(scalar).map(|text| (key, text))),
         }
     }
 }

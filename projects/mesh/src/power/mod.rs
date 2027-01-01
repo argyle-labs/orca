@@ -165,7 +165,7 @@ pub(crate) async fn sleep_with_wake_target(
     })
 }
 
-#[orca::object(no_clone)]
+#[orca::object]
 pub struct PowerSleepOutput {
     pub announced_to: Vec<AnnounceResult>,
     #[orca(

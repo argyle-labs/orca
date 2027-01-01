@@ -1,7 +1,4 @@
-use plugin_toolkit::storage::{self, MountOutcome, StorageCapability, StorageProvider};
-use utils::id::Id;
-
-use system::system_id::SystemId;
+use plugin_toolkit::storage::{self, StorageCapability};
 
 #[orca::object(
     description = "A reference to another table's row — a field that points at `<table>.id` carries the id nested under the table's name, never a bare `shareId`/`hostId` ([[no-top-level-urls-use-addresses-array]] sibling: reference-object rule)."
@@ -10,9 +7,6 @@ pub struct MountRef {
     pub id: String,
 }
 
-#[orca::object(
-    description = "A `mounts` placement projected for the API: the true PK `id`, the per-host `name` label, and `share` / `host` as nested id references."
-)]
 #[orca::object(
     omit_empty,
     description = "One of a share's canonical routes, projected onto a placement with its live state. The addressing fields (`kind`/`value`/`port`/`path`/`enabled`) come from `shares.routes`; `active` is this host's tick-observed reality for the route currently mounted at the target."
@@ -123,10 +117,6 @@ impl From<StorageReplicationRepairAction> for storage::RepairAction {
     }
 }
 
-#[orca::object(
-    no_clone,
-    description = "An export a host serves, tagged with the backend that publishes it. Flat projection of [`plugin_toolkit::storage::ExportEntry`]."
-)]
 #[derive(Debug, Default, Clone)]
 pub struct MergedRecover {
     pub recovered: Vec<String>,
@@ -242,24 +232,10 @@ pub async fn recover_via_backends(
     merged
 }
 
-fn non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
-    let s = <String as serde::Deserialize>::deserialize(d)?;
-    if s.trim().is_empty() {
-        return Err(serde::de::Error::custom("must not be blank"));
-    }
-    Ok(s)
-}
-
-fn opt_non_blank<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
-    match <Option<String> as serde::Deserialize>::deserialize(d)? {
-        Some(s) if s.trim().is_empty() => Err(serde::de::Error::custom("must not be blank")),
-        other => Ok(other),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use plugin_toolkit::storage::MountOutcome;
 
     fn mm(name: &str, backend: &str) -> crate::managed_mounts::ManagedMount {
         crate::managed_mounts::ManagedMount {

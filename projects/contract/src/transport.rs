@@ -16,7 +16,9 @@ pub struct CallerTransport {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct ReplyHeaders(Arc<Mutex<Vec<(&'static str, String)>>>);
+pub struct ReplyHeaders(Arc<Mutex<HeaderPairs>>);
+
+type HeaderPairs = Vec<(&'static str, String)>;
 
 impl ReplyHeaders {
     pub fn set(&self, name: &'static str, value: String) {

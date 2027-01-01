@@ -70,7 +70,10 @@ fn cell(value: &JsonRpcValue) -> String {
     match value {
         JsonRpcValue::Null => String::new(),
         JsonRpcValue::String(text) => text.clone(),
-        other => other.to_string(),
+        other @ (JsonRpcValue::Bool(_)
+        | JsonRpcValue::Number(_)
+        | JsonRpcValue::Array(_)
+        | JsonRpcValue::Object(_)) => other.to_string(),
     }
 }
 
@@ -99,24 +102,22 @@ fn aligned(rows: &[Vec<String>]) -> String {
 }
 
 fn table(value: &JsonRpcValue) -> String {
-    let (items, next) = match value {
-        JsonRpcValue::Array(items) => (items, None),
-        _ => match value.get("items").and_then(JsonRpcValue::as_array) {
-            Some(items) => (
-                items,
-                value.get("nextCursor").and_then(JsonRpcValue::as_str),
-            ),
-            None => {
-                let Some(fields) = value.as_object() else {
-                    return cell(value);
-                };
-                let rows: Vec<Vec<String>> = fields
-                    .iter()
-                    .map(|(key, field)| vec![key.clone(), cell(field)])
-                    .collect();
-                return aligned(&rows);
-            }
-        },
+    let (items, next) = if let JsonRpcValue::Array(items) = value {
+        (items, None)
+    } else if let Some(items) = value.get("items").and_then(JsonRpcValue::as_array) {
+        (
+            items,
+            value.get("nextCursor").and_then(JsonRpcValue::as_str),
+        )
+    } else {
+        let Some(fields) = value.as_object() else {
+            return cell(value);
+        };
+        let rows: Vec<Vec<String>> = fields
+            .iter()
+            .map(|(key, field)| vec![key.clone(), cell(field)])
+            .collect();
+        return aligned(&rows);
     };
     let mut columns: Vec<&str> = Vec::new();
     for key in items
@@ -456,6 +457,7 @@ pub fn run_op_with<T: OrcaTool>(
     })
 }
 
+#[must_use]
 pub fn post_daemon<'a>(
     name: &'a str,
     body: contract::JsonAny,

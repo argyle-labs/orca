@@ -152,8 +152,10 @@ fn exec_as_node(
     args: &'static str,
 ) -> contract::BoxFuture<'static, Result<crate::MeshExecResult>> {
     Box::pin(async move {
-        let mut args: serde_json::Value = serde_json::from_str(args)?;
-        args["id"] = serde_json::Value::String(peer_id.clone());
+        let mut args: utils::json::JsonRpcValue = serde_json::from_str(args)?;
+        if let Some(fields) = args.as_object_mut() {
+            fields.insert("id".to_owned(), peer_id.clone().into());
+        }
         crate::exec_peer(&peer_id, tool, args).await
     })
 }
