@@ -12,6 +12,10 @@ path = "src/lib.rs"
 [features]
 testing = []
 
+[[test]]
+name = "login_e2e"
+required-features = ["testing"]
+
 [dependencies]
 subtle = { workspace = true }
 orca = { workspace = true }
