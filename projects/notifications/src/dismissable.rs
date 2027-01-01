@@ -297,28 +297,33 @@ impl OpenAudits {
                 let provider = n.source.strip_prefix(AUDIT_SOURCE).unwrap_or_default();
                 keyed(provider, &n.subject)
             })
-            .map(|n| contract::api::Finding {
-                id: n.key.clone(),
-                cause: n
-                    .body
-                    .as_ref()
-                    .map_or_else(|| n.title.clone(), |body| format!("{}: {body}", n.title)),
-                remediation: n
-                    .fix
-                    .as_ref()
-                    .and_then(|f| f.remediation.clone())
-                    .map_or_else(|| vec![
-                    contract::ManualSteps::new(n.title.clone())
-                        .step(
-                            "Resolve it",
-                            format!(
-                                "Fix the cause; the alert clears on the next audit. Run `orca alerts patch --id {} --state dismissed` to acknowledge it.",
-                                n.id
-                            ),
-                        )
-                        .into(),
-                ], |r| vec![r]),
-                dismissed: false,
+            .map(|n| {
+                let severity = match n.severity {
+                    Severity::Info => contract::Severity::Info,
+                    Severity::Warn => contract::Severity::Warn,
+                    Severity::Error | Severity::Critical => contract::Severity::Crit,
+                };
+                let provider = n.source.strip_prefix(AUDIT_SOURCE).unwrap_or_default();
+                let found = contract::Finding {
+                    source: provider.to_owned(),
+                    ..contract::diagnostics::finding(
+                        n.kind.as_str(),
+                        n.subject.as_str(),
+                        severity,
+                        n.title.as_str(),
+                        n.body.clone().unwrap_or_default(),
+                    )
+                };
+                match n.fix.as_ref().and_then(|f| f.remediation.clone()) {
+                    Some(r) => found.fix(r),
+                    None => found.fix(contract::ManualSteps::new(n.title.clone()).step(
+                        "Resolve it",
+                        format!(
+                            "Fix the cause; the alert clears on the next audit. Run `orca alerts patch --id {} --state dismissed` to acknowledge it.",
+                            n.id
+                        ),
+                    )),
+                }
             })
             .collect();
         if !found.is_empty() && health.state == contract::api::HealthState::Ok {

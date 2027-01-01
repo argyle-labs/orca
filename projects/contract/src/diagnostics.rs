@@ -204,10 +204,12 @@ pub async fn diagnose(args: DiagnoseArgs) -> Vec<Finding> {
         let source = p.name().to_owned();
         let kinds = p.kinds();
         let found = match p.diagnose(args.clone()).await {
-            Ok(found) => found
-                .into_iter()
-                .filter(|f| kinds.contains(&f.kind))
-                .collect(),
+            Ok(found) => {
+                let (declared, undeclared): (Vec<_>, Vec<_>) =
+                    found.into_iter().partition(|f| kinds.contains(&f.kind));
+                out.extend(undeclared.iter().map(|f| undeclared_kind(&source, &f.kind)));
+                declared
+            }
             Err(e) => vec![finding(
                 "provider-error",
                 &source,
@@ -222,6 +224,25 @@ pub async fn diagnose(args: DiagnoseArgs) -> Vec<Finding> {
         }));
     }
     out
+}
+
+fn undeclared_kind(provider: &str, kind: &FindingKind) -> Finding {
+    let kind = &kind.0;
+    tracing::warn!("diagnostics provider '{provider}' raised undeclared kind '{kind}'");
+    Finding {
+        source: "diagnostics".to_owned(),
+        ..finding(
+            "undeclared-kind",
+            format!("{provider}:{kind}"),
+            Severity::Warn,
+            format!("Provider '{provider}' raised a kind it did not declare"),
+            format!("Findings of kind '{kind}' are refused until it is declared."),
+        )
+        .fix(crate::ManualSteps::new("The plugin must declare the kind").step(
+            "Declare the kind",
+            format!("Add '{kind}' to the kinds() of the '{provider}' diagnostics provider and release the plugin."),
+        ))
+    }
 }
 
 #[cfg(feature = "in-process")]
@@ -293,7 +314,16 @@ mod tests {
             provider: Some("diag-reporting".into()),
         })
         .await;
-        assert_eq!(reported.len(), 1);
+        assert_eq!(reported.len(), 2);
+        assert_eq!(reported[0].source, "diagnostics");
+        assert_eq!(reported[0].kind.0, "undeclared-kind");
+        assert_eq!(reported[0].subject, "diag-reporting:undeclared");
+        assert_eq!(reported[0].severity, Severity::Warn);
+        assert!(matches!(
+            reported[0].remediation[..],
+            [crate::Remediation::Manual(_)]
+        ));
+        let reported = &reported[1..];
         assert_eq!(reported[0].source, "diag-reporting");
         assert!(matches!(
             reported[0].remediation[..],

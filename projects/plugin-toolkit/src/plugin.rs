@@ -793,6 +793,7 @@ impl PluginServer {
             domain: "diagnostics".to_owned(),
             name: provider.name().to_owned(),
             invoke_prefix: prefix.clone(),
+            capabilities: provider.kinds().into_iter().map(|k| k.0).collect(),
             ..Default::default()
         });
         self.dispatchers
@@ -1123,6 +1124,33 @@ mod tests {
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
         assert_eq!(spec.prefixes, ["sonarr.", "radarr."]);
+    }
+
+    struct DemoDiagnostics;
+
+    impl contract::diagnostics::DiagnosticsProvider for DemoDiagnostics {
+        fn name(&self) -> &str {
+            "demo-diag"
+        }
+        fn kinds(&self) -> Vec<contract::diagnostics::FindingKind> {
+            vec!["stale".into()]
+        }
+        fn diagnose(
+            &self,
+            _args: contract::diagnostics::DiagnoseArgs,
+        ) -> contract::BoxFuture<'_, anyhow::Result<Vec<contract::Finding>>> {
+            Box::pin(async { Ok(Vec::new()) })
+        }
+    }
+
+    #[test]
+    fn diagnostics_declares_its_kinds_as_capabilities() {
+        let spec = PluginServer::named("demo", crate::plugin_version!())
+            .diagnostics(DemoDiagnostics)
+            .into_spec(&tool_registry::INVENTORY_DISPATCHER)
+            .unwrap();
+        let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
+        assert_eq!(defs[0].capabilities, ["stale"]);
     }
 
     #[cfg(feature = "containers")]
