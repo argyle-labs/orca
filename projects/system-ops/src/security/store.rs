@@ -393,6 +393,8 @@ fn alert(store: &FindingsStore, source: &ScanSource<'_>) {
             notifications::dismissable::raise(&notifications::dismissable::RaiseInput {
                 key,
                 source: format!("security:{}", f.scanner),
+                kind: String::new(),
+                subject: String::new(),
                 source_ref: None,
                 severity: alert_severity(f.finding.severity),
                 actionable: f.finding.fixed_version.is_some(),

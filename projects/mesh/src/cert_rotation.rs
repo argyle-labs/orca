@@ -229,12 +229,17 @@ fn renew_as_sole_holder(pki_d: &std::path::Path) -> Result<()> {
     let input = RaiseInput {
         key: SINGLE_HOLDER_KEY.to_owned(),
         source: NOTIFY_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: String::new(),
         source_ref: None,
         severity: Severity::Warn,
         actionable: true,
         fix: Some(notifications::dismissable::Fix {
-            action: Some(NOTIFY_FIX_ACTION.to_owned()),
-            ..Default::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: NOTIFY_FIX_ACTION.to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: format!(
             "{} is the only mesh CA holder and renews its own certificates",
@@ -367,12 +372,17 @@ fn report_renewal_failure(server_pem: &str, client_pem: &str, err: &anyhow::Erro
     let input = RaiseInput {
         key: NOTIFY_KEY.to_owned(),
         source: NOTIFY_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: String::new(),
         source_ref: None,
         severity: renewal_severity(secs_left, lifetime),
         actionable: true,
         fix: Some(notifications::dismissable::Fix {
-            action: Some(NOTIFY_FIX_ACTION.to_owned()),
-            ..Default::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: NOTIFY_FIX_ACTION.to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: renewal_title(host, secs_left),
         body: Some(format!(
@@ -1437,6 +1447,8 @@ mod tests {
         notifications::dismissable::raise(&RaiseInput {
             key: NOTIFY_KEY.to_owned(),
             source: NOTIFY_SOURCE.to_owned(),
+            kind: String::new(),
+            subject: String::new(),
             source_ref: None,
             severity: Severity::Warn,
             actionable: true,

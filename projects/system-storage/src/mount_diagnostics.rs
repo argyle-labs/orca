@@ -1,10 +1,8 @@
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use contract::BoxFuture;
-use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
-};
+use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
 use plugin_toolkit::storage::mount_audit::{self, MountFinding, MountKind, MountSpec, Risk};
 
 pub const PROVIDER_NAME: &str = "mounts";
@@ -140,12 +138,13 @@ fn finding_for(f: &MountFinding) -> Finding {
         ),
     };
     Finding {
-        id: id.to_owned(),
-        provider: PROVIDER_NAME.to_owned(),
+        source: PROVIDER_NAME.to_owned(),
+        kind: id.to_owned(),
+        subject: f.id.clone(),
         severity,
-        title,
+        cause: title,
         detail: f.detail.clone(),
-        repair: None,
+        remediation: None,
     }
 }
 
@@ -197,17 +196,6 @@ impl DiagnosticsProvider for MountDiagnostics {
                 specs.extend(parse_pct_config(&vmid, &text).iter().map(to_spec));
             }
             Ok(mount_audit::audit(&specs).iter().map(finding_for).collect())
-        })
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move {
-            Err(anyhow!(
-                "{PROVIDER_NAME} has no automatic repair for {:?}: capping a mount means \
-                 moving its source to a dedicated volume or changing the writer's config, \
-                 and both relocate a running service's data",
-                args.repair_id
-            ))
         })
     }
 }
@@ -320,7 +308,7 @@ swap: 512
 
         let f = finding_for(&findings[0]);
         assert_eq!(f.severity, Severity::Crit);
-        assert_eq!(f.provider, PROVIDER_NAME);
+        assert_eq!(f.source, PROVIDER_NAME);
         assert_eq!(finding_for(&findings[1]).severity, Severity::Warn);
     }
 

@@ -224,7 +224,7 @@ pub mod service_identity;
 pub use service_identity::{ServicePrimitive, ServiceRegistration};
 
 pub mod diagnostics;
-pub use diagnostics::{DelegatedRepair, Finding, RepairOutcome, RepairSpec, Severity};
+pub use diagnostics::{Finding, Severity};
 
 pub mod guest_exec;
 pub use guest_exec::{ExecOutput, ExecRequest, GuestExec, GuestRef, WriteFileRequest};

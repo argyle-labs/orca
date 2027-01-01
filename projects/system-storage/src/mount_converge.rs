@@ -2269,6 +2269,8 @@ fn raise_notification(
     let input = RaiseInput {
         key,
         source: NOTIFY_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: String::new(),
         source_ref: None,
         severity,
         actionable,

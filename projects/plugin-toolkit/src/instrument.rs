@@ -353,8 +353,8 @@ pub const fn process_rss_bytes() -> Option<u64> {
 #[cfg(feature = "tools")]
 pub mod diag {
     use super::{JemallocSource, StatsSource, inventory_stats, open_fd_count, process_rss_bytes};
-    use crate::contract::diagnostics::{DiagnoseArgs, DiagnosticsProviderSeam, RepairArgs};
-    use crate::contract::{Finding, RepairOutcome, Severity};
+    use crate::contract::diagnostics::{DiagnoseArgs, DiagnosticsProviderSeam};
+    use crate::contract::{Finding, Severity};
     use crate::serde_json;
     use utils::json::JsonRpcValue;
 
@@ -383,37 +383,40 @@ pub mod diag {
 
         if let Some(s) = stats.read() {
             out.push(Finding {
-                id: "jemalloc".into(),
-                provider: provider.clone(),
+                source: provider.clone(),
+                kind: "jemalloc".into(),
+                subject: provider.clone(),
                 severity: Severity::Info,
-                title: "jemalloc heap stats".into(),
+                cause: "jemalloc heap stats".into(),
                 detail: format!(
                     "allocated={} active={} resident={} retained={} mapped={} (bytes)",
                     s.allocated, s.active, s.resident, s.retained, s.mapped
                 ),
-                repair: None,
+                remediation: None,
             });
         }
 
         if let Some(fds) = open_fd_count() {
             out.push(Finding {
-                id: "open-fds".into(),
-                provider: provider.clone(),
+                source: provider.clone(),
+                kind: "open-fds".into(),
+                subject: provider.clone(),
                 severity: Severity::Info,
-                title: "open file descriptors".into(),
+                cause: "open file descriptors".into(),
                 detail: format!("{fds} open fds"),
-                repair: None,
+                remediation: None,
             });
         }
 
         if let Some(rss) = process_rss_bytes() {
             out.push(Finding {
-                id: "rss".into(),
-                provider: provider.clone(),
+                source: provider.clone(),
+                kind: "rss".into(),
+                subject: provider.clone(),
                 severity: Severity::Info,
-                title: "process RSS".into(),
+                cause: "process RSS".into(),
                 detail: format!("{rss} bytes resident"),
-                repair: None,
+                remediation: None,
             });
         }
 
@@ -424,16 +427,17 @@ pub mod diag {
                 .unwrap_or_default();
             let near_cap = inv.capacity.is_some_and(|c| c > 0 && inv.len >= c);
             out.push(Finding {
-                id: format!("poll-inventory:{}", inv.name),
-                provider: provider.clone(),
+                source: provider.clone(),
+                kind: format!("poll-inventory:{}", inv.name),
+                subject: provider.clone(),
                 severity: if near_cap {
                     Severity::Warn
                 } else {
                     Severity::Info
                 },
-                title: format!("poll inventory '{}'", inv.name),
+                cause: format!("poll inventory '{}'", inv.name),
                 detail: format!("len={}{cap}", inv.len),
-                repair: None,
+                remediation: None,
             });
         }
 
@@ -454,19 +458,6 @@ pub mod diag {
                 drop(serde_json::from_value::<DiagnoseArgs>(args));
                 let findings = findings(plugin, &JemallocSource);
                 serde_json::to_value(findings).map_err(|e| JsonRpcValue::String(e.to_string()))
-            }
-            DiagnosticsProviderSeam::REPAIR => {
-                let repair: RepairArgs = match serde_json::from_value(args) {
-                    Ok(a) => a,
-                    Err(e) => return Some(Err(JsonRpcValue::String(e.to_string()))),
-                };
-                let outcome = RepairOutcome {
-                    id: repair.repair_id,
-                    provider: provider_name(plugin),
-                    ok: false,
-                    message: "instrumentation findings are observational; nothing to repair".into(),
-                };
-                serde_json::to_value(outcome).map_err(|e| JsonRpcValue::String(e.to_string()))
             }
             other => Err(JsonRpcValue::String(format!(
                 "unknown instrumentation diagnostics op '{other}'"
@@ -588,9 +579,9 @@ mod diag_tests {
         let findings = diag::findings("demo", &src);
         let jem = findings
             .iter()
-            .find(|f| f.id == "jemalloc")
+            .find(|f| f.kind == "jemalloc")
             .expect("jemalloc finding present");
-        assert_eq!(jem.provider, "demo-instrument");
+        assert_eq!(jem.source, "demo-instrument");
         assert_eq!(jem.severity, Severity::Info);
         assert!(jem.detail.contains("retained=40"), "{}", jem.detail);
     }
@@ -598,7 +589,7 @@ mod diag_tests {
     #[test]
     fn findings_omit_jemalloc_when_source_none() {
         let findings = diag::findings("demo", &MockStats(None));
-        assert!(!findings.iter().any(|f| f.id == "jemalloc"));
+        assert!(!findings.iter().any(|f| f.kind == "jemalloc"));
     }
 
     #[test]

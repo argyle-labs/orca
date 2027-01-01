@@ -538,12 +538,17 @@ fn notify_filling(host: &str, samples: &[VolumeSample]) {
             Some(hours) => raise_dismissable(&notifications::dismissable::RaiseInput {
                 key,
                 source: LOW_DISK_SOURCE.to_owned(),
+                kind: String::new(),
+                subject: s.mount.clone(),
                 source_ref: Some(s.mount.clone()),
                 severity: notifications::dismissable::Severity::Warn,
                 actionable: true,
                 fix: Some(notifications::dismissable::Fix {
-                    action: Some(system_storage::disk_guard::REPAIR_ACTION.to_owned()),
-                    ..Default::default()
+                    url: None,
+                    remediation: Some(contract::Remediation::Automatic {
+                        tool: system_storage::disk_guard::REPAIR_ACTION.to_owned(),
+                        args: contract::JsonAny::default(),
+                    }),
                 }),
                 title: filling_title(host, s, hours),
                 body: Some(filling_cause(s, hours)),
@@ -622,12 +627,17 @@ fn log_finding_input(
     notifications::dismissable::RaiseInput {
         key: f.key(),
         source: LOG_GUARD_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: f.subject.clone(),
         source_ref: Some(f.subject.clone()),
         severity: notifications::dismissable::Severity::Warn,
         actionable: !f.actions.is_empty(),
         fix: Some(notifications::dismissable::Fix {
-            action: Some(system_storage::disk_guard::REPAIR_ACTION.to_owned()),
-            ..Default::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: system_storage::disk_guard::REPAIR_ACTION.to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: f.title.clone(),
         body: Some(f.cause.clone()),
@@ -729,6 +739,8 @@ fn raise_low_disk(host: &str, s: &VolumeSample) {
     let input = notifications::dismissable::RaiseInput {
         key: low_disk_key(&s.mount),
         source: LOW_DISK_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: s.mount.clone(),
         source_ref: Some(s.mount.clone()),
         severity: match s.level {
             DiskLevel::Critical => notifications::dismissable::Severity::Critical,
@@ -736,8 +748,11 @@ fn raise_low_disk(host: &str, s: &VolumeSample) {
         },
         actionable: true,
         fix: Some(notifications::dismissable::Fix {
-            action: Some(system_storage::disk_guard::REPAIR_ACTION.to_owned()),
-            ..Default::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: system_storage::disk_guard::REPAIR_ACTION.to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: low_disk_title(host, s.avail),
         body: Some(s.cause.clone()),

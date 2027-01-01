@@ -419,19 +419,19 @@ fn findings(status: &MeshPortStatus) -> Vec<contract::diagnostics::Finding> {
             return Vec::new();
         }
     };
-    let mut finding = contract::diagnostics::finding(AUDIT, id, severity, title, detail);
-    finding.repair = Some(contract::diagnostics::RepairSpec {
-        id: "mark-mesh-route".to_owned(),
-        description: format!(
-            "Mark the mesh VLAN or tailnet route as mesh-facing with `systems.patch` and \
-             `mesh_routes`, e.g. `[\"{example}\"]`, from this system's routes ({}); the mesh \
-             port rebinds to it at once.",
-            ids.join(", ")
-        ),
-        automatic: false,
-        privileged: false,
-        delegate: None,
-    });
+    let mut finding = contract::diagnostics::finding(id, "mesh-port", severity, title, detail);
+    finding.remediation = Some(
+        contract::ManualSteps::new("Which route is mesh-facing is the operator's call")
+            .step(
+                "Mark the mesh VLAN or tailnet route as mesh-facing",
+                format!(
+                    "Set `mesh_routes` with `systems.patch`, e.g. `[\"{example}\"]`, from this \
+                     system's routes ({}); the mesh port rebinds to it at once.",
+                    ids.join(", ")
+                ),
+            )
+            .into(),
+    );
     vec![finding]
 }
 
@@ -647,13 +647,13 @@ mod tests {
         };
         let found = findings(&status);
         assert_eq!(found.len(), 1);
-        assert!(found[0].repair.is_some());
+        assert!(found[0].remediation.is_some());
         assert!(findings(&MeshPortStatus::default()).is_empty());
         let unnarrowed = MeshPortStatus {
             listener: ListenerState::Listening,
             ..MeshPortStatus::default()
         };
-        assert_eq!(findings(&unnarrowed)[0].id, "mesh-routes-unnarrowed");
+        assert_eq!(findings(&unnarrowed)[0].kind, "mesh-routes-unnarrowed");
         let narrowed = MeshPortStatus {
             listener: ListenerState::Listening,
             mesh_routes: Some(vec!["tailscale_v4:100.64.0.9".to_owned()]),

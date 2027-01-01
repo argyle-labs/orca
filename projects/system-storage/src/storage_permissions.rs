@@ -4,8 +4,7 @@ use std::sync::Arc;
 use anyhow::Result;
 use contract::BoxFuture;
 use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, RepairSpec, Severity,
-    register_provider,
+    DiagnoseArgs, DiagnosticsProvider, Finding, Severity, register_provider,
 };
 use plugin_toolkit::route::Route;
 use plugin_toolkit::storage::MountHealth;
@@ -29,10 +28,6 @@ impl DiagnosticsProvider for StoragePermissions {
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         Box::pin(async move { Ok(scan()) })
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move { Ok(plan_only(&args)) })
     }
 }
 
@@ -110,36 +105,21 @@ fn build_finding(
          pass, so plain liveness looks healthy. A remount cannot fix it.\n\n\
          On {server}, repair {path} to the mode and owner its sibling shares carry:\n  {repair_cmd}"
     );
-    let repair = RepairSpec {
-        id: repair_id(target),
-        description: format!("Restore write access on {server}:{path}: `{repair_cmd}`."),
-        automatic: false,
-        privileged: true,
-        delegate: None,
-    };
+    let remediation = contract::ManualSteps::new(format!(
+        "Write access is restored on {server}, not on this system"
+    ))
+    .step(
+        format!("Restore write access on {server}:{path}"),
+        format!("`{repair_cmd}`"),
+    );
     Finding {
-        id: repair_id(target),
-        provider: PROVIDER.to_owned(),
+        source: PROVIDER.to_owned(),
+        kind: "write-denied".to_owned(),
+        subject: target.to_owned(),
         severity: Severity::Warn,
-        title: format!("Share write-denied (permission drift): {target}"),
+        cause: format!("Share write-denied (permission drift): {target}"),
         detail,
-        repair: Some(repair),
-    }
-}
-
-fn repair_id(target: &str) -> String {
-    format!("write-denied:{target}")
-}
-
-fn plan_only(args: &RepairArgs) -> RepairOutcome {
-    RepairOutcome {
-        id: args.repair_id.clone(),
-        provider: PROVIDER.to_owned(),
-        ok: false,
-        message: "On the serving system run `orca shares patch --id <share-id> --repair <uuid>`; \
-                  it applies the mode and owner sibling shares carry. The finding's detail \
-                  carries the exact command."
-            .to_owned(),
+        remediation: Some(remediation.into()),
     }
 }
 
@@ -191,7 +171,7 @@ mod tests {
     }
 
     #[test]
-    fn build_finding_is_warn_with_privileged_suggest_only_repair() {
+    fn build_finding_is_warn_with_manual_server_side_remediation() {
         let f = build_finding(
             "share-1",
             "/mnt/data/photos",
@@ -199,26 +179,17 @@ mod tests {
             "10.0.0.10",
             Some("/mnt/user/data"),
         );
-        assert_eq!(f.provider, PROVIDER);
+        assert_eq!(f.source, PROVIDER);
         assert_eq!(f.severity, Severity::Warn);
-        assert_eq!(f.id, "write-denied:/mnt/data/photos");
-        let r = f.repair.expect("finding carries a repair");
-        assert!(!r.automatic, "server-side fix must require confirmation");
-        assert!(r.privileged, "server-side fix needs privilege");
-        assert!(r.delegate.is_none());
+        assert_eq!(
+            (f.kind.as_str(), f.subject.as_str()),
+            ("write-denied", "/mnt/data/photos")
+        );
+        assert!(
+            matches!(f.remediation, Some(contract::Remediation::Manual(_))),
+            "server-side fix is carried out by hand on the server"
+        );
         assert!(f.detail.contains("10.0.0.10"));
         assert!(f.detail.contains("/mnt/user/data"));
-    }
-
-    #[test]
-    fn plan_only_reports_not_yet_automated_without_acting() {
-        let out = plan_only(&RepairArgs {
-            provider: PROVIDER.to_owned(),
-            repair_id: "write-denied:/mnt/data/photos".to_owned(),
-            confirm: true,
-        });
-        assert!(!out.ok, "the provider itself performs no privileged action");
-        assert_eq!(out.id, "write-denied:/mnt/data/photos");
-        assert!(out.message.contains("orca shares patch"));
     }
 }

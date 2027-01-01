@@ -2,11 +2,9 @@ use std::sync::Arc;
 
 use num_traits::ToPrimitive;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use contract::BoxFuture;
-use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
-};
+use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
 use plugin_toolkit::storage::capacity_trend::{self, Projection, Sample, Trend};
 
 pub const PROVIDER_NAME: &str = "capacity";
@@ -27,10 +25,11 @@ fn finding_for(p: &Projection) -> Option<Finding> {
     let pct = p.used_fraction * 100.0;
     match p.trend {
         Trend::Stable if p.used_fraction >= HIGH_WATER => Some(Finding {
-            id: "fs-high-water".to_owned(),
-            provider: PROVIDER_NAME.to_owned(),
+            source: PROVIDER_NAME.to_owned(),
+            kind: "fs-high-water".to_owned(),
+            subject: "home-filesystem".to_owned(),
             severity: Severity::Warn,
-            title: format!("Filesystem {pct:.0}% full (not growing)"),
+            cause: format!("Filesystem {pct:.0}% full (not growing)"),
             detail: format!(
                 "The filesystem hosting ~/.orca is {pct:.1}% used but is not trending \
                  upward ({:+.2} GiB/day over the last {} hours), so there is no \
@@ -39,32 +38,34 @@ fn finding_for(p: &Projection) -> Option<Finding> {
                 p.per_day,
                 WINDOW_SECS / 3600
             ),
-            repair: None,
+            remediation: None,
         }),
         Trend::Stable | Trend::Unknown => None,
         Trend::Filling => {
             let days = p.days_to_full()?;
             Some(Finding {
-                id: "fs-filling".to_owned(),
-                provider: PROVIDER_NAME.to_owned(),
+                source: PROVIDER_NAME.to_owned(),
+                kind: "fs-filling".to_owned(),
+                subject: "home-filesystem".to_owned(),
                 severity: Severity::Info,
-                title: format!("Filesystem filling: ~{days:.0} days of headroom"),
+                cause: format!("Filesystem filling: ~{days:.0} days of headroom"),
                 detail: format!(
                     "{pct:.1}% used, growing {:+.2} GiB/day. Projected full in \
                      {days:.0} days — outside the {HORIZON_DAYS:.0}-day action \
                      horizon, so this is a note, not an alert.",
                     p.per_day
                 ),
-                repair: None,
+                remediation: None,
             })
         }
         Trend::FillingFast => {
             let days = p.days_to_full()?;
             Some(Finding {
-                id: "fs-filling-fast".to_owned(),
-                provider: PROVIDER_NAME.to_owned(),
+                source: PROVIDER_NAME.to_owned(),
+                kind: "fs-filling-fast".to_owned(),
+                subject: "home-filesystem".to_owned(),
                 severity: Severity::Crit,
-                title: format!("Filesystem full in ~{days:.1} days"),
+                cause: format!("Filesystem full in ~{days:.1} days"),
                 detail: format!(
                     "{pct:.1}% used and growing {:+.2} GiB/day — projected to reach \
                      capacity in {days:.1} days, inside the {HORIZON_DAYS:.0}-day \
@@ -72,7 +73,7 @@ fn finding_for(p: &Projection) -> Option<Finding> {
                      writing through it down at once.",
                     p.per_day
                 ),
-                repair: None,
+                remediation: None,
             })
         }
     }
@@ -167,16 +168,6 @@ impl DiagnosticsProvider for CapacityDiagnostics {
             Ok(finding_for(&p).into_iter().collect())
         })
     }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move {
-            Err(anyhow!(
-                "{PROVIDER_NAME} has no automatic repair for {:?}: reclaiming space \
-                 means choosing what to delete, which orca must not do unattended",
-                args.repair_id
-            ))
-        })
-    }
 }
 
 pub fn register() {
@@ -207,9 +198,12 @@ mod tests {
     fn filling_inside_the_horizon_is_crit() {
         let f = finding_for(&proj(100.0, &[20.0, 30.0, 40.0, 50.0, 60.0])).expect("must report");
         assert_eq!(f.severity, Severity::Crit);
-        assert_eq!(f.id, "fs-filling-fast");
-        assert!(f.title.contains("4.0 days"), "title was {:?}", f.title);
-        assert!(f.repair.is_none(), "orca must not choose what to delete");
+        assert_eq!(f.kind, "fs-filling-fast");
+        assert!(f.cause.contains("4.0 days"), "title was {:?}", f.cause);
+        assert!(
+            f.remediation.is_none(),
+            "orca must not choose what to delete"
+        );
     }
 
     #[test]
@@ -226,14 +220,14 @@ mod tests {
     fn filling_beyond_the_horizon_is_info_not_crit() {
         let f = finding_for(&proj(100.0, &[36.0, 37.0, 38.0, 39.0, 40.0])).expect("must report");
         assert_eq!(f.severity, Severity::Info);
-        assert_eq!(f.id, "fs-filling");
+        assert_eq!(f.kind, "fs-filling");
     }
 
     #[test]
     fn high_but_flat_is_a_warn_about_headroom_not_a_projection() {
         let f = finding_for(&proj(100.0, &[95.0, 95.1, 95.0, 94.9, 95.0])).expect("must report");
         assert_eq!(f.severity, Severity::Warn);
-        assert_eq!(f.id, "fs-high-water");
+        assert_eq!(f.kind, "fs-high-water");
         assert!(f.detail.contains("not trending upward"));
     }
 
@@ -340,17 +334,5 @@ mod tests {
             .filter(|p| p.name() == PROVIDER_NAME)
             .count();
         assert_eq!(n, 1, "re-register must replace, not duplicate");
-    }
-
-    #[tokio::test]
-    async fn repair_is_an_honest_error_not_a_fake_success() {
-        let r = CapacityDiagnostics
-            .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_owned(),
-                repair_id: "fs-filling-fast".to_owned(),
-                confirm: true,
-            })
-            .await;
-        assert!(r.is_err(), "must not claim to have reclaimed space");
     }
 }

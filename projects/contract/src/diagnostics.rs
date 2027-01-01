@@ -27,80 +27,28 @@ pub enum Severity {
 
 #[orca_macros::object(
     verbatim,
-    description = "A repair fulfilled by invoking a managed-unit action on another capability — possibly a *different* provider than the one that diagnosed the finding — rather than the diagnosing provider's own `repair(id)`.\n\nThis is how a service provider proposes a fix that only its *runtime* can apply: e.g. the Plex plugin detects its transcode scratch is undersized and suggests growing the RAM of the LXC/VM that runs it, targeting that unit's [`crate::unit::ACTION_SET_RESOURCES`] action. The service provider only *proposes*; it never dispatches the runtime change itself. The surface layer gates on [`RepairSpec::automatic`] / [`RepairSpec::privileged`] and, on approval, dispatches this managed-unit action instead of calling `repair`. Keeps \"orca defines what, plugins define how\": the proposer names a typed capability call; core routes it to whichever provider owns the unit."
-)]
-pub struct DelegatedRepair {
-    #[orca(
-        description = "The managed unit the action targets (e.g. the LXC/VM running the service)."
-    )]
-    pub unit: crate::unit::UnitId,
-    #[orca(
-        description = "The [`crate::unit::Verb::Update`] action to invoke on it (e.g. [`crate::unit::ACTION_SET_RESOURCES`])."
-    )]
-    pub action: String,
-    #[orca(
-        optional,
-        description = "Schema-validated JSON payload for the action, matching the target provider's declared schema. Carried as a JSON string across the FFI boundary (the same convention as [`crate::unit::UpdateArgs::payload`]). `None` = no payload."
-    )]
-    pub payload: Option<String>,
-}
-
-#[orca_macros::object(
-    verbatim,
-    description = "How to remediate a [`Finding`]. The `id` is passed back to `repair` to run it."
-)]
-pub struct RepairSpec {
-    #[orca(
-        description = "Stable id for this repair, unique within its provider. Passed to `repair` to execute it (e.g. `\"alsa-headroom\"`, `\"cpu-mode\"`)."
-    )]
-    pub id: String,
-    #[orca(description = "Human-readable description of what running the repair does.")]
-    pub description: String,
-    #[orca(
-        description = "Safe to run automatically (no privilege, no destructive side effects). `false` = surface it but require an explicit user action (confirmation)."
-    )]
-    pub automatic: bool,
-    #[orca(description = "Needs elevated privilege (admin / sudo / root) to apply.")]
-    pub privileged: bool,
-    #[orca(
-        optional,
-        description = "When set, this repair is fulfilled by dispatching a managed-unit action on another capability (see [`DelegatedRepair`]) rather than the diagnosing provider's own `repair(id)`. `None` = the provider repairs it in-place."
-    )]
-    pub delegate: Option<DelegatedRepair>,
-}
-
-#[orca_macros::object(
-    verbatim,
-    description = "One diagnosed condition. Providers return a `Vec<Finding>` from `diagnose`."
+    description = "One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an alert that resolves in place once the condition clears."
 )]
 #[schemars(rename = "DiagnosticFinding")]
 pub struct Finding {
     #[orca(
-        description = "Stable check id, unique within its provider (e.g. `\"scx\"`, `\"cpu-mode\"`)."
+        default,
+        description = "Provider that reported it; stamped by core from the registry key."
     )]
-    pub id: String,
-    #[orca(description = "Provider that emitted this finding (registry key, e.g. `\"raccoon\"`).")]
-    pub provider: String,
+    pub source: String,
+    #[orca(description = "What is wrong, stable within its source (e.g. `\"write-denied\"`).")]
+    pub kind: String,
+    #[orca(description = "What it is wrong with (e.g. a share id or mount target).")]
+    pub subject: String,
     pub severity: Severity,
-    pub title: String,
+    pub cause: String,
+    #[orca(default)]
     pub detail: String,
     #[orca(
         optional,
-        description = "How to fix it, when fixable. `None` for `Ok`/`Info` or unfixable states."
+        description = "The way out. An automatic one is applied by planning its tool and applying the plan with `activities.patch`."
     )]
-    pub repair: Option<RepairSpec>,
-}
-
-#[orca_macros::object(verbatim, description = "Result of running a repair.")]
-pub struct RepairOutcome {
-    #[orca(description = "The `RepairSpec.id` that was run.")]
-    pub id: String,
-    #[orca(description = "Provider that ran it.")]
-    pub provider: String,
-    #[orca(description = "Whether the repair applied successfully.")]
-    pub ok: bool,
-    #[orca(description = "Human-readable result (what was done, or why it couldn't be).")]
-    pub message: String,
+    pub remediation: Option<crate::Remediation>,
 }
 
 #[orca_macros::object(
@@ -116,24 +64,8 @@ pub struct DiagnoseArgs {
     pub provider: Option<String>,
 }
 
-#[orca_macros::object(
-    verbatim,
-    description = "Arguments to run one repair, routed to the provider that owns `repair_id`."
-)]
-pub struct RepairArgs {
-    #[orca(description = "Provider registry name that owns the repair.")]
-    pub provider: String,
-    #[orca(description = "The `RepairSpec.id` to run.")]
-    pub repair_id: String,
-    #[orca(
-        default,
-        description = "Explicit confirmation to execute a repair that is not `automatic` (the suggest-then-confirm gate). Required only for a [`DelegatedRepair`] whose spec has `automatic == false`; ignored for automatic and in-place repairs. Without it, such a repair returns a plan-only outcome describing the pending action instead of executing."
-    )]
-    pub confirm: bool,
-}
-
 #[orca_macros::seam(
-    description = "Audits a domain for problems and runs the repairs it offers; open findings become alerts.",
+    description = "Audits a domain for problems; open findings become alerts carrying their remediation.",
     feeds = "alerts",
     domain = "diagnostics",
     register = register_provider,
@@ -143,8 +75,6 @@ pub trait DiagnosticsProvider: Send + Sync {
     fn name(&self) -> &str;
 
     fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>>;
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>>;
 }
 
 pub type AuditRun = fn() -> BoxFuture<'static, Result<Vec<Finding>>>;
@@ -162,19 +92,6 @@ impl DiagnosticsProvider for Audit {
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         (self.run)()
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        let name = self.name.to_owned();
-        Box::pin(async move {
-            Ok(RepairOutcome {
-                id: args.repair_id,
-                provider: name,
-                ok: false,
-                message: "this audit has no repair of its own; follow the finding's detail"
-                    .to_owned(),
-            })
-        })
     }
 }
 
@@ -208,19 +125,20 @@ pub fn register_audit(name: &'static str, run: AuditRun) {
 
 #[must_use]
 pub fn finding(
-    provider: &str,
-    id: impl Into<String>,
+    kind: impl Into<String>,
+    subject: impl Into<String>,
     severity: Severity,
-    title: impl Into<String>,
+    cause: impl Into<String>,
     detail: impl Into<String>,
 ) -> Finding {
     Finding {
-        id: id.into(),
-        provider: provider.to_owned(),
+        source: String::new(),
+        kind: kind.into(),
+        subject: subject.into(),
         severity,
-        title: title.into(),
+        cause: cause.into(),
         detail: detail.into(),
-        repair: None,
+        remediation: None,
     }
 }
 
@@ -256,97 +174,24 @@ pub async fn diagnose(args: DiagnoseArgs) -> Vec<Finding> {
         {
             continue;
         }
+        let source = p.name().to_owned();
         match p.diagnose(args.clone()).await {
-            Ok(mut findings) => out.append(&mut findings),
+            Ok(findings) => out.extend(findings.into_iter().map(|f| Finding {
+                source: source.clone(),
+                ..f
+            })),
             Err(e) => out.push(Finding {
-                id: "provider-error".to_owned(),
-                provider: p.name().to_owned(),
+                source: source.clone(),
+                kind: "provider-error".to_owned(),
+                subject: source.clone(),
                 severity: Severity::Crit,
-                title: format!("Provider '{}' failed to diagnose", p.name()),
+                cause: format!("Provider '{source}' failed to diagnose"),
                 detail: e.to_string(),
-                repair: None,
+                remediation: None,
             }),
         }
     }
     out
-}
-
-pub async fn find_repair_spec(provider: &str, repair_id: &str) -> Option<RepairSpec> {
-    diagnose(DiagnoseArgs {
-        provider: Some(provider.to_owned()),
-    })
-    .await
-    .into_iter()
-    .find_map(|f| f.repair.filter(|r| r.id == repair_id))
-}
-
-pub async fn repair(args: RepairArgs) -> Result<RepairOutcome> {
-    let provider = providers()
-        .into_iter()
-        .find(|p| p.name() == args.provider)
-        .ok_or_else(|| anyhow::anyhow!("no diagnostics provider named '{}'", args.provider))?;
-
-    if let Some(spec) = find_repair_spec(&args.provider, &args.repair_id).await
-        && let Some(delegate) = spec.delegate
-    {
-        if !spec.automatic && !args.confirm {
-            return Ok(RepairOutcome {
-                id: args.repair_id,
-                provider: args.provider,
-                ok: false,
-                message: format!(
-                    "confirmation required: will dispatch '{}' on unit '{}' ({}). \
-                     Re-call with confirm=true to apply.",
-                    delegate.action, delegate.unit.name, delegate.unit.manager
-                ),
-            });
-        }
-
-        let outcome =
-            crate::unit::dispatch(crate::unit::VerbArgs::Update(crate::unit::UpdateArgs {
-                caller: None,
-                id: delegate.unit.clone(),
-                action: delegate.action.clone(),
-                payload: delegate.payload.clone(),
-            }))
-            .await
-            .map_err(|e| {
-                anyhow::anyhow!(
-                    "delegated repair '{}' failed to dispatch '{}' on unit '{}': {e}",
-                    args.repair_id,
-                    delegate.action,
-                    delegate.unit.name
-                )
-            })?;
-
-        let cleared = find_repair_spec(&args.provider, &args.repair_id)
-            .await
-            .is_none();
-        return Ok(RepairOutcome {
-            id: args.repair_id,
-            provider: args.provider,
-            ok: cleared,
-            message: format!(
-                "dispatched '{}' on unit '{}'; unit reported: {}; finding {}",
-                delegate.action,
-                delegate.unit.name,
-                unit_outcome_summary(&outcome),
-                if cleared { "cleared" } else { "still present" }
-            ),
-        });
-    }
-
-    provider.repair(args).await
-}
-
-fn unit_outcome_summary(outcome: &crate::unit::VerbOutcome) -> String {
-    match outcome {
-        crate::unit::VerbOutcome::Action(a) => {
-            format!("changed={}, {}", a.changed, a.message)
-        }
-        crate::unit::VerbOutcome::Item(_) => "item returned".to_owned(),
-        crate::unit::VerbOutcome::Items(_) => "items returned".to_owned(),
-    }
 }
 
 #[cfg(feature = "in-process")]
@@ -365,13 +210,6 @@ pub async fn dispatch_op(
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        DiagnosticsProviderSeam::REPAIR => {
-            let out = provider
-                .repair(decode_args(op, args)?)
-                .await
-                .map_err(op_failed)?;
-            encode_reply(&out)
-        }
         other => Err(op_error(format!("unknown diagnostics op: {other}"))),
     }
 }
@@ -379,244 +217,58 @@ pub async fn dispatch_op(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::unit::{ACTION_SET_RESOURCES, SetResourcesPayload, UnitId};
 
-    #[test]
-    fn repair_without_delegate_omits_it_in_json() {
-        let spec = RepairSpec {
-            id: "clear-stale-scratch".into(),
-            description: "Remove orphaned transcode scratch".into(),
-            automatic: true,
-            privileged: false,
-            delegate: None,
-        };
-        let json = serde_json::to_string(&spec).unwrap();
-        assert!(
-            !json.contains("delegate"),
-            "absent delegate must be skipped"
-        );
-        let round: RepairSpec = serde_json::from_str(&json).unwrap();
-        assert!(round.delegate.is_none());
+    struct Failing;
+
+    impl DiagnosticsProvider for Failing {
+        fn name(&self) -> &str {
+            "diag-failing"
+        }
+        fn diagnose(&self, _a: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
+            Box::pin(async { Err(anyhow::anyhow!("boom")) })
+        }
     }
 
-    #[test]
-    fn delegated_repair_targets_a_units_set_resources() {
-        let payload = SetResourcesPayload {
-            memory_mib: Some(8192),
-            ..Default::default()
-        };
-        let spec = RepairSpec {
-            id: "grow-runtime-ram".into(),
-            description: "Transcode scratch is undersized; grow runtime RAM".into(),
-            automatic: false,
-            privileged: true,
-            delegate: Some(DelegatedRepair {
-                unit: UnitId {
-                    manager: "proxmox@cluster-a".into(),
-                    kind: "lxc".into(),
-                    id: "110".into(),
-                    name: "mediabox".into(),
-                },
-                action: ACTION_SET_RESOURCES.into(),
-                payload: Some(serde_json::to_string(&payload).unwrap()),
-            }),
-        };
-        assert!(!spec.automatic);
-        assert!(spec.privileged);
-        let round: RepairSpec =
-            serde_json::from_str(&serde_json::to_string(&spec).unwrap()).unwrap();
-        let d = round.delegate.expect("delegate present");
-        assert_eq!(d.action, ACTION_SET_RESOURCES);
-        assert_eq!(d.unit.id, "110");
-        let got: SetResourcesPayload = serde_json::from_str(&d.payload.unwrap()).unwrap();
-        assert_eq!(got.memory_mib, Some(8192));
+    struct Reporting;
+
+    impl DiagnosticsProvider for Reporting {
+        fn name(&self) -> &str {
+            "diag-reporting"
+        }
+        fn diagnose(&self, _a: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
+            Box::pin(async {
+                let mut f = finding("write-denied", "share-a", Severity::Warn, "denied", "");
+                f.remediation = Some(crate::Remediation::Automatic {
+                    tool: "shares.patch".into(),
+                    args: serde_json::json!({ "id": "share-a" }).into(),
+                });
+                Ok(vec![f])
+            })
+        }
     }
 
-    #[cfg(feature = "in-process")]
-    mod flow {
-        use super::*;
-        use crate::BoxFuture;
-        use crate::unit::{
-            ActionDecl, ActionOutcome, KindDeclaration, UnitDescriptor, UnitProvider, VerbArgs,
-            VerbDecl, VerbOutcome,
-        };
-        use std::sync::{Arc, Mutex};
-
-        fn delegated_findings(name: String, mgr: String, resolved: &Mutex<bool>) -> Vec<Finding> {
-            if *resolved.lock().unwrap() {
-                return vec![];
-            }
-            vec![Finding {
-                id: "undersized".into(),
-                provider: name,
-                severity: Severity::Warn,
-                title: "scratch undersized".into(),
-                detail: "grow runtime RAM".into(),
-                repair: Some(RepairSpec {
-                    id: "grow-ram".into(),
-                    description: "grow runtime RAM".into(),
-                    automatic: false,
-                    privileged: true,
-                    delegate: Some(DelegatedRepair {
-                        unit: UnitId {
-                            manager: mgr,
-                            kind: "lxc".into(),
-                            id: "110".into(),
-                            name: "mediabox".into(),
-                        },
-                        action: ACTION_SET_RESOURCES.into(),
-                        payload: Some(r#"{"memory_mib":8192}"#.into()),
-                    }),
-                }),
-            }]
-        }
-
-        fn record_update(args: &VerbArgs, seen: &Mutex<Vec<String>>, resolved: &Mutex<bool>) {
-            if let VerbArgs::Update(u) = args {
-                seen.lock().unwrap().push(format!(
-                    "{}:{}",
-                    u.action,
-                    u.payload.clone().unwrap_or_default()
-                ));
-                *resolved.lock().unwrap() = true;
-            }
-        }
-
-        struct DelegatingProvider {
-            name: String,
-            unit_manager: String,
-            resolved: Arc<Mutex<bool>>,
-        }
-
-        impl DiagnosticsProvider for DelegatingProvider {
-            fn name(&self) -> &str {
-                &self.name
-            }
-            fn diagnose(&self, _a: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
-                let (name, mgr, resolved) = (
-                    self.name.clone(),
-                    self.unit_manager.clone(),
-                    std::sync::Arc::clone(&self.resolved),
-                );
-                Box::pin(async move { Ok(delegated_findings(name, mgr, &resolved)) })
-            }
-            fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-                let name = self.name.clone();
-                Box::pin(async move {
-                    Ok(RepairOutcome {
-                        id: args.repair_id,
-                        provider: name,
-                        ok: false,
-                        message: "UNEXPECTED in-place repair".into(),
-                    })
-                })
-            }
-        }
-
-        struct RecordingUnit {
-            name: String,
-            seen: Arc<Mutex<Vec<String>>>,
-            resolved: Arc<Mutex<bool>>,
-        }
-
-        impl UnitProvider for RecordingUnit {
-            fn name(&self) -> &str {
-                &self.name
-            }
-            fn declarations(&self) -> Vec<KindDeclaration> {
-                vec![KindDeclaration::new(
-                    "lxc",
-                    vec![VerbDecl::update(vec![ActionDecl::set_resources()])],
-                )]
-            }
-            fn units(&self) -> BoxFuture<'_, Result<Vec<UnitDescriptor>>> {
-                Box::pin(async { Ok(vec![]) })
-            }
-            fn invoke(&self, args: VerbArgs) -> BoxFuture<'_, Result<VerbOutcome>> {
-                let (seen, resolved) = (
-                    std::sync::Arc::clone(&self.seen),
-                    std::sync::Arc::clone(&self.resolved),
-                );
-                Box::pin(async move {
-                    record_update(&args, &seen, &resolved);
-                    Ok(VerbOutcome::Action(ActionOutcome {
-                        changed: true,
-                        message: "resized".into(),
-                    }))
-                })
-            }
-        }
-
-        #[tokio::test]
-        async fn confirm_gate_returns_plan_and_runs_nothing() {
-            let resolved = Arc::new(Mutex::new(false));
-            let seen = Arc::new(Mutex::new(Vec::new()));
-            register_provider(Arc::new(DelegatingProvider {
-                name: "diag-gate".into(),
-                unit_manager: "unit-gate@test".into(),
-                resolved: std::sync::Arc::clone(&resolved),
-            }));
-            crate::unit::register_provider(Arc::new(RecordingUnit {
-                name: "unit-gate".into(),
-                seen: std::sync::Arc::clone(&seen),
-                resolved: std::sync::Arc::clone(&resolved),
-            }));
-
-            let out = repair(RepairArgs {
-                provider: "diag-gate".into(),
-                repair_id: "grow-ram".into(),
-                confirm: false,
-            })
-            .await
-            .unwrap();
-            assert!(!out.ok, "unconfirmed repair must not report success");
-            assert!(out.message.contains("confirmation required"));
-            assert!(
-                seen.lock().unwrap().is_empty(),
-                "no unit action may be dispatched without confirmation"
-            );
-
-            assert!(deregister_provider("diag-gate"));
-            assert!(crate::unit::deregister_provider("unit-gate"));
-        }
-
-        #[tokio::test]
-        async fn confirmed_delegate_dispatches_unit_action_and_clears() {
-            let resolved = Arc::new(Mutex::new(false));
-            let seen = Arc::new(Mutex::new(Vec::new()));
-            register_provider(Arc::new(DelegatingProvider {
-                name: "diag-run".into(),
-                unit_manager: "unit-run@test".into(),
-                resolved: std::sync::Arc::clone(&resolved),
-            }));
-            crate::unit::register_provider(Arc::new(RecordingUnit {
-                name: "unit-run".into(),
-                seen: std::sync::Arc::clone(&seen),
-                resolved: std::sync::Arc::clone(&resolved),
-            }));
-
-            let out = repair(RepairArgs {
-                provider: "diag-run".into(),
-                repair_id: "grow-ram".into(),
-                confirm: true,
-            })
-            .await
-            .unwrap();
-
-            let seen = seen.lock().unwrap().clone();
-            assert_eq!(seen.len(), 1, "exactly one unit action dispatched");
-            assert!(seen[0].starts_with(ACTION_SET_RESOURCES));
-            assert!(seen[0].contains("memory_mib"));
-            assert!(
-                out.ok,
-                "cleared finding must report success: {}",
-                out.message
-            );
-            assert!(out.message.contains("cleared"));
-            assert!(!out.message.contains("UNEXPECTED"));
-
-            assert!(deregister_provider("diag-run"));
-            assert!(crate::unit::deregister_provider("unit-run"));
-        }
+    #[tokio::test]
+    async fn diagnose_stamps_the_source_and_reports_a_failing_provider() {
+        register_provider(Arc::new(Reporting));
+        register_provider(Arc::new(Failing));
+        let reported = diagnose(DiagnoseArgs {
+            provider: Some("diag-reporting".into()),
+        })
+        .await;
+        assert_eq!(reported.len(), 1);
+        assert_eq!(reported[0].source, "diag-reporting");
+        assert!(matches!(
+            reported[0].remediation,
+            Some(crate::Remediation::Automatic { .. })
+        ));
+        let failed = diagnose(DiagnoseArgs {
+            provider: Some("diag-failing".into()),
+        })
+        .await;
+        assert_eq!(failed[0].kind, "provider-error");
+        assert_eq!(failed[0].subject, "diag-failing");
+        assert_eq!(failed[0].severity, Severity::Crit);
+        assert!(deregister_provider("diag-reporting"));
+        assert!(deregister_provider("diag-failing"));
     }
 }

@@ -4,9 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use contract::BoxFuture;
-use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, RepairSpec, Severity,
-};
+use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
 use contract::host_reclaim::HostUsage;
 use system::periodic::{self, PeriodicSpec, Record};
 
@@ -14,7 +12,6 @@ use super::policy::{self, ReclaimPolicy};
 use super::{ProviderReclaim, run, targets};
 
 pub const PROVIDER_NAME: &str = "reclaim";
-pub const REPAIR_ID: &str = "reclaim-apply";
 const TICK: Duration = Duration::from_mins(15);
 const FIRST_TICK: Duration = Duration::from_mins(10);
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
@@ -39,14 +36,10 @@ pub struct MonitorReport {
     pub findings: Vec<Finding>,
 }
 
-fn repair() -> RepairSpec {
-    RepairSpec {
-        id: REPAIR_ID.to_owned(),
-        description: "Apply the reclaim policy (`orca reclaim apply`).".to_owned(),
-        automatic: false,
-        privileged: true,
-        delegate: None,
-    }
+fn remediation() -> contract::Remediation {
+    contract::ManualSteps::new("Reclaiming removes resources, so the policy runs on request")
+        .step("Apply the reclaim policy", "`orca reclaim apply`")
+        .into()
 }
 
 fn gib(bytes: u64) -> f64 {
@@ -68,10 +61,11 @@ fn filesystem_findings(policy: &ReclaimPolicy, usage: &HostUsage) -> Vec<Finding
                 return None;
             };
             Some(Finding {
-                id: format!("low-free:{}:{}", usage.provider, fs.path),
-                provider: PROVIDER_NAME.to_owned(),
+                source: PROVIDER_NAME.to_owned(),
+                kind: "low-free".to_owned(),
+                subject: format!("{}:{}", usage.provider, fs.path),
                 severity,
-                title: format!("{} has {free_pct}% free", fs.path),
+                cause: format!("{} has {free_pct}% free", fs.path),
                 detail: format!(
                     "{} ({}) has {:.1} GiB of {:.1} GiB free. Review `orca reclaim plan` and apply it to free engine space.",
                     fs.path,
@@ -79,7 +73,7 @@ fn filesystem_findings(policy: &ReclaimPolicy, usage: &HostUsage) -> Vec<Finding
                     gib(fs.available_bytes),
                     gib(fs.total_bytes)
                 ),
-                repair: Some(repair()),
+                remediation: Some(remediation()),
             })
         })
         .collect()
@@ -87,17 +81,18 @@ fn filesystem_findings(policy: &ReclaimPolicy, usage: &HostUsage) -> Vec<Finding
 
 fn reclaimable_finding(policy: &ReclaimPolicy, plan: &ProviderReclaim) -> Option<Finding> {
     (plan.bytes >= policy.warn_reclaimable()).then(|| Finding {
-        id: format!("reclaimable:{}", plan.provider),
-        provider: PROVIDER_NAME.to_owned(),
+        source: PROVIDER_NAME.to_owned(),
+        kind: "reclaimable".to_owned(),
+        subject: plan.provider.clone(),
         severity: Severity::Warn,
-        title: format!("{:.1} GiB reclaimable on {}", gib(plan.bytes), plan.provider),
+        cause: format!("{:.1} GiB reclaimable on {}", gib(plan.bytes), plan.provider),
         detail: format!(
             "The reclaim policy would remove {} resources and shrink the build cache, freeing about {:.1} GiB ({} more unmeasured).",
             plan.reclaimed.len(),
             gib(plan.bytes),
             plan.unmeasured
         ),
-        repair: Some(repair()),
+        remediation: Some(remediation()),
     })
 }
 
@@ -140,25 +135,6 @@ impl DiagnosticsProvider for ReclaimDiagnostics {
 
     fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
         Box::pin(async move { Ok(report(&policy::load(), None).await?.findings) })
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move {
-            anyhow::ensure!(
-                args.repair_id == REPAIR_ID,
-                "unknown repair {:?}",
-                args.repair_id
-            );
-            let reports = run(&policy::load(), None, !args.confirm).await?;
-            let bytes: u64 = reports.iter().map(|r| r.bytes).sum();
-            let verb = if args.confirm { "freed" } else { "would free" };
-            Ok(RepairOutcome {
-                id: args.repair_id,
-                provider: PROVIDER_NAME.to_owned(),
-                ok: reports.iter().all(|r| r.error.is_none()),
-                message: format!("reclaim {verb} {:.1} GiB", gib(bytes)),
-            })
-        })
     }
 }
 
@@ -228,10 +204,10 @@ mod tests {
         assert!(findings(&p, &[usage(50)], &[]).is_empty());
         let warn = findings(&p, &[usage(10)], &[]);
         assert_eq!(warn[0].severity, Severity::Warn);
-        assert_eq!(
-            warn[0].repair.as_ref().map(|r| r.id.as_str()),
-            Some(REPAIR_ID)
-        );
+        assert!(matches!(
+            warn[0].remediation,
+            Some(contract::Remediation::Manual(_))
+        ));
         assert_eq!(findings(&p, &[usage(2)], &[])[0].severity, Severity::Crit);
     }
 

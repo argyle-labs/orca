@@ -146,10 +146,11 @@ fn audit_findings() -> utils::BoxFuture<'static, Result<Vec<contract::diagnostic
         Ok(loopback_upstreams(&views(&conn)?)
             .into_iter()
             .map(|u| contract::diagnostics::Finding {
-                id: format!("{}:{}", u.instance, u.route_value),
-                provider: AUDIT.to_owned(),
+                source: AUDIT.to_owned(),
+                kind: "loopback-upstream".to_owned(),
+                subject: format!("{}:{}", u.instance, u.route_value),
                 severity: contract::diagnostics::Severity::Warn,
-                title: format!("{} routes to loopback on {}", u.instance, u.host),
+                cause: format!("{} routes to loopback on {}", u.instance, u.host),
                 detail: u.fix.map_or_else(
                     || {
                         format!(
@@ -164,7 +165,7 @@ fn audit_findings() -> utils::BoxFuture<'static, Result<Vec<contract::diagnostic
                         )
                     },
                 ),
-                repair: None,
+                remediation: None,
             })
             .collect())
     })

@@ -190,7 +190,7 @@ impl ManualSteps {
     }
 }
 
-#[orca_macros::object(description = "The way out of a blocked state.")]
+#[orca_macros::object(eq, description = "The way out of a blocked state.")]
 #[orca(tag = "type")]
 pub enum Remediation {
     #[orca(description = "A granted or declared op orca can run: invoke `tool` with `args`.")]

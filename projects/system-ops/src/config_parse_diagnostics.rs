@@ -1,11 +1,9 @@
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use contract::BoxFuture;
 use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
-use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
-};
+use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
 use system::config_parse_log::{self, ParseFailure};
 
 pub const PROVIDER_NAME: &str = "config-parse";
@@ -38,19 +36,17 @@ fn finding_for(source: &str, f: &ParseFailure) -> Finding {
         .map(|x| format!(" ({} parse failure)", x.as_str()))
         .unwrap_or_default();
     Finding {
-        id: f.path.as_ref().map_or_else(
-            || f.signature.to_owned(),
-            |p| format!("{}:{}", f.signature, p),
-        ),
-        provider: PROVIDER_NAME.to_owned(),
+        source: PROVIDER_NAME.to_owned(),
+        kind: f.signature.to_owned(),
+        subject: f.path.clone().unwrap_or_default(),
         severity: Severity::Crit,
-        title: format!("Config not parseable: {where_}{fmt}"),
+        cause: format!("Config not parseable: {where_}{fmt}"),
         detail: format!(
             "{source} reports a config-parse failure, so the service is running on \
              fallback defaults rather than this file's contents. Logged line:\n{}",
             f.line
         ),
-        repair: None,
+        remediation: None,
     }
 }
 
@@ -91,16 +87,6 @@ impl DiagnosticsProvider for ConfigParseDiagnostics {
             Ok(out)
         })
     }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move {
-            Err(anyhow!(
-                "{PROVIDER_NAME} has no automatic repair for {:?}: a malformed config \
-                 must be corrected by hand, then the service reloaded",
-                args.repair_id
-            ))
-        })
-    }
 }
 
 pub fn register(env: &contract::config::OrcaEnv) {
@@ -123,11 +109,14 @@ mod tests {
         };
         let got = finding_for("daemon.log", &f);
         assert_eq!(got.severity, Severity::Crit, "silent fallback is critical");
-        assert_eq!(got.provider, PROVIDER_NAME);
-        assert!(got.title.contains("/etc/jellyfin/network.xml"));
-        assert!(got.title.contains("xml parse failure"));
+        assert_eq!(got.source, PROVIDER_NAME);
+        assert!(got.cause.contains("/etc/jellyfin/network.xml"));
+        assert!(got.cause.contains("xml parse failure"));
         assert!(got.detail.contains("Error loading configuration file"));
-        assert!(got.repair.is_none(), "orca must not guess config contents");
+        assert!(
+            got.remediation.is_none(),
+            "orca must not guess config contents"
+        );
     }
 
     #[test]
@@ -140,7 +129,10 @@ mod tests {
         };
         let a = finding_for("daemon.log", &mk("/etc/a.xml"));
         let b = finding_for("daemon.log", &mk("/etc/b.xml"));
-        assert_ne!(a.id, b.id, "same signature, different file = two findings");
+        assert_ne!(
+            a.subject, b.subject,
+            "same signature, different file = two findings"
+        );
     }
 
     #[test]
@@ -152,8 +144,8 @@ mod tests {
             line: "There is an error in XML document (3, 42)".to_owned(),
         };
         let got = finding_for("daemon.log", &f);
-        assert_eq!(got.id, "dotnet-xml");
-        assert!(got.title.contains("unnamed"));
+        assert_eq!(got.kind, "dotnet-xml");
+        assert!(got.cause.contains("unnamed"));
         assert!(got.detail.contains("(3, 42)"));
     }
 
@@ -166,24 +158,6 @@ mod tests {
         let got = tail_text(&p, 64).expect("tail must not fail on a split char");
         assert!(got.len() <= 64 + 4, "window is bounded");
         assert_eq!(config_parse_log::scan(&got).len(), 1);
-    }
-
-    #[tokio::test]
-    async fn repair_is_an_honest_error_not_a_fake_success() {
-        let p = ConfigParseDiagnostics {
-            logs_dir: std::path::PathBuf::from("/nonexistent"),
-        };
-        let r = p
-            .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_owned(),
-                repair_id: "dotnet-config-load:/etc/a.xml".to_owned(),
-                confirm: true,
-            })
-            .await;
-        assert!(
-            r.is_err(),
-            "must not claim to have fixed a config it cannot"
-        );
     }
 
     #[tokio::test]

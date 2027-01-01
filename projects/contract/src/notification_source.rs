@@ -20,7 +20,7 @@ pub enum Severity {
 #[orca_macros::object(
     eq,
     default,
-    description = "A remediation link carried by an ingested notification. All fields optional; an all-`None` link means \"no fix\". Maps onto the store's `Fix`."
+    description = "A remediation link carried by an ingested notification. An all-`None` link means \"no fix\". Maps onto the store's `Fix`."
 )]
 pub struct FixLink {
     #[orca(
@@ -28,20 +28,8 @@ pub struct FixLink {
         description = "External page that documents or performs the fix."
     )]
     pub url: Option<String>,
-    #[orca(
-        optional,
-        description = "Diagnostics provider that owns an in-orca repair (pairs with `repair_id`)."
-    )]
-    pub provider: Option<String>,
-    #[orca(optional, description = "`RepairSpec` id of the fix.")]
-    pub repair_id: Option<String>,
-    #[orca(
-        optional,
-        description = "Canonical unit coordinate the fix acts on (pairs with `action`)."
-    )]
-    pub unit: Option<String>,
-    #[orca(optional, description = "Action verb to run against `unit`.")]
-    pub action: Option<String>,
+    #[orca(optional)]
+    pub remediation: Option<crate::Remediation>,
 }
 
 #[orca_macros::object(
