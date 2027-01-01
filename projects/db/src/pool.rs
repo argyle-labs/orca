@@ -353,7 +353,7 @@ fn checkout_default() -> Result<PooledConnection> {
     ))?)
 }
 
-fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
+pub(crate) fn run_with_path_override<R>(path: Option<PathBuf>, f: impl FnOnce() -> R) -> R {
     match path {
         Some(p) => crate::with_thread_db_path(&p, f),
         None => f(),

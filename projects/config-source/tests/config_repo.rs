@@ -138,7 +138,13 @@ impl Harness {
             &[],
             RequiredAuthority::Billable,
         )?;
-        secrets::upsert(&conn, "node-1.dns.token", "inline", "", None)?;
+        secrets::upsert(
+            db::table::Tx::on(&conn),
+            "node-1.dns.token",
+            "inline",
+            "",
+            None,
+        )?;
         config_source::repo::save(&conn, &repo)?;
         Ok(Self {
             dir,
@@ -852,8 +858,20 @@ fn the_push_webhook_checks_signature_repository_and_delivery() {
         WebhookVerdict::Refused(_)
     ));
 
-    secrets::upsert(&h.conn, "config-repo.webhook", "inline", "", None).unwrap();
-    secrets::write_inline_value(&h.conn, "config-repo.webhook", "doc-key-1").unwrap();
+    secrets::upsert(
+        db::table::Tx::on(&h.conn),
+        "config-repo.webhook",
+        "inline",
+        "",
+        None,
+    )
+    .unwrap();
+    secrets::write_inline_value(
+        db::table::Tx::on(&h.conn),
+        "config-repo.webhook",
+        "doc-key-1",
+    )
+    .unwrap();
     h.repo.webhook_secret = Some(utils::secret::SecretRef::parse("config-repo.webhook").unwrap());
     config_source::repo::save(&h.conn, &h.repo).unwrap();
     let sign = |body: &[u8]| utils::hash::hex_encode(&utils::hash::hmac_sha256(b"doc-key-1", body));

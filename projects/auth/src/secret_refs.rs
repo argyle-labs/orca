@@ -194,9 +194,7 @@ fn scheme_of(ref_path: &str) -> anyhow::Result<&str> {
 
 async fn load_allowlist(backend: &str) -> anyhow::Result<Vec<String>> {
     let backend = backend.to_owned();
-    db::pool::Db::process()
-        .read_async(move |c| secrets::allowed_refs::load(c, &backend))
-        .await
+    db::table::reading_async(move |tx| secrets::allowed_refs::load(tx, &backend)).await
 }
 
 fn authorize(
@@ -235,8 +233,7 @@ impl Renderer {
     async fn resolve(&mut self, secret_ref: &InjectRef) -> anyhow::Result<Secret<String>> {
         match secret_ref {
             InjectRef::Name(name) => {
-                let row = db::pool::Db::process()
-                    .read(|c| secrets::get(c, name))?
+                let row = db::table::reading(|tx| secrets::get(tx, name))?
                     .ok_or_else(|| {
                         anyhow!(
                             "no orca secret named '{name}'; register it with `orca secrets create --id {name}`"
@@ -885,8 +882,7 @@ mod tests {
         .await
         .expect("seed alpha");
         let entries: Vec<String> = allowlist.iter().map(|e| (*e).to_owned()).collect();
-        db::pool::Db::process()
-            .write(|c| secrets::allowed_refs::store(c, BACKEND, &entries))
+        db::table::in_transaction(|tx| secrets::allowed_refs::store(tx, BACKEND, &entries))
             .expect("seed allowlist");
     }
 

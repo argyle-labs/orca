@@ -1478,3 +1478,39 @@ mod segment_tests {
         );
     }
 }
+
+pub fn nonempty_column_values(
+    tx: crate::table::Tx<'_>,
+    physical: &str,
+    pk: &str,
+    column: &str,
+) -> Result<Vec<(String, String)>> {
+    let mut stmt = tx.0.prepare(&format!(
+        "SELECT CAST(\"{pk}\" AS TEXT), CAST(\"{column}\" AS TEXT) FROM \"{physical}\" \
+         WHERE \"{pk}\" IS NOT NULL AND \"{column}\" IS NOT NULL AND \"{column}\" != ''"
+    ))?;
+    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+pub fn clear_column_value(
+    tx: crate::table::Tx<'_>,
+    physical: &str,
+    pk: &str,
+    column: &plugin_abi::ColumnDef,
+    instance: &str,
+) -> Result<()> {
+    let cleared = if column.constraints.not_null {
+        "''"
+    } else {
+        "NULL"
+    };
+    let column = &column.name;
+    tx.0.execute(
+        &format!(
+            "UPDATE \"{physical}\" SET \"{column}\" = {cleared} WHERE CAST(\"{pk}\" AS TEXT) = ?1"
+        ),
+        [instance],
+    )?;
+    Ok(())
+}

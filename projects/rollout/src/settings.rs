@@ -503,7 +503,8 @@ fn load(conn: &Connection) -> Result<Settings> {
             .iter()
             .map(|provider| {
                 let source = provider.name().to_owned();
-                secrets::allowed_refs::load(conn, &source).map(|entries| (source, entries))
+                secrets::allowed_refs::load(db::table::Tx::on(conn), &source)
+                    .map(|entries| (source, entries))
             })
             .collect::<Result<_>>()?,
         trusted_proxies: db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?
@@ -519,9 +520,9 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
     db::settings::set(conn, CHANNEL, &json(&next.channel))?;
     release_source::store(conn, next.release_sources.clone())?;
     db::settings::set(conn, AUTO_UPDATE, &json(&next.auto_update))?;
-    next.allowed_refs
-        .iter()
-        .try_for_each(|(source, entries)| secrets::allowed_refs::store(conn, source, entries))?;
+    next.allowed_refs.iter().try_for_each(|(source, entries)| {
+        secrets::allowed_refs::store(db::table::Tx::on(conn), source, entries)
+    })?;
     let old_proxies =
         db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
     if old_proxies != next.trusted_proxies {
@@ -632,10 +633,10 @@ mod tests {
                 ..SettingsChanges::default()
             };
             apply(changes, None, "a".to_owned()).await.expect("patch");
-            let stored = db::pool::Db::process()
-                .read_async(|c| secrets::allowed_refs::load(c, "onepassword"))
-                .await
-                .unwrap();
+            let stored =
+                db::table::reading_async(|tx| secrets::allowed_refs::load(tx, "onepassword"))
+                    .await
+                    .unwrap();
             assert_eq!(stored, vec!["orca/gitea".to_owned()]);
         })
         .await;

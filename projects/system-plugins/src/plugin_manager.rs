@@ -507,7 +507,7 @@ fn purge_plugin_data(conn: &db::Conn, software: &str) -> Result<()> {
     if db::plugin_tables::validate_principal(software).is_ok() {
         db::plugin_tables::drop_namespace(&tx, software)?;
     }
-    secrets::revoke_holder(&tx, software)?;
+    secrets::revoke_holder(db::table::Tx::on(&tx), software)?;
     db::plugin_installs::delete(&tx, db::plugin_installs::LOCAL_SYSTEM, software)?;
     tx.commit()?;
     Ok(())
@@ -740,7 +740,9 @@ fn apply_plugin_schema(report: &plugin_loader::LoadReport) {
             return;
         }
     }
-    match secrets::plugin_columns::migrate_secret_columns(&conn, &report.software, schema, false) {
+    match db::table::in_transaction(|tx| {
+        secrets::plugin_columns::migrate_secret_columns(tx, &report.software, schema, false)
+    }) {
         Ok(m) if m.moved + m.already_stored + m.skipped > 0 => tracing::info!(
             plugin = %report.software,
             moved = m.moved,

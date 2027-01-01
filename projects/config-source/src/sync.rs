@@ -36,7 +36,7 @@ pub fn credential(conn: &Connection, repo: &ConfigRepo) -> Result<Option<RepoCre
         return Ok(None);
     };
     let reply = secrets::exec_secret_op(
-        conn,
+        db::table::Tx::on(conn),
         &secrets::Principal::Core,
         &plugin_abi::SecretOp::Get {
             name: name.as_str().to_owned(),

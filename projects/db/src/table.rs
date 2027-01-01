@@ -356,7 +356,7 @@ fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Tx<'a>(&'a rusqlite::Connection);
+pub struct Tx<'a>(pub(crate) &'a rusqlite::Connection);
 
 pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().tx(|tx| f(Tx(tx)))
@@ -364,6 +364,30 @@ pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
 
 pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().read(|conn| f(Tx(conn)))
+}
+
+pub async fn reading_async<T: Send + 'static>(
+    f: impl FnOnce(Tx<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    Db::process().read_async(|conn| f(Tx(conn))).await
+}
+
+pub async fn in_transaction_async<T: Send + 'static>(
+    f: impl FnOnce(Tx<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let path = crate::db_path_override_snapshot();
+    utils::task::blocking(
+        || "db transaction".to_owned(),
+        move || crate::pool::run_with_path_override(path, || in_transaction(f)),
+    )
+    .await?
+}
+
+impl<'a> Tx<'a> {
+    #[must_use]
+    pub const fn on(conn: &'a rusqlite::Connection) -> Self {
+        Self(conn)
+    }
 }
 
 impl Tx<'_> {

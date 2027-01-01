@@ -73,6 +73,16 @@ pub fn get_secure(conn: &Connection) -> Result<bool> {
     Ok(row.unwrap_or(false))
 }
 
+pub fn tier_in(tx: crate::table::Tx<'_>) -> Result<Option<bool>> {
+    Ok(tx
+        .0
+        .query_row("SELECT secure FROM mesh_self WHERE id = 1", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .optional()?
+        .map(|secure| secure == 1))
+}
+
 pub fn list_peer_summaries(conn: &Connection) -> Result<Vec<PeerSummary>> {
     let mut stmt = conn.prepare(
         "SELECT p.peer_id, p.peer_hostname, p.peer_port,

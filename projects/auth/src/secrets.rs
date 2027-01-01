@@ -201,12 +201,10 @@ impl std::fmt::Debug for SecretReveal {
 }
 
 pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Secret<String>)> {
-    let row = db::pool::Db::process()
-        .read(|c| secrets::get(c, name))?
+    let row = db::table::reading(|tx| secrets::get(tx, name))?
         .ok_or_else(|| anyhow!("no secret named '{name}'"))?;
     let value = match row.backend.as_str() {
-        "inline" => db::pool::Db::process()
-            .read(|c| secrets::read_inline_value(c, &row.name))?
+        "inline" => db::table::reading(|tx| secrets::read_inline_value(tx, &row.name))?
             .ok_or_else(|| anyhow!("inline secret '{}' has no stored value", row.name))?,
         _ => contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
     };
@@ -279,15 +277,12 @@ fn backend_epoch(backend: &str) -> anyhow::Result<String> {
         .ok_or_else(|| anyhow!("no secrets backend '{backend}' is registered on this host"))
 }
 
-fn record_in(conn: &rusqlite::Connection, name: &str) -> anyhow::Result<secrets::SecretRecord> {
-    secrets::get(conn, name)?.ok_or_else(|| anyhow!("no secret named '{name}'"))
+fn record_in(tx: db::table::Tx<'_>, name: &str) -> anyhow::Result<secrets::SecretRecord> {
+    secrets::get(tx, name)?.ok_or_else(|| anyhow!("no secret named '{name}'"))
 }
 
-fn ensure_unchanged(
-    conn: &rusqlite::Connection,
-    before: &secrets::SecretRecord,
-) -> anyhow::Result<()> {
-    let after = secrets::get(conn, &before.name)?;
+fn ensure_unchanged(tx: db::table::Tx<'_>, before: &secrets::SecretRecord) -> anyhow::Result<()> {
+    let after = secrets::get(tx, &before.name)?;
     if after
         .as_ref()
         .map(|r| (&r.backend, &r.ref_path, &r.updated_at))
@@ -311,20 +306,20 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
         bail!("refusing to write an empty value to secret '{name}'");
     }
     let _guard = lock_secret(name).await?;
-    let row = db::pool::Db::process().tx(|c| {
-        let row = record_in(c, name)?;
-        secrets::ensure_write_allowed(c, name)?;
+    let row = db::table::in_transaction(|tx| {
+        let row = record_in(tx, name)?;
+        secrets::ensure_write_allowed(tx, name)?;
         if row.backend == "inline" {
-            secrets::put_inline_value(c, name, value)?;
+            secrets::put_inline_value(tx, name, value)?;
         }
         Ok(row)
     })?;
     if row.backend != "inline" {
         let epoch = backend_epoch(&row.backend)?;
         contract::secrets_backend::put(&row.backend, &row.ref_path, value).await?;
-        db::pool::Db::process().tx(|c| {
-            ensure_unchanged(c, &row)?;
-            secrets::arm_external_restore(c, &row, &epoch)
+        db::table::in_transaction(|tx| {
+            ensure_unchanged(tx, &row)?;
+            secrets::arm_external_restore(tx, &row, &epoch)
         })?;
     }
     Ok(row.backend)
@@ -332,20 +327,20 @@ pub async fn put_secret(name: &str, value: &str) -> anyhow::Result<String> {
 
 pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     let _guard = lock_secret(name).await?;
-    let row = db::pool::Db::process().tx(|c| {
-        let row = record_in(c, name)?;
+    let row = db::table::in_transaction(|tx| {
+        let row = record_in(tx, name)?;
         if row.backend == "inline" {
-            secrets::restore_inline_value(c, name)?;
+            secrets::restore_inline_value(tx, name)?;
         } else {
-            secrets::ensure_external_restore_armed(c, &row, &backend_epoch(&row.backend)?)?;
+            secrets::ensure_external_restore_armed(tx, &row, &backend_epoch(&row.backend)?)?;
         }
         Ok(row)
     })?;
     if row.backend != "inline" {
         contract::secrets_backend::restore_previous(&row.backend, &row.ref_path).await?;
-        db::pool::Db::process().tx(|c| {
-            secrets::disarm_external_restore(c, name)?;
-            ensure_unchanged(c, &row)
+        db::table::in_transaction(|tx| {
+            secrets::disarm_external_restore(tx, name)?;
+            ensure_unchanged(tx, &row)
         })?;
     }
     Ok(row.backend)
@@ -399,10 +394,10 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
         path
     };
     let _guard = lock_secret(id).await?;
-    db::pool::Db::process().tx(|conn| {
-        secrets::upsert(conn, id, source, stored_path, description)?;
+    db::table::in_transaction(|tx| {
+        secrets::upsert(tx, id, source, stored_path, description)?;
         if let Some(value) = value.filter(|_| source == INLINE) {
-            secrets::write_inline_value(conn, id, value)?;
+            secrets::write_inline_value(tx, id, value)?;
         }
         Ok(())
     })
@@ -466,24 +461,25 @@ fn caller_name(ctx: &ToolCtx) -> anyhow::Result<String> {
 
 fn set_grants(id: &str, wanted: &Holders, by: &str) -> anyhow::Result<()> {
     db::pool::Db::process().tx(|conn| {
-        let current: Vec<String> = secrets::list_grants(conn)?
+        let tx = db::table::Tx::on(conn);
+        let current: Vec<String> = secrets::list_grants(tx)?
             .into_iter()
             .filter(|g| g.secret_name == id)
             .map(|g| g.holder)
             .collect();
         for holder in current.iter().filter(|h| !wanted.workloads.contains(h)) {
-            secrets::revoke(conn, holder, id)?;
+            secrets::revoke(tx, holder, id)?;
         }
         for holder in wanted.workloads.iter().filter(|h| !current.contains(h)) {
-            secrets::grant_checked(conn, holder, id, by)?;
+            secrets::grant_checked(tx, holder, id, by)?;
         }
-        let users: Vec<String> = secrets::list_user_grants(conn)?
+        let users: Vec<String> = secrets::list_user_grants(tx)?
             .into_iter()
             .filter(|(_, name)| name == id)
             .map(|(user, _)| user)
             .collect();
         for user in users.iter().filter(|u| !wanted.users.contains(u)) {
-            secrets::revoke_user(conn, user, id)?;
+            secrets::revoke_user(tx, user, id)?;
         }
         for user in wanted.users.iter().filter(|u| !users.contains(u)) {
             if identities::users::find_by_id(conn, user)?.is_none() {
@@ -492,7 +488,7 @@ fn set_grants(id: &str, wanted: &Holders, by: &str) -> anyhow::Result<()> {
                     format!("no user has the id `{user}`"),
                 ));
             }
-            secrets::grant_user(conn, user, id, by)?;
+            secrets::grant_user(tx, user, id, by)?;
         }
         Ok(())
     })?;
@@ -501,16 +497,15 @@ fn set_grants(id: &str, wanted: &Holders, by: &str) -> anyhow::Result<()> {
 }
 
 fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
-    let store = db::pool::Db::process();
-    let (rows, mut ids) = store.read(|conn| Ok((secrets::list(conn)?, secrets::ids(conn)?)))?;
+    let (rows, mut ids) = db::table::reading(|tx| Ok((secrets::list(tx)?, secrets::ids(tx)?)))?;
     if rows.iter().any(|row| !ids.contains_key(&row.name)) {
-        ids = store.write(|conn| {
-            secrets::assign_missing_ids(conn)?;
-            secrets::ids(conn)
+        ids = db::table::in_transaction(|tx| {
+            secrets::assign_missing_ids(tx)?;
+            secrets::ids(tx)
         })?;
     }
-    let grants = store.read(secrets::list_grants)?;
-    let user_grants = store.read(secrets::list_user_grants)?;
+    let grants = db::table::reading(secrets::list_grants)?;
+    let user_grants = db::table::reading(secrets::list_user_grants)?;
     rows.into_iter()
         .map(|row| {
             Ok(OrcaSecret {
@@ -551,9 +546,7 @@ fn load_named(name: &str) -> anyhow::Result<OrcaSecret> {
 }
 
 pub fn id_named(name: &str) -> anyhow::Result<Id> {
-    db::pool::Db::process()
-        .read(|c| secrets::id_of(c, name))?
-        .ok_or_else(|| not_found(name))
+    db::table::reading(|tx| secrets::id_of(tx, name))?.ok_or_else(|| not_found(name))
 }
 
 fn plan<T>(
@@ -782,7 +775,7 @@ impl Resource for OrcaSecret {
                 ));
             }
             let _guard = lock_secret(&name).await?;
-            db::pool::Db::process().tx(|conn| secrets::delete(conn, &name))?;
+            db::table::in_transaction(|tx| secrets::delete(tx, &name))?;
             Ok(Mutation::Applied { value: current })
         })
     }
@@ -806,8 +799,7 @@ impl SubResource for SecretReveal {
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let name = load(&key.id)?.name;
-            let row = db::pool::Db::process()
-                .read(|c| secrets::get(c, &name))?
+            let row = db::table::reading(|tx| secrets::get(tx, &name))?
                 .ok_or_else(|| not_found(&name))?;
             if ctx.dry_run() {
                 return Ok(plan(
@@ -835,13 +827,17 @@ impl SubResource for SecretReveal {
 }
 
 fn record_reveal(audit: SubResourceAudit) -> BoxFuture<'static, anyhow::Result<()>> {
-    Box::pin(db::pool::Db::process().write_async(move |conn| {
+    Box::pin(async move {
+        let id = audit.id.clone();
+        let name = db::table::reading_async(move |tx| secrets::name_of(tx, &id)).await?;
         let audit = SubResourceAudit {
-            id: secrets::name_of(conn, &audit.id)?.unwrap_or_else(|| audit.id.clone()),
+            id: name.unwrap_or_else(|| audit.id.clone()),
             ..audit
         };
-        secrets::reveals::record(conn, &audit)
-    }))
+        db::pool::Db::process()
+            .write_async(move |conn| secrets::reveals::record(conn, &audit))
+            .await
+    })
 }
 
 inventory::submit! {

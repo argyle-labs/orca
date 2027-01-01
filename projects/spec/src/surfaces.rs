@@ -941,10 +941,10 @@ mod tests {
                 [],
             )?;
             let name = format!("{plugin}.main.token");
-            secrets::upsert(conn, &name, "inline", "", None)?;
-            secrets::write_inline_value(conn, &name, secret_value)?;
-            secrets::upsert(conn, "other.main.token", "inline", "", None)?;
-            secrets::write_inline_value(conn, "other.main.token", "foreign")?;
+            secrets::upsert(db::table::Tx::on(conn), &name, "inline", "", None)?;
+            secrets::write_inline_value(db::table::Tx::on(conn), &name, secret_value)?;
+            secrets::upsert(db::table::Tx::on(conn), "other.main.token", "inline", "", None)?;
+            secrets::write_inline_value(db::table::Tx::on(conn), "other.main.token", "foreign")?;
             Ok(())
         })
         .unwrap();

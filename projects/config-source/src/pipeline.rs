@@ -446,7 +446,7 @@ fn diff(registry: &NounRegistry, desired: &[DeclaredObject], live: &Live) -> Vec
 }
 
 pub fn secret_exists(conn: &Connection, name: &str) -> Result<bool> {
-    Ok(secrets::get(conn, name)?.is_some())
+    Ok(secrets::get(db::table::Tx::on(conn), name)?.is_some())
 }
 
 struct Validation<'c> {
@@ -1510,7 +1510,7 @@ mod tests {
         reader.busy_timeout(std::time::Duration::ZERO).unwrap();
         reader
             .execute_batch(
-                "CREATE TABLE secrets (name TEXT PRIMARY KEY, backend TEXT, ref_path TEXT, description TEXT, created_at TEXT, updated_at TEXT)",
+                "CREATE TABLE secrets (name TEXT PRIMARY KEY, backend TEXT, ref_path TEXT, description TEXT, created_at TEXT, updated_at TEXT, uuidv7 TEXT, id TEXT)",
             )
             .unwrap();
         writer

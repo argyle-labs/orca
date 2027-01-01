@@ -178,10 +178,7 @@ async fn scrub_for(secret_ref: &str) -> Scrub {
 }
 
 pub(crate) fn ensure_secret_exists(secret_ref: &str) -> Result<()> {
-    if db::pool::Db::process()
-        .read(|c| secrets::get(c, secret_ref))?
-        .is_none()
-    {
+    if db::table::reading(|tx| secrets::get(tx, secret_ref))?.is_none() {
         bail!("the secret '{secret_ref}' this account references no longer exists");
     }
     Ok(())
@@ -244,8 +241,9 @@ async fn create(draft: AccountDraft) -> Result<Account> {
         owner_user_id: draft.owner_user_id,
     };
     db::pool::Db::process().tx(|c| {
-        secrets::ensure_write_allowed(c, &account.secret_ref)?;
-        if secrets::get(c, &account.secret_ref)?.is_none() {
+        let tx = db::table::Tx::on(c);
+        secrets::ensure_write_allowed(tx, &account.secret_ref)?;
+        if secrets::get(tx, &account.secret_ref)?.is_none() {
             bail!("no secret named '{}'", account.secret_ref);
         }
         if let Some(clash) =
