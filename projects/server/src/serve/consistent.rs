@@ -149,6 +149,23 @@ fn excluded_here(store: &MeshStore, roster: &[(String, MeshNode)]) -> Option<Mes
         .flatten()
 }
 
+async fn start_node(
+    pki_dir: &std::path::Path,
+    listen: String,
+) -> anyhow::Result<Arc<ConsistentStore>> {
+    let own = system::host_identity::machine_id();
+    let config = NodeConfig::new(
+        raft_store::node_id(own),
+        listen,
+        contract::config::state_dir()?.join("raft"),
+    )
+    .with_system(own)
+    .with_db(Arc::new(db::open_default))
+    .with_tables(db::consistent::ConsistentTables::registered());
+    let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(pki_dir)?);
+    Ok(Arc::new(ConsistentStore::start(config, transport).await?))
+}
+
 pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
     if ENV.set(env.clone()).is_ok() {
         contract::resource::set_raft_voters(fleet_voters);
@@ -166,20 +183,7 @@ pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::Orc
         }
         return;
     }
-    let started = async {
-        let own = system::host_identity::machine_id();
-        let config = NodeConfig::new(
-            raft_store::node_id(own),
-            format!("0.0.0.0:{}", raft_port()),
-            contract::config::state_dir()?.join("raft"),
-        )
-        .with_system(own)
-        .with_db(Arc::new(db::open_default))
-        .with_tables(db::consistent::ConsistentTables::registered());
-        let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(pki_dir)?);
-        anyhow::Ok(Arc::new(ConsistentStore::start(config, transport).await?))
-    };
-    let store = match started.await {
+    let store = match start_node(pki_dir, format!("0.0.0.0:{}", raft_port())).await {
         Ok(store) => store,
         Err(e) => {
             tracing::warn!("[raft] consistent store not started: {e:#}");
@@ -240,6 +244,52 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["id-hemlock"]
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn the_daemon_node_starts_on_the_encrypted_database_and_commits() -> anyhow::Result<()> {
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home)?;
+        let own = system::host_identity::machine_id();
+        let pki_dir = contract::config::paths::pki_dir()?;
+        pki::init_mesh_ca(&pki_dir, own)?;
+        drop(db::open_default()?);
+        db::pool::Db::process().write(|conn| {
+            identities::users::insert(
+                conn,
+                &identities::users::NewUser {
+                    id: "user-e2e",
+                    username: "e2e",
+                    password_hash: "$h$",
+                    role: "admin",
+                    now: "t0",
+                },
+            )
+        })?;
+        let store = start_node(&pki_dir, "127.0.0.1:0".to_owned()).await?;
+        let roster = vec![(own.to_owned(), MeshNode::new(store.addr(), own))];
+        let members = members_of(&MeshStore::default(), roster);
+        let deadline = std::time::Instant::now() + Duration::from_mins(1);
+        while store.status().leader != Some(raft_store::node_id(own)) {
+            anyhow::ensure!(std::time::Instant::now() < deadline, "no leader");
+            drop(store.reconcile(members.clone()).await);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        install(Arc::<ConsistentStore>::clone(&store));
+        let session = auth::sessions::insert("sess-e2e", "user-e2e", "t0", "t30")?;
+        assert_eq!(
+            db::consistent::Consistent::<auth::sessions::Session>::get(&"sess-e2e")?,
+            Some(session)
+        );
+        let plain = db::Conn::open(db::default_db_path()?)?;
+        assert!(
+            plain
+                .query_row("SELECT count(*) FROM sessions", [], |r| r.get::<_, i64>(0))
+                .is_err()
+        );
+        let raft_dir = contract::config::state_dir()?.join("raft");
+        assert!(raft_dir.join("log.db").exists());
+        Ok(())
     }
 
     #[test]

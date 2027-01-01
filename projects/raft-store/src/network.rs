@@ -1,7 +1,7 @@
 use crate::protocol::{Picked, RaftRequest, RaftResponse, appended, done, installed, voted};
 use crate::state_machine::StateMachine;
 use crate::transport::{Conn, RaftTransport};
-use crate::types::{MeshNode, NodeId, RaftSnapshot, SnapshotFile, TypeConfig, Vote};
+use crate::types::{MeshNode, NodeId, RaftSnapshot, SnapshotFile, SnapshotTable, TypeConfig, Vote};
 use openraft::OptionalSend;
 use openraft::errors::{NetworkError, RPCError, ReplicationClosed, StreamingError, Unreachable};
 use openraft::network::v2::RaftNetworkV2;
@@ -11,8 +11,6 @@ use openraft::raft::{
 };
 use std::future::Future;
 use std::sync::atomic::{AtomicU64, Ordering};
-
-const SNAPSHOT_CHUNK: usize = 512 * 1024;
 
 static TRANSFERS: AtomicU64 = AtomicU64::new(0);
 
@@ -40,7 +38,7 @@ impl RaftNetworkFactory<TypeConfig> for Network {
 
     fn new_client(&mut self, _target: NodeId, node: &MeshNode) -> impl Future<Output = Peer> {
         std::future::ready(Peer {
-            conn: self.transport.connect(&node.addr),
+            conn: self.transport.connect_to(&node.addr, &node.system),
             id: self.id,
             state: self.state.clone(),
         })
@@ -97,20 +95,31 @@ impl Peer {
         option: &RPCOption,
     ) -> Result<SnapshotResponse<TypeConfig>, RpcError> {
         let transfer = (self.id << 32) | TRANSFERS.fetch_add(1, Ordering::Relaxed);
-        let wire = self
-            .state
-            .wire(&snapshot.snapshot)
-            .await
-            .map_err(|e| unreachable(format!("{e:#}")))?;
-        let mut offset = 0;
-        for bytes in wire.chunks(SNAPSHOT_CHUNK) {
+        let file = &snapshot.snapshot.0;
+        let (mut table, mut after, mut offset) = (0, 0, 0);
+        let mut batch: Vec<SnapshotTable> = Vec::new();
+        loop {
+            let bytes = serde_json::to_vec(&batch).map_err(unreachable)?;
+            let sent = u64::try_from(bytes.len()).map_err(unreachable)?;
             let request = RaftRequest::SnapshotChunk {
                 transfer,
                 offset,
-                bytes: bytes.to_vec(),
+                bytes,
             };
             expect(self.rpc(request, option).await?, done)?;
-            offset += u64::try_from(bytes.len()).map_err(unreachable)?;
+            offset += sent;
+            match self
+                .state
+                .batch(file, table, after)
+                .await
+                .map_err(|e| unreachable(format!("{e:#}")))?
+            {
+                Some((next, at, last)) => {
+                    (table, after) = (at, last);
+                    batch = vec![next];
+                }
+                None => break,
+            }
         }
         let finish = RaftRequest::SnapshotDone {
             transfer,

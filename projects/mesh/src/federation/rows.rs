@@ -111,11 +111,11 @@ fn seal_holds(conn: &Connection, message: Result<Vec<u8>>, sealed_by: &str, seal
     message.is_ok_and(|message| orca::replicate_table::seal_holds(conn, sealed_by, &message, seal))
 }
 
-fn link_sealed(conn: &Connection, row: &LinkRow) -> bool {
+fn link_sealed(conn: &Connection, _: Option<&LinkRow>, row: &LinkRow) -> bool {
     seal_holds(conn, row.seal_message(), &row.sealed_by, &row.seal)
 }
 
-fn grant_sealed(conn: &Connection, row: &GrantRow) -> bool {
+fn grant_sealed(conn: &Connection, _: Option<&GrantRow>, row: &GrantRow) -> bool {
     seal_holds(conn, row.seal_message(), &row.sealed_by, &row.seal)
         && serde_json::from_str::<SignedGrant>(&row.signed_grant).is_ok_and(|g| {
             pki::verify_envelope::<super::link::GrantBody>(&g.envelope)

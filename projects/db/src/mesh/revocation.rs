@@ -155,7 +155,7 @@ pub fn apply_revocations(conn: &Connection, pki: &Path, now: i64) -> Result<()> 
     Ok(())
 }
 
-fn ca_signed(conn: &Connection, row: &RevocationEntry) -> bool {
+fn ca_signed(conn: &Connection, _: Option<&RevocationEntry>, row: &RevocationEntry) -> bool {
     row.ca_signature_holds(conn)
 }
 

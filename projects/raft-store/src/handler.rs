@@ -3,8 +3,8 @@ use crate::protocol::{LeaderOp, NodeStatus, RaftRequest, RaftResponse};
 use crate::state_machine::StateMachine;
 use crate::transport::{CALL_TIMEOUT, Conn, RaftTransport};
 use crate::types::{
-    LogId, MeshNode, NodeId, Raft, RaftSnapshot, SnapshotFile, SnapshotMeta, TypeConfig,
-    Unavailable, Vote,
+    LogId, MeshNode, NodeId, Raft, RaftSnapshot, SnapshotFile, SnapshotMeta, SnapshotTable,
+    TypeConfig, Unavailable, Vote,
 };
 use anyhow::Context;
 use openraft::ReadPolicy;
@@ -71,7 +71,6 @@ impl PeerAccess {
 struct SnapshotUpload {
     sender: Caller,
     transfer: u64,
-    bytes: Vec<u8>,
     written: u64,
     touched: Instant,
 }
@@ -82,6 +81,7 @@ pub(crate) struct RaftHandler {
     pub(crate) raft: Raft,
     pub(crate) state: StateMachine,
     transport: RaftTransport,
+    incoming_path: std::path::PathBuf,
     max_snapshot_bytes: u64,
     expected_members: BTreeMap<NodeId, String>,
     incoming: Mutex<Option<SnapshotUpload>>,
@@ -101,6 +101,7 @@ impl RaftHandler {
             raft,
             state,
             transport,
+            incoming_path: config.dir.join("incoming.db"),
             max_snapshot_bytes: config.max_snapshot_bytes,
             expected_members: config.expected_members.clone(),
             incoming: Mutex::new(None),
@@ -203,21 +204,21 @@ impl RaftHandler {
         })
     }
 
-    fn leader_addr(&self) -> anyhow::Result<Option<String>> {
+    fn leader_node(&self) -> anyhow::Result<Option<MeshNode>> {
         match self.raft.as_leader() {
             Ok(_) => Ok(None),
             Err(forward) => forward
                 .leader_node
-                .map(|node| Some(node.addr))
+                .map(Some)
                 .ok_or_else(|| Unavailable::new("no leader elected").into()),
         }
     }
 
-    async fn forward(&self, addr: String, op: LeaderOp) -> anyhow::Result<RaftResponse> {
+    async fn forward(&self, node: MeshNode, op: LeaderOp) -> anyhow::Result<RaftResponse> {
         let mut leader = self.leader.lock().await;
-        if leader.as_ref().is_none_or(|(known, _)| *known != addr) {
-            let conn = self.transport.connect(&addr);
-            *leader = Some((addr, conn));
+        if leader.as_ref().is_none_or(|(known, _)| *known != node.addr) {
+            let conn = self.transport.connect_to(&node.addr, &node.system);
+            *leader = Some((node.addr, conn));
         }
         let (_, conn) = leader.as_mut().context("leader connection missing")?;
         let response = conn.call(RaftRequest::AtLeader(op)).await;
@@ -232,9 +233,9 @@ impl RaftHandler {
 
     async fn lead_once(&self, op: LeaderOp, deadline: Instant) -> anyhow::Result<RaftResponse> {
         let attempt = async {
-            match self.leader_addr()? {
+            match self.leader_node()? {
                 None => self.at_leader(op).await,
-                Some(addr) => self.forward(addr, op).await,
+                Some(node) => self.forward(node, op).await,
             }
         };
         tokio::time::timeout_at(deadline, attempt)
@@ -310,11 +311,12 @@ impl RaftHandler {
             *slot = Some(SnapshotUpload {
                 sender: sender.clone(),
                 transfer,
-                bytes: Vec::new(),
                 written: 0,
                 touched: Instant::now(),
             });
         }
+        let batches: Vec<SnapshotTable> =
+            serde_json::from_slice(bytes).context("snapshot chunk is not a row batch")?;
         let incoming = slot
             .as_mut()
             .filter(|incoming| {
@@ -323,13 +325,18 @@ impl RaftHandler {
                     && incoming.written == offset
             })
             .context("snapshot chunk out of order")?;
-        let written = incoming.written + u64::try_from(bytes.len())?;
-        if written > self.max_snapshot_bytes {
+        if offset == 0 {
+            self.state.stage_begin(&self.incoming_path).await?;
+        }
+        for batch in &batches {
+            self.state.stage_rows(&self.incoming_path, batch).await?;
+        }
+        if std::fs::metadata(&self.incoming_path)?.len() > self.max_snapshot_bytes {
             *slot = None;
+            std::fs::remove_file(&self.incoming_path)?;
             anyhow::bail!("snapshot exceeds {} bytes", self.max_snapshot_bytes);
         }
-        incoming.bytes.extend_from_slice(bytes);
-        incoming.written = written;
+        incoming.written += u64::try_from(bytes.len())?;
         incoming.touched = Instant::now();
         drop(slot);
         Ok(())
@@ -342,15 +349,14 @@ impl RaftHandler {
         vote: Vote,
         meta: SnapshotMeta,
     ) -> anyhow::Result<SnapshotResponse<TypeConfig>> {
-        let incoming = self
-            .incoming
+        self.incoming
             .lock()
             .await
             .take_if(|incoming| incoming.sender == *sender && incoming.transfer == transfer)
             .context("unknown snapshot transfer")?;
         let snapshot = RaftSnapshot {
             meta,
-            snapshot: SnapshotFile::Received(std::sync::Arc::from(incoming.bytes)),
+            snapshot: SnapshotFile(self.incoming_path.clone()),
         };
         Ok(self.raft.install_full_snapshot(vote, snapshot).await?)
     }

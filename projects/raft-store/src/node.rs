@@ -474,7 +474,7 @@ mod tests {
         addr: &str,
         term: u64,
     ) -> anyhow::Result<()> {
-        let mut peer = tls.connect(addr);
+        let mut peer = tls.connect(addr, None);
         let absent = 9;
         let vote = VoteRequest {
             vote: Vote::new(term, absent),
@@ -515,6 +515,60 @@ mod tests {
             .await?;
         node.wait_for_applied(1, Duration::from_secs(10)).await?;
         refuse_absent_claims_over_tls(&tls, &addr, node.status().term + 1).await?;
+        node.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_peer_whose_cert_names_another_system_is_refused() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let router = InProcessRouter::default();
+        let voter = start(&router, root.path(), 1).await?;
+        let learner = start(&router, root.path(), 2).await?;
+        voter
+            .client()
+            .initialize(BTreeMap::from([(1, member(1))]))
+            .await?;
+        voter.wait_for_applied(1, Duration::from_secs(10)).await?;
+        voter.client().add_learner(2, member(2)).await?;
+        let key = RowKey::of::<crate::probe::ProbeEntry, _>(&"k")?;
+        assert!(
+            refusal(&voter, "node-3", RaftRequest::Read(key.clone()))
+                .await
+                .contains("lacks Participant")
+        );
+        assert!(matches!(
+            voter
+                .handler
+                .handle(&Caller::Peer("node-2".to_owned()), RaftRequest::Read(key))
+                .await,
+            RaftResponse::Value(None)
+        ));
+        learner.shutdown().await?;
+        voter.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_member_whose_server_cert_names_another_system_is_not_dialed() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        pki::init_mesh_ca(root.path(), "raft-unit")?;
+        let tls = RaftTls::from_mesh_pki(root.path())?;
+        let config = NodeConfig::new(1, "127.0.0.1:0".to_owned(), root.path().join(system(1)))
+            .with_expected_members([(1, "raft-unit".to_owned())]);
+        let node = RaftNode::start(config, RaftTransport::Tls(tls.clone())).await?;
+        let transport = RaftTransport::Tls(tls);
+        let mut impostor = transport.connect_to(node.addr(), "someone-else");
+        let refused = impostor
+            .call(RaftRequest::Status)
+            .await
+            .err()
+            .map(|e| format!("{e:#}"))
+            .unwrap_or_default();
+        assert!(refused.contains("presents the mesh certificate of raft-unit"));
+        let mut member = transport.connect_to(node.addr(), "raft-unit");
+        assert!(matches!(
+            member.call(RaftRequest::Status).await?,
+            RaftResponse::Status(_)
+        ));
         node.shutdown().await
     }
 }

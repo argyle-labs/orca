@@ -28,6 +28,20 @@ impl fmt::Debug for InProcessRouter {
 }
 
 impl InProcessRouter {
+    fn member(&self, addr: &str, expect: Option<&str>) -> anyhow::Result<Arc<RaftHandler>> {
+        let handler = self
+            .route(addr)
+            .ok_or_else(|| anyhow::anyhow!("{addr} unreachable"))?;
+        if let Some(expected) = expect {
+            anyhow::ensure!(
+                handler.system == expected,
+                "{addr} presents the mesh certificate of {}, not its member {expected}",
+                handler.system
+            );
+        }
+        Ok(handler)
+    }
+
     fn route(&self, addr: &str) -> Option<Arc<RaftHandler>> {
         self.routes.locked().get(addr).cloned()
     }
@@ -46,6 +60,7 @@ pub(crate) enum Conn {
     InProcess {
         router: InProcessRouter,
         addr: String,
+        expect: Option<String>,
     },
     Tls(Box<TlsConn>),
 }
@@ -57,7 +72,7 @@ type PendingResponse<'a> = Pin<Box<dyn Future<Output = anyhow::Result<RaftRespon
 impl Conn {
     pub(crate) async fn server_system(&self) -> anyhow::Result<String> {
         match self {
-            Self::InProcess { router, addr } => Ok(router
+            Self::InProcess { router, addr, .. } => Ok(router
                 .route(addr)
                 .ok_or_else(|| anyhow::anyhow!("{addr} unreachable"))?
                 .system
@@ -70,10 +85,12 @@ impl Conn {
         Box::pin(async move {
             let exchange = async {
                 match self {
-                    Self::InProcess { router, addr } => {
-                        let handler = router
-                            .route(addr)
-                            .ok_or_else(|| anyhow::anyhow!("{addr} unreachable"))?;
+                    Self::InProcess {
+                        router,
+                        addr,
+                        expect,
+                    } => {
+                        let handler = router.member(addr, expect.as_deref())?;
                         Ok(handler.handle(&Caller::Operator, request).await)
                     }
                     Self::Tls(conn) => conn.call(request).await,
@@ -116,12 +133,21 @@ impl Drop for Serving {
 
 impl RaftTransport {
     pub(crate) fn connect(&self, addr: &str) -> Conn {
+        self.dial(addr, None)
+    }
+
+    pub(crate) fn connect_to(&self, addr: &str, system: &str) -> Conn {
+        self.dial(addr, Some(system))
+    }
+
+    fn dial(&self, addr: &str, expect: Option<&str>) -> Conn {
         match self {
             Self::InProcess(router) => Conn::InProcess {
                 router: router.clone(),
                 addr: addr.to_owned(),
+                expect: expect.map(str::to_owned),
             },
-            Self::Tls(tls) => Conn::Tls(Box::new(tls.connect(addr))),
+            Self::Tls(tls) => Conn::Tls(Box::new(tls.connect(addr, expect))),
         }
     }
 

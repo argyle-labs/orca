@@ -256,7 +256,7 @@ impl TableSpec {
         );
         for row in rows
             .iter()
-            .filter(|row| row.len() == self.written.len() && self.holds(conn, row))
+            .filter(|row| row.len() == self.written.len() && self.holds(conn, None, row))
         {
             conn.prepare_cached(&sql)?
                 .execute(params_from_iter(values(row)))?;
@@ -264,8 +264,18 @@ impl TableSpec {
         Ok(WriteOutcome::Applied)
     }
 
-    fn holds(&self, conn: &Connection, row: &[Cell]) -> bool {
-        self.verify.is_none_or(|verify| verify(conn, &values(row)))
+    fn holds(&self, conn: &Connection, before: Option<&[Cell]>, row: &[Cell]) -> bool {
+        let fixed = before.is_none_or(|before| {
+            self.written
+                .iter()
+                .zip(before.iter().zip(row))
+                .all(|(column, (was, is))| self.mutable.contains(column) || was == is)
+        });
+        fixed
+            && self.verify.is_none_or(|verify| {
+                let before = before.map(values);
+                verify(conn, before.as_deref(), &values(row))
+            })
     }
 
     fn apply(&self, conn: &Connection, table: &str, op: &RowOp) -> rusqlite::Result<WriteOutcome> {
@@ -277,12 +287,15 @@ impl TableSpec {
             RowOp::Update { key, .. } => Some(key.clone()),
             RowOp::CompareDelete { .. } | RowOp::Delete { .. } | RowOp::Import { .. } => None,
         };
+        let before = match &key {
+            Some(key) => self.current(conn, table, key)?,
+            None => None,
+        };
         let outcome = self.apply_op(conn, table, op)?;
         if outcome == WriteOutcome::Applied
-            && self.verify.is_some()
             && let Some(key) = key
             && let Some(row) = self.current(conn, table, &key)?
-            && !self.holds(conn, &row)
+            && !self.holds(conn, before.as_deref(), &row)
         {
             return Ok(WriteOutcome::Rejected);
         }
@@ -403,7 +416,7 @@ impl ConsistentTables {
     pub fn admits(&self, conn: &Connection, table: &str, row: &[Cell]) -> bool {
         self.specs
             .get(table)
-            .is_none_or(|spec| spec.holds(conn, row))
+            .is_none_or(|spec| spec.holds(conn, None, row))
     }
 
     pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -940,6 +953,29 @@ mod tests {
         assert_eq!(tables.transact(&conn, &import)?, [WriteOutcome::Applied]);
         assert_eq!(tables.transact(&conn, &import)?, [WriteOutcome::Missing]);
         assert!(tables.import(&conn)?.is_empty());
+        let key = RowKey::of::<Credential, _>(&"cred")?;
+        assert_eq!(
+            ConsistentTables::get::<Credential>(&conn, &key)?,
+            Some(credential("ann", "work"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn an_upsert_never_changes_an_immutable_column() -> Result<()> {
+        let (conn, tables) = credentials()?;
+        tables.apply(
+            &conn,
+            &TableOp::insert_unique(&credential("ann", "laptop"))?,
+        )?;
+        assert_eq!(
+            tables.transact(&conn, &[TableOp::upsert(&credential("mallory", "laptop"))?])?,
+            [WriteOutcome::Rejected]
+        );
+        assert_eq!(
+            tables.transact(&conn, &[TableOp::upsert(&credential("ann", "work"))?])?,
+            [WriteOutcome::Applied]
+        );
         let key = RowKey::of::<Credential, _>(&"cred")?;
         assert_eq!(
             ConsistentTables::get::<Credential>(&conn, &key)?,

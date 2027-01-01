@@ -1061,6 +1061,55 @@ async fn forged_or_unsigned_passkeys_are_refused_at_apply() {
     .await;
 }
 
+fn upsert(row: &store::StoredPasskey) -> db::consistent::WriteOutcome {
+    db::consistent::Consistent::<store::StoredPasskey>::upsert(row).unwrap()
+}
+
+#[tokio::test]
+async fn a_resealed_passkey_cannot_change_its_public_key_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let original = sealed(passkey("cred", &user), 1_000);
+        assert_eq!(upsert(&original), db::consistent::WriteOutcome::Applied);
+        let mut rekeyed = original.clone();
+        rekeyed.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
+        assert_eq!(
+            upsert(&sealed(rekeyed, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(store::get("cred").unwrap(), Some(original));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_sign_count_out_of_range_or_jumping_is_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut row = passkey("cred", &user);
+        row.sign_count = 10;
+        assert_eq!(
+            upsert(&sealed(row.clone(), 0)),
+            db::consistent::WriteOutcome::Applied
+        );
+        for count in [i64::from(u32::MAX) + 1, -1, 10 + 1_000_001] {
+            let mut bad = row.clone();
+            bad.sign_count = count;
+            assert_eq!(
+                upsert(&sealed(bad, 0)),
+                db::consistent::WriteOutcome::Rejected,
+                "sign_count {count}"
+            );
+        }
+        row.sign_count = 10 + 1_000_000;
+        assert_eq!(
+            upsert(&sealed(row, 0)),
+            db::consistent::WriteOutcome::Applied
+        );
+    })
+    .await;
+}
+
 #[test]
 fn passkey_finishes_route_to_the_member_that_began_them() {
     let args = serde_json::json!({ "ceremony": "member-a.c1" });

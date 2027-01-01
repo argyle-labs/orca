@@ -141,6 +141,11 @@ impl ConsistentStore {
         self.node.status()
     }
 
+    #[must_use]
+    pub fn addr(&self) -> &str {
+        self.node.addr()
+    }
+
     pub fn set_reads(&self, policy: ReadPolicy) {
         *self.reads.locked() = policy;
     }

@@ -254,10 +254,20 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
                 quote! {
                     fn __consistent_verify(
                         conn: &#crate_path::rusqlite::Connection,
+                        before: ::std::option::Option<&[#crate_path::rusqlite::types::Value]>,
                         row: &[#crate_path::rusqlite::types::Value],
                     ) -> bool {
+                        let before = match before {
+                            ::std::option::Option::Some(before) => {
+                                match ::db::consistent::row_of::<#ty>(conn, before) {
+                                    ::std::result::Result::Ok(before) => ::std::option::Option::Some(before),
+                                    ::std::result::Result::Err(_) => return false,
+                                }
+                            }
+                            ::std::option::Option::None => ::std::option::Option::None,
+                        };
                         ::db::consistent::row_of::<#ty>(conn, row)
-                            .is_ok_and(|row| #check(conn, &row))
+                            .is_ok_and(|row| #check(conn, before.as_ref(), &row))
                     }
                 },
                 quote! { ::std::option::Option::Some(__consistent_verify) },

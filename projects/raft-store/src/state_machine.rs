@@ -39,6 +39,7 @@ const INTERNAL: [(&str, &[&str]); 3] = [
 ];
 const CURRENT_SNAPSHOT: &str = "current-snapshot.json";
 const APPLY_CHUNK: usize = 256;
+const SNAPSHOT_BATCH: i64 = 512;
 
 #[derive(Debug, Clone)]
 pub(crate) struct StateMachine {
@@ -274,7 +275,7 @@ impl Writer {
         }
         Ok(RaftSnapshot {
             meta: current.meta,
-            snapshot: SnapshotFile::Stored(current.file),
+            snapshot: SnapshotFile(current.file),
         })
     }
 
@@ -291,10 +292,7 @@ impl Writer {
     }
 
     fn tables(&self) -> Vec<(&'static str, &'static [&'static str])> {
-        INTERNAL
-            .into_iter()
-            .chain(self.tables.snapshot_tables())
-            .collect()
+        snapshot_tables(&self.tables)
     }
 
     fn export(&self, file: &Path) -> anyhow::Result<()> {
@@ -313,85 +311,180 @@ impl Writer {
         Ok(copied?)
     }
 
-    fn restore(&mut self, incoming: &[SnapshotTable]) -> anyhow::Result<()> {
-        let tables = self.tables();
-        let tx = self.conn.transaction()?;
-        for (table, columns) in &tables {
-            let rows = incoming
-                .iter()
-                .find(|t| t.name == *table)
-                .map(|t| t.rows.as_slice())
-                .unwrap_or_default();
-            tx.execute_batch(&format!("DELETE FROM main.{table}"))?;
+    fn attached<T>(
+        conn: &Connection,
+        file: &Path,
+        work: impl FnOnce(&Connection) -> anyhow::Result<T>,
+    ) -> anyhow::Result<T> {
+        conn.execute("ATTACH DATABASE ?1 AS snap", [file.to_string_lossy()])?;
+        let done = work(conn);
+        conn.execute_batch("DETACH DATABASE snap")?;
+        done
+    }
+
+    fn replace_from_snap(&self, conn: &Connection) -> anyhow::Result<()> {
+        for (table, columns) in self.tables() {
+            let list = columns.join(", ");
+            conn.execute_batch(&format!("DELETE FROM main.{table}"))?;
             let insert = format!(
-                "INSERT INTO main.{table} ({}) VALUES ({})",
-                columns.join(", "),
+                "INSERT INTO main.{table} ({list}) VALUES ({})",
                 (1..=columns.len())
                     .map(|i| format!("?{i}"))
                     .collect::<Vec<_>>()
                     .join(", ")
             );
-            for row in rows
-                .iter()
-                .filter(|row| row.len() == columns.len() && self.tables.admits(&tx, table, row))
-            {
-                tx.prepare_cached(&insert)?
-                    .execute(rusqlite::params_from_iter(
-                        row.iter().cloned().map(rusqlite::types::Value::from),
-                    ))?;
+            let mut read = conn.prepare(&format!("SELECT {list} FROM snap.{table}"))?;
+            let mut rows = read.query([])?;
+            while let Some(row) = rows.next()? {
+                let cells = (0..columns.len())
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i).map(Cell::from))
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                if self.tables.admits(conn, table, &cells) {
+                    conn.prepare_cached(&insert)?
+                        .execute(rusqlite::params_from_iter(
+                            cells.into_iter().map(rusqlite::types::Value::from),
+                        ))?;
+                }
             }
         }
-        tx.commit()?;
         Ok(())
     }
 
-    fn install_snapshot(&mut self, meta: &SnapshotMeta, incoming: &SnapshotFile) -> io::Result<()> {
-        let SnapshotFile::Received(bytes) = incoming else {
-            return Err(io_error("a stored snapshot is never installed"));
-        };
-        let tables: Vec<SnapshotTable> = serde_json::from_slice(bytes).map_err(io_error)?;
-        self.restore(&tables).map_err(io_error)?;
+    fn restore(&self, file: &Path) -> anyhow::Result<()> {
+        Self::attached(&self.conn, file, |conn| {
+            conn.execute_batch("BEGIN IMMEDIATE")?;
+            match self.replace_from_snap(conn) {
+                Ok(()) => Ok(conn.execute_batch("COMMIT")?),
+                Err(e) => {
+                    conn.execute_batch("ROLLBACK")?;
+                    Err(e)
+                }
+            }
+        })
+    }
+
+    fn install_snapshot(&mut self, meta: &SnapshotMeta, incoming: &Path) -> io::Result<()> {
+        self.restore(incoming).map_err(io_error)?;
         self.tables.applied(&self.conn, self.tables.names());
         self.last_applied = meta.last_log_id;
         self.membership.clone_from(&meta.last_membership);
         let path = snapshot_path(&self.dir, meta);
-        let tmp = path.with_extension("tmp");
-        self.export(&tmp).map_err(io_error)?;
-        rename_durable(&tmp, &path)?;
+        rename_durable(incoming, &path)?;
         self.make_current(meta.clone(), path).map(drop)
+    }
+
+    fn stage_begin(&self, file: &Path) -> anyhow::Result<()> {
+        if file.exists() {
+            std::fs::remove_file(file)?;
+        }
+        Self::attached(&self.conn, file, |conn| {
+            self.tables().into_iter().try_for_each(|(table, columns)| {
+                Ok(conn.execute_batch(&format!(
+                    "CREATE TABLE snap.{table} AS SELECT {} FROM main.{table} WHERE 0",
+                    columns.join(", ")
+                ))?)
+            })
+        })
+    }
+
+    fn stage_rows(&self, file: &Path, batch: &SnapshotTable) -> anyhow::Result<()> {
+        let columns = self
+            .tables()
+            .into_iter()
+            .find(|(table, _)| *table == batch.name)
+            .map(|(_, columns)| columns)
+            .ok_or_else(|| anyhow::anyhow!("snapshot names unknown table {}", batch.name))?;
+        let insert = format!(
+            "INSERT INTO snap.{} ({}) VALUES ({})",
+            batch.name,
+            columns.join(", "),
+            (1..=columns.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        Self::attached(&self.conn, file, |conn| {
+            for row in batch.rows.iter().filter(|row| row.len() == columns.len()) {
+                conn.prepare_cached(&insert)?
+                    .execute(rusqlite::params_from_iter(
+                        row.iter().cloned().map(rusqlite::types::Value::from),
+                    ))?;
+            }
+            Ok(())
+        })
     }
 }
 
+fn snapshot_tables(tables: &ConsistentTables) -> Vec<(&'static str, &'static [&'static str])> {
+    INTERNAL
+        .into_iter()
+        .chain(tables.snapshot_tables())
+        .collect()
+}
+
+fn read_batch(
+    conn: &Connection,
+    tables: &[(&'static str, &'static [&'static str])],
+    file: &Path,
+    table: usize,
+    after: i64,
+) -> anyhow::Result<Option<(SnapshotTable, usize, i64)>> {
+    Writer::attached(conn, file, |conn| {
+        for (at, (name, columns)) in tables.iter().enumerate().skip(table) {
+            let from = if at == table { after } else { 0 };
+            let mut read = conn.prepare(&format!(
+                "SELECT rowid, {} FROM snap.{name} WHERE rowid > ?1 ORDER BY rowid LIMIT ?2",
+                columns.join(", ")
+            ))?;
+            let mut rows = read.query(params![from, SNAPSHOT_BATCH])?;
+            let mut batch = Vec::new();
+            let mut last = from;
+            while let Some(row) = rows.next()? {
+                last = row.get(0)?;
+                batch.push(
+                    (1..=columns.len())
+                        .map(|i| row.get::<_, rusqlite::types::Value>(i).map(Cell::from))
+                        .collect::<rusqlite::Result<Vec<_>>>()?,
+                );
+            }
+            if !batch.is_empty() {
+                let next = SnapshotTable {
+                    name: (*name).to_owned(),
+                    rows: batch,
+                };
+                return Ok(Some((next, at, last)));
+            }
+        }
+        Ok(None)
+    })
+}
+
 impl StateMachine {
-    pub(crate) async fn wire(&self, snapshot: &SnapshotFile) -> anyhow::Result<Vec<u8>> {
-        let path = match snapshot {
-            SnapshotFile::Received(bytes) => return Ok(bytes.to_vec()),
-            SnapshotFile::Stored(path) => path,
-        };
-        let writer = self.writer.lock().await;
-        let conn = &writer.conn;
-        conn.execute("ATTACH DATABASE ?1 AS snap", [path.to_string_lossy()])?;
-        let read = writer
-            .tables()
-            .into_iter()
-            .map(|(table, columns)| {
-                let rows = conn
-                    .prepare(&format!("SELECT {} FROM snap.{table}", columns.join(", ")))?
-                    .query_map([], |row| {
-                        (0..columns.len())
-                            .map(|i| row.get::<_, rusqlite::types::Value>(i).map(Cell::from))
-                            .collect::<rusqlite::Result<Vec<_>>>()
-                    })?
-                    .collect::<rusqlite::Result<Vec<_>>>()?;
-                Ok(SnapshotTable {
-                    name: table.to_owned(),
-                    rows,
-                })
-            })
-            .collect::<anyhow::Result<Vec<_>>>();
-        conn.execute_batch("DETACH DATABASE snap")?;
-        drop(writer);
-        Ok(serde_json::to_vec(&read?)?)
+    pub(crate) async fn stage_begin(&self, file: &Path) -> anyhow::Result<()> {
+        self.writer.lock().await.stage_begin(file)
+    }
+
+    pub(crate) async fn stage_rows(
+        &self,
+        file: &Path,
+        batch: &SnapshotTable,
+    ) -> anyhow::Result<()> {
+        self.writer.lock().await.stage_rows(file, batch)
+    }
+
+    pub(crate) async fn batch(
+        &self,
+        file: &Path,
+        table: usize,
+        after: i64,
+    ) -> anyhow::Result<Option<(SnapshotTable, usize, i64)>> {
+        read_batch(
+            &*self.reader.lock().await,
+            &snapshot_tables(&self.tables),
+            file,
+            table,
+            after,
+        )
     }
 }
 
@@ -436,7 +529,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         meta: &SnapshotMeta,
         snapshot: SnapshotFile,
     ) -> io::Result<()> {
-        self.writer.lock().await.install_snapshot(meta, &snapshot)
+        self.writer.lock().await.install_snapshot(meta, &snapshot.0)
     }
 
     async fn get_current_snapshot(&mut self) -> io::Result<Option<RaftSnapshot>> {
@@ -448,7 +541,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             .clone()
             .map(|current| RaftSnapshot {
                 meta: current.meta,
-                snapshot: SnapshotFile::Stored(current.file),
+                snapshot: SnapshotFile(current.file),
             }))
     }
 }
@@ -529,23 +622,32 @@ mod tests {
         tx.commit()?;
         drop(writer);
         let snapshot = state.writer.lock().await.build_snapshot()?;
-        let SnapshotFile::Stored(file) = &snapshot.snapshot else {
-            anyhow::bail!("a built snapshot is stored");
+        let count = |plain: Connection| {
+            plain.query_row("SELECT count(*) FROM probe_entries", [], |r| {
+                r.get::<_, i64>(0)
+            })
         };
-        let plain = Connection::open(file)?;
-        assert!(
-            plain
-                .query_row("SELECT count(*) FROM probe_entries", [], |r| r
-                    .get::<_, i64>(0))
-                .is_err()
-        );
-        let wire: Vec<SnapshotTable> =
-            serde_json::from_slice(&state.wire(&snapshot.snapshot).await?)?;
-        let probe = wire
+        let unreadable = |file: &Path| Connection::open(file).and_then(count);
+        let file = &snapshot.snapshot.0;
+        assert!(unreadable(file).is_err());
+        let mut sent = Vec::new();
+        let (mut table, mut after) = (0, 0);
+        while let Some((batch, at, last)) = state.batch(file, table, after).await? {
+            (table, after) = (at, last);
+            sent.push(batch);
+        }
+        let probe = sent
             .iter()
             .find(|t| t.name == "probe_entries")
-            .context("probe table in snapshot")?;
+            .context("probe rows in the snapshot")?;
         assert_eq!(probe.rows.len(), 1);
+        let staged = dir.path().join("staged.db");
+        state.stage_begin(&staged).await?;
+        for batch in &sent {
+            state.stage_rows(&staged, batch).await?;
+        }
+        assert!(unreadable(&staged).is_err());
+        assert!(state.batch(&staged, 0, 0).await?.is_some());
         Ok(())
     }
 }

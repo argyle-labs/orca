@@ -63,10 +63,11 @@ impl RaftTls {
         self
     }
 
-    pub(crate) fn connect(&self, addr: &str) -> TlsConn {
+    pub(crate) fn connect(&self, addr: &str, expect: Option<&str>) -> TlsConn {
         TlsConn {
             connector: self.connector.clone(),
             addr: addr.to_owned(),
+            expect: expect.map(str::to_owned),
             stream: None,
             last_used: Instant::now(),
         }
@@ -94,6 +95,7 @@ impl RaftTls {
 pub(crate) struct TlsConn {
     connector: TlsConnector,
     addr: String,
+    expect: Option<String>,
     stream: Option<TlsStream<TcpStream>>,
     last_used: Instant,
 }
@@ -153,17 +155,10 @@ impl TlsConn {
     }
 
     pub(crate) async fn server_system(&self) -> anyhow::Result<String> {
-        let stream = self.dial().await?;
-        let leaf = stream
-            .get_ref()
-            .1
-            .peer_certificates()
-            .and_then(<[_]>::first)
-            .context("raft peer presented no mesh server certificate")?;
-        pki::mesh_server_identity(leaf)?.context("raft peer cert names no mesh system")
+        server_system(&self.connect_tls().await?)
     }
 
-    async fn dial(&self) -> anyhow::Result<TlsStream<TcpStream>> {
+    async fn connect_tls(&self) -> anyhow::Result<TlsStream<TcpStream>> {
         let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr))
             .await
             .with_context(|| format!("connect {} timed out", self.addr))??;
@@ -171,6 +166,29 @@ impl TlsConn {
         let sni = ServerName::try_from(pki::MESH_SERVER_SAN)?.to_owned();
         Ok(self.connector.connect(sni, tcp).await?)
     }
+
+    async fn dial(&self) -> anyhow::Result<TlsStream<TcpStream>> {
+        let stream = self.connect_tls().await?;
+        if let Some(expected) = &self.expect {
+            let presented = server_system(&stream)?;
+            anyhow::ensure!(
+                presented == *expected,
+                "{} presents the mesh certificate of {presented}, not its member {expected}",
+                self.addr
+            );
+        }
+        Ok(stream)
+    }
+}
+
+fn server_system(stream: &TlsStream<TcpStream>) -> anyhow::Result<String> {
+    let leaf = stream
+        .get_ref()
+        .1
+        .peer_certificates()
+        .and_then(<[_]>::first)
+        .context("raft peer presented no mesh server certificate")?;
+    pki::mesh_server_identity(leaf)?.context("raft peer cert names no mesh system")
 }
 
 fn peer_closed(stream: &TlsStream<TcpStream>) -> bool {
@@ -454,7 +472,7 @@ mod tests {
             server.acceptor,
             received_by_server,
         ));
-        let mut conn = client.connect(&addr);
+        let mut conn = client.connect(&addr, None);
         assert!(matches!(
             conn.call(RaftRequest::Status).await?,
             RaftResponse::Done
@@ -524,7 +542,7 @@ mod tests {
     async fn connection_closed_by_the_server_while_idle_is_redialed() -> anyhow::Result<()> {
         let close_idle_after = Duration::from_millis(50);
         let (_pki, client, addr, accepted, serving) = idle_closing_server(close_idle_after).await?;
-        let mut conn = client.connect(&addr);
+        let mut conn = client.connect(&addr, None);
         assert!(matches!(
             conn.call(RaftRequest::Status).await?,
             RaftResponse::Done
@@ -542,7 +560,7 @@ mod tests {
     #[tokio::test]
     async fn failed_write_on_an_idle_connection_redials() -> anyhow::Result<()> {
         let (_pki, client, addr, accepted, serving) = idle_closing_server(IDLE_TIMEOUT).await?;
-        let mut conn = client.connect(&addr);
+        let mut conn = client.connect(&addr, None);
         assert!(matches!(
             conn.call(RaftRequest::Status).await?,
             RaftResponse::Done

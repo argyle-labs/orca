@@ -139,10 +139,19 @@ impl StoredPasskey {
     }
 }
 
-fn seal_holds(conn: &rusqlite::Connection, row: &StoredPasskey) -> bool {
-    row.seal_message().is_ok_and(|message| {
-        orca::replicate_table::seal_holds(conn, &row.sealed_by, &message, &row.seal)
-    })
+const MAX_SIGN_COUNT_STEP: i64 = 1_000_000;
+
+fn seal_holds(
+    conn: &rusqlite::Connection,
+    before: Option<&StoredPasskey>,
+    row: &StoredPasskey,
+) -> bool {
+    let counted = (0..=i64::from(u32::MAX)).contains(&row.sign_count)
+        && before.is_none_or(|before| row.sign_count <= before.sign_count + MAX_SIGN_COUNT_STEP);
+    counted
+        && row.seal_message().is_ok_and(|message| {
+            orca::replicate_table::seal_holds(conn, &row.sealed_by, &message, &row.seal)
+        })
 }
 
 pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {

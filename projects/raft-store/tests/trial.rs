@@ -106,6 +106,7 @@ fn peer_pki(root: &Path, peer: &str) -> Result<PathBuf> {
     if !dir.exists() {
         copy_dir(&root.join("pki"), &dir)?;
         pki::reissue_mesh_client_cert(&dir, peer)?;
+        pki::reissue_mesh_server_cert(&dir, peer)?;
     }
     Ok(dir)
 }

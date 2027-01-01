@@ -52,7 +52,11 @@ pub fn run_apply_hooks(conn: &::rusqlite::Connection, table: &str) {
     }
 }
 
-pub type VerifyFn = fn(&::rusqlite::Connection, &[::rusqlite::types::Value]) -> bool;
+pub type VerifyFn = fn(
+    &::rusqlite::Connection,
+    Option<&[::rusqlite::types::Value]>,
+    &[::rusqlite::types::Value],
+) -> bool;
 
 #[derive(Debug, Clone, Copy)]
 pub struct ConsistentTable {

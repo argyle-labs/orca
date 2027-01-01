@@ -483,3 +483,32 @@ async fn a_tampered_grant_row_is_refused_at_apply() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn a_resealed_link_or_grant_cannot_change_its_anchor_or_envelope_at_apply() {
+    in_db(async {
+        let link = link_row("link");
+        db::consistent::Consistent::<super::rows::LinkRow>::insert(&link).unwrap();
+        let mut moved = link.clone();
+        moved.anchor = serde_json::to_string(&anchor("evil", 9)).unwrap();
+        let moved = super::rows::sealed_link(&member_pki(), moved).unwrap();
+        assert_eq!(
+            db::consistent::Consistent::<super::rows::LinkRow>::upsert(&moved).unwrap(),
+            db::consistent::WriteOutcome::Rejected
+        );
+        let grant = grant_row("grant");
+        db::consistent::Consistent::<super::rows::GrantRow>::insert(&grant).unwrap();
+        let mut swapped = grant;
+        swapped.signed_grant = serde_json::to_string(&linked().outbound.unwrap()).unwrap();
+        let swapped = super::rows::sealed_grant(&member_pki(), swapped).unwrap();
+        assert_eq!(
+            db::consistent::Consistent::<super::rows::GrantRow>::upsert(&swapped).unwrap(),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(
+            db::consistent::Consistent::<super::rows::LinkRow>::get(&"link").unwrap(),
+            Some(link)
+        );
+    })
+    .await;
+}
