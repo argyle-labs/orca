@@ -378,7 +378,11 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
     let declared = (!verbs.is_empty()).then(|| {
         quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*], step_up [#(#step_up),*], second_factor [#(#second_factor),*], delete_options [#delete_options]);)
     });
-    let watched = (!watch.is_empty()).then(|| quote!(#registry::__orca_watch!(#ty = #name);));
+    let listed = verbs.iter().any(|v| *v == "list" || *v == "federated_list");
+    let inferred_watch = (listed && watch.is_empty())
+        .then(|| quote!(impl #registry::contract::resource::Watchable for #ty {}));
+    let watchable = listed || !watch.is_empty();
+    let watched = watchable.then(|| quote!(#registry::__orca_watch!(#ty = #name);));
     let subs = attr.subs.iter().map(
         |Sub {
              name: sub,
@@ -398,7 +402,7 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
         },
     );
     let federated = attr.federated.then(|| {
-        let watch = if watch.is_empty() {
+        let watch = if !watchable {
             quote!(None)
         } else {
             quote!(Some(#registry::federation::watch::<#ty>))
@@ -411,6 +415,7 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
     });
     quote! {
         #declared
+        #inferred_watch
         #watched
         #federated
         #(#subs)*

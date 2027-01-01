@@ -1,3 +1,4 @@
+pub mod capabilities;
 mod erased;
 pub mod ownership;
 pub mod secret_args;

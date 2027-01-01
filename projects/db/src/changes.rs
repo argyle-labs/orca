@@ -1,30 +1,18 @@
-use std::sync::OnceLock;
-
 use tokio::sync::broadcast;
 
 pub const MERGED: &str = "*";
-
-const WRITE_NOTIFY_CAPACITY: usize = 256;
-
-fn write_notify_sender() -> &'static broadcast::Sender<&'static str> {
-    static SENDER: OnceLock<broadcast::Sender<&'static str>> = OnceLock::new();
-    SENDER.get_or_init(|| {
-        let (tx, _rx) = broadcast::channel(WRITE_NOTIFY_CAPACITY);
-        tx
-    })
-}
 
 pub fn notify_write(entity: &'static str) {
     announce(entity);
 }
 
 pub(crate) fn announce(entity: &'static str) {
-    drop(write_notify_sender().send(entity));
+    contract::resource::writes::announce(entity);
 }
 
 #[must_use]
 pub fn subscribe() -> broadcast::Receiver<&'static str> {
-    write_notify_sender().subscribe()
+    contract::resource::writes::subscribe()
 }
 
 #[derive(Debug)]

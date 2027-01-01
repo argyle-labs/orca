@@ -383,7 +383,56 @@ impl<T: Clone + Send> ChangeFeed for BroadcastChanges<T> {
 }
 
 pub trait Watchable: Resource {
-    fn changes() -> Box<dyn ChangeFeed>;
+    fn changes() -> Box<dyn ChangeFeed> {
+        writes::every_write()
+    }
+}
+
+pub mod writes {
+    use super::ChangeFeed;
+
+    #[cfg(feature = "in-process")]
+    const CAPACITY: usize = 256;
+
+    #[cfg(feature = "in-process")]
+    fn sender() -> &'static tokio::sync::broadcast::Sender<&'static str> {
+        static SENDER: std::sync::OnceLock<tokio::sync::broadcast::Sender<&'static str>> =
+            std::sync::OnceLock::new();
+        SENDER.get_or_init(|| tokio::sync::broadcast::channel(CAPACITY).0)
+    }
+
+    #[cfg(feature = "in-process")]
+    pub fn announce(entity: &'static str) {
+        drop(sender().send(entity));
+    }
+
+    #[cfg(feature = "in-process")]
+    #[must_use]
+    pub fn subscribe() -> tokio::sync::broadcast::Receiver<&'static str> {
+        sender().subscribe()
+    }
+
+    #[cfg(feature = "in-process")]
+    #[must_use]
+    pub fn every_write() -> Box<dyn ChangeFeed> {
+        Box::new(super::BroadcastChanges(subscribe()))
+    }
+
+    #[cfg(not(feature = "in-process"))]
+    #[must_use]
+    pub fn every_write() -> Box<dyn ChangeFeed> {
+        Box::new(Closed)
+    }
+
+    #[cfg(not(feature = "in-process"))]
+    struct Closed;
+
+    #[cfg(not(feature = "in-process"))]
+    impl ChangeFeed for Closed {
+        fn next(&mut self) -> utils::BoxFuture<'_, super::ChangeSignal> {
+            Box::pin(async { super::ChangeSignal::Closed })
+        }
+    }
 }
 
 pub trait WatchSnapshots<T>: Send {

@@ -947,6 +947,7 @@ pub struct RestRoute {
     pub needs: crate::Needs,
     pub schemas: fn(&mut SchemaGenerator) -> (Schema, Schema),
     pub call: RestCall,
+    pub data_mutation: bool,
 }
 
 inventory::collect!(RestRoute);
@@ -1139,6 +1140,7 @@ pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> Rest
         needs: crate::Needs::of::<T>(),
         schemas: route_schemas::<T>,
         call: rest_call::<T>,
+        data_mutation: T::DATA_MUTATION,
     }
 }
 
@@ -1965,7 +1967,7 @@ mod tests {
     #[orca_macros::object(
         description = "A test lamp.",
         resource = "lamp",
-        verbs(list, get, patch),
+        verbs(list, get, patch, watch),
         sub(flashes = LampFlash),
         sublist(glows = LampGlows),
         subget(shades = LampShade),
@@ -2359,6 +2361,16 @@ mod tests {
             Some(contract::ErrorKind::Unauthorized)
         );
         assert_eq!(frames.received.len(), 1);
+    }
+
+    #[test]
+    fn every_list_is_watchable() {
+        for route in rest_routes().filter(|r| matches!(r.method, Method::List) && !r.item) {
+            if route.tool.ends_with(".list") && route.tool.matches('.').count() == 1 {
+                assert!(watch_route(route.path).is_some(), "{} is not watchable", route.tool);
+            }
+        }
+        assert!(watch_route("/v1/bulb").is_some());
     }
 
     #[orca_macros::object(args, description = "Why a lamp is flashed.")]
