@@ -41,11 +41,7 @@ fn bytes(n: u64) -> String {
 }
 
 fn when(ms: i64) -> String {
-    Timestamp::from_unix_millis(ms).map_or_else(String::new, |t| {
-        let stamp = t.to_rfc3339();
-        let minute = stamp.get(11..16).unwrap_or_default();
-        format!("{} {minute} UTC", t.date())
-    })
+    Timestamp::from_unix_millis(ms).map_or_else(String::new, |t| t.to_rfc3339())
 }
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim)]
@@ -390,7 +386,7 @@ pub(crate) fn secrets(list: &[auth::secrets::OrcaSecret]) -> SeamPage {
                         txt(&x.source),
                         RowParts {
                             status: Some(status(
-                                &format!("updated {}", x.updated_at.date()),
+                                &format!("updated {}", x.updated_at.to_rfc3339()),
                                 Tone::Neutral,
                             )),
                             ..RowParts::default()

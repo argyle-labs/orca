@@ -273,13 +273,7 @@ fn proxmox_fixture_matches_surface_codegen() {
     let dir = fixture_dir();
     let raw = std::fs::read_to_string(dir.join("proxmox.openapi.json")).unwrap();
     let extra = assert_golden(&raw, "proxmox", Some(&proxmox_lists(&dir)));
-    assert_eq!(
-        extra,
-        BTreeSet::from([
-            "proxmox.delete_delete_rule_cluster_firewall_groups_group_pos".to_owned(),
-            "proxmox.get_vm_config_nodes_node_qemu_vmid_config".to_owned(),
-        ])
-    );
+    assert!(extra.is_empty(), "{extra:?}");
 }
 
 #[test]

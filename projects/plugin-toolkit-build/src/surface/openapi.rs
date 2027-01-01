@@ -413,6 +413,20 @@ fn classify_optional_value(
             vec![],
         ));
     }
+    if let syn::Type::Reference(r) = inner
+        && let Some(rendered) = rendered_local_type(&r.elem, locals)
+    {
+        let mut seeds = Vec::new();
+        collect_types_idents_in_ty(&r.elem, &mut seeds);
+        return Some((
+            field(
+                name,
+                &format!("Option<{rendered}>"),
+                &format!("args.{name}.as_ref()"),
+            ),
+            seeds,
+        ));
+    }
     if let Some(rendered) = rendered_local_type(inner, locals) {
         let mut seeds = Vec::new();
         collect_types_idents_in_ty(inner, &mut seeds);
@@ -1045,6 +1059,18 @@ mod tests {
         );
         assert_eq!(p.call_expr, "args.kind");
         assert_eq!(seeds, vec!["Vm".to_owned()]);
+    }
+
+    #[test]
+    fn classify_option_ref_to_constrained_newtype() {
+        let (p, seeds) =
+            classify("snapshot", &ty("Option<&'a types::Snapshot>"), &locals()).unwrap();
+        assert!(
+            p.field_decl
+                .contains("Option<crate :: generated :: types :: Snapshot>")
+        );
+        assert_eq!(p.call_expr, "args.snapshot.as_ref()");
+        assert_eq!(seeds, vec!["Snapshot".to_owned()]);
     }
 
     #[test]
