@@ -40,6 +40,7 @@ enum BlankValue {
     #[default]
     Keep,
     Clear,
+    Null,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq)]
@@ -78,6 +79,7 @@ impl Parse for FieldOptions {
             let key: Ident = input.parse()?;
             match key.to_string().as_str() {
                 "clear_empty" => options.blank = BlankValue::Clear,
+                "clear" => options.blank = BlankValue::Null,
                 "trim" => options.whitespace = PatchWhitespace::Trim,
                 "only" => options.presence = PatchPresence::ChangesOnly,
                 "description" => options.description = Some(value(input)?),
@@ -86,7 +88,7 @@ impl Parse for FieldOptions {
                 _ => {
                     return Err(syn::Error::new_spanned(
                         key,
-                        "expected `clear_empty`, `trim`, `only`, `description`, `parse` or `value_delimiter`",
+                        "expected `clear`, `clear_empty`, `trim`, `only`, `description`, `parse` or `value_delimiter`",
                     ));
                 }
             }
@@ -161,9 +163,9 @@ fn checked(field: &SpecField) -> syn::Result<()> {
     if field
         .patch
         .as_ref()
-        .is_some_and(|p| p.blank == BlankValue::Clear && !field.optional)
+        .is_some_and(|p| p.blank != BlankValue::Keep && !field.optional)
     {
-        return refuse("`patch(clear_empty)` needs an `Option` field");
+        return refuse("`patch(clear)` and `patch(clear_empty)` need an `Option` field");
     }
     if field
         .required
@@ -238,11 +240,16 @@ impl PatchTarget<'_> {
         optional: bool,
     ) -> TokenStream2 {
         let (ident, vis, ty) = (&field.ident, self.vis, &field.ty);
-        let ty: Type = if optional && !field.optional {
+        let nulled = optional && options.blank == BlankValue::Null;
+        let ty: Type = if nulled || (optional && !field.optional) {
             parse_quote! { Option<#ty> }
         } else {
             ty.clone()
         };
+        let present = nulled.then(|| {
+            let present = format!("{}::patch::present", self.krate).replace(' ', "");
+            quote! { #[serde(deserialize_with = #present)] }
+        });
         let arg = options.arg();
         let mut orca: Vec<TokenStream2> = Vec::new();
         if optional {
@@ -258,6 +265,7 @@ impl PatchTarget<'_> {
         quote! {
             #arg
             #orca_attr
+            #present
             #vis #ident: #ty
         }
     }
@@ -282,7 +290,7 @@ impl PatchTarget<'_> {
                 }
             },
             (true, BlankValue::Keep) => quote! { ::core::option::Option::Some(#value) },
-            (false, BlankValue::Keep | BlankValue::Clear) => value,
+            (_, BlankValue::Null) | (false, BlankValue::Keep | BlankValue::Clear) => value,
         };
         quote! {
             if let ::core::option::Option::Some(value) = self.#ident {
@@ -524,6 +532,25 @@ mod tests {
     }
 
     #[test]
+    fn a_clear_field_takes_null_to_clear_it() {
+        let out = expanded(
+            quote! { patch(name = ThingChanges, description = "Thing fields to set.") },
+            quote! {
+                pub struct Thing {
+                    #[orca(optional, patch(clear))]
+                    pub note: Option<u16>,
+                }
+            },
+        );
+        assert!(!out.contains("compile_error"), "{out}");
+        assert!(
+            out.contains("pub note : Option < Option < u16 > >"),
+            "{out}"
+        );
+        assert!(out.contains("patch::present"), "{out}");
+    }
+
+    #[test]
     fn required_falls_back_to_the_field_description() {
         let out = expanded(
             quote! {
@@ -587,7 +614,7 @@ mod tests {
                 }
             },
         );
-        assert!(cleared.contains("needs an `Option` field"), "{cleared}");
+        assert!(cleared.contains("need an `Option` field"), "{cleared}");
         let unclaimed = expanded(
             quote! {},
             quote! {

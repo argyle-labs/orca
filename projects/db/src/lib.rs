@@ -772,14 +772,30 @@ fn apply_up(conn: &Connection, m: &Migration) -> Result<()> {
     Ok(())
 }
 
+const PLAIN_HEADER: &[u8; 16] = b"SQLite format 3\0";
+
+fn is_plain_sqlite(path: &Path) -> Result<bool> {
+    use std::io::Read;
+    let mut header = [0u8; 16];
+    let read = std::fs::File::open(path)?.read(&mut header)?;
+    Ok(read == header.len() && &header == PLAIN_HEADER)
+}
+
 fn back_up_before(conn: &Connection, m: &Migration) -> Result<()> {
     let Some(db) = conn.path().filter(|p| !p.is_empty()) else {
         return Ok(());
     };
-    let backup = format!("{db}.before-{}-{}", m.version, m.slug);
-    conn.execute("VACUUM INTO ?1", [&backup])?;
+    let live = Path::new(db);
+    let backup = std::path::PathBuf::from(format!("{db}.before-{}-{}", m.version, m.slug));
+    let mut copy = if is_plain_sqlite(live)? {
+        Connection::open(&backup)?
+    } else {
+        connect_keyed(&backup, &db_key_path(live), legacy_key_path().as_deref())?
+    };
+    snapshot::copy_pages(conn, &mut copy, snapshot::BACKUP_BUSY_DEADLINE)?;
     tracing::info!(
-        "backed up {db} to {backup} before irreversible migration {}",
+        "backed up {db} to {} before irreversible migration {}",
+        backup.display(),
         m.version
     );
     Ok(())
@@ -2282,6 +2298,35 @@ mod registry_tests {
             .query_row("SELECT x FROM kept", [], |r| r.get(0))
             .unwrap();
         assert_eq!(kept, 7);
+    }
+
+    #[test]
+    fn an_encrypted_database_backs_up_under_the_same_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        let conn = open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE sealed (x); INSERT INTO sealed VALUES (9);")
+            .unwrap();
+        let rebuild = Migration {
+            version: 43,
+            slug: "sealed_rebuild".to_owned(),
+            up: format!("-- {}\nSELECT 1;\n", schema::BACKED_UP_FIRST),
+            down: None,
+        };
+        back_up_before(&conn, &rebuild).unwrap();
+        let backup = dir.path().join("orca.db.before-43-sealed_rebuild");
+        assert!(!is_plain_sqlite(&backup).unwrap());
+        let unkeyed = Connection::open(&backup).unwrap();
+        assert!(
+            unkeyed
+                .query_row("SELECT x FROM sealed", [], |r| r.get::<_, i64>(0))
+                .is_err()
+        );
+        let keyed = open(&backup).unwrap();
+        let sealed: i64 = keyed
+            .query_row("SELECT x FROM sealed", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sealed, 9);
     }
 
     #[test]
