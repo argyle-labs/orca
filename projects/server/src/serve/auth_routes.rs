@@ -407,10 +407,16 @@ pub async fn login_approval_decide(req: Request) -> Response {
     };
     match decided {
         Ok((title, body)) => html_page(title, body),
-        Err(e) => match e.downcast_ref::<contract::OrcaError>() {
-            Some(orca) => err(StatusCode::FORBIDDEN, &orca.to_string()),
-            None => internal("auth.login_approval_decide", e),
-        },
+        Err(e) => e.downcast_ref::<contract::OrcaError>().map_or_else(
+            || internal("auth.login_approval_decide", &e),
+            |orca| {
+                err(
+                    StatusCode::from_u16(orca.kind.http_status())
+                        .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR),
+                    &orca.message,
+                )
+            },
+        ),
     }
 }
 
@@ -661,6 +667,164 @@ mod tests {
                 ))
                 .is_none()
             );
+        })
+        .await;
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    fn approval_request(
+        method: &str,
+        uri: &str,
+        form: Option<String>,
+        user_id: Option<&str>,
+    ) -> Request {
+        let mut builder = Request::builder()
+            .method(method)
+            .uri(uri)
+            .header("sec-fetch-site", "same-origin");
+        if form.is_some() {
+            builder = builder.header(
+                header::CONTENT_TYPE,
+                utils::mime::ContentType::Form.as_str(),
+            );
+        }
+        with_session(
+            builder
+                .body(form.map_or_else(axum::body::Body::empty, axum::body::Body::from))
+                .unwrap(),
+            user_id,
+        )
+    }
+
+    fn approval_decision(code: &str, csrf: &str, decision: &str) -> String {
+        format!("code={code}&csrf={csrf}&decision={decision}")
+    }
+
+    fn pending_code() -> String {
+        auth::login_approval::open(
+            auth::login_approval::LoginClient::Cli,
+            auth::login_approval::APPROVAL_TTL,
+        )
+        .unwrap()
+        .0
+    }
+
+    async fn decided_status(
+        code: &str,
+        csrf: &str,
+        decision: &str,
+        user: &str,
+    ) -> (StatusCode, String) {
+        let resp = login_approval_decide(approval_request(
+            "POST",
+            auth::login_approval::APPROVE_PATH,
+            Some(approval_decision(code, csrf, decision)),
+            Some(user),
+        ))
+        .await;
+        let status = resp.status();
+        (status, body_string(resp).await)
+    }
+
+    #[tokio::test]
+    async fn the_approval_page_sends_a_signed_out_browser_to_sign_in_first() {
+        let db_path = scratch_db_path("approve-signed-out");
+        let cleanup = db_path.clone();
+        db::with_db_path(db_path, async move {
+            let code = pending_code();
+            let resp = login_approval_page(&approval_request(
+                "GET",
+                &format!("{}?code={code}", auth::login_approval::APPROVE_PATH),
+                None,
+                None,
+            ));
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                resp.headers()[header::LOCATION],
+                format!("/signin?next=%2Fsignin%2Fapprove%3Fcode%3D{code}").as_str()
+            );
+        })
+        .await;
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn the_approval_page_shows_the_code_and_the_asking_client() {
+        let db_path = scratch_db_path("approve-page");
+        let cleanup = db_path.clone();
+        db::with_db_path(db_path, async move {
+            let code = pending_code();
+            let resp = login_approval_page(&approval_request(
+                "GET",
+                &format!("{}?code={code}", auth::login_approval::APPROVE_PATH),
+                None,
+                Some("u1"),
+            ));
+            assert_eq!(resp.status(), StatusCode::OK);
+            let html = body_string(resp).await;
+            assert!(html.contains(&code), "{html}");
+            assert!(
+                html.contains("the orca CLI asks to sign in as carol"),
+                "{html}"
+            );
+            assert!(html.contains(&approval_csrf("s1", &code)), "{html}");
+        })
+        .await;
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn allowing_approves_once_and_a_second_answer_conflicts() {
+        let db_path = scratch_db_path("approve-allow");
+        let cleanup = db_path.clone();
+        db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            let user = seed_user(&conn, "carol", "password1", "member");
+            let code = pending_code();
+            let csrf = approval_csrf("s1", &code);
+            let (status, html) = decided_status(&code, &csrf, ALLOW, &user).await;
+            assert_eq!(status, StatusCode::OK, "{html}");
+            assert!(html.contains("Sign-in approved"), "{html}");
+            assert!(auth::login_approval::pending(&code).unwrap().is_none());
+            let (again, _) = decided_status(&code, &csrf, DENY, &user).await;
+            assert_eq!(again, StatusCode::CONFLICT);
+        })
+        .await;
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn denying_answers_without_a_session() {
+        let db_path = scratch_db_path("approve-deny");
+        let cleanup = db_path.clone();
+        db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            let user = seed_user(&conn, "carol", "password1", "member");
+            let code = pending_code();
+            let (status, html) =
+                decided_status(&code, &approval_csrf("s1", &code), DENY, &user).await;
+            assert_eq!(status, StatusCode::OK, "{html}");
+            assert!(html.contains("Sign-in denied"), "{html}");
+        })
+        .await;
+        std::fs::remove_file(cleanup).ok();
+    }
+
+    #[tokio::test]
+    async fn a_bad_csrf_token_is_forbidden_and_an_unknown_code_is_not_found() {
+        let db_path = scratch_db_path("approve-refuse");
+        let cleanup = db_path.clone();
+        db::with_db_path(db_path, async move {
+            let conn = db::open_default().unwrap();
+            let user = seed_user(&conn, "carol", "password1", "member");
+            let code = pending_code();
+            let (forged, _) = decided_status(&code, &"0".repeat(64), ALLOW, &user).await;
+            assert_eq!(forged, StatusCode::FORBIDDEN);
+            assert!(auth::login_approval::pending(&code).unwrap().is_some());
+            let unknown = "ZZZZ-ZZZZ";
+            let (missing, _) =
+                decided_status(unknown, &approval_csrf("s1", unknown), ALLOW, &user).await;
+            assert_eq!(missing, StatusCode::NOT_FOUND);
         })
         .await;
         std::fs::remove_file(cleanup).ok();

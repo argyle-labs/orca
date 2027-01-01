@@ -1,4 +1,3 @@
-use std::io::Write as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,13 +10,19 @@ use rand::Rng;
 use crate::signin::{OrcaSession, SessionDraft, SessionKind, SessionUser};
 
 pub const APPROVE_PATH: &str = "/signin/approve";
-const APPROVAL_TTL: Duration = Duration::from_mins(5);
+pub const APPROVAL_TTL: Duration = Duration::from_mins(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_PENDING: usize = 16;
 const CODE_HALF: usize = 4;
 const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-#[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca::object(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "The client asking for a sign-in by approval."
+)]
 pub enum LoginClient {
     Cli,
     Mcp,
@@ -75,16 +80,19 @@ impl LoginApproval {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ApprovalPrompt {
+#[orca::object(
+    description = "A sign-in waiting for approval: open `url` in a signed-in browser and approve it if it shows `code`."
+)]
+pub struct LoginApprovalPrompt {
     pub url: String,
+    #[orca(description = "Pass it back as `code` to wait for the answer.")]
     pub code: String,
     pub client: LoginClient,
     pub expires_at: String,
 }
 
 pub trait ApprovalLauncher: Send + Sync {
-    fn launch(&self, prompt: &ApprovalPrompt) -> Result<()>;
+    fn launch(&self, prompt: &LoginApprovalPrompt) -> Result<()>;
 }
 
 #[derive(Clone)]
@@ -108,16 +116,7 @@ const fn opener() -> &'static str {
 }
 
 impl ApprovalLauncher for Browser {
-    fn launch(&self, prompt: &ApprovalPrompt) -> Result<()> {
-        if prompt.client == LoginClient::Cli {
-            writeln!(
-                std::io::stderr(),
-                "Approve this sign-in at {}\nCode: {} (expires {})",
-                prompt.url,
-                prompt.code,
-                prompt.expires_at
-            )?;
-        }
+    fn launch(&self, prompt: &LoginApprovalPrompt) -> Result<()> {
         let status = utils::command::new(opener())
             .arg(&prompt.url)
             .stdin(std::process::Stdio::null())
@@ -171,7 +170,7 @@ pub fn prune() -> Result<()> {
     Ok(())
 }
 
-fn open(client: LoginClient, ttl: Duration) -> Result<(String, LoginApproval)> {
+pub fn open(client: LoginClient, ttl: Duration) -> Result<(String, LoginApproval)> {
     prune()?;
     if LoginApprovals::all()?.len() >= MAX_PENDING {
         return Err(OrcaError::rate_limited("too many sign-in approvals are waiting").into());
@@ -214,7 +213,19 @@ fn decided(id: &str, state: LoginApprovalState, grant: Option<(&str, &str)>) -> 
 }
 
 fn unknown() -> anyhow::Error {
-    OrcaError::not_found("this sign-in request is unknown, expired or already answered").into()
+    OrcaError::not_found("no sign-in request has this code").into()
+}
+
+fn settled() -> anyhow::Error {
+    OrcaError::conflict("this sign-in request expired or was already answered").into()
+}
+
+fn answerable(code: &str) -> Result<LoginApproval> {
+    let row = LoginApprovals::get(&code_hash(code))?.ok_or_else(unknown)?;
+    if row.state != LoginApprovalState::Pending || row.expired() {
+        return Err(settled());
+    }
+    Ok(row)
 }
 
 fn second_factor_settled(approver_session: &str, user_id: &str, role: &str) -> Result<()> {
@@ -234,7 +245,7 @@ fn second_factor_settled(approver_session: &str, user_id: &str, role: &str) -> R
 }
 
 pub fn approve(code: &str, approver_session: &str, user_id: &str) -> Result<()> {
-    let row = pending(code)?.ok_or_else(unknown)?;
+    let row = answerable(code)?;
     let user = Db::process()
         .read(|conn| identities::users::find_by_id(conn, user_id))?
         .filter(|u| !u.disabled)
@@ -254,16 +265,16 @@ pub fn approve(code: &str, approver_session: &str, user_id: &str) -> Result<()> 
         Some((&user.id, &sid)),
     )? {
         Db::process().write(|conn| crate::sessions::revoke(conn, &sid, &now.to_rfc3339()))?;
-        return Err(unknown());
+        return Err(settled());
     }
     tracing::info!(target: "audit", user_id = %user.id, client = ?row.client, "sign-in approved");
     Ok(())
 }
 
 pub fn deny(code: &str) -> Result<()> {
-    let row = pending(code)?.ok_or_else(unknown)?;
+    let row = answerable(code)?;
     if !decided(&row.id, LoginApprovalState::Denied, None)? {
-        return Err(unknown());
+        return Err(settled());
     }
     tracing::info!(target: "audit", client = ?row.client, "sign-in denied");
     Ok(())
@@ -300,12 +311,12 @@ async fn approved_session(id: &str) -> Result<LoginApproval> {
     loop {
         let row = LoginApprovals::get(&id)?.ok_or_else(unknown)?;
         match row.state {
-            LoginApprovalState::Approved => return consumed(id)?.ok_or_else(unknown),
+            LoginApprovalState::Approved => return consumed(id)?.ok_or_else(settled),
             LoginApprovalState::Denied => {
                 LoginApprovals::delete(&id)?;
                 return Err(OrcaError::forbidden("the sign-in was denied").into());
             }
-            LoginApprovalState::Consumed => return Err(unknown()),
+            LoginApprovalState::Consumed => return Err(settled()),
             LoginApprovalState::Pending if row.expired() => {
                 LoginApprovals::delete(&id)?;
                 return Err(OrcaError::unauthorized("the sign-in request expired").into());
@@ -315,15 +326,19 @@ async fn approved_session(id: &str) -> Result<LoginApproval> {
     }
 }
 
-pub(crate) async fn sign_in_within(ctx: &ToolCtx, ttl: Duration) -> Result<OrcaSession> {
+pub(crate) fn start_within(
+    ctx: &ToolCtx,
+    declared: Option<LoginClient>,
+    ttl: Duration,
+) -> Result<OrcaSession> {
     Db::process().read(|conn| crate::signin::host_sign_in_allowed(conn, ctx))?;
-    let client = LoginClient::of(ctx);
+    let client = declared.unwrap_or_else(|| LoginClient::of(ctx));
     let (code, row) = open(client, ttl)?;
-    let prompt = ApprovalPrompt {
+    let prompt = LoginApprovalPrompt {
         url: approve_url(ctx, &code),
         code,
         client,
-        expires_at: row.expires_at.clone(),
+        expires_at: row.expires_at,
     };
     let launcher = ctx
         .service::<Launcher>()
@@ -331,7 +346,23 @@ pub(crate) async fn sign_in_within(ctx: &ToolCtx, ttl: Duration) -> Result<OrcaS
     if let Err(e) = launcher.0.launch(&prompt) {
         tracing::warn!(error = %e, url = %prompt.url, "could not open the approval page; open it by hand");
     }
-    let approved = approved_session(&row.id).await?;
+    ctx.reply_header("cache-control", "no-store".to_owned());
+    let mut session = crate::signin::signed_in(
+        SessionKind::Host,
+        SessionUser {
+            user_id: "",
+            username: "",
+            role: contract::roles::RoleName::Any.as_str(),
+        },
+    )?;
+    session.expires_at = Some(prompt.expires_at.clone());
+    session.approval = Some(prompt);
+    Ok(session)
+}
+
+pub(crate) async fn wait(ctx: &ToolCtx, code: &str) -> Result<OrcaSession> {
+    Db::process().read(|conn| crate::signin::host_sign_in_allowed(conn, ctx))?;
+    let approved = approved_session(&code_hash(code)).await?;
     let (Some(user_id), Some(sid)) = (approved.user_id, approved.session_id) else {
         return Err(OrcaError::internal("an approved sign-in lost its session").into());
     };
@@ -354,8 +385,11 @@ pub(crate) async fn sign_in_within(ctx: &ToolCtx, ttl: Duration) -> Result<OrcaS
     Ok(session)
 }
 
-pub async fn sign_in(ctx: &ToolCtx) -> Result<OrcaSession> {
-    sign_in_within(ctx, APPROVAL_TTL).await
+pub async fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> Result<OrcaSession> {
+    match draft.code.as_deref() {
+        Some(code) => wait(ctx, code).await,
+        None => start_within(ctx, draft.approval_client, APPROVAL_TTL),
+    }
 }
 
 #[cfg(test)]
@@ -420,11 +454,11 @@ mod tests {
 
     struct Double {
         answer: Answer,
-        seen: Mutex<Vec<ApprovalPrompt>>,
+        seen: Mutex<Vec<LoginApprovalPrompt>>,
     }
 
     impl ApprovalLauncher for Double {
-        fn launch(&self, prompt: &ApprovalPrompt) -> Result<()> {
+        fn launch(&self, prompt: &LoginApprovalPrompt) -> Result<()> {
             self.seen.lock().unwrap().push(prompt.clone());
             (self.answer)(&prompt.code);
             Ok(())
@@ -437,8 +471,24 @@ mod tests {
             seen: Mutex::new(Vec::new()),
         });
         let mut ctx = ToolCtx::new(Arc::new(Config::under(h.dir.path())));
-        ctx.register_service(Launcher(Arc::clone(&double) as Arc<dyn ApprovalLauncher>));
+        let launcher: Arc<dyn ApprovalLauncher> = Arc::<Double>::clone(&double);
+        ctx.register_service(Launcher(launcher));
         (ctx, double)
+    }
+
+    async fn start_and_wait(
+        ctx: &ToolCtx,
+        declared: Option<LoginClient>,
+        ttl: Duration,
+    ) -> Result<OrcaSession> {
+        let started = start_within(ctx, declared, ttl)?;
+        assert!(started.user_id.is_empty());
+        let prompt = started.approval.unwrap();
+        assert_eq!(
+            started.expires_at.as_deref(),
+            Some(prompt.expires_at.as_str())
+        );
+        wait(ctx, &prompt.code).await
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -452,7 +502,9 @@ mod tests {
             &h,
             Box::new(move |code| approve(code, &approver, &uid).unwrap()),
         );
-        let session = sign_in_within(&ctx, APPROVAL_TTL).await.unwrap();
+        let session = start_and_wait(&ctx, Some(LoginClient::Mcp), APPROVAL_TTL)
+            .await
+            .unwrap();
         assert_eq!(session.kind, SessionKind::Host);
         assert_eq!(session.user_id, user);
         let stored = std::fs::read_to_string(h.dir.path().join("session")).unwrap();
@@ -473,7 +525,7 @@ mod tests {
             assert_eq!(mode & 0o777, 0o600);
         }
         let prompt = double.seen.lock().unwrap().first().cloned().unwrap();
-        assert_eq!(prompt.client, LoginClient::Cli);
+        assert_eq!(prompt.client, LoginClient::Mcp);
         assert!(
             prompt
                 .url
@@ -486,7 +538,7 @@ mod tests {
         let h = fixture();
         seed_user();
         let (ctx, _) = ctx_with(&h, Box::new(|code| deny(code).unwrap()));
-        let err = sign_in_within(&ctx, APPROVAL_TTL).await.unwrap_err();
+        let err = start_and_wait(&ctx, None, APPROVAL_TTL).await.unwrap_err();
         assert!(err.to_string().contains("denied"), "{err}");
         assert!(!h.dir.path().join("session").exists());
         assert!(LoginApprovals::all().unwrap().is_empty());
@@ -503,7 +555,9 @@ mod tests {
                 assert!(approve(code, &browser, &user).is_err());
             }),
         );
-        let err = sign_in_within(&ctx, Duration::ZERO).await.unwrap_err();
+        let err = start_and_wait(&ctx, None, Duration::ZERO)
+            .await
+            .unwrap_err();
         assert!(err.to_string().contains("expired"), "{err}");
         assert!(!h.dir.path().join("session").exists());
     }
@@ -522,6 +576,8 @@ mod tests {
                 .iter()
                 .all(|r| !r.id.contains(&normalized(&code)))
         );
+        assert_eq!(row.client, LoginClient::Mcp);
+        assert!(approve("ZZZZ-ZZZZ", &browser, &user).is_err());
         approve(&code, &browser, &user).unwrap();
         assert!(approve(&code, &browser, &user).is_err());
         assert!(deny(&code).is_err());

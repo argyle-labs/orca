@@ -69,6 +69,7 @@ async fn login(h: &Fixture, username: &str, password: &str) -> anyhow::Result<Or
             phase: None,
             ceremony: None,
             credential: None,
+            approval_client: None,
         },
         &make_ctx(h),
     )
@@ -212,6 +213,7 @@ async fn host_sign_in_is_refused_from_another_machine() {
             phase: None,
             ceremony: None,
             credential: None,
+            approval_client: None,
         },
         &ctx,
     )

@@ -99,6 +99,11 @@ pub struct OrcaSession {
         description = "A `passkey` sign-in's `begin`: the ceremony to finish; the user fields are empty."
     )]
     pub challenge: Option<crate::passkeys::PasskeyChallenge>,
+    #[orca(
+        optional,
+        description = "A `host` sign-in's start: where to approve it and the code to match; the user fields are empty."
+    )]
+    pub approval: Option<crate::login_approval::LoginApprovalPrompt>,
 }
 
 #[orca::object(
@@ -129,7 +134,7 @@ pub struct SessionKey {
     args,
     no_debug,
     no_default,
-    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `host` without them asks for approval in a signed-in browser and waits for it; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`; `passkey` takes `phase`, and on `finish` `ceremony` and `credential`."
+    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `host` without them starts an approval in a signed-in browser (naming `approvalClient`) and returns `approval`, and `host` with that `code` waits for the answer; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`; `passkey` takes `phase`, and on `finish` `ceremony` and `credential`."
 )]
 pub struct SessionDraft {
     #[arg(long, value_enum)]
@@ -191,6 +196,12 @@ pub struct SessionDraft {
         description = "The browser's reply to `navigator.credentials.get`."
     )]
     pub credential: Option<crate::passkeys::PasskeyCredential>,
+    #[arg(long, value_enum)]
+    #[orca(
+        optional,
+        description = "The client starting a `host` sign-in by approval, shown on the approval page."
+    )]
+    pub approval_client: Option<crate::login_approval::LoginClient>,
 }
 
 impl std::fmt::Debug for SessionDraft {
@@ -481,6 +492,7 @@ pub(crate) fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Res
         profile: None,
         second_factor_enrollment: SecondFactorEnrollment::Settled,
         challenge: None,
+        approval: None,
     })
 }
 
@@ -990,7 +1002,7 @@ impl Resource for OrcaSession {
                 ));
             }
             let value = if crate::login_approval::asks_for_approval(&draft) {
-                crate::login_approval::sign_in(ctx).await?
+                crate::login_approval::sign_in(&draft, ctx).await?
             } else {
                 sign_in(&draft, ctx)?
             };
