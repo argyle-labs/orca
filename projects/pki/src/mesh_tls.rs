@@ -1,7 +1,8 @@
 use anyhow::{Context, Result};
 use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, ServerConfig};
-use rustls_pemfile::certs;
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex as StdMutex};
 use tracing::{info, warn};
@@ -162,11 +163,11 @@ impl HotReloadClientVerifier {
         let mut roots = rustls::RootCertStore::empty();
         if mesh.exists() {
             let cur_ca = std::fs::read_to_string(&mesh).context("read current mesh CA cert")?;
-            for der in certs(&mut cur_ca.as_bytes()) {
+            for der in CertificateDer::pem_slice_iter(cur_ca.as_bytes()) {
                 roots.add(der.context("parsing current mesh CA cert")?)?;
             }
             if let Ok(prev) = std::fs::read_to_string(crate::mesh_ca_previous_cert_path(pki_dir)) {
-                for der in certs(&mut prev.as_bytes()) {
+                for der in CertificateDer::pem_slice_iter(prev.as_bytes()) {
                     roots.add(der.context("parsing previous mesh CA cert")?)?;
                 }
             }
@@ -214,8 +215,8 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
 
     fn verify_client_cert(
         &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
         now: rustls::pki_types::UnixTime,
     ) -> Result<rustls::server::danger::ClientCertVerified, rustls::Error> {
         self.current()
@@ -225,7 +226,7 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
     fn verify_tls12_signature(
         &self,
         message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
+        cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         self.current().verify_tls12_signature(message, cert, dss)
@@ -234,7 +235,7 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
     fn verify_tls13_signature(
         &self,
         message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
+        cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         self.current().verify_tls13_signature(message, cert, dss)
@@ -339,7 +340,7 @@ mod tests {
 
         let client_pem =
             std::fs::read_to_string(crate::mesh_client_cert_path(pki.path())).expect("read");
-        let client_der = certs(&mut client_pem.as_bytes())
+        let client_der = CertificateDer::pem_slice_iter(client_pem.as_bytes())
             .next()
             .expect("one cert")
             .expect("der");
@@ -353,7 +354,7 @@ mod tests {
 
         let boot_pem =
             std::fs::read_to_string(crate::bootstrap_cert_path(pki.path())).expect("read");
-        let boot_der = certs(&mut boot_pem.as_bytes())
+        let boot_der = CertificateDer::pem_slice_iter(boot_pem.as_bytes())
             .next()
             .expect("one cert")
             .expect("der");
@@ -377,7 +378,7 @@ mod tests {
         let verifier = HotReloadClientVerifier::new(pki.path()).expect("verifier");
         let client_pem =
             std::fs::read_to_string(crate::mesh_client_cert_path(pki.path())).expect("read");
-        let client_der = certs(&mut client_pem.as_bytes())
+        let client_der = CertificateDer::pem_slice_iter(client_pem.as_bytes())
             .next()
             .expect("one cert")
             .expect("der");
@@ -415,7 +416,7 @@ mod tests {
         crate::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
         let client_pem =
             std::fs::read_to_string(crate::mesh_client_cert_path(pki.path())).expect("read");
-        let client_der = certs(&mut client_pem.as_bytes())
+        let client_der = CertificateDer::pem_slice_iter(client_pem.as_bytes())
             .next()
             .expect("one cert")
             .expect("der");

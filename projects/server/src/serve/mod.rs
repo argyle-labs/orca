@@ -103,7 +103,7 @@ fn register_dev_process(dev_parent_pid: Option<u32>) {
     }
 }
 
-async fn shut_down_gracefully(handle: &axum_server::Handle) {
+async fn shut_down_gracefully(handle: &axum_server::Handle<SocketAddr>) {
     info!("[orca] shutting down");
     system::periodic::shutdown();
     handle.graceful_shutdown(Some(Duration::from_secs(1)));
@@ -385,8 +385,8 @@ async fn wait_out_dev_session(
 }
 
 async fn graceful_daemon_stop(
-    tls_handle: &axum_server::Handle,
-    plain_handle: &axum_server::Handle,
+    tls_handle: &axum_server::Handle<SocketAddr>,
+    plain_handle: &axum_server::Handle<SocketAddr>,
 ) -> ServeOutcome {
     info!("[orca] daemon shutting down");
     system::periodic::shutdown();

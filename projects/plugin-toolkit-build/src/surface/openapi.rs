@@ -413,6 +413,20 @@ fn classify_optional_value(
             vec![],
         ));
     }
+    if let syn::Type::Reference(r) = inner
+        && let Some(rendered) = rendered_local_type(&r.elem, locals)
+    {
+        let mut seeds = Vec::new();
+        collect_types_idents_in_ty(&r.elem, &mut seeds);
+        return Some((
+            field(
+                name,
+                &format!("Option<{rendered}>"),
+                &format!("args.{name}.as_ref()"),
+            ),
+            seeds,
+        ));
+    }
     if let Some(rendered) = rendered_local_type(inner, locals) {
         let mut seeds = Vec::new();
         collect_types_idents_in_ty(inner, &mut seeds);
