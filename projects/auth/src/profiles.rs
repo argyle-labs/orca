@@ -65,14 +65,14 @@ fn caller_id(ctx: &ToolCtx) -> anyhow::Result<String> {
 }
 
 fn of_user(conn: &Connection, user_id: &str) -> anyhow::Result<Vec<OrcaProfile>> {
-    let active = namespace::profiles::get_active(conn, user_id)?;
-    namespace::profiles::list_for_user(conn, user_id)?
+    let active = namespace::profiles::get_active(user_id)?;
+    namespace::profiles::list_for_user(user_id)?
         .into_iter()
         .map(|row| {
             let access = if row.owner_user_id == user_id {
                 ProfileAccess::Owner
             } else {
-                namespace::profiles::role_for_user(conn, &row.id, user_id)?
+                namespace::profiles::role_for_user(&row.id, user_id)?
                     .and_then(|r| ProfileAccess::parse(&r).ok())
                     .unwrap_or(ProfileAccess::Unknown)
             };
@@ -157,15 +157,13 @@ impl Resource for OrcaProfile {
             }
             let id = Id::mint();
             db::pool::Db::process().write(|conn| {
-                if namespace::profiles::get_by_owner_and_name(conn, &user_id, &name)?.is_some() {
+                if namespace::profiles::get_by_owner_and_name(&user_id, &name)?.is_some() {
                     return Err(OrcaError::conflict(format!(
                         "you already have a profile named `{name}`"
                     ))
                     .into());
                 }
-                namespace::profiles::create(
-                    conn,
-                    id.as_str(),
+                namespace::profiles::create(id.as_str(),
                     &name,
                     &user_id,
                     draft.description.as_deref(),
@@ -195,9 +193,7 @@ impl Resource for OrcaProfile {
                 ));
             }
             db::pool::Db::process().write(|conn| {
-                namespace::profiles::update(
-                    conn,
-                    key.id.as_str(),
+                namespace::profiles::update(key.id.as_str(),
                     changes.name.as_deref(),
                     changes.description.as_deref(),
                 )
@@ -221,7 +217,7 @@ impl Resource for OrcaProfile {
                 ));
             }
             db::pool::Db::process()
-                .write(|conn| namespace::profiles::delete(conn, key.id.as_str()).map(drop))?;
+                .write(|_| namespace::profiles::delete(key.id.as_str()).map(drop))?;
             tracing::info!(target: "audit", user_id = %user_id, profile = %key.id, "profile delete");
             Ok(Mutation::Applied { value: current })
         })

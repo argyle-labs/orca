@@ -457,10 +457,10 @@ fn tokens_of(
 }
 
 fn profiles_of(conn: &Connection, user_id: &str) -> anyhow::Result<Vec<UserProfile>> {
-    namespace::profiles::list_for_user(conn, user_id)?
+    namespace::profiles::list_for_user(user_id)?
         .into_iter()
         .map(|row| {
-            let access = namespace::profiles::role_for_user(conn, &row.id, user_id)?
+            let access = namespace::profiles::role_for_user(&row.id, user_id)?
                 .map_or(ProfileAccess::Unknown, |r| {
                     ProfileAccess::parse(&r).unwrap_or(ProfileAccess::Unknown)
                 });
@@ -697,10 +697,10 @@ fn set_profiles(
     user_id: &str,
     grants: &[UserProfileGrant],
 ) -> anyhow::Result<()> {
-    let current = namespace::profiles::list_for_user(conn, user_id)?;
+    let current = namespace::profiles::list_for_user(user_id)?;
     for row in current.iter().filter(|row| row.owner_user_id != user_id) {
         if !grants.iter().any(|g| g.profile_id.as_str() == row.id) {
-            namespace::profiles::unshare(conn, &row.id, user_id)?;
+            namespace::profiles::unshare(&row.id, user_id)?;
         }
     }
     for grant in grants {
@@ -714,7 +714,7 @@ fn set_profiles(
                 ));
             }
         };
-        let owner = namespace::profiles::get(conn, grant.profile_id.as_str())?
+        let owner = namespace::profiles::get(grant.profile_id.as_str())?
             .ok_or_else(|| {
                 OrcaError::invalid_field(
                     "profiles",
@@ -723,7 +723,7 @@ fn set_profiles(
             })?
             .owner_user_id;
         if owner != user_id {
-            namespace::profiles::share(conn, grant.profile_id.as_str(), user_id, access)?;
+            namespace::profiles::share(grant.profile_id.as_str(), user_id, access)?;
         }
     }
     Ok(())

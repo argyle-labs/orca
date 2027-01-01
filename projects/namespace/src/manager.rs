@@ -1,5 +1,4 @@
 use anyhow::{Result, anyhow};
-use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -40,8 +39,6 @@ pub enum NamespaceError {
     PermissionDenied { user: String, namespace: String },
     #[error("name '{0}' already taken for this owner")]
     NameTaken(String),
-    #[error("invalid role: {0}")]
-    InvalidRole(String),
     #[error(transparent)]
     Other(#[from] anyhow::Error),
 }
@@ -153,18 +150,17 @@ impl NamespaceManager {
 
     pub fn create(
         &self,
-        conn: &Connection,
         owner_user_id: &str,
         name: &str,
         description: Option<&str>,
     ) -> Result<Namespace, NamespaceError> {
-        if let Some(_existing) = crate::profiles::get_by_owner_and_name(conn, owner_user_id, name)
+        if let Some(_existing) = crate::profiles::get_by_owner_and_name(owner_user_id, name)
             .map_err(NamespaceError::Other)?
         {
             return Err(NamespaceError::NameTaken(name.to_owned()));
         }
         let id = utils::id::new();
-        let row = crate::profiles::create(conn, &id, name, owner_user_id, description)
+        let row = crate::profiles::create(&id, name, owner_user_id, description)
             .map_err(NamespaceError::Other)?;
         let profile = Namespace::from_row(row, &self.namespaces_root);
         profile.ensure_dirs().map_err(NamespaceError::Other)?;
@@ -174,18 +170,17 @@ impl NamespaceManager {
 
     pub fn get(
         &self,
-        conn: &Connection,
         namespace_id: &str,
         requesting_user_id: &str,
     ) -> Result<Namespace, NamespaceError> {
-        let access = self.access(conn, namespace_id, requesting_user_id)?;
+        let access = self.access(namespace_id, requesting_user_id)?;
         if !access.can_read() {
             return Err(NamespaceError::PermissionDenied {
                 user: requesting_user_id.to_owned(),
                 namespace: namespace_id.to_owned(),
             });
         }
-        let row = crate::profiles::get(conn, namespace_id)
+        let row = crate::profiles::get(namespace_id)
             .map_err(NamespaceError::Other)?
             .ok_or_else(|| NamespaceError::NotFound(namespace_id.to_owned()))?;
         Ok(Namespace::from_row(row, &self.namespaces_root))
@@ -193,35 +188,25 @@ impl NamespaceManager {
 
     pub fn get_by_owner_and_name(
         &self,
-        conn: &Connection,
         owner_user_id: &str,
         name: &str,
     ) -> Result<Option<Namespace>, NamespaceError> {
-        let row = crate::profiles::get_by_owner_and_name(conn, owner_user_id, name)
+        let row = crate::profiles::get_by_owner_and_name(owner_user_id, name)
             .map_err(NamespaceError::Other)?;
         Ok(row.map(|r| Namespace::from_row(r, &self.namespaces_root)))
     }
 
-    pub fn list_for_user(
-        &self,
-        conn: &Connection,
-        user_id: &str,
-    ) -> Result<Vec<Namespace>, NamespaceError> {
-        let rows = crate::profiles::list_for_user(conn, user_id).map_err(NamespaceError::Other)?;
+    pub fn list_for_user(&self, user_id: &str) -> Result<Vec<Namespace>, NamespaceError> {
+        let rows = crate::profiles::list_for_user(user_id).map_err(NamespaceError::Other)?;
         Ok(rows
             .into_iter()
             .map(|r| Namespace::from_row(r, &self.namespaces_root))
             .collect())
     }
 
-    pub fn access(
-        &self,
-        conn: &Connection,
-        namespace_id: &str,
-        user_id: &str,
-    ) -> Result<Access, NamespaceError> {
-        let role = crate::profiles::role_for_user(conn, namespace_id, user_id)
-            .map_err(NamespaceError::Other)?;
+    pub fn access(&self, namespace_id: &str, user_id: &str) -> Result<Access, NamespaceError> {
+        let role =
+            crate::profiles::role_for_user(namespace_id, user_id).map_err(NamespaceError::Other)?;
         Ok(match role.as_deref() {
             Some("owner") => Access::Owner,
             Some("viewer") => Access::Viewer,
@@ -232,19 +217,18 @@ impl NamespaceManager {
 
     pub fn update(
         &self,
-        conn: &Connection,
         namespace_id: &str,
         requesting_user_id: &str,
         edit: NamespaceEdit<'_>,
     ) -> Result<(), NamespaceError> {
-        let access = self.access(conn, namespace_id, requesting_user_id)?;
+        let access = self.access(namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
                 user: requesting_user_id.to_owned(),
                 namespace: namespace_id.to_owned(),
             });
         }
-        if !crate::profiles::update(conn, namespace_id, edit.name, edit.description)
+        if !crate::profiles::update(namespace_id, edit.name, edit.description)
             .map_err(NamespaceError::Other)?
         {
             return Err(NamespaceError::NotFound(namespace_id.to_owned()));
@@ -254,18 +238,17 @@ impl NamespaceManager {
 
     pub fn delete(
         &self,
-        conn: &Connection,
         namespace_id: &str,
         requesting_user_id: &str,
     ) -> Result<(), NamespaceError> {
-        let access = self.access(conn, namespace_id, requesting_user_id)?;
+        let access = self.access(namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
                 user: requesting_user_id.to_owned(),
                 namespace: namespace_id.to_owned(),
             });
         }
-        if !crate::profiles::delete(conn, namespace_id).map_err(NamespaceError::Other)? {
+        if !crate::profiles::delete(namespace_id).map_err(NamespaceError::Other)? {
             return Err(NamespaceError::NotFound(namespace_id.to_owned()));
         }
         let dir = self.namespaces_root.join(namespace_id);
@@ -277,12 +260,11 @@ impl NamespaceManager {
 
     pub fn share(
         &self,
-        conn: &Connection,
         namespace_id: &str,
         requesting_user_id: &str,
         grant: NamespaceGrant<'_>,
     ) -> Result<(), NamespaceError> {
-        let access = self.access(conn, namespace_id, requesting_user_id)?;
+        let access = self.access(namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
                 user: requesting_user_id.to_owned(),
@@ -294,152 +276,128 @@ impl NamespaceManager {
                 "cannot share with self (you are the owner)"
             )));
         }
-        crate::profiles::share(conn, namespace_id, grant.user_id, grant.role.as_str())
+        crate::profiles::share(namespace_id, grant.user_id, grant.role.as_str())
             .map_err(NamespaceError::Other)?;
         Ok(())
     }
 
     pub fn unshare(
         &self,
-        conn: &Connection,
         namespace_id: &str,
         requesting_user_id: &str,
         with_user_id: &str,
     ) -> Result<bool, NamespaceError> {
-        let access = self.access(conn, namespace_id, requesting_user_id)?;
+        let access = self.access(namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
                 user: requesting_user_id.to_owned(),
                 namespace: namespace_id.to_owned(),
             });
         }
-        crate::profiles::unshare(conn, namespace_id, with_user_id).map_err(NamespaceError::Other)
+        crate::profiles::unshare(namespace_id, with_user_id).map_err(NamespaceError::Other)
     }
 
     pub fn list_shares(
         &self,
-        conn: &Connection,
         namespace_id: &str,
         requesting_user_id: &str,
     ) -> Result<Vec<(String, Role)>, NamespaceError> {
-        let access = self.access(conn, namespace_id, requesting_user_id)?;
+        let access = self.access(namespace_id, requesting_user_id)?;
         if !access.can_admin() {
             return Err(NamespaceError::PermissionDenied {
                 user: requesting_user_id.to_owned(),
                 namespace: namespace_id.to_owned(),
             });
         }
-        let rows =
-            crate::profiles::list_shares(conn, namespace_id).map_err(NamespaceError::Other)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let role = Role::parse(&row.role)
-                .map_err(|_| NamespaceError::InvalidRole(row.role.clone()))?;
-            out.push((row.user_id, role));
-        }
-        Ok(out)
+        let rows = crate::profiles::list_shares(namespace_id).map_err(NamespaceError::Other)?;
+        Ok(rows
+            .into_iter()
+            .map(|row| (row.user_id, row.role))
+            .collect())
     }
 
-    pub fn set_active(
-        &self,
-        conn: &Connection,
-        user_id: &str,
-        namespace_id: &str,
-    ) -> Result<(), NamespaceError> {
-        let access = self.access(conn, namespace_id, user_id)?;
+    pub fn set_active(&self, user_id: &str, namespace_id: &str) -> Result<(), NamespaceError> {
+        let access = self.access(namespace_id, user_id)?;
         if !access.can_read() {
             return Err(NamespaceError::PermissionDenied {
                 user: user_id.to_owned(),
                 namespace: namespace_id.to_owned(),
             });
         }
-        crate::profiles::set_active(conn, user_id, namespace_id).map_err(NamespaceError::Other)?;
+        crate::profiles::set_active(user_id, namespace_id).map_err(NamespaceError::Other)?;
         Ok(())
     }
 
-    pub fn resolve_active(
-        &self,
-        conn: &Connection,
-        user_id: &str,
-    ) -> Result<Option<Namespace>, NamespaceError> {
+    pub fn resolve_active(&self, user_id: &str) -> Result<Option<Namespace>, NamespaceError> {
         if let Some(spec) = &self.profile_override
-            && let Some(p) = self.resolve_spec(conn, user_id, spec)?
+            && let Some(p) = self.resolve_spec(user_id, spec)?
         {
             return Ok(Some(p));
         }
-        if let Some(id) =
-            crate::profiles::get_active(conn, user_id).map_err(NamespaceError::Other)?
-            && let Ok(p) = self.get(conn, &id, user_id)
+        if let Some(id) = crate::profiles::get_active(user_id).map_err(NamespaceError::Other)?
+            && let Ok(p) = self.get(&id, user_id)
         {
             return Ok(Some(p));
         }
-        Ok(self.list_for_user(conn, user_id)?.into_iter().next())
+        Ok(self.list_for_user(user_id)?.into_iter().next())
     }
 
     pub fn resolve_spec(
         &self,
-        conn: &Connection,
         requesting_user_id: &str,
         spec: &str,
     ) -> Result<Option<Namespace>, NamespaceError> {
-        if let Ok(p) = self.get(conn, spec, requesting_user_id) {
+        if let Ok(p) = self.get(spec, requesting_user_id) {
             return Ok(Some(p));
         }
-        self.get_by_owner_and_name(conn, requesting_user_id, spec)
+        self.get_by_owner_and_name(requesting_user_id, spec)
     }
 
-    pub fn ensure_default_for(
-        &self,
-        conn: &Connection,
-        owner_user_id: &str,
-    ) -> Result<Namespace, NamespaceError> {
-        if let Some(active) = self.resolve_active(conn, owner_user_id)? {
+    pub fn ensure_default_for(&self, owner_user_id: &str) -> Result<Namespace, NamespaceError> {
+        if let Some(active) = self.resolve_active(owner_user_id)? {
             return Ok(active);
         }
         let p = self.create(
-            conn,
             owner_user_id,
             "default",
             Some("Default profile created on first run"),
         )?;
-        crate::profiles::set_active(conn, owner_user_id, &p.id).map_err(NamespaceError::Other)?;
+        crate::profiles::set_active(owner_user_id, &p.id).map_err(NamespaceError::Other)?;
         Ok(p)
     }
 
     pub fn set_credential(
         &self,
-        conn: &Connection,
         namespace_id: &str,
         requesting_user_id: &str,
         credential: Credential<'_>,
     ) -> Result<(), NamespaceError> {
-        let access = self.access(conn, namespace_id, requesting_user_id)?;
+        let access = self.access(namespace_id, requesting_user_id)?;
         if !access.can_write() {
             return Err(NamespaceError::PermissionDenied {
                 user: requesting_user_id.to_owned(),
                 namespace: namespace_id.to_owned(),
             });
         }
-        crate::profile_creds::set(conn, namespace_id, credential.key, credential.value)
+        crate::profiles::set_credential(namespace_id, credential.key, credential.value)
             .map_err(NamespaceError::Other)?;
         Ok(())
     }
 
     pub fn get_credential(
         &self,
-        conn: &Connection,
         namespace_id: &str,
         requesting_user_id: &str,
         key: &str,
     ) -> Result<Option<String>, NamespaceError> {
-        let access = self.access(conn, namespace_id, requesting_user_id)?;
+        let access = self.access(namespace_id, requesting_user_id)?;
         if !access.can_read() {
             return Err(NamespaceError::PermissionDenied {
                 user: requesting_user_id.to_owned(),
                 namespace: namespace_id.to_owned(),
             });
         }
-        crate::profile_creds::get(conn, namespace_id, key).map_err(NamespaceError::Other)
+        crate::profiles::credential(namespace_id, key).map_err(NamespaceError::Other)
     }
 }
 
@@ -447,11 +405,9 @@ impl NamespaceManager {
 mod tests {
     use super::*;
 
-    fn test_conn() -> (Connection, tempfile::TempDir) {
+    fn in_db(test: impl FnOnce()) {
         let tmp = tempfile::TempDir::new().unwrap();
-        let path = tmp.path().join("test.db");
-        let conn = db::open_unencrypted(&path).expect("open_unencrypted");
-        (conn, tmp)
+        db::with_thread_db_path(&tmp.path().join("test.db"), test);
     }
 
     fn manager() -> (NamespaceManager, tempfile::TempDir) {
@@ -461,232 +417,225 @@ mod tests {
 
     #[test]
     fn create_and_get_profile() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        let p = mgr
-            .create(&conn, "alice", "homelab", Some("home stuff"))
-            .unwrap();
-        assert_eq!(p.name, "homelab");
-        assert_eq!(p.owner_user_id, "alice");
-        assert!(p.agents_dir().exists());
-        assert!(p.contexts_dir().exists());
+        in_db(|| {
+            let (mgr, _td) = manager();
+            let p = mgr.create("alice", "homelab", Some("home stuff")).unwrap();
+            assert_eq!(p.name, "homelab");
+            assert_eq!(p.owner_user_id, "alice");
+            assert!(p.agents_dir().exists());
+            assert!(p.contexts_dir().exists());
 
-        let fetched = mgr.get(&conn, &p.id, "alice").unwrap();
-        assert_eq!(fetched.id, p.id);
+            let fetched = mgr.get(&p.id, "alice").unwrap();
+            assert_eq!(fetched.id, p.id);
+        });
     }
 
     #[test]
     fn create_rejects_duplicate_name_per_owner() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        mgr.create(&conn, "alice", "homelab", None).unwrap();
-        let err = mgr.create(&conn, "alice", "homelab", None).unwrap_err();
-        assert!(matches!(err, NamespaceError::NameTaken(_)));
+        in_db(|| {
+            let (mgr, _td) = manager();
+            mgr.create("alice", "homelab", None).unwrap();
+            let err = mgr.create("alice", "homelab", None).unwrap_err();
+            assert!(matches!(err, NamespaceError::NameTaken(_)));
+        });
     }
 
     #[test]
     fn different_owners_can_have_same_name() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        mgr.create(&conn, "alice", "homelab", None).unwrap();
-        mgr.create(&conn, "bob", "homelab", None).unwrap();
+        in_db(|| {
+            let (mgr, _td) = manager();
+            mgr.create("alice", "homelab", None).unwrap();
+            mgr.create("bob", "homelab", None).unwrap();
+        });
     }
 
     #[test]
     fn get_denies_non_sharee() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        let p = mgr.create(&conn, "alice", "homelab", None).unwrap();
-        let err = mgr.get(&conn, &p.id, "bob").unwrap_err();
-        assert!(matches!(err, NamespaceError::PermissionDenied { .. }));
+        in_db(|| {
+            let (mgr, _td) = manager();
+            let p = mgr.create("alice", "homelab", None).unwrap();
+            let err = mgr.get(&p.id, "bob").unwrap_err();
+            assert!(matches!(err, NamespaceError::PermissionDenied { .. }));
+        });
     }
 
     #[test]
     fn share_grants_read_to_viewer_and_write_to_collaborator() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        let p = mgr.create(&conn, "alice", "homelab", None).unwrap();
+        in_db(|| {
+            let (mgr, _td) = manager();
+            let p = mgr.create("alice", "homelab", None).unwrap();
 
-        mgr.share(
-            &conn,
-            &p.id,
-            "alice",
-            NamespaceGrant {
-                user_id: "bob",
-                role: Role::Viewer,
-            },
-        )
-        .unwrap();
-        assert_eq!(mgr.access(&conn, &p.id, "bob").unwrap(), Access::Viewer);
-        assert!(mgr.access(&conn, &p.id, "bob").unwrap().can_read());
-        assert!(!mgr.access(&conn, &p.id, "bob").unwrap().can_write());
+            mgr.share(
+                &p.id,
+                "alice",
+                NamespaceGrant {
+                    user_id: "bob",
+                    role: Role::Viewer,
+                },
+            )
+            .unwrap();
+            assert_eq!(mgr.access(&p.id, "bob").unwrap(), Access::Viewer);
+            assert!(mgr.access(&p.id, "bob").unwrap().can_read());
+            assert!(!mgr.access(&p.id, "bob").unwrap().can_write());
 
-        mgr.share(
-            &conn,
-            &p.id,
-            "alice",
-            NamespaceGrant {
-                user_id: "carol",
-                role: Role::Collaborator,
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            mgr.access(&conn, &p.id, "carol").unwrap(),
-            Access::Collaborator
-        );
-        assert!(mgr.access(&conn, &p.id, "carol").unwrap().can_write());
-        assert!(!mgr.access(&conn, &p.id, "carol").unwrap().can_admin());
+            mgr.share(
+                &p.id,
+                "alice",
+                NamespaceGrant {
+                    user_id: "carol",
+                    role: Role::Collaborator,
+                },
+            )
+            .unwrap();
+            assert_eq!(mgr.access(&p.id, "carol").unwrap(), Access::Collaborator);
+            assert!(mgr.access(&p.id, "carol").unwrap().can_write());
+            assert!(!mgr.access(&p.id, "carol").unwrap().can_admin());
+        });
     }
 
     #[test]
     fn list_for_user_includes_owned_and_shared() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        let alice_p = mgr.create(&conn, "alice", "homelab", None).unwrap();
-        let _bob_p = mgr.create(&conn, "bob", "work", None).unwrap();
-        mgr.share(
-            &conn,
-            &alice_p.id,
-            "alice",
-            NamespaceGrant {
-                user_id: "bob",
-                role: Role::Viewer,
-            },
-        )
-        .unwrap();
+        in_db(|| {
+            let (mgr, _td) = manager();
+            let alice_p = mgr.create("alice", "homelab", None).unwrap();
+            let _bob_p = mgr.create("bob", "work", None).unwrap();
+            mgr.share(
+                &alice_p.id,
+                "alice",
+                NamespaceGrant {
+                    user_id: "bob",
+                    role: Role::Viewer,
+                },
+            )
+            .unwrap();
 
-        let bob_list = mgr.list_for_user(&conn, "bob").unwrap();
-        let names: Vec<_> = bob_list.iter().map(|p| p.name.clone()).collect();
-        assert!(names.contains(&"work".to_owned()));
-        assert!(names.contains(&"homelab".to_owned()));
-        assert_eq!(bob_list.len(), 2);
+            let bob_list = mgr.list_for_user("bob").unwrap();
+            let names: Vec<_> = bob_list.iter().map(|p| p.name.clone()).collect();
+            assert!(names.contains(&"work".to_owned()));
+            assert!(names.contains(&"homelab".to_owned()));
+            assert_eq!(bob_list.len(), 2);
+        });
     }
 
     #[test]
     fn collaborator_cannot_share_or_delete() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        let p = mgr.create(&conn, "alice", "homelab", None).unwrap();
-        mgr.share(
-            &conn,
-            &p.id,
-            "alice",
-            NamespaceGrant {
-                user_id: "bob",
-                role: Role::Collaborator,
-            },
-        )
-        .unwrap();
-
-        assert!(matches!(
+        in_db(|| {
+            let (mgr, _td) = manager();
+            let p = mgr.create("alice", "homelab", None).unwrap();
             mgr.share(
-                &conn,
                 &p.id,
-                "bob",
+                "alice",
                 NamespaceGrant {
-                    user_id: "carol",
-                    role: Role::Viewer
-                }
+                    user_id: "bob",
+                    role: Role::Collaborator,
+                },
             )
-            .unwrap_err(),
-            NamespaceError::PermissionDenied { .. }
-        ));
-        assert!(matches!(
-            mgr.delete(&conn, &p.id, "bob").unwrap_err(),
-            NamespaceError::PermissionDenied { .. }
-        ));
+            .unwrap();
+
+            assert!(matches!(
+                mgr.share(
+                    &p.id,
+                    "bob",
+                    NamespaceGrant {
+                        user_id: "carol",
+                        role: Role::Viewer
+                    }
+                )
+                .unwrap_err(),
+                NamespaceError::PermissionDenied { .. }
+            ));
+            assert!(matches!(
+                mgr.delete(&p.id, "bob").unwrap_err(),
+                NamespaceError::PermissionDenied { .. }
+            ));
+        });
     }
 
     #[test]
     fn ensure_default_creates_then_returns_existing() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        let p1 = mgr.ensure_default_for(&conn, "alice").unwrap();
-        assert_eq!(p1.name, "default");
-        let p2 = mgr.ensure_default_for(&conn, "alice").unwrap();
-        assert_eq!(p1.id, p2.id);
+        in_db(|| {
+            let (mgr, _td) = manager();
+            let p1 = mgr.ensure_default_for("alice").unwrap();
+            assert_eq!(p1.name, "default");
+            let p2 = mgr.ensure_default_for("alice").unwrap();
+            assert_eq!(p1.id, p2.id);
+        });
     }
 
     #[test]
     fn resolve_spec_finds_by_name_then_id() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        let p = mgr.create(&conn, "alice", "homelab", None).unwrap();
+        in_db(|| {
+            let (mgr, _td) = manager();
+            let p = mgr.create("alice", "homelab", None).unwrap();
 
-        let by_name = mgr
-            .resolve_spec(&conn, "alice", "homelab")
-            .unwrap()
-            .unwrap();
-        assert_eq!(by_name.id, p.id);
+            let by_name = mgr.resolve_spec("alice", "homelab").unwrap().unwrap();
+            assert_eq!(by_name.id, p.id);
 
-        let by_id = mgr.resolve_spec(&conn, "alice", &p.id).unwrap().unwrap();
-        assert_eq!(by_id.id, p.id);
+            let by_id = mgr.resolve_spec("alice", &p.id).unwrap().unwrap();
+            assert_eq!(by_id.id, p.id);
 
-        assert!(mgr.resolve_spec(&conn, "alice", "nope").unwrap().is_none());
+            assert!(mgr.resolve_spec("alice", "nope").unwrap().is_none());
+        });
     }
 
     #[test]
     fn delete_removes_filesystem_content() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        let p = mgr.create(&conn, "alice", "homelab", None).unwrap();
-        let agents = p.agents_dir();
-        std::fs::write(agents.join("notes.md"), "hello").unwrap();
-        mgr.delete(&conn, &p.id, "alice").unwrap();
-        assert!(!p.root.exists());
+        in_db(|| {
+            let (mgr, _td) = manager();
+            let p = mgr.create("alice", "homelab", None).unwrap();
+            let agents = p.agents_dir();
+            std::fs::write(agents.join("notes.md"), "hello").unwrap();
+            mgr.delete(&p.id, "alice").unwrap();
+            assert!(!p.root.exists());
+        });
     }
 
     #[test]
     fn credentials_require_write_access() {
-        let (conn, _td_db) = test_conn();
-        let (mgr, _td) = manager();
-        let p = mgr.create(&conn, "alice", "homelab", None).unwrap();
-        mgr.share(
-            &conn,
-            &p.id,
-            "alice",
-            NamespaceGrant {
-                user_id: "bob",
-                role: Role::Viewer,
-            },
-        )
-        .unwrap();
-
-        mgr.set_credential(
-            &conn,
-            &p.id,
-            "alice",
-            Credential {
-                key: "api_token",
-                value: "abc",
-            },
-        )
-        .unwrap();
-        assert_eq!(
-            mgr.get_credential(&conn, &p.id, "alice", "api_token")
-                .unwrap(),
-            Some("abc".to_owned())
-        );
-
-        assert_eq!(
-            mgr.get_credential(&conn, &p.id, "bob", "api_token")
-                .unwrap(),
-            Some("abc".to_owned())
-        );
-
-        assert!(matches!(
-            mgr.set_credential(
-                &conn,
+        in_db(|| {
+            let (mgr, _td) = manager();
+            let p = mgr.create("alice", "homelab", None).unwrap();
+            mgr.share(
                 &p.id,
-                "bob",
+                "alice",
+                NamespaceGrant {
+                    user_id: "bob",
+                    role: Role::Viewer,
+                },
+            )
+            .unwrap();
+
+            mgr.set_credential(
+                &p.id,
+                "alice",
                 Credential {
                     key: "api_token",
-                    value: "xyz"
-                }
+                    value: "abc",
+                },
             )
-            .unwrap_err(),
-            NamespaceError::PermissionDenied { .. }
-        ));
+            .unwrap();
+            assert_eq!(
+                mgr.get_credential(&p.id, "alice", "api_token").unwrap(),
+                Some("abc".to_owned())
+            );
+
+            assert_eq!(
+                mgr.get_credential(&p.id, "bob", "api_token").unwrap(),
+                Some("abc".to_owned())
+            );
+
+            assert!(matches!(
+                mgr.set_credential(
+                    &p.id,
+                    "bob",
+                    Credential {
+                        key: "api_token",
+                        value: "xyz"
+                    }
+                )
+                .unwrap_err(),
+                NamespaceError::PermissionDenied { .. }
+            ));
+        });
     }
 }

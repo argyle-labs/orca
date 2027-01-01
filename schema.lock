@@ -499,3 +499,133 @@ name = "updated_at"
 type = "text"
 nullable = false
 default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[table.profile_credentials]
+indexes = []
+triggers = []
+
+[[table.profile_credentials.columns]]
+name = "profile_id"
+type = "text"
+nullable = false
+constraint = "key"
+references = "profiles(id) ON DELETE CASCADE"
+
+[[table.profile_credentials.columns]]
+name = "key"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.profile_credentials.columns]]
+name = "value"
+type = "text"
+nullable = false
+
+[[table.profile_credentials.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[table.profile_shares]
+triggers = []
+
+[[table.profile_shares.columns]]
+name = "profile_id"
+type = "text"
+nullable = false
+constraint = "key"
+references = "profiles(id) ON DELETE CASCADE"
+
+[[table.profile_shares.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.profile_shares.columns]]
+name = "role"
+type = "text"
+nullable = false
+check = "role IN ('viewer', 'collaborator')"
+
+[[table.profile_shares.columns]]
+name = "shared_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.profile_shares.indexes]]
+name = "idx_profile_shares_user"
+columns = ["user_id"]
+unique = false
+
+[table.profiles]
+triggers = []
+
+[[table.profiles.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.profiles.columns]]
+name = "name"
+type = "text"
+nullable = false
+
+[[table.profiles.columns]]
+name = "owner_user_id"
+type = "text"
+nullable = false
+
+[[table.profiles.columns]]
+name = "description"
+type = "text"
+nullable = true
+
+[[table.profiles.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.profiles.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.profiles.indexes]]
+name = "profiles_owner_name"
+columns = ["owner_user_id", "name"]
+unique = true
+
+[[table.profiles.indexes]]
+name = "idx_profiles_owner"
+columns = ["owner_user_id"]
+unique = false
+
+[table.user_active_profile]
+indexes = []
+triggers = []
+
+[[table.user_active_profile.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.user_active_profile.columns]]
+name = "profile_id"
+type = "text"
+nullable = false
+constraint = "index"
+references = "profiles(id) ON DELETE CASCADE"
+
+[[table.user_active_profile.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"

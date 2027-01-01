@@ -866,9 +866,9 @@ fn passkey_sign_in(
 }
 
 fn set_active_profile(conn: &db::Conn, user_id: &str, profile: &str) -> anyhow::Result<()> {
-    namespace::profiles::role_for_user(conn, profile, user_id)?
+    namespace::profiles::role_for_user(profile, user_id)?
         .ok_or_else(|| OrcaError::invalid_field("profile", "no profile of yours has this id"))?;
-    namespace::profiles::set_active(conn, user_id, profile)
+    namespace::profiles::set_active(user_id, profile)
 }
 
 fn current_only(key: &SessionKey) -> anyhow::Result<()> {
@@ -913,7 +913,7 @@ fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
         session.client_verified = row.flags.has(crate::sessions::SessionFlag::ClientVerified);
         session.insecure = row.flags.has(crate::sessions::SessionFlag::Insecure);
     }
-    session.profile = namespace::profiles::get_active(&conn, &caller.user_id)?;
+    session.profile = namespace::profiles::get_active(&caller.user_id)?;
     let required = crate::second_factor::SecondFactorPolicy::load(&conn).covers(&caller.role)
         && !crate::second_factor::enrolled(&conn, &caller.user_id)?;
     session.second_factor_enrollment = if required {
