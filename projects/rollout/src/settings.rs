@@ -70,12 +70,12 @@ pub struct Settings {
     pub second_factor_policy: SecondFactorPolicy,
     #[orca(
         optional,
-        description = "The WebAuthn relying party id; `null` is the request's host."
+        description = "The WebAuthn relying party id, not a public suffix; set with `webauthnOrigin`. `null` works only from a loopback client on a loopback host."
     )]
     pub webauthn_rp_id: Option<String>,
     #[orca(
         optional,
-        description = "Comma-separated WebAuthn origins; `null` is `https://<host>` (`http` on loopback)."
+        description = "Comma-separated WebAuthn origins; set with `webauthnRpId`. `null` works only from a loopback client on a loopback host."
     )]
     pub webauthn_origin: Option<String>,
 }
@@ -230,6 +230,7 @@ impl Resource for Settings {
             if ctx.dry_run() {
                 let current = db::pool::Db::process().read_async(load).await?;
                 let next = current.clone().with(&changes, repo);
+                validate_relying_party(&next)?;
                 let plan = ExecutionPlan::generic(
                     Self::TOOLS.patch.name,
                     serde_json::to_value(&changes)?.into(),
@@ -263,11 +264,25 @@ async fn apply(
                 rusqlite::TransactionBehavior::Immediate,
             )?;
             let next = load(&tx)?.with(&changes, repo.clone());
+            validate_relying_party(&next)?;
             save(&tx, &next, repo.as_ref(), &actor)?;
             tx.commit()?;
             Ok(next)
         })
         .await
+}
+
+fn validate_relying_party(next: &Settings) -> Result<()> {
+    if next.webauthn_rp_id.is_none() && next.webauthn_origin.is_none() {
+        return Ok(());
+    }
+    auth::passkeys::resolve(
+        next.webauthn_rp_id.clone(),
+        next.webauthn_origin.clone(),
+        None,
+    )
+    .map(drop)
+    .map_err(|e| OrcaError::invalid_field("webauthnRpId", e.to_string()))
 }
 
 fn validate(changes: &SettingsChanges) -> Result<()> {
@@ -301,18 +316,6 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
                 "an entry covers public address space; set `allowPublicProxies` to trust it",
             ));
         }
-    }
-    if let Some(origins) = changes
-        .webauthn_origin
-        .as_deref()
-        .filter(|o| !o.trim().is_empty())
-    {
-        auth::passkeys::resolve(
-            changes.webauthn_rp_id.clone(),
-            Some(origins.to_owned()),
-            None,
-        )
-        .map_err(|e| OrcaError::invalid_field("webauthnOrigin", e.to_string()))?;
     }
     let Some(sources) = &changes.release_sources else {
         return Ok(());
@@ -668,6 +671,26 @@ mod tests {
             webauthn_rp_id: None,
             webauthn_origin: None,
         }
+    }
+
+    #[test]
+    fn the_effective_relying_party_is_validated() {
+        let with = |rp_id: Option<&str>, origin: Option<&str>| Settings {
+            webauthn_rp_id: rp_id.map(str::to_owned),
+            webauthn_origin: origin.map(str::to_owned),
+            ..stocked()
+        };
+        assert!(validate_relying_party(&stocked()).is_ok());
+        assert!(
+            validate_relying_party(&with(
+                Some("orca.example.com"),
+                Some("https://orca.example.com")
+            ))
+            .is_ok()
+        );
+        assert!(validate_relying_party(&with(Some("co.uk"), Some("https://orca.co.uk"))).is_err());
+        assert!(validate_relying_party(&with(Some("orca.example.com"), None)).is_err());
+        assert!(validate_relying_party(&with(None, Some("https://orca.example.com"))).is_err());
     }
 
     #[test]

@@ -565,38 +565,27 @@ fn an_unsupported_key_is_refused() {
     );
 }
 
-fn transport(peer: [u8; 4], tls: bool, host: &str) -> contract::transport::CallerTransport {
-    contract::transport::CallerTransport {
-        peer: std::net::SocketAddr::from((peer, 443)),
+const fn served(host: &str, tls: bool, loopback_client: bool) -> Option<super::ServedHost<'_>> {
+    Some(super::ServedHost {
+        host,
         tls,
-        forwarded_for: Vec::new(),
-        session_id: None,
-        host: Some(host.to_owned()),
-    }
+        loopback_client,
+    })
 }
 
 #[test]
-fn the_relying_party_defaults_to_the_serving_host() {
-    let https = super::resolve(
-        None,
-        None,
-        Some(&transport([10, 0, 0, 2], true, "orca.example:8443")),
-    )
-    .unwrap();
-    assert_eq!(https.id, "orca.example");
-    assert_eq!(https.origins, ["https://orca.example:8443"]);
-    let local = super::resolve(
-        None,
-        None,
-        Some(&transport([127, 0, 0, 1], false, "localhost:3000")),
-    )
-    .unwrap();
+fn the_host_fallback_is_only_for_a_loopback_client_on_a_loopback_host() {
+    let local = super::resolve(None, None, served("localhost:3000", false, true)).unwrap();
+    assert_eq!(local.id, "localhost");
     assert_eq!(local.origins, ["http://localhost:3000"]);
+    assert!(super::resolve(None, None, served("orca.example:8443", true, false)).is_err());
+    assert!(super::resolve(None, None, served("orca.example", true, true)).is_err());
+    assert!(super::resolve(None, None, served("localhost:3000", false, false)).is_err());
     assert!(
         super::resolve(
+            Some("orca.example".into()),
             None,
-            None,
-            Some(&transport([10, 0, 0, 2], false, "orca.example"))
+            served("orca.example", true, false)
         )
         .is_err()
     );
@@ -628,7 +617,154 @@ fn configured_origins_must_be_secure_and_under_the_rp_id() {
         )
         .is_err()
     );
-    assert!(super::resolve(None, Some("http://127.0.0.1:8080".into()), None).is_ok());
+    assert!(
+        super::resolve(
+            Some("127.0.0.1".into()),
+            Some("http://127.0.0.1:8080".into()),
+            None
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn a_public_suffix_rp_id_is_refused() {
+    for suffix in ["com", "co.uk", "github.io"] {
+        assert!(
+            super::resolve(
+                Some(suffix.into()),
+                Some(format!("https://orca.{suffix}")),
+                None
+            )
+            .is_err(),
+            "{suffix}"
+        );
+    }
+}
+
+#[test]
+fn a_flood_of_begins_is_throttled() {
+    let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+        std::path::Path::new("/tmp"),
+    )));
+    let sign_in_begins = (0..super::SIGN_IN_BEGIN_CAP + 1)
+        .filter(|_| super::begin_counted("", "flood-signin", &ctx).is_ok())
+        .count();
+    assert_eq!(sign_in_begins, super::SIGN_IN_BEGIN_CAP);
+    let users = (0..super::CLIENT_BEGIN_CAP)
+        .filter(|i| super::begin_counted("flood-user", &format!("flood-{i}"), &ctx).is_ok())
+        .count();
+    assert_eq!(users, super::USER_BEGIN_CAP);
+    let clients = (0..super::CLIENT_BEGIN_CAP + 1)
+        .filter(|i| super::begin_counted(&format!("u{i}"), "flood-client", &ctx).is_ok())
+        .count();
+    assert_eq!(clients, super::CLIENT_BEGIN_CAP);
+}
+
+const OWNER: &str = "u1";
+
+fn stored(sign_count: i64) -> store::StoredPasskey {
+    store::StoredPasskey {
+        id: utils::encoding::base64url_encode(CRED_ID),
+        user_id: OWNER.into(),
+        name: "laptop".into(),
+        public_key: utils::encoding::base64url_encode(&Soft::p256().cose()),
+        sign_count,
+        backup_eligible: false,
+        backed_up: false,
+        aaguid: String::new(),
+        rp_id: "orca.example".into(),
+        suspect: false,
+        created_at: "t0".into(),
+        last_used_at: None,
+        updated_at: "t0".into(),
+    }
+}
+
+fn assertion(raw_id: &[u8], count: u32) -> (String, super::PasskeyCredential) {
+    let ceremony = store::open(NewCeremony {
+        kind: CeremonyKind::Assert,
+        user_id: OWNER,
+        challenge: &utils::encoding::base64url_encode(CHALLENGE),
+        rp: &rp(),
+        name: "",
+    })
+    .unwrap();
+    let cdj = get();
+    let data = auth_data("orca.example", UP | UV, count, None);
+    let sig = Soft::p256().sign(&data, &cdj);
+    let encode = |b: &[u8]| utils::encoding::base64url_encode(b);
+    let credential = super::PasskeyCredential {
+        raw_id: encode(raw_id),
+        response: super::PasskeyResponse {
+            client_data_json: encode(&cdj),
+            attestation_object: None,
+            authenticator_data: Some(encode(&data)),
+            signature: Some(encode(&sig)),
+            user_handle: Some(encode(OWNER.as_bytes())),
+        },
+    };
+    (ceremony, credential)
+}
+
+fn finish(raw_id: &[u8], count: u32) -> anyhow::Result<store::StoredPasskey> {
+    let (ceremony, credential) = assertion(raw_id, count);
+    super::finish_assertion(
+        CeremonyKind::Assert,
+        OWNER,
+        Some(&ceremony),
+        Some(&credential),
+    )
+}
+
+async fn with_db(test: impl std::future::Future<Output = ()>) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    db::open_unencrypted(&path).unwrap();
+    db::with_db_path(path, test).await;
+}
+
+#[tokio::test]
+async fn every_assertion_failure_is_the_same_refusal() {
+    with_db(async {
+        let mut other_rp = stored(0);
+        other_rp.rp_id = "other.example".into();
+        store::insert(&other_rp).unwrap();
+        let mismatch = finish(CRED_ID, 1).unwrap_err().to_string();
+        let unknown = finish(b"never-registered", 1).unwrap_err().to_string();
+        assert_eq!(mismatch, unknown);
+        assert_eq!(unknown, super::refusal().to_string());
+        assert_eq!(store::get(&other_rp.id).unwrap().unwrap().sign_count, 0);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_rp_id_mismatch_is_refused_before_verifying() {
+    with_db(async {
+        let mut row = stored(0);
+        row.rp_id = "other.example".into();
+        store::insert(&row).unwrap();
+        assert!(finish(CRED_ID, 1).is_err());
+        assert!(store::get(&row.id).unwrap().unwrap().last_used_at.is_none());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_until_confirmed() {
+    with_db(async {
+        store::insert(&stored(5)).unwrap();
+        assert!(finish(CRED_ID, 5).is_err());
+        let id = utils::encoding::base64url_encode(CRED_ID);
+        assert!(store::get(&id).unwrap().unwrap().suspect);
+        assert!(finish(CRED_ID, 6).is_err());
+        assert!(super::reconfirm(Some(&id), OWNER, false).is_err());
+        assert!(super::reconfirm(Some(&id), "u2", true).is_err());
+        assert!(!super::reconfirm(Some(&id), OWNER, true).unwrap().suspect);
+        assert_eq!(finish(CRED_ID, 6).unwrap().sign_count, 6);
+    })
+    .await;
 }
 
 #[tokio::test]
