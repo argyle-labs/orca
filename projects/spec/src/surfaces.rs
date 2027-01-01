@@ -692,7 +692,7 @@ fn endpoint_row(plugin: &str, binding: &EndpointBinding, endpoint: &str) -> Resu
         key_col: binding.key.clone(),
         key: endpoint.to_owned(),
     };
-    db::pool::with_pooled_or_open(|conn| {
+    db::pool::Db::process().write(|conn| {
         db::plugin_db_policy::exec_db_op_policed(conn, &op, plugin)
     })?
     .rows
@@ -931,7 +931,7 @@ mod tests {
         let routes =
             json!([{"kind": "lan_v4", "scheme": "http", "value": "127.0.0.1", "port": port}])
                 .to_string();
-        db::pool::with_pooled_or_open(|conn| {
+        db::pool::Db::process().write(|conn| {
             conn.execute(
                 "INSERT INTO endpoints (id, provider, name, routes, enabled) VALUES (?1, ?2, 'main', ?3, 1)",
                 [plugin, plugin, routes.as_str()],
