@@ -114,16 +114,6 @@ cmd_publish() {
   log "published ${tag} as a prerelease; CI release.yml builds and attaches the assets"
 }
 
-cmd_promote() {
-  local version
-  version=$(plain_version "${1:-}")
-  if [ "$DRY_RUN" = 1 ]; then
-    orca release promote --version "$version" --dry-run
-  else
-    orca release promote --version "$version"
-  fi
-}
-
 usage() {
   cat <<'EOF'
 usage: release-local.sh <command> [args] [--dry-run]
@@ -133,8 +123,6 @@ commands:
                               next plain vX.Y.Z at origin/main (default: patch)
   publish <x.y.z>             publish that draft as a prerelease (beta); CI
                               builds and attaches the assets
-  promote <x.y.z>             run `orca release promote` for that version,
-                              clearing the prerelease flag (stable), no rebuild
   help, -h, --help            show this message
 
 --dry-run prints what each command would do and changes nothing.
@@ -154,7 +142,6 @@ set -- ${args[@]+"${args[@]}"}
 case "${1:-}" in
   draft)           shift; cmd_draft "$@" ;;
   publish)         shift; cmd_publish "$@" ;;
-  promote)         shift; cmd_promote "$@" ;;
   help|-h|--help)  usage ;;
   "")              usage; exit 1 ;;
   *)               echo "unknown command: $1" >&2; echo >&2; usage; exit 1 ;;

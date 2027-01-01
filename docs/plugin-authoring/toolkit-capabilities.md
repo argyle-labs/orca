@@ -91,7 +91,7 @@ The gateway is one import: `use plugin_toolkit::prelude::*;`. What it gives you:
 | `ToolCtx`, `JsonAny` | types | the tool context + typed-JSON value |
 | `Result`, `anyhow`, `bail`, `Context` | re-exports | the plugin error surface (`anyhow`) |
 | `json!` | macro | ad-hoc JSON (test fixtures; real payloads are typed) |
-| `Route`, `Routes`, `resolve_reachable` | types/fn | per-instance base-URL fallback |
+| `Route`, `Routes`, `route::resolve_reachable` | types/fn | per-instance base-URL fallback |
 | `lifecycle::{run, stdout_string, timestamp}` | fns | exec / backup-stamp boilerplate |
 | `sha256_hex`, `tracing` | fns/macros | hashing, structured logging |
 | `http`, `graphql`, `openapi`, `ApiClientBuilder` | modules | transport primitives |
@@ -131,11 +131,11 @@ use plugin_toolkit::client::{Client, Request};
 let http = Client::new();
 let resp = http.get("https://host/System/Info")?;          // buffered GET
 let resp = http.post_json("https://host/Items", &body)?;   // buffered POST
-let resp = http.send(Request::new("PUT", url).json(&body)?)?;
+let resp = http.send(&Request::new("PUT", url).json(&body)?)?;
 if resp.is_success() { let v: MyType = resp.json()?; }
 
-let mut bytes  = http.stream(Request::new("GET", url))?;   // ByteStream (no host buffer)
-let mut events = http.events(Request::new("GET", sse_url))?; // EventStream (SSE)
+let mut bytes  = http.stream(&Request::new("GET", url))?;  // ByteStream (no host buffer)
+let mut events = http.events(&Request::new("GET", sse_url))?; // EventStream (SSE)
 ```
 
 `ByteStream::next_chunk()` / `EventStream::next_event()` are the orca equivalent of

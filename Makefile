@@ -263,23 +263,22 @@ test-changed:
 ci-local: format-check lint test coverage
 
 BUMP ?= patch
-RELEASE_VERB := $(filter draft publish promote,$(MAKECMDGOALS))
+RELEASE_VERB := $(filter draft publish,$(MAKECMDGOALS))
 RELEASE_DRY := $(if $(DRY),--dry-run,)
 
 release:
 ifeq ($(RELEASE_VERB),draft)
 	bash scripts/release-local.sh draft $(BUMP) $(RELEASE_DRY)
-else ifneq ($(filter publish promote,$(RELEASE_VERB)),)
+else ifeq ($(RELEASE_VERB),publish)
 	@if [ -z "$(VER)" ]; then echo "usage: make release $(RELEASE_VERB) VER=<x.y.z> [DRY=1]"; exit 1; fi
 	bash scripts/release-local.sh $(RELEASE_VERB) $(VER) $(RELEASE_DRY)
 else
 	@echo "usage: make release draft [BUMP=patch|minor|major] [DRY=1]"; \
 	echo "       make release publish VER=<x.y.z> [DRY=1]"; \
-	echo "       make release promote VER=<x.y.z> [DRY=1]"; \
 	exit 1
 endif
 
-draft publish promote:
+draft publish:
 	@:
 
 RUST_VERSION := $(shell cat rust-toolchain.toml | grep channel | sed 's/.*"\(.*\)"/\1/')
