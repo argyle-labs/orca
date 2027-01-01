@@ -930,6 +930,58 @@ impl PluginServer {
         self
     }
 
+    fn seam_host<F>(self, domain: &str, name: &str, call: F) -> Self
+    where
+        F: Fn(&str, JsonRpcValue) -> Result<JsonRpcValue, JsonRpcValue> + 'static,
+    {
+        let prefix = format!("{domain}.__backend.{name}");
+        let def = BackendDef {
+            domain: domain.to_owned(),
+            name: name.to_owned(),
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        };
+        self.backend(
+            def,
+            Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
+                Some(call(op, args))
+            }),
+        )
+    }
+
+    #[must_use]
+    pub fn download<H: contract::download::DownloadHost + 'static>(self, host: H) -> Self {
+        let name = host.name().to_owned();
+        self.seam_host("download", &name, move |op, args| {
+            crate::reactor::block_on(contract::download::dispatch_op(&host, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn task<H: contract::task::TaskHost + 'static>(self, host: H) -> Self {
+        let name = host.name().to_owned();
+        self.seam_host("task", &name, move |op, args| {
+            crate::reactor::block_on(contract::task::dispatch_op(&host, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn schedule<H: contract::schedule::ScheduleHost + 'static>(self, host: H) -> Self {
+        let name = host.name().to_owned();
+        self.seam_host("schedule", &name, move |op, args| {
+            crate::reactor::block_on(contract::schedule::dispatch_op(&host, op, args))
+        })
+    }
+
+    #[must_use]
+    pub fn registry<H: contract::registry::RegistryHost + 'static>(self, host: H) -> Self {
+        let name = host.name().to_owned();
+        self.seam_host("registry", &name, move |op, args| {
+            crate::reactor::block_on(contract::registry::dispatch_op(&host, op, args))
+        })
+    }
+
     #[must_use]
     pub fn backend(mut self, def: BackendDef, dispatcher: Dispatcher) -> Self {
         self.defs.push(def);

@@ -254,6 +254,7 @@ pub use template_kind::{
 
 pub mod agent_host;
 pub mod change_host;
+pub mod download;
 pub mod forge;
 pub mod host_reclaim;
 pub mod host_registry;
@@ -278,6 +279,9 @@ pub mod route;
 pub mod testing;
 
 pub mod app_logs;
+pub mod registry;
+pub mod schedule;
+pub mod task;
 pub mod ups;
 pub use ups::{UpsConfig, UpsConfigOutcome, UpsProvider, UpsState};
 

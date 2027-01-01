@@ -519,6 +519,7 @@ async fn rejoin(t: &TitleItem, names: &[String]) -> anyhow::Result<()> {
                     name: n.clone(),
                     kind: CollectionKind::Collection,
                     items: vec![who.clone()],
+                    rule: None,
                 }),
         );
         for collection in changed {
