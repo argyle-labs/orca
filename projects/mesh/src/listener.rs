@@ -348,11 +348,31 @@ async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
                 .map(|removed| serde_json::json!({ "rows_removed": removed })),
         ),
         MESH_REFRESH_CERT_METHOD => respond(id, m, handle_refresh_cert(peer_cn, request)),
+        secrets::holders::RESOLVE_TOOL => {
+            respond(id, m, handle_secret_resolve(peer_cn, request).await)
+        }
         other => RpcResponse::err(
             id,
             ErrorObject::method_not_found(&format!("mesh method '{other}' not supported")),
         ),
     }
+}
+
+async fn handle_secret_resolve(
+    peer_cn: &str,
+    request: Request,
+) -> Result<secrets::holders::HolderResolved> {
+    let Some(params) = request.params else {
+        refuse!("{} requires params", secrets::holders::RESOLVE_TOOL);
+    };
+    refuse_unless!(
+        db::pool::with_pooled_or_open(|conn| pdb::is_active_member(conn, peer_cn))?,
+        "{} refused: peer {peer_cn} is not a verified member of this mesh",
+        secrets::holders::RESOLVE_TOOL
+    );
+    let forwarded: secrets::holders::HolderResolveRequest = serde_json::from_value(params)
+        .with_context(|| format!("parse {} params", secrets::holders::RESOLVE_TOOL))?;
+    auth::secret_holders::serve_forwarded(peer_cn, forwarded).await
 }
 
 fn handle_push_ca_key(peer_cn: &str, codec: Codec, frame: &[u8]) -> Result<()> {

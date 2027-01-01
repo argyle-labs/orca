@@ -44,7 +44,7 @@ system-lifecycle = { workspace = true }
 notifications = { workspace = true, default-features = true }
 files = { workspace = true }
 orca-inventory = { workspace = true }
-db = { workspace = true, default-features = true }
+db = { workspace = true, default-features = true, features = ["test-util"] }
 spec = { workspace = true }
 model = { workspace = true }
 namespace = { workspace = true }

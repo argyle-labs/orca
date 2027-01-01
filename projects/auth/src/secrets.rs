@@ -214,7 +214,7 @@ pub async fn get_secret(
             .ok_or_else(|| anyhow!("inline secret '{}' has no stored value", row.name))?
     } else {
         authorize_vault(&row.backend, &row.ref_path, caller)?;
-        contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?
+        secrets::holders::resolve(&row.backend, &row.ref_path, caller).await?
     };
     Ok((row.backend, utils::secret::Secret::new(value)))
 }
@@ -406,17 +406,25 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
         path
     };
     let _guard = lock_secret(id).await?;
-    let record = db::pool::Db::process().tx(|conn| {
+    let previous = secrets::refs::get(id)?;
+    secrets::refs::publish(&secrets::refs::SecretRef {
+        name: id.to_owned(),
+        backend: source.to_owned(),
+        ref_path: stored_path.to_owned(),
+        description: description.map(str::to_owned),
+    })?;
+    let stored = db::pool::Db::process().tx(|conn| {
         secrets::upsert(conn, id, source, stored_path, description)?;
         if let Some(value) = value.filter(|_| source == INLINE) {
             secrets::write_inline_value(conn, id, value)?;
         }
-        secrets::get(conn, id)
-    })?;
-    if let Some(record) = &record
-        && let Err(e) = secrets::refs::mirror(record)
-    {
-        tracing::warn!(secret = %id, "secret ref not replicated yet: {e:#}");
+        Ok(())
+    });
+    if let Err(e) = stored {
+        if let Err(undo) = secrets::refs::restore(id, previous.as_ref()) {
+            tracing::warn!(secret = %id, "the replicated ref could not be rolled back: {undo:#}");
+        }
+        return Err(e);
     }
     Ok(())
 }
@@ -824,10 +832,8 @@ impl Resource for OrcaSecret {
                 ));
             }
             let _guard = lock_secret(&name).await?;
+            secrets::refs::forget(&name)?;
             db::pool::Db::process().tx(|conn| secrets::delete(conn, &name))?;
-            if let Err(e) = secrets::refs::forget(&name) {
-                tracing::warn!(secret = %name, "secret ref removal not replicated yet: {e:#}");
-            }
             Ok(Mutation::Applied { value: current })
         })
     }
@@ -1028,6 +1034,7 @@ mod tests {
                 anyhow::bail!("unused")
             }
         }
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             contract::secrets_backend::register_provider(std::sync::Arc::new(Upsertable)).unwrap();
@@ -1099,6 +1106,7 @@ mod tests {
 
     #[tokio::test]
     async fn put_and_restore_route_through_the_secret_backend() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             inline_put_and_restore_round_trip().await;
@@ -1291,6 +1299,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_secret_is_created_listed_patched_and_deleted_without_its_value() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let ctx = admin("super-admin");
@@ -1363,6 +1372,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_created_secret_has_a_uuid_found_by_id_and_by_name() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let ctx = admin("super-admin");
@@ -1403,6 +1413,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_dry_run_plans_without_writing_or_echoing_the_value() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let mut ctx = admin("super-admin");
@@ -1419,6 +1430,7 @@ mod tests {
 
     #[tokio::test]
     async fn grants_are_a_field_patched_on_the_secret() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let ctx = admin("super-admin");
@@ -1479,6 +1491,7 @@ mod tests {
     #[tokio::test]
     async fn a_reveal_returns_the_value_and_records_who_why_and_which() {
         use contract::OrcaTool as _;
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             let ctx = admin("super-admin");

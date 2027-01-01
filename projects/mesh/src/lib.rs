@@ -1522,6 +1522,27 @@ pub fn register_host_transport(ctx: &mut contract::ToolCtx) {
         return;
     }
     ctx.register_service::<Arc<dyn contract::RemoteExec>>(Arc::new(MeshRemoteExec::new()));
+    contract::secrets_backend::install_holder_transport(Arc::new(SecretHolderTransport));
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct SecretHolderTransport;
+
+#[async_trait::async_trait]
+impl contract::RemoteExec for SecretHolderTransport {
+    async fn exec(
+        &self,
+        peer: &str,
+        tool: &str,
+        args: utils::json::JsonRpcValue,
+        _origin: contract::RemoteCallOrigin,
+    ) -> Result<utils::json::JsonRpcValue> {
+        anyhow::ensure!(
+            tool == secrets::holders::RESOLVE_TOOL,
+            "the secret holder transport carries only forwarded vault reads, not '{tool}'"
+        );
+        exec::call_member(peer, tool, args).await
+    }
 }
 
 #[async_trait::async_trait]

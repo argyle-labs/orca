@@ -1092,6 +1092,7 @@ mod tests {
 
     #[tokio::test]
     async fn template_renders_named_and_scheme_refs_deduplicating_lookups() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             seed(&["vault-one"]).await;
@@ -1113,6 +1114,7 @@ mod tests {
 
     #[tokio::test]
     async fn inline_refs_obey_the_vault_domain_lock() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             seed(&["vault-media", "vault-one"]).await;
@@ -1148,6 +1150,7 @@ mod tests {
 
     #[tokio::test]
     async fn unknown_and_disallowed_references_error_without_values() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             seed(&["vault-one", "vault-two/item-a"]).await;
@@ -1228,6 +1231,7 @@ mod tests {
 
     #[tokio::test]
     async fn item_returns_every_field_for_an_allowed_item() {
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         db::with_db_path(dir.path().join("orca.db"), async {
             seed(&["vault-two/item-a"]).await;
@@ -1350,6 +1354,7 @@ mod tests {
     #[test]
     fn out_file_is_0600_and_replaces_a_symlink_without_following_it() {
         use std::os::unix::fs::PermissionsExt;
+        db::consistent::testing::solo();
         let dir = tempfile::tempdir().expect("tempdir");
         let victim = dir.path().join("victim");
         std::fs::write(&victim, "untouched").unwrap();

@@ -235,6 +235,18 @@ pub fn backend_for_vault(vault: &crate::tool_domain::VaultName) -> Result<Arc<dy
     find(&backend)
 }
 
+static HOLDER_TRANSPORT: LazyLock<RwLock<Option<Arc<dyn crate::RemoteExec>>>> =
+    LazyLock::new(Default::default);
+
+pub fn install_holder_transport(transport: Arc<dyn crate::RemoteExec>) {
+    *HOLDER_TRANSPORT.write_now() = Some(transport);
+}
+
+#[must_use]
+pub fn holder_transport() -> Option<Arc<dyn crate::RemoteExec>> {
+    HOLDER_TRANSPORT.read_now().clone()
+}
+
 pub async fn resolve_in_vault(vault: &crate::tool_domain::VaultName, ref_path: &str) -> Result<String> {
     backend_for_vault(vault)?.resolve(ref_path).await
 }

@@ -47,6 +47,11 @@ pub fn store(backend: &str, policies: &[VaultPolicy]) -> Result<()> {
     settings::set(&setting_key(backend), &serde_json::to_string(policies)?)
 }
 
+#[must_use]
+pub fn vault_name_of(ref_path: &str) -> Option<VaultName> {
+    vault_of(ref_path).and_then(|vault| vault.parse().ok())
+}
+
 fn vault_of(ref_path: &str) -> Option<&str> {
     let path = match ref_path.split_once("://") {
         Some((scheme, rest))

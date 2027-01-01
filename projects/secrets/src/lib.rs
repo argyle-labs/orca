@@ -563,13 +563,17 @@ fn exec_secret_op_via(
         prepare_secret_op(conn, op)
     })?;
     match prepared {
-        Prepared::Reply(reply) => Ok(reply),
+        Prepared::Reply(reply) => {
+            replicate_ref(op)?;
+            Ok(reply)
+        }
         Prepared::External(row) => {
-            authorize_vault_for(principal, &row)?;
+            let domain = authorize_vault_for(principal, &row)?;
             let value = utils::reactor::off_async_worker(|| {
-                utils::reactor::block_on(contract::secrets_backend::resolve(
+                utils::reactor::block_on(holders::resolve(
                     &row.backend,
                     &row.ref_path,
+                    domain.as_ref(),
                 ))
             })
             .map_err(|e| {
@@ -583,7 +587,26 @@ fn exec_secret_op_via(
     }
 }
 
-fn authorize_vault_for(principal: &Principal, row: &SecretRecord) -> Result<()> {
+fn replicate_ref(op: &plugin_abi::SecretOp) -> Result<()> {
+    match op {
+        plugin_abi::SecretOp::Set {
+            name, description, ..
+        } => refs::publish(&refs::SecretRef {
+            name: name.clone(),
+            backend: BACKEND_INLINE.to_owned(),
+            ref_path: String::new(),
+            description: description.clone(),
+        }),
+        plugin_abi::SecretOp::Get { .. }
+        | plugin_abi::SecretOp::Exists { .. }
+        | plugin_abi::SecretOp::Delete { .. } => Ok(()),
+    }
+}
+
+fn authorize_vault_for(
+    principal: &Principal,
+    row: &SecretRecord,
+) -> Result<Option<vault_policy::ToolDomain>> {
     let caller = match principal {
         Principal::Core => None,
         Principal::Plugin(plugin) => Some(plugin.parse::<vault_policy::ToolDomain>().map_err(|e| {
@@ -593,7 +616,8 @@ fn authorize_vault_for(principal: &Principal, row: &SecretRecord) -> Result<()> 
         })?),
     };
     let policies = vault_policy::load(&row.backend)?;
-    vault_policy::authorize(&row.backend, &policies, &row.ref_path, caller.as_ref()).map(|_| ())
+    vault_policy::authorize(&row.backend, &policies, &row.ref_path, caller.as_ref())?;
+    Ok(caller)
 }
 
 fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Prepared> {

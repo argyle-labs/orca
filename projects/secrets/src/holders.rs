@@ -4,7 +4,39 @@ use anyhow::Result;
 use contract::OrcaError;
 use db::store::{Store, StoreFilter};
 
-use crate::vault_policy::VaultName;
+use crate::vault_policy::{ToolDomain, VaultName, vault_name_of};
+
+pub const RESOLVE_TOOL: &str = "mesh/secret-resolve";
+
+#[orca_macros::object(
+    args,
+    no_default,
+    description = "A vault read forwarded over the mesh to a declared holder of the vault."
+)]
+pub struct HolderResolveRequest {
+    #[arg(long)]
+    #[orca(description = "The holder addressed, `<vault>@<system>`.")]
+    pub id: String,
+    #[arg(long)]
+    pub backend: String,
+    #[arg(long)]
+    pub ref_path: String,
+    #[arg(long)]
+    #[orca(optional, description = "The tool domain the read is made for; absent for an operator read.")]
+    pub tool_domain: Option<String>,
+}
+
+#[orca_macros::object(no_debug, description = "The value a holder resolved.")]
+pub struct HolderResolved {
+    #[schemars(extend("x-orca-secret" = true))]
+    pub value: String,
+}
+
+impl std::fmt::Debug for HolderResolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HolderResolved").field("value", &"<redacted>").finish()
+    }
+}
 
 #[orca::object(
     store = replicated,
@@ -82,6 +114,34 @@ pub fn retract(vault: &VaultName, system_id: &str) -> Result<bool> {
     Ok(Store::<SecretHolder>::delete(&holder_id(vault, system_id))?)
 }
 
+pub fn all() -> Result<Vec<SecretHolder>> {
+    let mut holders = Store::<SecretHolder>::find(&StoreFilter::all())?;
+    holders.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(holders)
+}
+
+pub fn get(id: &str) -> Result<Option<SecretHolder>> {
+    Ok(Store::<SecretHolder>::get(id)?)
+}
+
+pub fn local_system_id() -> Result<String> {
+    let id = db::pool::Db::process().read(|c| Ok(db::config_store::local_system_id(c)))?;
+    if id.is_empty() {
+        return Err(OrcaError::unavailable("this system has no id yet; it cannot route vault reads").into());
+    }
+    Ok(id)
+}
+
+#[must_use]
+pub fn holds(vault: &VaultName, system_id: &str) -> bool {
+    ensure_holder(vault, system_id).is_ok()
+}
+
+#[must_use]
+pub fn mesh_health(system_id: &str) -> bool {
+    db::reachability::reachability(system_id).is_none_or(|seen| !seen.suppressed())
+}
+
 pub fn of_vault(vault: &VaultName) -> Result<Vec<SecretHolder>> {
     let mut holders =
         Store::<SecretHolder>::find(&StoreFilter::all().eq(SecretHolderColumn::Vault, vault.as_str()))?;
@@ -135,6 +195,47 @@ where
     Fut: Future<Output = Result<T>>,
 {
     forward_among(vault, of_vault(vault)?, local_system, health, call).await
+}
+
+pub async fn resolve(backend: &str, ref_path: &str, caller: Option<&ToolDomain>) -> Result<String> {
+    let Some(vault) = vault_name_of(ref_path) else {
+        return contract::secrets_backend::resolve(backend, ref_path).await;
+    };
+    let declared = of_vault(&vault)?;
+    if declared.is_empty() {
+        return contract::secrets_backend::resolve(backend, ref_path).await;
+    }
+    let local = local_system_id()?;
+    if holds(&vault, &local) {
+        return contract::secrets_backend::resolve(backend, ref_path).await;
+    }
+    let transport = contract::secrets_backend::holder_transport().ok_or_else(|| {
+        OrcaError::unavailable(format!(
+            "system '{local}' does not hold vault '{vault}' and has no mesh transport to reach a holder"
+        ))
+    })?;
+    let tool_domain = caller.map(ToString::to_string);
+    forward_among(&vault, declared, &local, &mesh_health, |holder| {
+        let transport = std::sync::Arc::clone(&transport);
+        let request = HolderResolveRequest {
+            id: holder.id.clone(),
+            backend: backend.to_owned(),
+            ref_path: ref_path.to_owned(),
+            tool_domain: tool_domain.clone(),
+        };
+        async move {
+            let reply = transport
+                .exec(
+                    &holder.system_id,
+                    RESOLVE_TOOL,
+                    serde_json::to_value(&request)?,
+                    contract::RemoteCallOrigin::default(),
+                )
+                .await?;
+            Ok(serde_json::from_value::<HolderResolved>(reply)?.value)
+        }
+    })
+    .await
 }
 
 async fn forward_among<T, F, Fut>(
@@ -259,4 +360,56 @@ mod tests {
         .unwrap_err()
         .to_string();
         assert!(all_down.contains("frigg down") && all_down.contains("loki down"), "{all_down}");
-    }}
+    }
+
+    struct Answering;
+
+    #[async_trait::async_trait]
+    impl contract::RemoteExec for Answering {
+        async fn exec(
+            &self,
+            peer: &str,
+            tool: &str,
+            args: utils::json::JsonRpcValue,
+            _origin: contract::RemoteCallOrigin,
+        ) -> Result<utils::json::JsonRpcValue> {
+            assert_eq!(tool, RESOLVE_TOOL);
+            let request: HolderResolveRequest = serde_json::from_value(args)?;
+            assert_eq!(request.id, format!("orca-fwd@{peer}"));
+            assert_eq!(request.tool_domain.as_deref(), Some("sonarr"));
+            Ok(serde_json::to_value(HolderResolved {
+                value: format!("from {peer}"),
+            })?)
+        }
+    }
+
+    #[tokio::test]
+    async fn a_non_holder_forwards_vault_reads_over_the_mesh_transport() {
+        db::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        drop(db::open_unencrypted(&path).unwrap());
+        let fwd = vault("orca-fwd");
+        db::with_thread_db_path(&path, || {
+            db::pool::Db::process()
+                .write(|c| {
+                    c.execute(
+                        "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 'thor')",
+                        [db::config_store::LOCAL_SYSTEM_ID_SETTING],
+                    )?;
+                    Ok(())
+                })
+                .unwrap();
+            attest("loki", true, "ok").unwrap();
+            declare(&fwd, "onepassword", "loki").unwrap();
+        });
+        contract::secrets_backend::install_holder_transport(std::sync::Arc::new(Answering));
+        let domain: ToolDomain = "sonarr".parse().unwrap();
+        let value = db::with_db_path(path.clone(), async {
+            resolve("onepassword", "op://orca-fwd/sonarr/api_key", Some(&domain)).await
+        })
+        .await
+        .unwrap();
+        assert_eq!(value, "from loki");
+    }
+}

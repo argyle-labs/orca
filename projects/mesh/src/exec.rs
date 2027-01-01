@@ -216,6 +216,21 @@ async fn notify_targets(
     .await
 }
 
+pub async fn call_member(
+    peer_id: &str,
+    method: &str,
+    params: utils::json::JsonRpcValue,
+) -> Result<utils::json::JsonRpcValue> {
+    let (port, targets) = db::pool::with_pooled_or_open(|conn| {
+        let member = pdb::list_peers(conn)?
+            .into_iter()
+            .find(|m| m.peer_id == peer_id && m.departed_at.is_none())
+            .ok_or_else(|| anyhow::anyhow!("system '{peer_id}' is not an active member of this mesh"))?;
+        Ok((member.peer_port, dial_targets(conn, &member)))
+    })?;
+    notify_targets(peer_id, &targets, port, method, params).await
+}
+
 pub async fn ping(peer_id: &str) -> MeshPingOutput {
     let resolved = db::pool::with_pooled_or_open(|conn| {
         let Some(peer) = pdb::list_peers(conn)

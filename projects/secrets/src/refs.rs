@@ -29,11 +29,33 @@ impl From<&SecretRecord> for SecretRef {
 }
 
 pub fn mirror(record: &SecretRecord) -> Result<()> {
-    Ok(Store::<SecretRef>::put(&SecretRef::from(record))?)
+    publish(&SecretRef::from(record))
+}
+
+pub fn publish(secret: &SecretRef) -> Result<()> {
+    Store::<SecretRef>::put(secret).map_err(|e| {
+        contract::OrcaError::unavailable(format!(
+            "secret '{}' was not registered: its reference could not be replicated: {e:#}",
+            secret.name
+        ))
+        .into()
+    })
+}
+
+pub fn restore(name: &str, previous: Option<&SecretRef>) -> Result<()> {
+    match previous {
+        Some(previous) => publish(previous),
+        None => forget(name).map(|_| ()),
+    }
 }
 
 pub fn forget(name: &str) -> Result<bool> {
-    Ok(Store::<SecretRef>::delete(name)?)
+    Store::<SecretRef>::delete(name).map_err(|e| {
+        contract::OrcaError::unavailable(format!(
+            "secret '{name}' was not removed: its reference could not be retracted mesh-wide: {e:#}"
+        ))
+        .into()
+    })
 }
 
 pub fn get(name: &str) -> Result<Option<SecretRef>> {

@@ -11,6 +11,7 @@ pub mod passkeys;
 pub mod profiles;
 pub mod recovery_codes;
 pub mod second_factor;
+pub mod secret_holders;
 pub mod secret_refs;
 pub mod secrets;
 pub mod sessions;
