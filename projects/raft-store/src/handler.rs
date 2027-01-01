@@ -150,7 +150,7 @@ pub(crate) struct RaftHandler {
     transport: RaftTransport,
     incoming_path: std::path::PathBuf,
     max_snapshot_bytes: u64,
-    expected_members: BTreeMap<NodeId, String>,
+    expected_voters: std::sync::Mutex<BTreeMap<NodeId, String>>,
     incoming: Mutex<Option<SnapshotUpload>>,
     leader: Mutex<Option<(String, Conn)>>,
     writes: WriteLimiter,
@@ -171,7 +171,7 @@ impl RaftHandler {
             transport,
             incoming_path: config.dir.join("incoming.db"),
             max_snapshot_bytes: config.max_snapshot_bytes,
-            expected_members: config.expected_members.clone(),
+            expected_voters: std::sync::Mutex::new(config.expected_members.clone()),
             incoming: Mutex::new(None),
             leader: Mutex::new(None),
             writes: WriteLimiter::default(),
@@ -211,17 +211,17 @@ impl RaftHandler {
                 .get_node(id)
                 .is_some_and(|node| node.system == *system)
         };
-        let expected = |id: &NodeId| self.expected_members.get(id) == Some(system);
+        let expected_voters = self.expected_voters.locked().clone();
+        let expected = |id: &NodeId| expected_voters.get(id) == Some(system);
         let allowed = if membership.nodes().next().is_none() {
             match access {
                 PeerAccess::Node | PeerAccess::Voter => false,
                 PeerAccess::VoterClaiming(claimed) | PeerAccess::LeaderClaiming(claimed) => {
                     expected(&claimed)
                 }
-                PeerAccess::Anyone | PeerAccess::Participant | PeerAccess::Leader => self
-                    .expected_members
-                    .values()
-                    .any(|member| member == system),
+                PeerAccess::Anyone | PeerAccess::Participant | PeerAccess::Leader => {
+                    expected_voters.values().any(|voter| voter == system)
+                }
             }
         } else {
             match access {
@@ -505,6 +505,13 @@ impl RaftHandler {
             node.system
         );
         Ok(())
+    }
+
+    pub(crate) fn expect_voters(&self, voters: &BTreeMap<NodeId, MeshNode>) {
+        *self.expected_voters.locked() = voters
+            .iter()
+            .map(|(id, node)| (*id, node.system.clone()))
+            .collect();
     }
 
     pub(crate) fn raft_id(&self) -> NodeId {

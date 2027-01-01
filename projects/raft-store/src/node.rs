@@ -229,6 +229,7 @@ impl RaftNode {
         client: &RaftClient,
         members: &crate::store::Members,
     ) -> anyhow::Result<bool> {
+        self.handler.expect_voters(&members.voters);
         let status = self.status();
         if status.voters.is_empty() && status.learners.is_empty() {
             if members.voters.first_key_value().map(|(id, _)| *id) == Some(self.handler.raft_id()) {
@@ -746,6 +747,29 @@ mod tests {
         let node = sole_leader(root.path()).await?;
         assert!(!refusal_as(&node, &Caller::Node, chunk()).await.is_empty());
         assert!(!root.path().join(system(1)).join("incoming.db").exists());
+        node.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn before_membership_only_roster_voters_are_heard() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let node = start(&InProcessRouter::default(), root.path(), 1).await?;
+        let members = crate::store::Members {
+            voters: BTreeMap::from([(3, member(3))]),
+            learners: BTreeMap::from([(2, member(2))]),
+        };
+        assert!(!node.reconcile(&node.client(), &members).await?);
+        assert!(
+            refusal(&node, &system(2), RaftRequest::Status)
+                .await
+                .contains("lacks Anyone access")
+        );
+        assert!(matches!(
+            node.handler
+                .handle(&Caller::Peer(system(3)), RaftRequest::Status)
+                .await,
+            RaftResponse::Status(_)
+        ));
         node.shutdown().await
     }
 }
