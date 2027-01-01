@@ -100,13 +100,10 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
     assert_eq!(invited["role"], "read-only");
     assert_eq!(invited["invite"]["note"], "for jo");
 
-    let mut conn = db::open_unencrypted(&path).unwrap();
-    let redeemed = auth::invites::redeem(
-        &mut conn,
-        &token,
-        "jo",
-        utils::time::now_millis_since_epoch(),
-    )
+    let redeemed = db::with_db_path(path.clone(), async {
+        auth::invites::redeem(&token, "jo", utils::time::now_millis_since_epoch())
+    })
+    .await
     .unwrap();
     assert_eq!(redeemed.user.role, identities::users::UserRole::ReadOnly);
 

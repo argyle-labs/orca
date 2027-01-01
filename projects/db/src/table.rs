@@ -354,12 +354,6 @@ fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
 #[derive(Debug, Clone, Copy)]
 pub struct Tx<'a>(pub(crate) &'a rusqlite::Connection);
 
-impl<'a> From<&'a rusqlite::Connection> for Tx<'a> {
-    fn from(conn: &'a rusqlite::Connection) -> Self {
-        Self(conn)
-    }
-}
-
 pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().tx(|tx| f(Tx(tx)))
 }

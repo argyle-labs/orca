@@ -416,8 +416,8 @@ fn peer_row_username_is_valid(_conn: &Connection, row: &UserRow) -> bool {
     is_valid_username(&row.username) && row.username_lower == row.username.to_lowercase()
 }
 
-fn peer_may_delete(conn: &Connection, username_lower: &str) -> bool {
-    let Ok(all) = rows(Tx::from(conn)) else {
+fn peer_may_delete(_conn: &Connection, username_lower: &str) -> bool {
+    let Ok(all) = reading(rows) else {
         return false;
     };
     let Some(target) = all.iter().find(|u| u.username_lower == username_lower) else {

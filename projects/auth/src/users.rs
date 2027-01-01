@@ -440,7 +440,7 @@ fn all_in(conn: &Connection) -> anyhow::Result<Listed<OrcaUser>> {
     let tokens = crate::api_tokens::list(conn)?;
     let mut users = Vec::new();
     let mut findings = Vec::new();
-    for user in identities::users::list_in(db::table::Tx::from(conn))? {
+    for user in identities::users::list()? {
         let Ok(id) = user.id.parse::<Id>() else {
             findings.push(unaddressable(&user.username));
             continue;
@@ -594,23 +594,19 @@ fn sign_up(draft: &UserDraft) -> anyhow::Result<OrcaUser> {
         .map(str::trim)
         .filter(|e| !e.is_empty());
     db::pool::Db::process().tx(|tx| {
-        let users = db::table::Tx::from(tx);
-        if identities::users::find_auth_by_username_in(users, username)?.is_some() {
+        if identities::users::find_auth_by_username(username)?.is_some() {
             return Err(
                 OrcaError::conflict(format!("a user named `{username}` already exists")).into(),
             );
         }
-        identities::users::insert_in(
-            users,
-            &identities::users::NewUser {
-                id: &id,
-                username,
-                password_hash: &hash,
-                role: identities::users::UserRole::parse(draft.role.as_str())?,
-                now: &now,
-            },
-        )?;
-        identities::users::set_email_in(users, &id, email, &now)?;
+        identities::users::insert(&identities::users::NewUser {
+            id: &id,
+            username,
+            password_hash: &hash,
+            role: identities::users::UserRole::parse(draft.role.as_str())?,
+            now: &now,
+        })?;
+        identities::users::set_email(&id, email, &now)?;
         one_in(tx, &id.parse()?)
     })
 }
@@ -655,22 +651,16 @@ fn set_profiles(
 fn apply(conn: &Connection, user: &OrcaUser, changes: &UserChanges) -> anyhow::Result<()> {
     let id = user.id.as_str();
     let now = utils::time::now_rfc3339();
-    let users = db::table::Tx::from(conn);
     if let Some(role) = changes.role {
-        identities::users::set_role_in(
-            users,
-            id,
-            identities::users::UserRole::parse(role.as_str())?,
-            &now,
-        )
-        .map_err(|e| OrcaError::invalid_field("role", e.to_string()))?;
+        identities::users::set_role(id, identities::users::UserRole::parse(role.as_str())?, &now)
+            .map_err(|e| OrcaError::invalid_field("role", e.to_string()))?;
     }
     match changes.state {
         Some(UserState::Active) => {
-            identities::users::set_disabled_in(users, id, false, &now)?;
+            identities::users::set_disabled(id, false, &now)?;
         }
         Some(UserState::Disabled) => {
-            identities::users::set_disabled_in(users, id, true, &now)
+            identities::users::set_disabled(id, true, &now)
                 .map_err(|e| OrcaError::invalid_field("state", e.to_string()))?;
         }
         Some(UserState::Invited | UserState::Unknown) => {
@@ -683,7 +673,7 @@ fn apply(conn: &Connection, user: &OrcaUser, changes: &UserChanges) -> anyhow::R
     }
     if let Some(email) = &changes.email {
         let email = Some(email.trim()).filter(|e| !e.is_empty());
-        identities::users::set_email_in(users, id, email, &now)
+        identities::users::set_email(id, email, &now)
             .map_err(|e| OrcaError::invalid_field("email", e.to_string()))?;
     }
     if let Some(keep) = &changes.tokens {
@@ -791,10 +781,9 @@ async fn redeem_invite(
     invite: &str,
     ctx: &ToolCtx,
 ) -> anyhow::Result<Mutation<OrcaUser>> {
-    let mut conn = db::open_default()?;
     let key = crate::signin::client_key(ctx);
     let now_ms = utils::time::now_millis_since_epoch();
-    let redeemed = match crate::invites::redeem(&mut conn, invite, username, now_ms) {
+    let redeemed = match crate::invites::redeem(invite, username, now_ms) {
         Ok(r) => r,
         Err(crate::invites::RedeemError::Invalid) => {
             tracing::warn!(target: "audit", client = %key, "invite sign-up refused");
@@ -1017,14 +1006,14 @@ impl Resource for OrcaUser {
                 }
                 let last_super_admin = current.role == RoleName::SuperAdmin
                     && current.state == UserState::Active
-                    && identities::users::count_super_admins_in(db::table::Tx::from(tx))? <= 1;
+                    && identities::users::count_super_admins()? <= 1;
                 if last_super_admin {
                     return Err(OrcaError::conflict(
                         "refusing to delete the last super-admin on this system",
                     )
                     .into());
                 }
-                identities::users::delete_by_id_in(db::table::Tx::from(tx), id).map(|_| ())
+                identities::users::delete_by_id(id).map(|_| ())
             })?;
             tracing::info!(target: "audit", caller = %caller.username, user_id = %id, "user delete");
             Ok(Mutation::Applied { value: current })

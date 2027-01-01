@@ -372,7 +372,6 @@ pub struct Redeemed {
 }
 
 pub fn redeem(
-    conn: &mut Connection,
     token: &str,
     username: &str,
     now_ms: i64,
@@ -380,7 +379,19 @@ pub fn redeem(
     if !identities::users::is_valid_username(username) {
         return Err(RedeemError::InvalidUsername);
     }
-    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let redeemed = db::pool::Db::process()
+        .tx(|tx| consume(tx, token, username, now_ms).map_err(anyhow::Error::new))
+        .map_err(|e| e.downcast::<RedeemError>().unwrap_or_else(RedeemError::Db))?;
+    tracing::info!(target: "audit", invite_id = %redeemed.invite_id, user_id = %redeemed.user.id, username = %redeemed.user.username, role = %redeemed.user.role.as_str(), "invite redeemed");
+    Ok(redeemed)
+}
+
+fn consume(
+    tx: &Connection,
+    token: &str,
+    username: &str,
+    now_ms: i64,
+) -> std::result::Result<Redeemed, RedeemError> {
     let consumed: Option<ConsumedInvite> = tx
         .query_row(
             "UPDATE invites SET uses = uses + 1
@@ -404,24 +415,20 @@ pub fn redeem(
     };
     let grants: Vec<String> = serde_json::from_str(&grants).map_err(anyhow::Error::from)?;
     let role = role_of(&grants).ok_or(RedeemError::Invalid)?;
-    let users = db::table::Tx::from(&*tx);
-    let creator_role = identities::users::find_by_id_in(users, &created_by)?.map(|u| u.role);
+    let creator_role = identities::users::find_by_id(&created_by)?.map(|u| u.role);
     if !creator_still_outranks(creator_role.map(identities::users::UserRole::as_str), role) {
         return Err(RedeemError::Invalid);
     }
-    if identities::users::find_auth_by_username_in(users, username)?.is_some() {
+    if identities::users::find_auth_by_username(username)?.is_some() {
         return Err(RedeemError::UsernameTaken);
     }
-    let user = identities::users::insert_in(
-        users,
-        &identities::users::NewUser {
-            id: &utils::id::new(),
-            username,
-            password_hash: identities::users::NO_LOCAL_PASSWORD,
-            role: identities::users::UserRole::parse(role).map_err(anyhow::Error::from)?,
-            now: &rfc3339_from_millis(now_ms),
-        },
-    )?;
+    let user = identities::users::insert(&identities::users::NewUser {
+        id: &utils::id::new(),
+        username,
+        password_hash: identities::users::NO_LOCAL_PASSWORD,
+        role: identities::users::UserRole::parse(role).map_err(anyhow::Error::from)?,
+        now: &rfc3339_from_millis(now_ms),
+    })?;
     tx.execute(
         "INSERT INTO invite_redemptions (invite_id, user_id, username, redeemed_at)
          VALUES (?1, ?2, ?3, ?4)",
@@ -432,8 +439,6 @@ pub fn redeem(
         .map(serde_json::from_str)
         .transpose()
         .map_err(anyhow::Error::from)?;
-    tx.commit()?;
-    tracing::info!(target: "audit", invite_id = %invite_id, user_id = %user.id, username = %user.username, role, "invite redeemed");
     let email = match SendTo::from_columns(send_kind.as_deref(), send_to) {
         Some(SendTo::Email { address }) => Some(address),
         _ => None,

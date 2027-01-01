@@ -41,10 +41,8 @@ pub struct StoredPasskey {
 
 type Passkeys = Table<StoredPasskey>;
 
-fn owner_is_a_local_user(conn: &Connection, row: &StoredPasskey) -> bool {
-    Tx::from(conn)
-        .get::<UserRow, _>(&row.user_id)
-        .is_ok_and(|found| found.is_some())
+fn owner_is_a_local_user(_conn: &Connection, row: &StoredPasskey) -> bool {
+    Table::<UserRow>::get(&row.user_id).is_ok_and(|found| found.is_some())
 }
 
 #[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
