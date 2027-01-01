@@ -86,7 +86,7 @@ pub struct SystemStatusReport {
     )]
     pub channels: Vec<HostChannel>,
     #[orca(
-        description = "Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. Was `system.daemon.status`. The `mode` and `version` of the running daemon are sourced into the parent fields above."
+        description = "Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. The `mode` and `version` of the running daemon are sourced into the parent fields above."
     )]
     pub daemon: DaemonRuntimeStatus,
     #[orca(
@@ -138,7 +138,7 @@ pub enum SystemDetailView {
     #[default]
     #[orca(description = "The lean install/state/config snapshot (default).")]
     Summary,
-    #[orca(description = "The per-host capability registry (was `system.capability_list`).")]
+    #[orca(description = "The per-host capability registry.")]
     Capabilities,
     #[orca(
         description = "Resolved retention policy (was `system.retention_get`/`retention_list`)."

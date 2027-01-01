@@ -104,7 +104,7 @@ pub struct MeshPeerDto {
     pub pinned_to: Option<String>,
     #[orca(
         optional,
-        description = "Latest release tag visible to the peer on its channel. Pulled from `system.update-check`; `None` when the probe failed or timed out."
+        description = "Latest release tag visible to the peer on its channel. Pulled from the peer's `systems.update.create` dry run; `None` when the probe failed or timed out."
     )]
     pub update_latest: Option<String>,
     #[orca(
@@ -114,7 +114,7 @@ pub struct MeshPeerDto {
     pub update_available: Option<bool>,
     #[orca(
         optional,
-        description = "Age in seconds of the last successful `system.update {}` probe against this peer. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row)."
+        description = "Age in seconds of the last successful `systems.update.create` dry-run probe against this peer. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row)."
     )]
     pub update_checked_secs: Option<u64>,
     #[orca(
@@ -769,7 +769,7 @@ pub struct MeshInstance {
     pub reachable_addrs: Vec<String>,
 
     #[orca(
-        description = "Full version list from a `system.update {}` probe. Always empty on this endpoint — the page-level probe overlay populates it client-side."
+        description = "Full version list from a `systems.update.create` dry-run probe. Always empty on this endpoint — the page-level probe overlay populates it client-side."
     )]
     pub available_versions: Vec<system::update::VersionEntry>,
 

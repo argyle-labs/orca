@@ -414,7 +414,7 @@ pub struct SystemUpdateArgs {
     #[orca(optional)]
     #[arg(long)]
     #[orca(
-        description = "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `system.update` to roll."
+        description = "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll."
     )]
     pub release_source: Option<String>,
 
@@ -495,7 +495,7 @@ pub struct SystemUpdateArgs {
     #[orca(optional)]
     #[arg(long)]
     #[orca(
-        description = "Daemon action: \"stop\" (SIGTERM), \"park\" (SIGUSR1, release port), or \"reclaim\" (SIGUSR2, take port back). Was the `system.daemon.{stop,park,reclaim}` family."
+        description = "Daemon action: \"stop\" (SIGTERM), \"park\" (SIGUSR1, release port), or \"reclaim\" (SIGUSR2, take port back)."
     )]
     pub daemon: Option<String>,
 
@@ -517,7 +517,7 @@ pub struct SystemUpdateArgs {
     #[orca(optional)]
     #[arg(long, value_enum)]
     #[orca(
-        description = "Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry (was `system.capability_{enable,disable,recheck}`); `set_retention` writes retention knobs (was `system.retention_set`)."
+        description = "Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry; `set_retention` writes retention knobs."
     )]
     pub action: Option<SystemUpdateAction>,
 
@@ -586,7 +586,7 @@ pub enum HostAction {
     copy,
     eq,
     rename_all = "snake_case",
-    description = "Narrowed response views for `system.update`."
+    description = "Narrowed response views for `systems.update.create`."
 )]
 pub enum UpdateView {
     #[orca(description = "Only the selectable channels plus the current channel/version.")]
@@ -672,7 +672,7 @@ fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     copy,
     eq,
     rename_all = "snake_case",
-    description = "Discrete `system.update` actions folded in from the retired imperative verbs. `None` (the default) runs the binary/host update flow."
+    description = "Discrete `systems.update.create` actions. `None` (the default) runs the binary/host update flow."
 )]
 pub enum SystemUpdateAction {
     #[orca(description = "Clear a `Disabled` capability row and immediately re-probe.")]
