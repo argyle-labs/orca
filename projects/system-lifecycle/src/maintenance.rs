@@ -342,7 +342,7 @@ fn wal_blocked_warning() -> Event {
 }
 
 fn threshold(key: &str, default: i64) -> i64 {
-    let raw = db::Db::process().read(|conn| db::settings::get(conn, key));
+    let raw = settings::get(key);
     parse_threshold(raw.ok().flatten().as_deref(), default)
 }
 
@@ -778,11 +778,11 @@ async fn disk_tick() -> anyhow::Result<()> {
             raise_low_disk(host, &t.sample);
         }
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", t.sample.mount);
-        let r = db::Db::process().write(|conn| {
+        let r = db::Db::process().write(|_| {
             if t.sample.level == DiskLevel::Ok {
-                db::settings::delete(conn, &key)?;
+                settings::delete(&key)?;
             } else {
-                db::settings::set(conn, &key, t.sample.level.as_token())?;
+                settings::set(&key, t.sample.level.as_token())?;
             }
             Ok(())
         });
@@ -954,9 +954,9 @@ fn disk_pass() -> (
         let key = format!("{DISK_ALERT_LEVEL_PREFIX}{}", s.mount);
         let prev = remembered(&s.mount).unwrap_or_else(|| {
             db::Db::process()
-                .write(|conn| {
+                .write(|_| {
                     Ok(DiskLevel::parse(
-                        db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
+                        settings::get(&key)?.as_deref().unwrap_or(""),
                     ))
                 })
                 .unwrap_or(DiskLevel::Ok)
@@ -1073,9 +1073,9 @@ async fn guest_root_usage(vmid: &str, name: &str) -> Option<FilesystemUsage> {
 async fn alert_guest_disk(vmid: &str, name: &str, usage: &FilesystemUsage, new: DiskLevel) {
     let key = guest_disk_key(vmid, &usage.mount);
     let prev = db::Db::process()
-        .write(|conn| {
+        .write(|_| {
             Ok(DiskLevel::parse(
-                db::settings::get(conn, &key)?.as_deref().unwrap_or(""),
+                settings::get(&key)?.as_deref().unwrap_or(""),
             ))
         })
         .unwrap_or(DiskLevel::Ok);
@@ -1090,11 +1090,11 @@ async fn alert_guest_disk(vmid: &str, name: &str, usage: &FilesystemUsage, new: 
         usage.total_gb
     );
     drop(notifications::emit(&guest_disk_event(vmid, name, usage, new)).await);
-    let r = db::Db::process().write(|conn| {
+    let r = db::Db::process().write(|_| {
         if new == DiskLevel::Ok {
-            db::settings::delete(conn, &key)?;
+            settings::delete(&key)?;
         } else {
-            db::settings::set(conn, &key, new.as_token())?;
+            settings::set(&key, new.as_token())?;
         }
         Ok(())
     });
@@ -1232,7 +1232,7 @@ async fn runner_wedge_tick() -> anyhow::Result<()> {
     let observed = observe_wedge_candidates(&cfg).await;
     let now_unix = utils::time::now_secs_since_epoch();
     let (policy, actions) = db::Db::process()
-        .tx(|conn| {
+        .tx(|_| {
             let policy = remediation::policy().unwrap_or_else(|e| {
                 tracing::warn!(
                     "[maintenance] runner_wedge: policy read failed ({e}); defaulting to notify"
@@ -1266,10 +1266,9 @@ impl WedgeConfig {
 }
 
 fn read_wedge_config() -> anyhow::Result<WedgeConfig> {
-    db::Db::process().read(|conn| {
-        let enabled =
-            db::settings::get(conn, "ci.runner.wedge.enabled")?.is_some_and(|v| is_truthy(&v));
-        let prefix = db::settings::get(conn, "ci.runner.wedge.container_prefix")?
+    db::Db::process().read(|_| {
+        let enabled = settings::get("ci.runner.wedge.enabled")?.is_some_and(|v| is_truthy(&v));
+        let prefix = settings::get("ci.runner.wedge.container_prefix")?
             .map(|s| s.trim().to_owned())
             .filter(|s| !s.is_empty())
             .unwrap_or_else(|| DEFAULT_WEDGE_PREFIX.to_owned());
@@ -1291,23 +1290,23 @@ fn advance_wedge_streaks(
     observed: &[WedgeObserved],
     now_unix: i64,
 ) -> anyhow::Result<Vec<WedgeAction>> {
-    db::Db::process().tx(|conn| {
+    db::Db::process().tx(|_| {
         let mut actions: Vec<WedgeAction> = Vec::new();
         for o in observed {
             let streak_key = format!("{WEDGE_STREAK_PREFIX}{}", o.id);
-            let prev: u32 = db::settings::get(conn, &streak_key)?
+            let prev: u32 = settings::get(&streak_key)?
                 .and_then(|v| v.trim().parse().ok())
                 .unwrap_or(0);
             let streak = o
                 .cpu_pct
                 .map_or(0, |cpu| next_streak(prev, cpu, cfg.min_cpu_pct));
-            db::settings::set(conn, &streak_key, &streak.to_string())?;
+            settings::set(&streak_key, &streak.to_string())?;
 
             let age = o.started_unix.map_or(0, |s| age_secs(s, now_unix));
             let wedged = o.started_unix.is_some()
                 && is_wedged(age, cfg.max_age_secs, streak, cfg.stall_ticks);
             let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", o.id);
-            if wedged && db::settings::get(conn, &alerted_key)?.is_none() {
+            if wedged && settings::get(&alerted_key)?.is_none() {
                 actions.push(WedgeAction {
                     id: o.id.clone(),
                     name: o.name.clone(),
@@ -1322,14 +1321,14 @@ fn advance_wedge_streaks(
 }
 
 fn forget_vanished_containers(observed: &[WedgeObserved]) -> anyhow::Result<()> {
-    db::Db::process().tx(|conn| {
+    db::Db::process().tx(|_| {
         let present: std::collections::HashSet<&str> =
             observed.iter().map(|o| o.id.as_str()).collect();
         for prefix in [WEDGE_STREAK_PREFIX, WEDGE_ALERTED_PREFIX] {
-            for (key, _) in db::settings::list_prefix(conn, prefix)? {
+            for (key, _) in settings::list_prefix(prefix)? {
                 let id = key.strip_prefix(prefix).unwrap_or(&key);
                 if !present.contains(id)
-                    && let Err(e) = db::settings::delete(conn, &key)
+                    && let Err(e) = settings::delete(&key)
                 {
                     tracing::debug!("[maintenance] runner_wedge: state cleanup {key}: {e:#}");
                 }
@@ -1346,8 +1345,8 @@ async fn remediate_wedge(action: &WedgeAction, policy: &remediation::Remediation
     }
     emit_wedge_event(action, killed).await;
     let alerted_key = format!("{WEDGE_ALERTED_PREFIX}{}", action.id);
-    let r = db::Db::process().write(|conn| {
-        db::settings::set(conn, &alerted_key, "1")?;
+    let r = db::Db::process().write(|_| {
+        settings::set(&alerted_key, "1")?;
         Ok(())
     });
     if let Err(e) = r {
@@ -1687,8 +1686,8 @@ mod tests {
     fn db_size_pass_warns_when_over_configured_warn_bytes() {
         let pass = with_temp_db(|| {
             db::Db::process()
-                .write(|conn| {
-                    db::settings::set(conn, "db.maintenance.warn_bytes", "1").unwrap();
+                .write(|_| {
+                    settings::set("db.maintenance.warn_bytes", "1").unwrap();
                     Ok(())
                 })
                 .unwrap();
@@ -1724,8 +1723,8 @@ mod tests {
     async fn db_size_tick_completes_on_migrated_db() {
         let res = with_temp_db_async(|| async {
             db::Db::process()
-                .write(|conn| {
-                    db::settings::set(conn, "db.maintenance.warn_bytes", "1").unwrap();
+                .write(|_| {
+                    settings::set("db.maintenance.warn_bytes", "1").unwrap();
                     Ok(())
                 })
                 .unwrap();

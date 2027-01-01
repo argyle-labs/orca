@@ -10,6 +10,7 @@ name = "mesh"
 path = "src/lib.rs"
 
 [dependencies]
+settings = { workspace = true }
 clap = { workspace = true }
 tls = { workspace = true }
 system = { workspace = true }

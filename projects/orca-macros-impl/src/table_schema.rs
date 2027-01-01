@@ -47,6 +47,14 @@ struct ColumnKeys {
     was: Option<LitStr>,
     assigned: bool,
     paging: Paging,
+    search: Search,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Search {
+    #[default]
+    Off,
+    On,
 }
 
 enum ColumnDefault {
@@ -55,7 +63,7 @@ enum ColumnDefault {
     Expression(String),
 }
 
-const KEYS: &str = "one of key, unique, index or filter, sort, auto (the store assigns it; with key, an autoincrement key), optional, clear, drop, references = Type, cascade, default = <literal, now or sql(\"(...)\")>, was = \"old\"";
+const KEYS: &str = "one of key, unique, index or filter, sort, search, auto (the store assigns it; with key, an autoincrement key), optional, clear, drop, references = Type, cascade, default = <literal, now or sql(\"(...)\")>, was = \"old\"";
 
 impl ColumnKeys {
     fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
@@ -76,6 +84,7 @@ impl ColumnKeys {
                 self.constrain(meta, ColumnRole::Index)?;
             }
             Meta::Path(p) if p.is_ident("sort") => self.paging = Paging::Keyset,
+            Meta::Path(p) if p.is_ident("search") => self.search = Search::On,
             Meta::Path(p) if p.is_ident("optional") => {
                 if self.nulls == Nulls::FromType {
                     self.nulls = Nulls::Optional;
@@ -254,6 +263,8 @@ struct TableParts {
     keys: Vec<syn::Ident>,
     table_key: Vec<String>,
     sorted: Vec<String>,
+    searched: Vec<String>,
+    unique: Vec<String>,
     references: Vec<(syn::Path, String)>,
 }
 
@@ -265,6 +276,18 @@ fn optional_tokens<T: ToTokens>(value: Option<T>) -> TokenStream2 {
 }
 
 impl TableParts {
+    fn listed(&mut self, name: &str, keys: &ColumnKeys) {
+        if keys.paging == Paging::Keyset {
+            self.sorted.push(name.to_owned());
+        }
+        if keys.search == Search::On {
+            self.searched.push(name.to_owned());
+        }
+        if keys.constraint == Some(ColumnRole::Unique) {
+            self.unique.push(name.to_owned());
+        }
+    }
+
     fn claim_key(
         &mut self,
         ident: &syn::Ident,
@@ -314,9 +337,7 @@ impl TableParts {
             self.references.push((target.clone(), name.clone()));
             keys.constraint.get_or_insert(ColumnRole::Index);
         }
-        if keys.paging == Paging::Keyset {
-            self.sorted.push(name.clone());
-        }
+        self.listed(&name, &keys);
         let ty = &field.ty;
         let constraint = optional_tokens(keys.constraint.map(|constraint| {
             let variant = match constraint {
@@ -606,20 +627,203 @@ fn relations(
         .collect()
 }
 
-pub(crate) fn expand(
+pub(crate) enum StoreKind {
+    Persistent,
+    Ephemeral(TokenStream2),
+    Replicated {
+        admit: bool,
+        verify: bool,
+        on_apply: bool,
+    },
+}
+
+const STORE: &str = "expected `store = persistent`, `store = ephemeral`, `store = ephemeral(cap = N)`, `store = replicated` or `store = replicated(admit, verify, on_apply)`";
+
+const DEFAULT_CAP: usize = 10_000;
+
+fn named(arg: &Expr, name: &str) -> bool {
+    matches!(arg, Expr::Path(p) if p.path.is_ident(name))
+}
+
+fn kind_of(value: &Expr) -> syn::Result<(&syn::Path, Vec<&Expr>)> {
+    if let Expr::Path(p) = value {
+        return Ok((&p.path, Vec::new()));
+    }
+    if let Expr::Call(call) = value
+        && let Expr::Path(p) = &*call.func
+    {
+        return Ok((&p.path, call.args.iter().collect()));
+    }
+    Err(syn::Error::new_spanned(value, STORE))
+}
+
+fn ephemeral_cap(args: &[&Expr]) -> syn::Result<TokenStream2> {
+    let mut cap = quote!(#DEFAULT_CAP);
+    for arg in args {
+        let Expr::Assign(assign) = arg else {
+            return Err(syn::Error::new_spanned(arg, STORE));
+        };
+        if !named(&assign.left, "cap") {
+            return Err(syn::Error::new_spanned(arg, STORE));
+        }
+        let right = &assign.right;
+        cap = quote!(#right);
+    }
+    Ok(cap)
+}
+
+pub(crate) fn parse_store(value: &Expr) -> syn::Result<StoreKind> {
+    let (kind, args) = kind_of(value)?;
+    if kind.is_ident("persistent") && args.is_empty() {
+        return Ok(StoreKind::Persistent);
+    }
+    if kind.is_ident("ephemeral") {
+        return Ok(StoreKind::Ephemeral(ephemeral_cap(&args)?));
+    }
+    if kind.is_ident("replicated") {
+        if let Some(unknown) = args.iter().find(|arg| {
+            !["admit", "verify", "on_apply"]
+                .iter()
+                .any(|n| named(arg, n))
+        }) {
+            return Err(syn::Error::new_spanned(unknown, STORE));
+        }
+        let has = |name: &str| args.iter().any(|arg| named(arg, name));
+        return Ok(StoreKind::Replicated {
+            admit: has("admit"),
+            verify: has("verify"),
+            on_apply: has("on_apply"),
+        });
+    }
+    Err(syn::Error::new_spanned(value, STORE))
+}
+
+#[must_use]
+pub(crate) fn snake_table(ident: &syn::Ident) -> String {
+    let mut out = String::new();
+    for (i, c) in ident.to_string().chars().enumerate() {
+        if c.is_uppercase() && i > 0 {
+            out.push('_');
+        }
+        out.extend(c.to_lowercase());
+    }
+    out
+}
+
+fn stored(
+    db: &TokenStream2,
+    ident: &syn::Ident,
     table: &LitStr,
-    extras: &[MetaList],
+    store: &StoreKind,
+    searched: &[String],
+) -> TokenStream2 {
+    let (kind, cap) = match store {
+        StoreKind::Persistent => (quote!(Persistent), quote!(0)),
+        StoreKind::Ephemeral(cap) => (quote!(Ephemeral), cap.clone()),
+        StoreKind::Replicated { .. } => (quote!(Replicated), quote!(0)),
+    };
+    quote! {
+        impl #db::store::Stored for #ident {
+            type Kind = #db::store::#kind;
+            const TABLES: &'static [&'static str] = &[#table];
+            const SEARCH: &'static [&'static str] = &[#(#searched),*];
+            const CAP: usize = #cap;
+        }
+    }
+}
+
+struct StoredRow<'a> {
+    ident: &'a syn::Ident,
+    table: &'a LitStr,
+    keys: &'a [syn::Ident],
+    written: &'a [syn::Ident],
+    unique: &'a [String],
+    searched: &'a [String],
+}
+
+fn store_tokens(db: &TokenStream2, row: &StoredRow<'_>, store: Option<&StoreKind>) -> TokenStream2 {
+    let StoredRow { ident, table, .. } = *row;
+    let registered = (!matches!(store, Some(StoreKind::Ephemeral(_)))).then(|| {
+        quote! {
+            #db::schema::inventory::submit! {
+                #db::schema::RegisteredTable(&<#ident as #db::schema::DeclaredTable>::SCHEMA)
+            }
+        }
+    });
+    let declared = store.map(|store| stored(db, ident, table, store, row.searched));
+    let consistent = match store {
+        Some(StoreKind::Replicated {
+            admit,
+            verify,
+            on_apply,
+        }) => Some(replicated(db, row, (*admit, *verify, *on_apply))),
+        Some(StoreKind::Persistent | StoreKind::Ephemeral(_)) | None => None,
+    };
+    quote! {
+        #registered
+        #declared
+        #consistent
+    }
+}
+
+fn replicated(db: &TokenStream2, row: &StoredRow<'_>, hooks: (bool, bool, bool)) -> TokenStream2 {
+    let StoredRow {
+        ident,
+        table,
+        keys,
+        written,
+        unique,
+        ..
+    } = *row;
+    let (admit, verify, on_apply) = hooks;
+    let key_names: Vec<String> = keys.iter().map(ToString::to_string).collect();
+    let mutable: Vec<String> = written
+        .iter()
+        .map(ToString::to_string)
+        .filter(|name| !key_names.contains(name))
+        .collect();
+    let some = |on: bool, hook: TokenStream2| {
+        if on {
+            quote!(::core::option::Option::Some(#hook))
+        } else {
+            quote!(::core::option::Option::None)
+        }
+    };
+    let admit = if admit {
+        quote!(::core::option::Option::Some(#db::store::admit_hook::<#ident>))
+    } else {
+        quote!(::core::option::Option::Some(#db::store::valid_hook::<#ident>))
+    };
+    let verify = some(verify, quote!(#db::store::verify_hook::<#ident>));
+    let on_apply = some(on_apply, quote!(#db::store::apply_hook::<#ident>));
+    quote! {
+        #db::schema::inventory::submit! {
+            #db::consistent::ConsistentTable {
+                table: #table,
+                key: <#ident as #db::table::TableRow>::KEY,
+                columns: <#ident as #db::table::TableRow>::WRITTEN,
+                mutable: &[#(#mutable),*],
+                unique: &[#(&[#unique]),*],
+                local: ::core::option::Option::None,
+                on_apply: #on_apply,
+                verify: #verify,
+                admit: #admit,
+                delete: #db::consistent::DeletePolicy::Verified,
+                expires: ::core::option::Option::None,
+                node_only_read: false,
+            }
+        }
+    }
+}
+
+fn checked_columns(
+    db: &TokenStream2,
+    table: &LitStr,
     table_key: Option<&Expr>,
-    shape: Option<&crate::plugin_struct::PluginStructAttr>,
-    mut input: DeriveInput,
-) -> syn::Result<TokenStream2> {
-    let db = crate::table_db_path();
-    let Extras {
-        indexes,
-        triggers,
-        conflict,
-    } = extras_schema(&db, extras)?;
-    let parts = columns_of(&db, table_key, &mut input)?;
+    conflict: &[String],
+    input: &mut DeriveInput,
+) -> syn::Result<TableParts> {
+    let parts = columns_of(db, table_key, input)?;
     kept_by_the_lock(table, &parts)?;
     if let Some(unknown) = conflict.iter().find(|c| !parts.columns.contains(c)) {
         return Err(syn::Error::new_spanned(
@@ -627,6 +831,35 @@ pub(crate) fn expand(
             format!("conflict column `{unknown}` is not a column of the table"),
         ));
     }
+    Ok(parts)
+}
+
+pub(crate) struct RowDecl<'a> {
+    pub(crate) table: &'a LitStr,
+    pub(crate) extras: &'a [MetaList],
+    pub(crate) table_key: Option<&'a Expr>,
+    pub(crate) store: Option<&'a Expr>,
+}
+
+pub(crate) fn expand(
+    decl: &RowDecl<'_>,
+    shape: Option<&crate::plugin_struct::PluginStructAttr>,
+    mut input: DeriveInput,
+) -> syn::Result<TokenStream2> {
+    let RowDecl {
+        table,
+        extras,
+        table_key,
+        store,
+    } = *decl;
+    let store = store.map(parse_store).transpose()?;
+    let db = crate::table_db_path();
+    let Extras {
+        indexes,
+        triggers,
+        conflict,
+    } = extras_schema(&db, extras)?;
+    let parts = checked_columns(&db, table, table_key, &conflict, &mut input)?;
     let TableParts {
         changes,
         renamed_from: _,
@@ -638,6 +871,8 @@ pub(crate) fn expand(
         keys,
         table_key,
         sorted,
+        searched,
+        unique,
         references,
     } = parts;
     keys_declared(table, &input.ident, &keys, &table_key)?;
@@ -646,6 +881,18 @@ pub(crate) fn expand(
     let ident = &input.ident;
     let vis = &input.vis;
     let changeable = changeable(&db, ident, vis, &changes);
+    let stored = store_tokens(
+        &db,
+        &StoredRow {
+            ident,
+            table,
+            keys: &keys,
+            written: &written,
+            unique: &unique,
+            searched: &searched,
+        },
+        store.as_ref(),
+    );
     let row = table_row(
         &db,
         ident,
@@ -680,9 +927,7 @@ pub(crate) fn expand(
 
         #(#relations)*
 
-        #db::schema::inventory::submit! {
-            #db::schema::RegisteredTable(&<#ident as #db::schema::DeclaredTable>::SCHEMA)
-        }
+        #stored
 
         #row
     })

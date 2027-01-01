@@ -36,9 +36,8 @@ pub(crate) fn apply(path: Option<&str>, owner: Option<&str>) -> Result<WebRouteR
             None => notes.push("`webOwner` is required alongside `webPath`".into()),
             Some(owner) => match contract::web::set_owner(path, owner) {
                 Ok(()) => {
-                    db::Db::process().write(|conn| {
-                        db::settings::set(
-                            conn,
+                    db::Db::process().write(|_| {
+                        settings::set(
                             &format!("{}{path}", contract::web::WEB_OWNER_SETTING_PREFIX),
                             owner,
                         )

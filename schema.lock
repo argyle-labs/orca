@@ -1149,3 +1149,23 @@ nullable = false
 name = "idx_claim_identity_uuid"
 columns = ["uuid"]
 unique = false
+
+[table.settings]
+indexes = []
+triggers = []
+
+[[table.settings.columns]]
+name = "key"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.settings.columns]]
+name = "value"
+type = "text"
+nullable = false
+
+[[table.settings.columns]]
+name = "updated_at"
+type = "text"
+nullable = false

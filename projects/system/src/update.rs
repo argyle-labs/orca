@@ -13,7 +13,7 @@ pub fn resolve_github_token(env: &contract::config::OrcaEnv) -> String {
 fn resolve_github_token_from(env_token: Option<String>) -> String {
     let from_db = db::pool::Db::process().read(|conn| {
         if secrets::get(conn, "orca.github_token")?.is_some()
-            && let Some(v) = secrets::read_inline_value(conn, "orca.github_token")?
+            && let Some(v) = secrets::read_inline_value("orca.github_token")?
             && !v.is_empty()
         {
             return Ok(Some(v));

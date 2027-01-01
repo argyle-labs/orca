@@ -313,6 +313,7 @@ pub(crate) enum Statement {
 enum Matched {
     Equals,
     Present(bool),
+    Prefix,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -856,18 +857,6 @@ impl<'a> Tx<'a> {
     pub fn delete_below<R: TableRow>(&self, column: &str, bound: Value) -> Result<usize> {
         self.delete_below_matching::<R>(&[], column, bound)
     }
-
-    pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
-        crate::settings::secret_get(self.0, name)
-    }
-
-    pub fn secret_set(&self, name: &str, secret: &str) -> Result<()> {
-        crate::settings::secret_set(self.0, name, secret)
-    }
-
-    pub fn secret_delete(&self, name: &str) -> Result<()> {
-        crate::settings::secret_delete(self.0, name).map(drop)
-    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -1017,6 +1006,7 @@ fn page_sql<R: TableRow>(shape: &PageShape, tie: &str) -> String {
             Matched::Equals => format!("{column} = {}", binds.next()),
             Matched::Present(true) => format!("{column} IS NOT NULL"),
             Matched::Present(false) => format!("{column} IS NULL"),
+            Matched::Prefix => format!("{column} GLOB {}", binds.next()),
         })
         .collect();
     if let Some(columns) = shape.search {
@@ -1063,7 +1053,26 @@ struct PagePlan {
     values: Vec<Value>,
 }
 
-fn page_plan<R: TableRow>(listing: &Listing) -> Result<PagePlan> {
+pub(crate) fn glob_prefix(prefix: &str) -> String {
+    let mut out = String::with_capacity(prefix.len() + 1);
+    for c in prefix.chars() {
+        match c {
+            '*' | '?' | '[' => {
+                out.push('[');
+                out.push(c);
+                out.push(']');
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('*');
+    out
+}
+
+fn page_plan<R: TableRow>(
+    listing: &Listing,
+    prefixes: &[(&'static str, String)],
+) -> Result<PagePlan> {
     let tie = tie::<R>()?;
     let mut values = Vec::new();
     let mut columns = Vec::with_capacity(listing.columns.len());
@@ -1076,6 +1085,10 @@ fn page_plan<R: TableRow>(listing: &Listing) -> Result<PagePlan> {
             }
             ColumnMatch::Present(present) => (column, Matched::Present(*present)),
         });
+    }
+    for (column, prefix) in prefixes {
+        columns.push((checked::<R>(column)?, Matched::Prefix));
+        values.push(Value::Text(glob_prefix(prefix)));
     }
     let search = match &listing.search {
         Some((search, needle)) => {
@@ -1134,19 +1147,35 @@ fn page_plan<R: TableRow>(listing: &Listing) -> Result<PagePlan> {
 
 impl<R: TableRow> Table<R> {
     pub fn page(listing: &Listing) -> Result<Page<R>> {
-        let plan = page_plan::<R>(listing)?;
-        let (rows, total) = reading(|tx| {
-            let total = tx.counted(plan.counted, plan.counted_values)?;
-            let mut stmt = tx.0.prepare_cached(plan.select)?;
-            let rows = stmt.query_map(params_from_iter(plan.values), |r| {
+        reading(|tx| tx.page(listing, &[]))
+    }
+
+    pub fn list<Q: Resource<Item = R>>(query: &Query<Q>) -> Result<Page<R>> {
+        match Listing::of::<Q>(query) {
+            Some(listing) => Self::page(&listing),
+            None => contract::paging::paged::<Q>(Self::all()?, query),
+        }
+    }
+}
+
+impl Tx<'_> {
+    pub(crate) fn page<R: TableRow>(
+        self,
+        listing: &Listing,
+        prefixes: &[(&'static str, String)],
+    ) -> Result<Page<R>> {
+        let plan = page_plan::<R>(listing, prefixes)?;
+        let total = self.counted(plan.counted, plan.counted_values)?;
+        let mut stmt = self.0.prepare_cached(plan.select)?;
+        let rows = stmt
+            .query_map(params_from_iter(plan.values), |r| {
                 Ok((
                     R::read(r)?,
                     r.get::<_, Value>("orca_page_key")?,
                     r.get::<_, Value>("orca_page_id")?,
                 ))
-            })?;
-            Ok((rows.collect::<rusqlite::Result<Vec<_>>>()?, total))
-        })?;
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
         let more = rows.len() > listing.limit;
         let mut items = Vec::with_capacity(rows.len().min(listing.limit));
         let mut last = None;
@@ -1159,13 +1188,6 @@ impl<R: TableRow> Table<R> {
             None => None,
         };
         Ok(Page::keyset(items, next, u64::try_from(total).ok()))
-    }
-
-    pub fn list<Q: Resource<Item = R>>(query: &Query<Q>) -> Result<Page<R>> {
-        match Listing::of::<Q>(query) {
-            Some(listing) => Self::page(&listing),
-            None => contract::paging::paged::<Q>(Self::all()?, query),
-        }
     }
 }
 
@@ -1664,14 +1686,14 @@ mod tests {
             limit: 10,
             ..Listing::default()
         };
-        let first = page_plan::<ShelfRow>(&by_rank(None)).unwrap();
+        let first = page_plan::<ShelfRow>(&by_rank(None), &[]).unwrap();
         assert_uses_index(first.select).unwrap();
         let page = Table::<ShelfRow>::page(&by_rank(None)).unwrap();
-        let next = page_plan::<ShelfRow>(&by_rank(page.next_cursor)).unwrap();
+        let next = page_plan::<ShelfRow>(&by_rank(page.next_cursor), &[]).unwrap();
         assert_uses_index(next.select).unwrap();
         assert!(std::ptr::eq(
             first.select,
-            page_plan::<ShelfRow>(&by_rank(None)).unwrap().select
+            page_plan::<ShelfRow>(&by_rank(None), &[]).unwrap().select
         ));
         assert!(assert_uses_index("SELECT id FROM shelf_rows WHERE rank + 0 = 3").is_err());
     }

@@ -121,14 +121,14 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
         anyhow::bail!("max-mb must be a finite number, zero or positive");
     }
 
-    db::pool::Db::process().tx(|conn| {
+    db::pool::Db::process().tx(|_| {
         if args.unset {
             hosts::host_status::set_retention_days(&local_host, None)?;
             hosts::host_status::set_retention_max_mb(&local_host, None)?;
             hosts::host_status::set_retention_max_rows(&local_host, None)?;
             if args.peer.is_none() {
-                db::settings::delete(conn, db::scheduler_runs::RETAIN_SETTING)?;
-                db::settings::delete(conn, db::maintenance::SESSION_EVENTS_RETENTION_SETTING)?;
+                settings::delete(db::scheduler_runs::RETAIN_SETTING)?;
+                settings::delete(db::maintenance::SESSION_EVENTS_RETENTION_SETTING)?;
             }
         } else {
             if let Some(d) = args.days {
@@ -141,11 +141,10 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
                 hosts::host_status::set_retention_max_rows(&local_host, Some(r))?;
             }
             if let Some(n) = args.scheduler_runs_per_job {
-                db::settings::set(conn, db::scheduler_runs::RETAIN_SETTING, &n.to_string())?;
+                settings::set(db::scheduler_runs::RETAIN_SETTING, &n.to_string())?;
             }
             if let Some(d) = args.session_events_days {
-                db::settings::set(
-                    conn,
+                settings::set(
                     db::maintenance::SESSION_EVENTS_RETENTION_SETTING,
                     &d.to_string(),
                 )?;

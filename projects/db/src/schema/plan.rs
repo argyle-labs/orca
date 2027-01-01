@@ -387,6 +387,10 @@ fn create_table_only(name: &str, columns: &[LockedColumn]) -> String {
     format!("CREATE TABLE {name} (\n    {}\n);\n", lines.join(",\n    "))
 }
 
+pub(crate) fn create_sql(schema: &TableSchema) -> String {
+    create_table(schema.name, &TableDeclaration::from(schema).table)
+}
+
 fn create_table(name: &str, table: &LockedTable) -> String {
     with_extras(create_table_only(name, &table.columns), name, table)
 }

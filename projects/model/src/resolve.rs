@@ -19,16 +19,16 @@ fn agent_pin_key(agent: &str) -> String {
 
 pub fn set_agent_model(agent: &str, model_id: Option<&str>) -> Result<()> {
     let key = agent_pin_key(agent);
-    db::pool::Db::process()?.write(|c| {
+    db::pool::Db::process()?.write(|_| {
         model_id.map_or_else(
-            || db::settings::delete(c, &key).map(|_| ()),
-            |id| db::settings::set(c, &key, id),
+            || settings::delete(&key).map(|_| ()),
+            |id| settings::set(&key, id),
         )
     })
 }
 
 pub fn get_agent_model(agent: &str) -> Result<Option<String>> {
-    db::pool::Db::process()?.read(|c| db::settings::get(c, &agent_pin_key(agent)))
+    settings::get(&agent_pin_key(agent))
 }
 
 pub fn lookup_model_for_agent(agent: &str) -> Result<crate::rows::ModelRow> {

@@ -259,7 +259,7 @@ fn save_values(
             };
             match target {
                 SaveTarget::Secret { name } => secrets::put_inline_value(conn, name, v)?,
-                SaveTarget::Setting { key } => db::settings::set(conn, key, v)?,
+                SaveTarget::Setting { key } => settings::set(key, v)?,
             }
         }
         Ok(())
@@ -464,7 +464,12 @@ fn transition(
 }
 
 fn release(id: &str, outcome: &str) {
-    if let Err(e) = transition(id, ActionState::Running, ActionState::Pending, Some(outcome)) {
+    if let Err(e) = transition(
+        id,
+        ActionState::Running,
+        ActionState::Pending,
+        Some(outcome),
+    ) {
         tracing::error!(id, error = %e, "could not release action item claim");
     }
 }
@@ -472,8 +477,7 @@ fn release(id: &str, outcome: &str) {
 pub(crate) fn dismiss(id: &str) -> anyhow::Result<bool> {
     let mut dismissed = false;
     for from in [ActionState::Pending, ActionState::Running] {
-        dismissed =
-            dismissed || transition(id, from, ActionState::Dismissed, Some("dismissed"))?;
+        dismissed = dismissed || transition(id, from, ActionState::Dismissed, Some("dismissed"))?;
     }
     Ok(dismissed)
 }

@@ -21,6 +21,7 @@ name = "invite_global_cap"
 required-features = ["testing"]
 
 [dependencies]
+settings = { workspace = true }
 subtle = { workspace = true }
 orca = { workspace = true }
 tool-registry = { workspace = true }

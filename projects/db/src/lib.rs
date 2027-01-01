@@ -28,6 +28,7 @@ pub mod plugin_types;
 #[cfg(feature = "config")]
 pub mod plugins;
 pub mod pool;
+pub mod random;
 pub mod reachability;
 pub mod schema_fragments;
 pub mod service_endpoints;
@@ -35,31 +36,31 @@ pub mod sync_guard;
 
 mod cron_dow;
 mod held;
-#[cfg(test)]
-mod users_legacy_ids_tests;
 pub mod ports;
 pub mod schedule_owners;
 pub mod scheduler_runs;
 pub mod schema;
 pub mod seal;
-pub mod settings;
 pub mod snapshot;
 pub mod stable_ids;
 #[cfg(feature = "config")]
 pub mod startup;
+pub mod store;
 pub mod table;
 pub mod tokens;
 pub mod tool_mappings;
 pub mod user_two_factor;
+#[cfg(test)]
+mod users_legacy_ids_tests;
 
 use anyhow::{Context, Result};
 use contract::config::APP_DB_FILE;
 use rusqlite::Connection;
 use utils::sync::LockExt;
 
-pub use rusqlite::Connection as Conn;
 pub use ::inventory;
 pub use ::rusqlite;
+pub use rusqlite::Connection as Conn;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};

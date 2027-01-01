@@ -307,9 +307,7 @@ fn masked_key(name: &str) -> anyhow::Result<Option<String>> {
         let Some(secret) = tx.get::<ModelSecretRow, _>(&name)? else {
             return Ok(None);
         };
-        Ok(tx
-            .secret_get(&secret.secret)?
-            .map(|key| db::settings::mask_key(&key)))
+        Ok(settings::secret::get(&secret.secret)?.map(|key| settings::mask_key(&key)))
     })
 }
 
@@ -346,7 +344,7 @@ pub fn backend_api_key(backend: &str, model: &str) -> Option<String> {
         let Some(secret) = tx.get::<ModelSecretRow, _>(&row.id)? else {
             return Ok(None);
         };
-        tx.secret_get(&secret.secret)
+        settings::secret::get(&secret.secret)
     })
     .ok()
     .flatten()
@@ -452,7 +450,7 @@ fn store_key(tx: db::table::Tx<'_>, name: &str, api_key: Option<&str>) -> anyhow
                 secret: key_name(name),
             };
             tx.upsert(&secret)?;
-            tx.secret_set(&secret.secret, key)
+            settings::secret::set(&secret.secret, key)
         }
         None => Ok(()),
     }
@@ -461,7 +459,7 @@ fn store_key(tx: db::table::Tx<'_>, name: &str, api_key: Option<&str>) -> anyhow
 fn forget_key(tx: db::table::Tx<'_>, name: &str) -> anyhow::Result<()> {
     if let Some(secret) = tx.get::<ModelSecretRow, _>(&name)? {
         tx.delete::<ModelSecretRow, _>(&name)?;
-        tx.secret_delete(&secret.secret)?;
+        settings::secret::delete(&secret.secret)?;
     }
     Ok(())
 }

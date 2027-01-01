@@ -35,6 +35,7 @@ use ::raft_store as _;
 use ::rollout as _;
 use ::secrets as _;
 use ::service as _;
+use ::settings as _;
 use ::spec as _;
 use ::storage as _;
 use ::system as _;

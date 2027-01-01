@@ -90,9 +90,7 @@ pub fn insert(conn: &Conn, user: &NewUser<'_>) -> Result<User> {
         find_auth_by_username(conn, username)?.is_none(),
         "a user named `{username}` already exists"
     );
-    let handle =
-        utils::hash::sha256(format!("{}{}", utils::id::new(), utils::id::new()).as_bytes())
-            .to_vec();
+    let handle = db::random::bytes::<32>()?.to_vec();
     let row = ReplicaUser {
         id: id.to_owned(),
         username: username.to_owned(),

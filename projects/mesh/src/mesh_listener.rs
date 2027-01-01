@@ -137,8 +137,8 @@ pub fn bound_addrs() -> Vec<IpAddr> {
         .collect()
 }
 
-pub fn marked_mesh_routes(conn: &rusqlite::Connection) -> Result<Option<Vec<String>>> {
-    db::settings::get(conn, MESH_ROUTES_SETTING)?
+pub fn marked_mesh_routes() -> Result<Option<Vec<String>>> {
+    settings::get(MESH_ROUTES_SETTING)?
         .map(|raw| serde_json::from_str(&raw).context("parse the mesh route ids"))
         .transpose()
 }
@@ -154,7 +154,7 @@ pub fn set_marked_mesh_routes(conn: &rusqlite::Connection, ids: &[String]) -> Re
             format!("`{unknown}` is not a dialable route of this system"),
         ));
     }
-    db::settings::set(conn, MESH_ROUTES_SETTING, &serde_json::to_string(ids)?)
+    settings::set(MESH_ROUTES_SETTING, &serde_json::to_string(ids)?)
 }
 
 #[must_use]
@@ -196,7 +196,7 @@ fn read_local_routes() -> Result<LocalRoutes> {
     db::pool::with_read_pooled_or_open(|conn| {
         Ok(LocalRoutes {
             dialable: dialable_routes(&local_routes(conn)?),
-            marked: marked_mesh_routes(conn)?,
+            marked: marked_mesh_routes()?,
         })
     })
 }
@@ -378,7 +378,7 @@ async fn rebind(pki_dir: &Path, binder: &mut Binder, acceptors: &mut Option<Acce
     }
     system::mesh_status::set_listening(!bound_routes.is_empty());
     let admitted = u32::try_from(admitted_peers().len()).unwrap_or(u32::MAX);
-    let mdns = db::pool::with_read_pooled_or_open(crate::mdns::enabled).unwrap_or_default();
+    let mdns = crate::mdns::enabled().unwrap_or_default();
     update_status(|s| {
         s.listener = state;
         s.bound_routes = bound_routes.into_iter().map(MeshRoute::from).collect();

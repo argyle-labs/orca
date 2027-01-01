@@ -583,9 +583,7 @@ mod tests {
     }
 
     fn stamp_local_system() {
-        db::pool::Db::process()
-            .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE))
-            .unwrap();
+        settings::set(db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE).unwrap();
     }
 
     fn corrupt(sql: &str) {
@@ -836,11 +834,7 @@ mod tests {
         with_db(|| {
             endpoint_db::insert(&instance("ollama/main", "", true)).unwrap();
             assert!(create(new("nope/x", "https://a.example", "http", &[])).is_err());
-            assert!(
-                create(new("ollama/main", "https://u:p@a.example", "http", &[])
-                )
-                .is_err()
-            );
+            assert!(create(new("ollama/main", "https://u:p@a.example", "http", &[])).is_err());
             assert!(create(new("ollama/main", "https://a.example", "", &[])).is_err());
             assert!(list(None).unwrap().is_empty());
         });
@@ -851,16 +845,16 @@ mod tests {
         db::pool::Db::process()
             .write(|conn| {
                 db::mesh::peerdb::upsert_peer(
-            conn,
-            db::mesh::peerdb::PeerEndpoint {
-                peer_id: &node_12,
-                hostname: "node-12",
-                addr: "node-12.example",
-                port: 8099,
-            },
-            None,
-            "",
-        )
+                    conn,
+                    db::mesh::peerdb::PeerEndpoint {
+                        peer_id: &node_12,
+                        hostname: "node-12",
+                        addr: "node-12.example",
+                        port: 8099,
+                    },
+                    None,
+                    "",
+                )
             })
             .unwrap();
         endpoint_db::insert(&instance("ollama/main", "node-12", true)).unwrap();
@@ -873,44 +867,42 @@ mod tests {
         assert_eq!(system::system_id::resolve(&utils::id::new()), None);
         endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
         let llm = vec!["llm".to_owned()];
-        let tagged = create(new("ollama/main", "http://127.0.0.1:11434", "ollama", &llm),
-        )
-        .unwrap();
+        let tagged = create(new("ollama/main", "http://127.0.0.1:11434", "ollama", &llm)).unwrap();
         let compat = create(new(
-                "syncthing/main",
-                "https://openai.example.com/v1",
-                OPENAI_COMPATIBLE,
-                &[],
-            ),
-        )
-        .unwrap();
-        create(new("syncthing/main", "https://sync.example.com", "http", &[]),
-        )
+            "syncthing/main",
+            "https://openai.example.com/v1",
+            OPENAI_COMPATIBLE,
+            &[],
+        ))
         .unwrap();
         create(new(
-                "vllm/off",
-                "https://vllm.example.com/v1",
-                OPENAI_COMPATIBLE,
-                &[],
-            ),
-        )
+            "syncthing/main",
+            "https://sync.example.com",
+            "http",
+            &[],
+        ))
+        .unwrap();
+        create(new(
+            "vllm/off",
+            "https://vllm.example.com/v1",
+            OPENAI_COMPATIBLE,
+            &[],
+        ))
         .unwrap();
         let unresolved = create(new(
-                "unknown/main",
-                "https://unknown.example.com/v1",
-                OPENAI_COMPATIBLE,
-                &[],
-            ),
-        )
+            "unknown/main",
+            "https://unknown.example.com/v1",
+            OPENAI_COMPATIBLE,
+            &[],
+        ))
         .unwrap();
 
         create(new(
-                "unknown/main",
-                "http://localhost:1234",
-                OPENAI_COMPATIBLE,
-                &[],
-            ),
-        )
+            "unknown/main",
+            "http://localhost:1234",
+            OPENAI_COMPATIBLE,
+            &[],
+        ))
         .unwrap_err();
         (node_12, tagged, compat, unresolved)
     }
@@ -981,7 +973,9 @@ mod tests {
             endpoint_db::insert(&instance("vllm/broken", "", true)).unwrap();
             endpoint_db::insert(&instance("lmstudio/old", "", true)).unwrap();
             corrupt("UPDATE endpoints SET config = '{not json' WHERE name = 'vllm/broken'");
-            corrupt("UPDATE endpoints SET config = '{\"host\": 5, \"runtime\": \"docker\"}' WHERE name = 'lmstudio/old'");
+            corrupt(
+                "UPDATE endpoints SET config = '{\"host\": 5, \"runtime\": \"docker\"}' WHERE name = 'lmstudio/old'",
+            );
 
             let names: Vec<String> = instances().unwrap().into_iter().map(|i| i.name).collect();
             assert_eq!(names, vec!["lmstudio/old", "ollama/main"]);

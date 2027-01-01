@@ -1868,9 +1868,9 @@ fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<Strin
     let (rows, legacy, runner_dir, runner_cap) = db::pool::Db::process().read(|conn| {
         Ok((
             db::config_store::list(conn, Some(CONFIG_NOUN), None)?,
-            db::settings::get(conn, CONFIG_KEY)?,
-            db::settings::get(conn, LEGACY_RUNNER_CACHE_DIR_KEY)?,
-            db::settings::get(conn, LEGACY_RUNNER_CACHE_CAP_KEY)?,
+            settings::get(CONFIG_KEY)?,
+            settings::get(LEGACY_RUNNER_CACHE_DIR_KEY)?,
+            settings::get(LEGACY_RUNNER_CACHE_CAP_KEY)?,
         ))
     })?;
     let (stored, ignored) = trusted_by_name(rows, &local, writer_is_admin);

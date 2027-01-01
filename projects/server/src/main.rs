@@ -578,9 +578,7 @@ fn cmd_openapi_emit() -> Result<()> {
 
 fn stamp_system_id_and_reconcile_config() {
     let id = system::host_identity::machine_id();
-    if let Err(e) = db::pool::Db::process()
-        .write(|conn| db::settings::set(conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, id))
-    {
+    if let Err(e) = settings::set(db::config_store::LOCAL_SYSTEM_ID_SETTING, id) {
         tracing::warn!(error = %e, "could not stamp this host's system id");
     }
 }

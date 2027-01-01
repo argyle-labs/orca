@@ -13,6 +13,7 @@ path = "src/lib.rs"
 test-util = []
 
 [dependencies]
+settings = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 plugin-loader = { workspace = true }

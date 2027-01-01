@@ -205,11 +205,17 @@ pub fn count(conn: &Connection) -> Result<usize> {
 
 pub const LOCAL_SYSTEM_ID_SETTING: &str = "host.system_id";
 
+pub(crate) fn setting(conn: &Connection, key: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT value FROM settings WHERE key = ?1",
+        rusqlite::params![key],
+        |row| row.get(0),
+    )
+    .ok()
+}
+
 pub fn local_system_id(conn: &Connection) -> String {
-    crate::settings::get(conn, LOCAL_SYSTEM_ID_SETTING)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
+    setting(conn, LOCAL_SYSTEM_ID_SETTING).unwrap_or_default()
 }
 
 fn one(conn: &Connection, filter: &str, args: &[&str]) -> Result<Option<ConfigRow>> {
@@ -264,8 +270,13 @@ pub struct RowKey<'a> {
 
 #[derive(Debug, Clone, Copy)]
 pub enum Change<'a> {
-    Set { key: RowKey<'a>, payload_json: &'a str },
-    Delete { key: RowKey<'a> },
+    Set {
+        key: RowKey<'a>,
+        payload_json: &'a str,
+    },
+    Delete {
+        key: RowKey<'a>,
+    },
 }
 
 impl<'a> Change<'a> {
@@ -491,7 +502,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("orca.db");
         let conn = crate::open_unencrypted(&path).unwrap();
-        crate::settings::set(&conn, LOCAL_SYSTEM_ID_SETTING, LOCAL).unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![LOCAL_SYSTEM_ID_SETTING, LOCAL],
+        )
+        .unwrap();
         crate::with_thread_db_path(&path, || test(&conn));
     }
 
@@ -535,8 +550,7 @@ mod tests {
     #[test]
     fn a_host_writes_only_the_rows_it_owns() {
         in_solo_db(|conn| {
-            let err = set(conn, LOCAL, key(PEER, "service", "jellyfin"), "{}", "test")
-                .unwrap_err();
+            let err = set(conn, LOCAL, key(PEER, "service", "jellyfin"), "{}", "test").unwrap_err();
             assert!(err.to_string().contains("refusing to write"), "got: {err}");
             let err = delete(conn, LOCAL, key(PEER, "service", "jellyfin"), "test").unwrap_err();
             assert!(err.to_string().contains("refusing to write"), "got: {err}");
@@ -637,7 +651,13 @@ mod tests {
     #[test]
     fn get_prefers_the_row_this_system_owns_over_a_replica() {
         in_solo_db(|conn| {
-            peer_row(conn, "backup", "targets", r#"{"peer":true}"#, "2099-01-01T00:00:00Z");
+            peer_row(
+                conn,
+                "backup",
+                "targets",
+                r#"{"peer":true}"#,
+                "2099-01-01T00:00:00Z",
+            );
             assert!(get_local(conn, "backup", "targets").unwrap().is_none());
             let replica = get(conn, "backup", "targets").unwrap().unwrap();
             assert!(replica.is_replica);
@@ -684,7 +704,9 @@ mod tests {
     fn set_local_writes_under_this_system() {
         in_solo_db(|conn| {
             set_local(conn, "release", "sources", &vec!["a"]).unwrap();
-            let row = get_owned(conn, LOCAL, "release", "sources").unwrap().unwrap();
+            let row = get_owned(conn, LOCAL, "release", "sources")
+                .unwrap()
+                .unwrap();
             assert_eq!(row.json, r#"["a"]"#);
         });
     }
@@ -708,7 +730,11 @@ mod tests {
     #[test]
     fn the_leader_admits_only_rows_owned_by_a_member() {
         let conn = crate::testing::test_conn().unwrap();
-        crate::settings::set(&conn, LOCAL_SYSTEM_ID_SETTING, LOCAL).unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2)",
+            rusqlite::params![LOCAL_SYSTEM_ID_SETTING, LOCAL],
+        )
+        .unwrap();
         assert!(proposed(&conn, &row(LOCAL, "{}")).is_ok());
         assert!(proposed(&conn, &row("host-z", "{}")).is_err());
         assert!(proposed(&conn, &row("", "{}")).is_err());
@@ -737,13 +763,17 @@ mod tests {
         let conn = crate::testing::test_conn().unwrap();
         let tables = ConsistentTables::registered();
         let stored = row(LOCAL, "{}");
-        tables.apply(&conn, &TableOp::upsert(&stored).unwrap()).unwrap();
+        tables
+            .apply(&conn, &TableOp::upsert(&stored).unwrap())
+            .unwrap();
         let moved = OwnedRow {
             host_owner: PEER.to_owned(),
             ..stored
         };
         assert_eq!(
-            tables.apply(&conn, &TableOp::upsert(&moved).unwrap()).unwrap(),
+            tables
+                .apply(&conn, &TableOp::upsert(&moved).unwrap())
+                .unwrap(),
             crate::consistent::WriteOutcome::Rejected
         );
     }

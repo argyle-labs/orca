@@ -45,9 +45,7 @@ pub const SESSION_EVENTS_RETENTION_DAYS: u32 = 14;
 pub const SESSION_EVENTS_RETENTION_SETTING: &str = "retention.session_events_days";
 
 pub fn session_events_retention_days(conn: &Connection) -> u32 {
-    crate::settings::get(conn, SESSION_EVENTS_RETENTION_SETTING)
-        .ok()
-        .flatten()
+    crate::config_store::setting(conn, SESSION_EVENTS_RETENTION_SETTING)
         .and_then(|v| v.trim().parse::<u32>().ok())
         .unwrap_or(SESSION_EVENTS_RETENTION_DAYS)
 }

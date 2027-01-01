@@ -1367,8 +1367,7 @@ mod tests {
     async fn an_unpinned_roll_skips_and_lists_a_pinned_system() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let (rolling, out) = db::with_db_path(tmp.path().join("orca.db"), async {
-            db::pool::Db::process()
-                .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, PINNED))
+            settings::set(db::config_store::LOCAL_SYSTEM_ID_SETTING, PINNED)
                 .expect("seed local id");
             crate::update_pin::set_pin("1.2.3", Some(&PINNED.parse().expect("system id")))
                 .expect("pin set");

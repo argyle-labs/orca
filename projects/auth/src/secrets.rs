@@ -206,7 +206,7 @@ pub async fn get_secret(name: &str) -> anyhow::Result<(String, utils::secret::Se
         .ok_or_else(|| anyhow!("no secret named '{name}'"))?;
     let value = match row.backend.as_str() {
         "inline" => db::pool::Db::process()
-            .read(|c| secrets::read_inline_value(c, &row.name))?
+            .read(|_| secrets::read_inline_value(&row.name))?
             .ok_or_else(|| anyhow!("inline secret '{}' has no stored value", row.name))?,
         _ => contract::secrets_backend::resolve(&row.backend, &row.ref_path).await?,
     };
@@ -344,8 +344,8 @@ pub async fn restore_secret(name: &str) -> anyhow::Result<String> {
     })?;
     if row.backend != "inline" {
         contract::secrets_backend::restore_previous(&row.backend, &row.ref_path).await?;
-        db::pool::Db::process().tx(|c| {
-            secrets::disarm_external_restore(c, name)?;
+        db::pool::Db::process().tx(|_| {
+            secrets::disarm_external_restore(name)?;
             ensure_unchanged(&row)
         })?;
     }

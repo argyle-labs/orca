@@ -195,7 +195,7 @@ fn scheme_of(ref_path: &str) -> anyhow::Result<&str> {
 async fn load_allowlist(backend: &str) -> anyhow::Result<Vec<String>> {
     let backend = backend.to_owned();
     db::pool::Db::process()
-        .read_async(move |c| secrets::allowed_refs::load(c, &backend))
+        .read_async(move |c| secrets::allowed_refs::load(&backend))
         .await
 }
 
@@ -886,7 +886,7 @@ mod tests {
         .expect("seed alpha");
         let entries: Vec<String> = allowlist.iter().map(|e| (*e).to_owned()).collect();
         db::pool::Db::process()
-            .write(|c| secrets::allowed_refs::store(c, BACKEND, &entries))
+            .write(|c| secrets::allowed_refs::store(BACKEND, &entries))
             .expect("seed allowlist");
     }
 

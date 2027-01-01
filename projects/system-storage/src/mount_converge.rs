@@ -4941,9 +4941,7 @@ mod tests {
     #[test]
     fn remediation_policy_reads_stored_auto_fix_value() {
         with_db("remediation_stored.db", || {
-            db::pool::Db::process()
-                .write(|c| db::settings::set(c, remediation::POLICY_KEY, "auto_fix"))
-                .unwrap();
+            settings::set(remediation::POLICY_KEY, "auto_fix").unwrap();
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
         });
     }
@@ -5142,9 +5140,7 @@ mod tests {
         let home = Some(dir.path());
         host_identity::init(dir.path()).ok();
         with_db("tick_autofix.db", || {
-            db::pool::Db::process()
-                .write(|c| db::settings::set(c, remediation::POLICY_KEY, "auto_fix"))
-                .unwrap();
+            settings::set(remediation::POLICY_KEY, "auto_fix").unwrap();
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
 
             let counters = Mutex::new(HashMap::new());

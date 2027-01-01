@@ -212,7 +212,7 @@ fn make_row(kind: &str, value: String, source: &str) -> HostAddressingRow {
 
 pub fn detect_all() -> Vec<HostAddressingRow> {
     let mut out = Vec::new();
-    let setting = |key: &str| db::pool::Db::process().read(|c| db::settings::get(c, key));
+    let setting = |key: &str| settings::get(key);
 
     let (display_value, display_source) = match setting("host.display_name") {
         Ok(Some(v)) if !v.trim().is_empty() => (v, SOURCE_MANUAL),
@@ -645,9 +645,7 @@ mod tests {
     }
 
     fn set_setting(key: &str, value: &str) {
-        db::pool::Db::process()
-            .write(|c| db::settings::set(c, key, value))
-            .unwrap();
+        settings::set(key, value).unwrap();
     }
 
     #[test]

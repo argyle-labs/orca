@@ -1053,8 +1053,8 @@ impl Trust {
         })
     }
 
-    fn now(conn: &Connection) -> Result<Option<Self>> {
-        crate::repo::load(conn)?
+    fn now() -> Result<Option<Self>> {
+        crate::repo::load()?
             .map(|repo| Self::read(&repo, repo.require_signed))
             .transpose()
     }
@@ -1135,7 +1135,7 @@ fn unmoved(conn: &Connection, prepared: &PreparedRun) -> Result<bool> {
             return Ok(false);
         }
     }
-    Ok(prepared.trust.is_some() && Trust::now(conn)? == prepared.trust)
+    Ok(prepared.trust.is_some() && Trust::now()? == prepared.trust)
 }
 
 pub fn finish(

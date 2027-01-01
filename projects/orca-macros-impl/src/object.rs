@@ -61,6 +61,7 @@ struct ObjectAttr {
     table_extras: Vec<MetaList>,
     table_key: Option<Expr>,
     delete_options: Option<Expr>,
+    store: Option<Expr>,
 }
 
 struct Parent {
@@ -107,6 +108,9 @@ impl ObjectAttr {
                 Meta::NameValue(nv) if nv.path.is_ident("key") => {
                     out.table_key = Some(nv.value.clone());
                 }
+                Meta::NameValue(nv) if nv.path.is_ident("store") => {
+                    out.store = Some(nv.value.clone());
+                }
                 Meta::NameValue(nv) if nv.path.is_ident("table") => {
                     out.body = ObjectKind::Row(crate::lit_str(&nv.value)?);
                 }
@@ -140,6 +144,7 @@ impl ObjectAttr {
                 }
             }
         }
+        out.stored_row(ty)?;
         if let Some(first) = out.table_extras.first()
             && !matches!(out.body, ObjectKind::Row(_))
         {
@@ -149,6 +154,26 @@ impl ObjectAttr {
             ));
         }
         Ok(out)
+    }
+}
+
+impl ObjectAttr {
+    fn stored_row(&mut self, ty: &Ident) -> syn::Result<()> {
+        if self.store.is_some() && matches!(self.body, ObjectKind::Shape) && self.shape.is_empty() {
+            self.body = ObjectKind::Row(LitStr::new(
+                &crate::table_schema::snake_table(ty),
+                Span::call_site(),
+            ));
+        }
+        if let Some(store) = &self.store
+            && !matches!(self.body, ObjectKind::Row(_))
+        {
+            return Err(syn::Error::new_spanned(
+                store,
+                "`store = ...` declares a stored row; drop other shape keys or add `table = \"...\"`",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -292,9 +317,12 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
                 .then(|| syn::parse2::<crate::plugin_struct::PluginStructAttr>(quote!(#(#shape),*)))
                 .transpose()?;
             crate::table_schema::expand(
-                table,
-                &attr.table_extras,
-                attr.table_key.as_ref(),
+                &crate::table_schema::RowDecl {
+                    table,
+                    extras: &attr.table_extras,
+                    table_key: attr.table_key.as_ref(),
+                    store: attr.store.as_ref(),
+                },
                 shape.as_ref(),
                 input.clone(),
             )?
@@ -333,10 +361,10 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
     let (watch, verbs): (Vec<&Ident>, Vec<&Ident>) = registered.iter().partition(|v| *v == "watch");
     let step_up = &attr.step_up;
     let second_factor = &attr.second_factor;
-    let delete_options = attr
-        .delete_options
-        .as_ref()
-        .map_or_else(|| quote!(#registry::contract::api::Singleton), ToTokens::to_token_stream);
+    let delete_options = attr.delete_options.as_ref().map_or_else(
+        || quote!(#registry::contract::api::Singleton),
+        ToTokens::to_token_stream,
+    );
     let declared = (!verbs.is_empty()).then(|| {
         quote!(#registry::__orca_resource!(#kind #ty = #name, [#(#verbs),*], step_up [#(#step_up),*], second_factor [#(#second_factor),*], delete_options [#delete_options]);)
     });

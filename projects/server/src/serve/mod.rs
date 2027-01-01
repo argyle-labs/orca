@@ -1043,8 +1043,8 @@ async fn config_source_webhook_handler(
         .filter_map(|v| v.to_str().ok().map(str::to_owned))
         .collect();
     let verdict = tokio::task::spawn_blocking(move || {
-        let trusted = db::pool::Db::process()
-            .read(|_| Ok(auth::client_addr::TrustedProxies::load()))?;
+        let trusted =
+            db::pool::Db::process().read(|_| Ok(auth::client_addr::TrustedProxies::load()))?;
         let client = auth::client_addr::client_key(
             peer.ip(),
             forwarded_for.iter().map(String::as_str),
@@ -1159,7 +1159,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
                 Ok(_) => {}
                 Err(e) => tracing::warn!("[mesh] boot peer reconcile failed: {e:#}"),
             }
-            let mdns_on = db::pool::Db::process().read(mesh::mdns::enabled)
+            let mdns_on = mesh::mdns::enabled()
                 .inspect_err(|e| tracing::warn!("[mesh] mDNS setting unreadable: {e:#}"))
                 .unwrap_or_default();
             if dev::mode::is_dev_overlay_instance(env) {
@@ -1336,9 +1336,7 @@ fn ui_enabled() -> bool {
 }
 
 fn apply_persisted_web_owners() {
-    let Ok(rows) = db::pool::Db::process()
-        .read(|conn| db::settings::list_prefix(conn, contract::web::WEB_OWNER_SETTING_PREFIX))
-    else {
+    let Ok(rows) = settings::list_prefix(contract::web::WEB_OWNER_SETTING_PREFIX) else {
         return;
     };
     for (key, provider) in rows {
@@ -1919,18 +1917,17 @@ fn assemble_router(
         api.fallback(|req| api_not_found_or(req, |req| native_signin_or(req, static_handler)))
     };
 
-    let relax = match db::pool::Db::process()
-        .read(|c| Ok(system_lifecycle::csp::Relaxations::load(c)))
-    {
-        Ok(relax) => relax,
-        Err(e) => {
-            tracing::warn!(
-                "csp: cannot open {}: {e:#}; using strict policy",
-                db_path.display()
-            );
-            system_lifecycle::csp::Relaxations::default()
-        }
-    };
+    let relax =
+        match db::pool::Db::process().read(|c| Ok(system_lifecycle::csp::Relaxations::load(c))) {
+            Ok(relax) => relax,
+            Err(e) => {
+                tracing::warn!(
+                    "csp: cannot open {}: {e:#}; using strict policy",
+                    db_path.display()
+                );
+                system_lifecycle::csp::Relaxations::default()
+            }
+        };
     let csp = middleware::CspPolicies {
         default: Arc::from(system_lifecycle::csp::compose(&[], &relax)),
         docs: Arc::from(system_lifecycle::csp::compose(DOCS_CSP_EXTRA, &relax)),
@@ -2963,14 +2960,12 @@ mod tests {
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
             db::pool::Db::process()
-                .write(|conn| {
-                    db::settings::set(
-                        conn,
+                .write(|_| {
+                    settings::set(
                         &format!("{}{path}", contract::web::WEB_OWNER_SETTING_PREFIX),
                         "shrew-con",
                     )?;
-                    db::settings::set(
-                        conn,
+                    settings::set(
                         &format!(
                             "{}/__shrew_owner_absent__",
                             contract::web::WEB_OWNER_SETTING_PREFIX

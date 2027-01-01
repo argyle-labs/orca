@@ -1,9 +1,7 @@
 use anyhow::Result;
-use db::pool::Db;
-use db::table::{in_transaction, reading};
 
 pub(crate) fn get(key: &str) -> Result<Option<String>> {
-    Db::process().read(|c| db::settings::get(c, key))
+    ::settings::get(key)
 }
 
 pub(crate) fn flag(key: &str, on: &str) -> bool {
@@ -11,13 +9,13 @@ pub(crate) fn flag(key: &str, on: &str) -> bool {
 }
 
 pub(crate) fn secret(name: &str) -> Result<Option<String>> {
-    reading(|tx| tx.secret_get(name))
+    ::settings::secret::get(name)
 }
 
 pub(crate) fn set_secret(name: &str, value: &str) -> Result<()> {
-    in_transaction(|tx| tx.secret_set(name, value))
+    ::settings::secret::set(name, value)
 }
 
 pub(crate) fn delete_secret(name: &str) -> Result<()> {
-    in_transaction(|tx| tx.secret_delete(name))
+    ::settings::secret::delete(name).map(drop)
 }

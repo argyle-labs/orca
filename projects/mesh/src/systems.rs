@@ -171,7 +171,7 @@ pub struct GrantBody {
 }
 
 fn store_remediation(policy: RemediationPolicy) -> Result<()> {
-    db::pool::with_pooled_or_open(|conn| db::settings::set(conn, POLICY_KEY, policy.as_str()))?;
+    settings::set(POLICY_KEY, policy.as_str())?;
     crate::roster_facts::refresh();
     Ok(())
 }
@@ -200,7 +200,7 @@ async fn patched(
 
 fn store_transport(conn: &rusqlite::Connection, transport: &SystemChanges) -> Result<()> {
     if let Some(on) = transport.mdns {
-        crate::mdns::set_enabled(conn, on)?;
+        crate::mdns::set_enabled(on)?;
     }
     if let Some(ids) = &transport.mesh_routes {
         crate::mesh_listener::set_marked_mesh_routes(conn, ids)?;
@@ -423,7 +423,9 @@ impl Resource for MeshInstance {
     }
 }
 
-#[orca::object(description = "A mesh founded on this system: its id, and this system as the first secure member.")]
+#[orca::object(
+    description = "A mesh founded on this system: its id, and this system as the first secure member."
+)]
 pub struct MeshFounding {
     pub mesh_id: String,
     pub founder: String,
@@ -1088,7 +1090,10 @@ mod tests {
 
     #[test]
     fn founding_and_leaving_a_mesh_need_super_admin() {
-        assert_eq!(<SubPostTool<Init> as OrcaToolDef>::REQUIRED_ROLE, "super-admin");
+        assert_eq!(
+            <SubPostTool<Init> as OrcaToolDef>::REQUIRED_ROLE,
+            "super-admin"
+        );
         assert_eq!(MeshInstance::DELETE_ROLE, "super-admin");
     }
 

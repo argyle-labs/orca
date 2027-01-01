@@ -178,9 +178,7 @@ async fn logout_with_no_session_is_not_found() {
 async fn host_sign_in_is_refused_while_local_login_is_off() {
     let h = fixture_home().unwrap();
     seed_admin("bob", "hunter2").unwrap();
-    db::pool::Db::process()
-        .write(|c| db::settings::set(c, auth::signin::LOCAL_LOGIN_SETTING, "false"))
-        .unwrap();
+    ::settings::set(auth::signin::LOCAL_LOGIN_SETTING, "false").unwrap();
     let err = login(&h, "bob", "hunter2").await.unwrap_err().to_string();
     assert!(err.contains("local sign-in is turned off"), "{err}");
 }

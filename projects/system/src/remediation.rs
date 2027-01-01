@@ -41,8 +41,7 @@ impl RemediationPolicy {
 pub const POLICY_KEY: &str = "remediation.policy";
 
 pub fn policy() -> anyhow::Result<RemediationPolicy> {
-    Ok(db::pool::Db::process()
-        .read(|c| db::settings::get(c, POLICY_KEY))?
+    Ok(settings::get(POLICY_KEY)?
         .and_then(|v| v.parse().ok())
         .unwrap_or_default())
 }
@@ -106,9 +105,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&tmp.path().join("orca.db"), || {
             assert_eq!(policy().unwrap(), RemediationPolicy::Notify);
-            db::pool::Db::process()
-                .write(|c| db::settings::set(c, POLICY_KEY, RemediationPolicy::AutoFix.as_str()))
-                .unwrap();
+            settings::set(POLICY_KEY, RemediationPolicy::AutoFix.as_str()).unwrap();
             assert_eq!(policy().unwrap(), RemediationPolicy::AutoFix);
         });
     }

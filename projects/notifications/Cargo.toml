@@ -15,6 +15,7 @@ config = ["dep:toml"]
 store = ["dep:tls", "dep:db", "dep:mail-send", "dep:smtp-proto", "dep:gethostname", "dep:rustls-platform-verifier", "dep:tokio-rustls"]
 
 [dependencies]
+settings = { workspace = true }
 orca = { workspace = true }
 db = { workspace = true, optional = true }
 contract = { workspace = true }

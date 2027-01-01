@@ -10,6 +10,7 @@ name = "rollout"
 path = "src/lib.rs"
 
 [dependencies]
+settings = { workspace = true }
 orca = { workspace = true }
 config-source = { workspace = true }
 fleet-config = { workspace = true }

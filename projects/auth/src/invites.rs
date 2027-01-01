@@ -2,8 +2,8 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use contract::grants::GrantDef;
-use rand::Rng;
 use db::table::{Json, Table, Where, in_transaction};
+use rand::Rng;
 use utils::hash;
 
 const TOKEN_PREFIX: &str = "orca_inv_";
@@ -392,7 +392,11 @@ pub struct Redeemed {
     pub device_access: Option<DeviceAccess>,
 }
 
-pub fn redeem(token: &str, username: &str, now_ms: i64) -> std::result::Result<Redeemed, RedeemError> {
+pub fn redeem(
+    token: &str,
+    username: &str,
+    now_ms: i64,
+) -> std::result::Result<Redeemed, RedeemError> {
     if !identities::users::is_valid_username(username) {
         return Err(RedeemError::InvalidUsername);
     }
@@ -512,19 +516,19 @@ pub(crate) fn issue(
     let expires = now.plus(expires_in);
 
     insert(&NewInvite {
-            id: &id,
-            token_hash: &token_hash,
-            created_by: &caller.user_id,
-            created_by_name: &caller.username,
-            note: note.as_deref(),
-            grants: &draft.grants,
-            send_to: send_to.as_ref(),
-            device_access: device_access.as_ref(),
-            max_uses,
-            created_at_ms: now.unix_millis(),
-            expires_at_ms: expires.unix_millis(),
+        id: &id,
+        token_hash: &token_hash,
+        created_by: &caller.user_id,
+        created_by_name: &caller.username,
+        note: note.as_deref(),
+        grants: &draft.grants,
+        send_to: send_to.as_ref(),
+        device_access: device_access.as_ref(),
+        max_uses,
+        created_at_ms: now.unix_millis(),
+        expires_at_ms: expires.unix_millis(),
     })?;
-    let base = db::pool::Db::process().read(|c| db::settings::get(c, PUBLIC_URL_SETTING))?;
+    let base = ::settings::get(PUBLIC_URL_SETTING)?;
     tracing::info!(target: "audit", caller = %caller.username, invite_id = %id, grants = ?draft.grants, max_uses, expires_at = %expires.to_rfc3339(), send_to = send_to.is_some(), device_access = device_access.is_some(), "invite create");
     Ok((id, signup_link(base.as_deref(), &token)))
 }
@@ -599,7 +603,10 @@ mod tests {
                 .write(|c| identities::users::delete_by_id(c, "u_admin"))
                 .unwrap();
             assert_eq!(list().unwrap()[0].status(now()), InviteStatus::Revoked);
-            assert!(matches!(redeem(&token, "kim", now()), Err(RedeemError::Invalid)));
+            assert!(matches!(
+                redeem(&token, "kim", now()),
+                Err(RedeemError::Invalid)
+            ));
         });
     }
 
@@ -609,7 +616,10 @@ mod tests {
             let token = seed(&["role:admin"], 1, now() + HOUR_MS);
             set_admin_role("user");
             assert_eq!(list().unwrap()[0].status(now()), InviteStatus::Revoked);
-            assert!(matches!(redeem(&token, "lee", now()), Err(RedeemError::Invalid)));
+            assert!(matches!(
+                redeem(&token, "lee", now()),
+                Err(RedeemError::Invalid)
+            ));
             assert!(redeemable_inviter(&token, now()).unwrap().is_none());
             assert!(!user_named("lee"));
         });
@@ -659,19 +669,28 @@ mod tests {
     fn expired_exhausted_revoked_and_unknown_invites_are_refused() {
         with_db(|| {
             let expired = seed(&["role:user"], 1, now() - 1);
-            assert!(matches!(redeem(&expired, "bob", now()), Err(RedeemError::Invalid)));
+            assert!(matches!(
+                redeem(&expired, "bob", now()),
+                Err(RedeemError::Invalid)
+            ));
             assert!(!user_named("bob"));
 
             let twice = seed(&["role:user"], 2, now() + HOUR_MS);
             redeem(&twice, "a1", now()).unwrap();
             redeem(&twice, "a2", now()).unwrap();
-            assert!(matches!(redeem(&twice, "a3", now()), Err(RedeemError::Invalid)));
+            assert!(matches!(
+                redeem(&twice, "a3", now()),
+                Err(RedeemError::Invalid)
+            ));
 
             let revoked = seed(&["role:user"], 1, now() + HOUR_MS);
             let id = open_invite(&revoked, now()).unwrap().unwrap().id;
             assert!(revoke(&id, now()).unwrap());
             assert!(!revoke(&id, now()).unwrap());
-            assert!(matches!(redeem(&revoked, "carol", now()), Err(RedeemError::Invalid)));
+            assert!(matches!(
+                redeem(&revoked, "carol", now()),
+                Err(RedeemError::Invalid)
+            ));
             assert!(redeemable_inviter(&revoked, now()).unwrap().is_none());
 
             assert!(matches!(
@@ -679,7 +698,11 @@ mod tests {
                 Err(RedeemError::Invalid)
             ));
             assert!(matches!(
-                redeem(&seed(&["service:sonarr:request"], 1, now() + HOUR_MS), "frank", now()),
+                redeem(
+                    &seed(&["service:sonarr:request"], 1, now() + HOUR_MS),
+                    "frank",
+                    now()
+                ),
                 Err(RedeemError::Invalid)
             ));
         });
@@ -720,7 +743,11 @@ mod tests {
                 .collect();
             racers.into_iter().map(|r| r.join().unwrap()).collect()
         });
-        assert_eq!(results.iter().filter(|r| r.is_ok()).count(), 1, "{results:?}");
+        assert_eq!(
+            results.iter().filter(|r| r.is_ok()).count(),
+            1,
+            "{results:?}"
+        );
         assert!(
             results
                 .iter()
