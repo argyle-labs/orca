@@ -7,22 +7,22 @@ use tower::ServiceExt;
 use crate::common::IsolatedEnv;
 
 pub(crate) async fn mint_member_session_cookie(env: &IsolatedEnv) -> anyhow::Result<String> {
-    let conn = db::with_thread_db_path(&env.db_path, db::open_default)?;
     let username = format!("member-{}", utils::id::new());
     let password = "password1234";
     let hash = auth::password::hash_password(password)?;
     let now = utils::time::now_rfc3339();
-    identities::users::insert(
-        &conn,
-        &identities::users::NewUser {
-            id: &utils::id::new(),
-            username: &username,
-            password_hash: &hash,
-            role: "member",
-            now: &now,
-        },
-    )?;
-    drop(conn);
+    env.write(|conn| {
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id: &utils::id::new(),
+                username: &username,
+                password_hash: &hash,
+                role: "member",
+                now: &now,
+            },
+        )
+    })?;
 
     let peer: SocketAddr = "127.0.0.1:9999".parse()?;
     let req = Request::builder()

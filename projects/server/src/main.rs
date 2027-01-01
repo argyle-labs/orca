@@ -388,7 +388,7 @@ async fn route_registered_op(env: &OrcaEnv, dev_mode: DevMode) -> Option<Result<
 async fn run_registered_op(rest: Vec<String>, env: OrcaEnv, dev_mode: DevMode) -> Result<()> {
     let config = db::startup::load_config(env)?.with_dev_mode(dev_mode);
     system::host_identity::init(&config.app_dir)?;
-    stamp_system_id_and_reconcile_config(&config);
+    stamp_system_id_and_reconcile_config();
     dispatch_op(rest, std::sync::Arc::new(config)).await
 }
 
@@ -455,7 +455,7 @@ async fn run() -> Result<()> {
         db::startup::install_shared_config(db::startup::load_config(env)?.with_dev_mode(dev_mode));
     system::host_identity::init(&config.app_dir)?;
     db::startup::init(&config);
-    stamp_system_id_and_reconcile_config(&config);
+    stamp_system_id_and_reconcile_config();
     if let Err(e) = bootstrap_default_profile(&config) {
         tracing::warn!("profile bootstrap failed: {e}");
     }
@@ -576,26 +576,18 @@ fn cmd_openapi_emit() -> Result<()> {
     say(serve::openapi::committed_spec()?)
 }
 
-fn stamp_system_id_and_reconcile_config(config: &Config) {
-    let Ok(conn) = db::open(&config.db_path) else {
-        return;
-    };
+fn stamp_system_id_and_reconcile_config() {
     let id = system::host_identity::machine_id();
-    if let Err(e) = db::settings::set(&conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, id) {
+    if let Err(e) = db::pool::Db::process()
+        .write(|conn| db::settings::set(conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, id))
+    {
         tracing::warn!(error = %e, "could not stamp this host's system id");
-        return;
-    }
-    match db::config_store::reconcile_ownership(&conn, id) {
-        Ok(0) => {}
-        Ok(n) => tracing::info!(changed = n, system = %id, "reconciled config-row ownership"),
-        Err(e) => tracing::warn!(error = %e, "could not reconcile config-row ownership"),
     }
 }
 
 fn bootstrap_default_profile(config: &Config) -> Result<()> {
-    let conn = db::open(&config.db_path)?;
     let mgr = namespace::NamespaceManager::from_config(config);
-    let p = mgr.ensure_default_for(&conn, contract::config::LOCAL_USER)?;
+    let p = mgr.ensure_default_for(contract::config::LOCAL_USER)?;
     tracing::trace!(profile_id = %p.id, "active profile resolved");
     Ok(())
 }
@@ -1290,15 +1282,14 @@ mod tests {
     fn bootstrap_default_profile_creates_profile_for_local_user() {
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("orca.db");
-        drop(db::open(&db_path).unwrap());
-        let cfg = test_config(db_path, dir.path().to_path_buf());
-        bootstrap_default_profile(&cfg).expect("first bootstrap must succeed");
-        bootstrap_default_profile(&cfg).expect("second bootstrap must be idempotent");
-        let conn = db::open(&cfg.db_path).unwrap();
-        let mgr = namespace::NamespaceManager::from_config(&cfg);
-        let p = mgr
-            .ensure_default_for(&conn, contract::config::LOCAL_USER)
-            .expect("default profile must resolve after bootstrap");
+        let cfg = test_config(db_path.clone(), dir.path().to_path_buf());
+        let p = db::with_thread_db_path(&db_path, || {
+            bootstrap_default_profile(&cfg).expect("first bootstrap must succeed");
+            bootstrap_default_profile(&cfg).expect("second bootstrap must be idempotent");
+            let mgr = namespace::NamespaceManager::from_config(&cfg);
+            mgr.ensure_default_for(contract::config::LOCAL_USER)
+        })
+        .expect("default profile must resolve after bootstrap");
         assert!(!p.id.is_empty(), "profile id must be set");
     }
 

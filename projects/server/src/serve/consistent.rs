@@ -254,7 +254,7 @@ mod tests {
         let own = system::host_identity::machine_id();
         let pki_dir = contract::config::paths::pki_dir()?;
         pki::init_mesh_ca(&pki_dir, own)?;
-        drop(db::open_default()?);
+        db::pool::Db::init_process()?;
         db::pool::Db::process().write(|conn| {
             identities::users::insert(
                 conn,

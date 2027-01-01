@@ -54,12 +54,16 @@ pub struct NativeSigninParams {
     pub code_challenge_method: Option<String>,
 }
 
+fn allowed_redirect_uris() -> anyhow::Result<Vec<String>> {
+    db::pool::Db::process().read(|conn| Ok(auth::native_signin::allowed_redirect_uris(conn)))
+}
+
 fn native_authorize(
-    conn: &db::Conn,
+    allowed: &[String],
     params: &NativeSigninParams,
 ) -> Result<auth::native_signin::NativeAuthorize, auth::native_signin::NativeSigninError> {
     auth::native_signin::NativeAuthorize::validate(
-        &auth::native_signin::allowed_redirect_uris(conn),
+        allowed,
         auth::native_signin::AuthorizeParams {
             redirect_uri: &params.redirect_uri,
             state: &params.state,
@@ -174,8 +178,8 @@ pub fn native_signin_start(req: &Request) -> Option<Response> {
     if query.client != NATIVE_CLIENT_MARKER {
         return None;
     }
-    let conn = match db::open_default() {
-        Ok(c) => c,
+    let allowed = match allowed_redirect_uris() {
+        Ok(allowed) => allowed,
         Err(e) => return Some(internal("auth.native_signin_start", e)),
     };
     let params = NativeSigninParams {
@@ -184,7 +188,7 @@ pub fn native_signin_start(req: &Request) -> Option<Response> {
         code_challenge: query.code_challenge,
         code_challenge_method: query.code_challenge_method,
     };
-    let native = match native_authorize(&conn, &params) {
+    let native = match native_authorize(&allowed, &params) {
         Ok(native) => native,
         Err(e) => return Some(err(StatusCode::BAD_REQUEST, &e.to_string())),
     };
@@ -241,8 +245,8 @@ pub async fn native_signin_decide(req: Request) -> Response {
     else {
         return err(StatusCode::BAD_REQUEST, "the sign-in decision is malformed");
     };
-    let conn = match db::open_default() {
-        Ok(c) => c,
+    let allowed = match allowed_redirect_uris() {
+        Ok(allowed) => allowed,
         Err(e) => return internal("auth.native_signin_decide", e),
     };
     let params = NativeSigninParams {
@@ -251,7 +255,7 @@ pub async fn native_signin_decide(req: Request) -> Response {
         code_challenge: form.code_challenge,
         code_challenge_method: form.code_challenge_method,
     };
-    let native = match native_authorize(&conn, &params) {
+    let native = match native_authorize(&allowed, &params) {
         Ok(native) => native,
         Err(e) => return err(StatusCode::BAD_REQUEST, &e.to_string()),
     };
@@ -436,21 +440,24 @@ mod tests {
         ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 40000)))
     }
 
-    fn seed_user(conn: &db::Conn, username: &str, password: &str, role: &str) -> String {
+    fn seed_user(username: &str, password: &str, role: &str) -> String {
         let hash = auth::password::hash_password(password).expect("hash");
         let id = utils::id::new();
         let now = utils::time::now_rfc3339();
-        identities::users::insert(
-            conn,
-            &identities::users::NewUser {
-                id: &id,
-                username,
-                password_hash: &hash,
-                role,
-                now: &now,
-            },
-        )
-        .expect("insert user");
+        db::pool::Db::process()
+            .write(|conn| {
+                identities::users::insert(
+                    conn,
+                    &identities::users::NewUser {
+                        id: &id,
+                        username,
+                        password_hash: &hash,
+                        role,
+                        now: &now,
+                    },
+                )
+            })
+            .expect("insert user");
         id
     }
 
@@ -534,8 +541,7 @@ mod tests {
         let db_path = scratch_db_path("signin-consent");
         let cleanup = db_path.clone();
         let (allowed, denied, exchanged) = db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            let user = seed_user(&conn, "carol", "password1", "member");
+            let user = seed_user("carol", "password1", "member");
             let csrf = consent_csrf(&user).await;
             let denied = native_signin_decide(decide_request(
                 &decision(&csrf, "deny"),
@@ -585,8 +591,7 @@ mod tests {
         let db_path = scratch_db_path("signin-consent-refuse");
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            let user = seed_user(&conn, "carol", "password1", "member");
+            let user = seed_user("carol", "password1", "member");
             let csrf = consent_csrf(&user).await;
             let refused = |form: String, site: Option<&'static str>, who: Option<String>| async move {
                 native_signin_decide(decide_request(&form, site, who.as_deref()))
@@ -768,8 +773,7 @@ mod tests {
         let db_path = scratch_db_path("approve-allow");
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            let user = seed_user(&conn, "carol", "password1", "member");
+            let user = seed_user("carol", "password1", "member");
             let code = pending_code();
             let csrf = approval_csrf("s1", &code);
             let (status, html) = decided_status(&code, &csrf, ALLOW, &user).await;
@@ -788,8 +792,7 @@ mod tests {
         let db_path = scratch_db_path("approve-deny");
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            let user = seed_user(&conn, "carol", "password1", "member");
+            let user = seed_user("carol", "password1", "member");
             let code = pending_code();
             let (status, html) =
                 decided_status(&code, &approval_csrf("s1", &code), DENY, &user).await;
@@ -805,8 +808,7 @@ mod tests {
         let db_path = scratch_db_path("approve-refuse");
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            let user = seed_user(&conn, "carol", "password1", "member");
+            let user = seed_user("carol", "password1", "member");
             let code = pending_code();
             let (forged, _) = decided_status(&code, &"0".repeat(64), ALLOW, &user).await;
             assert_eq!(forged, StatusCode::FORBIDDEN);

@@ -931,15 +931,21 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    fn wire_isolated_home(tag: &str) -> (db::Conn, std::path::PathBuf) {
+    fn wire_isolated_home(tag: &str) -> std::path::PathBuf {
         let dir = std::env::temp_dir().join(format!(
             "orca-mcp-host-{tag}-{}-{}",
             std::process::id(),
             utils::time::now_millis_since_epoch()
         ));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
-        let conn = db::open_unencrypted(&dir.join("orca.db")).expect("open isolated db");
-        (conn, dir)
+        dir
+    }
+
+    fn write_isolated<R>(
+        dir: &std::path::Path,
+        f: impl FnOnce(&db::Conn) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        in_isolated_db(dir, || db::pool::Db::process().write(f))
     }
 
     fn in_isolated_db<R>(dir: &std::path::Path, f: impl FnOnce() -> R) -> R {
@@ -953,20 +959,22 @@ mod tests {
     #[test]
     fn resolve_host_operator_returns_identity_for_active_session() {
         let _home_guard = ORCA_HOME_LOCK.locked();
-        let (conn, dir) = wire_isolated_home("ok");
+        let dir = wire_isolated_home("ok");
         let created = utils::time::now()
             .minus(std::time::Duration::from_mins(2))
             .to_rfc3339();
-        identities::users::insert(
-            &conn,
-            &identities::users::NewUser {
-                id: "user-7",
-                username: "carol",
-                password_hash: "$hash$",
-                role: "admin",
-                now: &created,
-            },
-        )
+        write_isolated(&dir, |conn| {
+            identities::users::insert(
+                conn,
+                &identities::users::NewUser {
+                    id: "user-7",
+                    username: "carol",
+                    password_hash: "$hash$",
+                    role: "admin",
+                    now: &created,
+                },
+            )
+        })
         .expect("seed user");
         let future = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
@@ -996,18 +1004,20 @@ mod tests {
     #[test]
     fn resolve_host_operator_none_for_expired_session() {
         let _home_guard = ORCA_HOME_LOCK.locked();
-        let (conn, dir) = wire_isolated_home("expired");
+        let dir = wire_isolated_home("expired");
         let created = utils::time::now_rfc3339();
-        identities::users::insert(
-            &conn,
-            &identities::users::NewUser {
-                id: "user-9",
-                username: "dave",
-                password_hash: "$hash$",
-                role: "admin",
-                now: &created,
-            },
-        )
+        write_isolated(&dir, |conn| {
+            identities::users::insert(
+                conn,
+                &identities::users::NewUser {
+                    id: "user-9",
+                    username: "dave",
+                    password_hash: "$hash$",
+                    role: "admin",
+                    now: &created,
+                },
+            )
+        })
         .expect("seed user");
         db::consistent::testing::solo();
         auth::testing::member_pki().unwrap();
@@ -1028,20 +1038,22 @@ mod tests {
     #[test]
     fn core_tool_catalog_never_lists_plugin_declared_tools() {
         let _home_guard = ORCA_HOME_LOCK.locked();
-        let (conn, dir) = wire_isolated_home("plugincat");
-        db::plugin_tools::upsert(
-            &conn,
-            db::plugin_tools::PluginScope {
-                plugin_id: "pid",
-                namespace: "myns",
-            },
-            db::plugin_tools::DeclaredTool {
-                name: "dothing",
-                description: "desc here",
-                input_schema: r#"{"type":"object"}"#,
-                sensitivity: "general",
-            },
-        )
+        let dir = wire_isolated_home("plugincat");
+        write_isolated(&dir, |conn| {
+            db::plugin_tools::upsert(
+                conn,
+                db::plugin_tools::PluginScope {
+                    plugin_id: "pid",
+                    namespace: "myns",
+                },
+                db::plugin_tools::DeclaredTool {
+                    name: "dothing",
+                    description: "desc here",
+                    input_schema: r#"{"type":"object"}"#,
+                    sensitivity: "general",
+                },
+            )
+        })
         .expect("upsert plugin tool");
 
         let cat = in_isolated_db(&dir, core_tool_catalog);

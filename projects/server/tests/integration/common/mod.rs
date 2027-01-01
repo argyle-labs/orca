@@ -26,6 +26,13 @@ impl IsolatedEnv {
         self.scoped_router(true)
     }
 
+    pub(crate) fn write<R>(
+        &self,
+        f: impl FnOnce(&db::Conn) -> anyhow::Result<R>,
+    ) -> anyhow::Result<R> {
+        db::with_thread_db_path(&self.db_path, || db::pool::Db::process().write(f))
+    }
+
     pub(crate) fn config(&self) -> std::sync::Arc<contract::config::Config> {
         std::sync::Arc::new(
             contract::config::Config::under(&self.home).with_db_path(self.db_path.clone()),
@@ -95,7 +102,6 @@ fn mint_token_for(
         env.db_path.parent().is_some_and(std::path::Path::exists),
         "isolated env tempdir must exist before minting a token"
     );
-    let conn = db::with_thread_db_path(&env.db_path, db::open_default)?;
     let mut raw = [0u8; 16];
     let unique = utils::id::new();
     let seed = unique.as_bytes();
@@ -107,29 +113,31 @@ fn mint_token_for(
     let id = utils::id::new();
     let now = utils::time::now_rfc3339();
     let user_id = utils::id::new();
-    identities::users::insert(
-        &conn,
-        &identities::users::NewUser {
-            id: &user_id,
-            username: &format!("tok-{user_id}"),
-            password_hash: "x-hash",
-            role: user_role,
-            now: &now,
-        },
-    )?;
-    auth::api_tokens::insert(
-        &conn,
-        &auth::api_tokens::NewApiToken {
-            id: &id,
-            name: &format!("integration-{id}"),
-            token_hash: &hash,
-            role,
-            created_at: &now,
-            expires_at: None,
-            user_id: Some(&user_id),
-            can_mutate,
-        },
-    )?;
+    env.write(|conn| {
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id: &user_id,
+                username: &format!("tok-{user_id}"),
+                password_hash: "x-hash",
+                role: user_role,
+                now: &now,
+            },
+        )?;
+        auth::api_tokens::insert(
+            conn,
+            &auth::api_tokens::NewApiToken {
+                id: &id,
+                name: &format!("integration-{id}"),
+                token_hash: &hash,
+                role,
+                created_at: &now,
+                expires_at: None,
+                user_id: Some(&user_id),
+                can_mutate,
+            },
+        )
+    })?;
     Ok(plaintext)
 }
 
