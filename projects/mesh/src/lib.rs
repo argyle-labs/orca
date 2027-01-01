@@ -813,6 +813,11 @@ pub struct MeshInstance {
         description = "The last fleet roll this system ran; set on the answering system's own row."
     )]
     pub last_roll: Option<system::fleet::RollStatus>,
+    #[orca(
+        optional,
+        description = "This system's mesh port; set on the answering system's own row."
+    )]
+    pub transport: Option<mesh_listener::MeshPortStatus>,
 }
 
 #[orca::object(aliases = camel, verbatim, no_clone)]
@@ -914,6 +919,7 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
             .then(|| ::db::pool::with_read_pooled_or_open(system::remediation::policy).ok())
             .flatten(),
         last_roll: is_local.then(system::fleet::last_roll).flatten(),
+        transport: is_local.then(mesh_listener::status),
     }
 }
 
@@ -2356,6 +2362,7 @@ mod tests {
     }
 }
 
+pub mod admission;
 mod bootstrap;
 pub mod caller_token;
 pub mod cert_rotation;
@@ -2363,11 +2370,14 @@ pub(crate) mod clock_skew;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;
+mod federation_transport;
 #[cfg(test)]
 mod fresh_home;
+pub mod join_listener;
 mod legacy_wire;
 pub(crate) mod listener;
 pub mod mdns;
+pub mod mesh_firewall;
 pub mod mesh_listener;
 pub mod peer_info;
 pub mod power_state;
@@ -2383,7 +2393,7 @@ pub mod transport;
 pub(crate) mod trust_registry;
 pub mod wire_compat;
 
-pub use bootstrap::handle_mesh_bootstrap_connection;
+pub(crate) use bootstrap::handle_mesh_bootstrap_connection;
 pub use listener::handle_mesh_connection;
 
 use ::db::ports::mesh_port;
@@ -2913,7 +2923,10 @@ pub(crate) async fn connect_mesh_tls(
     let pki = pki_dir();
     let bundle =
         pki::load_mesh_client(&pki).context("load mesh client bundle (run `orca mesh init`)")?;
-    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(&bundle)?));
+    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(
+        &bundle,
+        &wire::mesh_frame::ALPN_PROTOCOLS,
+    )?));
     let addr = format!("{host}:{}", mesh_port());
 
     let dial = |name: &'static str| {

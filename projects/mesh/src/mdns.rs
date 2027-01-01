@@ -5,16 +5,24 @@ use std::path::Path;
 use tracing::{debug, info, warn};
 
 const SERVICE_TYPE: &str = "_orca._tcp.local.";
+pub const MDNS_SETTING: &str = "mesh.mdns";
+
+pub fn enabled(conn: &rusqlite::Connection) -> Result<bool> {
+    Ok(db::settings::get(conn, MDNS_SETTING)?.as_deref() == Some("true"))
+}
+
+pub fn set_enabled(conn: &rusqlite::Connection, on: bool) -> Result<()> {
+    db::settings::set(conn, MDNS_SETTING, if on { "true" } else { "false" })
+}
 
 static PUBLISHED: std::sync::OnceLock<(ServiceDaemon, u16)> = std::sync::OnceLock::new();
 
-pub fn republish(facts: &crate::discovery::DiscoveryFacts, can_invite: bool) {
+pub fn republish(facts: &crate::discovery::DiscoveryFacts) {
     let Some((daemon, port)) = PUBLISHED.get() else {
         return;
     };
     let ad = Advertisement {
         facts: facts.clone(),
-        can_invite,
         port: *port,
     };
     match ad.into_service_info() {
@@ -29,27 +37,23 @@ pub fn republish(facts: &crate::discovery::DiscoveryFacts, can_invite: bool) {
 #[derive(Debug, Clone)]
 pub struct Advertisement {
     pub facts: crate::discovery::DiscoveryFacts,
-    pub can_invite: bool,
     pub port: u16,
 }
 
 impl Advertisement {
-    fn into_service_info(self) -> Result<ServiceInfo> {
-        let host_fqdn = format!("{}.local.", self.facts.hostname);
-        let mut props: HashMap<String, String> = self
-            .facts
-            .txt_properties()
-            .into_iter()
-            .map(|(k, v)| (k.to_owned(), v))
-            .collect();
-        props.insert(
-            "can_invite".into(),
-            if self.can_invite { "1" } else { "0" }.into(),
-        );
-        props.insert("port".into(), self.port.to_string());
+    fn txt(&self) -> HashMap<String, String> {
+        let mut props = HashMap::from([("pubkey_fp".to_owned(), self.facts.pubkey_fp.clone())]);
+        if let Some(mesh) = &self.facts.mesh {
+            props.insert("mesh_id".to_owned(), mesh.mesh_id.clone());
+        }
+        props
+    }
 
+    fn into_service_info(self) -> Result<ServiceInfo> {
+        let props = self.txt();
         let fp = &self.facts.pubkey_fp;
         let instance = format!("orca-{}", fp.get(..8).unwrap_or(fp));
+        let host_fqdn = format!("{instance}.local.");
         ServiceInfo::new(
             SERVICE_TYPE,
             &instance,
@@ -295,7 +299,6 @@ pub fn build_advertisement(
 ) -> Result<Advertisement> {
     Ok(Advertisement {
         facts: crate::discovery::refresh(pki_dir, endpoints)?,
-        can_invite: crate::discovery::local_can_invite(pki_dir),
         port,
     })
 }
@@ -319,4 +322,37 @@ const fn addr_score(ip: &std::net::IpAddr) -> u8 {
 
 fn pick_best_addr<I: IntoIterator<Item = std::net::IpAddr>>(addrs: I) -> Option<std::net::IpAddr> {
     addrs.into_iter().min_by_key(addr_score)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn mdns_is_off_by_default() {
+        let tmp = tempfile::NamedTempFile::new().unwrap();
+        db::with_db_path(tmp.path().to_path_buf(), async {
+            let conn = db::open_default().unwrap();
+            assert!(!enabled(&conn).unwrap());
+            set_enabled(&conn, true).unwrap();
+            assert!(enabled(&conn).unwrap());
+        })
+        .await;
+    }
+
+    #[test]
+    fn the_advertisement_carries_only_a_mesh_id_and_a_fingerprint() {
+        let facts: crate::discovery::DiscoveryFacts = serde_json::from_value(serde_json::json!({
+            "txtvers": 1, "peer_id": "p", "hostname": "secret-host", "pubkey_fp": "abcdef0123",
+            "endpoints": [], "fqdn_configured": false, "signin": "/signin", "api_version": "9",
+            "mesh": { "mesh_id": "m1", "mesh_fp": "ff" }
+        }))
+        .unwrap();
+        let ad = Advertisement { facts, port: 12000 };
+        let mut keys: Vec<String> = ad.txt().into_keys().collect();
+        keys.sort();
+        assert_eq!(keys, vec!["mesh_id".to_owned(), "pubkey_fp".to_owned()]);
+        let info = ad.into_service_info().unwrap();
+        assert!(!info.get_hostname().contains("secret-host"));
+    }
 }

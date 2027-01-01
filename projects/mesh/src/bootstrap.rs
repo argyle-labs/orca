@@ -5,10 +5,10 @@ use pki::SignedEnvelope;
 use serde::Serialize;
 use tokio_rustls::server::TlsStream;
 use tracing::{info, warn};
-use wire::framing::read_frame;
 use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
+use wire::mesh_frame::read_message;
 
-use super::mesh_listener::{close_tls, respond_and_close};
+use super::mesh_listener::{close_tls, negotiated_codec, respond_and_close};
 use super::pki_dir;
 use db::mesh as pdb;
 
@@ -89,21 +89,43 @@ struct JoinConfirmResult {
     mesh_id: String,
 }
 
-pub async fn handle_mesh_bootstrap_connection(
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BootstrapSurface {
+    Join,
+    CertlessRoster,
+}
+
+const JOIN_METHODS: [&str; 3] = [
+    MESH_CA_ATTEST_METHOD,
+    MESH_REQUEST_OFFER_METHOD,
+    MESH_JOIN_CONFIRM_METHOD,
+];
+
+impl BootstrapSurface {
+    pub(crate) fn serves(self, method: &str) -> bool {
+        self == Self::CertlessRoster || JOIN_METHODS.contains(&method)
+    }
+}
+
+pub(crate) async fn handle_mesh_bootstrap_connection(
     tls: TlsStream<tokio::net::TcpStream>,
     peer: std::net::SocketAddr,
+    surface: BootstrapSurface,
 ) -> Result<()> {
-    handle_mesh_bootstrap_connection_as(tls, peer, system::host_identity::machine_id()).await
+    handle_mesh_bootstrap_connection_as(tls, peer, system::host_identity::machine_id(), surface)
+        .await
 }
 
 pub(crate) async fn handle_mesh_bootstrap_connection_as(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer: std::net::SocketAddr,
     own_id: &str,
+    surface: BootstrapSurface,
 ) -> Result<()> {
-    let frame_bytes = read_frame(&mut tls).await.context("read bootstrap frame")?;
-    let msg: Message =
-        serde_json::from_slice(&frame_bytes).context("parse bootstrap frame as JSON-RPC")?;
+    let codec = negotiated_codec(&tls);
+    let msg = read_message(&mut tls, codec)
+        .await
+        .context("read bootstrap frame")?;
     let request = match msg {
         Message::Request(r) => r,
         Message::Response(_) | Message::Notification(_) => {
@@ -113,8 +135,15 @@ pub(crate) async fn handle_mesh_bootstrap_connection_as(
         }
     };
 
-    let response = dispatch(request, peer, own_id);
-    respond_and_close(&mut tls, &response, peer).await
+    let response = if surface.serves(&request.method) {
+        dispatch(request, peer, own_id)
+    } else {
+        RpcResponse::err(
+            request.id,
+            ErrorObject::method_not_found("the join listener serves only the join exchange"),
+        )
+    };
+    respond_and_close(&mut tls, codec, response, peer).await
 }
 
 fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> RpcResponse {

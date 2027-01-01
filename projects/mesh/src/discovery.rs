@@ -768,7 +768,7 @@ pub fn refresh(pki_dir: &Path, endpoints: ListenConfig) -> Result<DiscoveryFacts
         endpoints,
     });
     if previous.is_some_and(|p| p.signed.statement.facts != facts || p.can_invite != can_invite) {
-        crate::mdns::republish(&facts, can_invite);
+        crate::mdns::republish(&facts);
     }
     Ok(facts)
 }

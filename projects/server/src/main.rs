@@ -255,6 +255,10 @@ enum AdminAction {
     )]
     UnitMigrate,
     #[command(
+        about = "Apply the mesh-port firewall as root: reads a JSON `MeshFirewallIntent` (mesh port, listen addresses, admitted peers) from stdin, capped in size, and replaces the `inet orca_mesh` nftables table so only admitted peers reach the mesh port. Invoked by the daemon via `sudo -n`; never exposed over REST/MCP/peer."
+    )]
+    MeshFirewallApply,
+    #[command(
         about = "Generic privileged seam for plugins: reads `{plugin, op, payload}` JSON from stdin, resolves `plugin` only in the installed-plugin dir, checks its binary (owned by the invoking user) against the sha256 in the root-owned trust store written by `admin plugin-trust`, and runs it as root as `<plugin> --privileged-op` with `{op, payload}` on stdin, a clean env, its own process group and a timeout. Relays the plugin's JSON reply and exit status. Invoked via `sudo -n`; never exposed over REST/MCP/peer."
     )]
     PluginApply,
@@ -912,6 +916,7 @@ async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
             | AdminAction::LxcDevPassthrough
             | AdminAction::CronApply
             | AdminAction::UnitMigrate
+            | AdminAction::MeshFirewallApply
             | AdminAction::PluginApply
             | AdminAction::PluginTrustSigned
     );
@@ -926,6 +931,7 @@ async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
         AdminAction::LxcDevPassthrough => cmd_admin_lxc_dev_passthrough().await,
         AdminAction::CronApply => cmd_admin_cron_apply(config.env.sudo_uid).await,
         AdminAction::UnitMigrate => system_lifecycle::daemon::admin_unit_migrate(),
+        AdminAction::MeshFirewallApply => cmd_admin_mesh_firewall_apply().await,
         AdminAction::PluginApply => cmd_admin_plugin_apply(config).await,
         AdminAction::PluginTrust { name, unsigned } => {
             cmd_admin_plugin_trust(&name, unsigned, config)
@@ -953,6 +959,9 @@ const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time:
             Some(("plugin-trust-signed", p::ROOT_PLUGIN_TRUST_TIMEOUT))
         }
         AdminAction::UnitMigrate => Some(("unit-migrate", p::ROOT_UNIT_MIGRATE_TIMEOUT)),
+        AdminAction::MeshFirewallApply => {
+            Some(("mesh-firewall-apply", p::ROOT_MESH_FIREWALL_APPLY_TIMEOUT))
+        }
         AdminAction::ResetPassword { .. }
         | AdminAction::LxcExec
         | AdminAction::CronApply
@@ -1081,6 +1090,38 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
     say(format_args!(
         "{}",
         serde_json::to_string(&result).context("serialize LxcDevPassthroughResult")?
+    ))?;
+    Ok(())
+}
+
+async fn cmd_admin_mesh_firewall_apply() -> Result<()> {
+    use std::io::Read;
+    use system_lifecycle::mesh_firewall::{MESH_FIREWALL_OP_MAX_BYTES, MeshFirewallResult};
+    let mut buf = String::new();
+    std::io::stdin()
+        .take(u64::try_from(MESH_FIREWALL_OP_MAX_BYTES)?)
+        .read_to_string(&mut buf)
+        .context("read MeshFirewallIntent from stdin")?;
+    let result = if buf.len() >= MESH_FIREWALL_OP_MAX_BYTES {
+        MeshFirewallResult::refused(format!(
+            "request exceeds {MESH_FIREWALL_OP_MAX_BYTES} bytes"
+        ))
+    } else {
+        match serde_json::from_str(&buf) {
+            Ok(intent) => {
+                system_lifecycle::mesh_firewall::execute_privileged_mesh_firewall(intent).await
+            }
+            Err(e) => MeshFirewallResult::refused(format!("parse MeshFirewallIntent JSON: {e}")),
+        }
+    };
+    if result.success {
+        tracing::info!("mesh-firewall-apply ran");
+    } else {
+        tracing::warn!(error = %result.error, "mesh-firewall-apply refused");
+    }
+    say(format_args!(
+        "{}",
+        serde_json::to_string(&result).context("serialize MeshFirewallResult")?
     ))?;
     Ok(())
 }

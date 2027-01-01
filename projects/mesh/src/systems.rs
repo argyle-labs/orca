@@ -64,6 +64,18 @@ pub struct SystemChanges {
         description = "This system's power policy: idle sleep and wake-on-LAN. It layers over the mesh-wide policy."
     )]
     pub power: Option<crate::power::policy::PowerConfig>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Whether this system advertises a mesh id and fingerprint over mDNS. Off unless set; applies on restart."
+    )]
+    pub mdns: Option<bool>,
+    #[arg(long, value_parser = contract::api::parse_json::<Vec<utils::route::RouteKind>>)]
+    #[orca(
+        optional,
+        description = "The route kinds the mesh port binds, e.g. `[\"tailscale_v4\"]`."
+    )]
+    pub mesh_routes: Option<Vec<utils::route::RouteKind>>,
 }
 
 #[orca::object(
@@ -293,6 +305,32 @@ impl Resource for MeshInstance {
                     db::pool::with_pooled_or_open(|conn| {
                         db::settings::set(conn, POLICY_KEY, policy.as_str())
                     })?;
+                    system(key.id.as_str(), ctx).await
+                })
+                .await;
+            }
+            if changes.mdns.is_some() || changes.mesh_routes.is_some() {
+                let transport = SystemChanges {
+                    mdns: changes.mdns,
+                    mesh_routes: changes.mesh_routes,
+                    ..SystemChanges::default()
+                };
+                if !is_local(&key.id) {
+                    let args = serde_json::to_value(&transport)?;
+                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
+                }
+                let summary = format!("system `{}` would change its mesh transport", key.id);
+                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
+                    db::pool::with_pooled_or_open(|conn| {
+                        if let Some(on) = transport.mdns {
+                            crate::mdns::set_enabled(conn, on)?;
+                        }
+                        if let Some(kinds) = &transport.mesh_routes {
+                            crate::mesh_listener::set_mesh_route_kinds(conn, kinds)?;
+                        }
+                        Ok(())
+                    })?;
+                    crate::mesh_listener::routes_changed();
                     system(key.id.as_str(), ctx).await
                 })
                 .await;

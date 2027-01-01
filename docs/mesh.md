@@ -440,15 +440,47 @@ Cert expiry and rotation status have no v1 operation yet; see
 
 ### Surfaces
 
-- `mesh-bootstrap.orca.local` serves the pre-join methods. TLS is
-  unauthenticated; every request is a signed envelope verified at the
-  application layer. `mesh/offer` (inviter to joiner) stores a pending offer;
-  `mesh/join-confirm` (joiner to inviter) carries the raw code and CSRs and
-  returns signed certs.
-- `mesh.orca.local` requires a mesh-CA-signed client cert for every method.
+- **Mesh port** (`mesh.orca.local`, the configured mesh port). mTLS is
+  mandatory: a peer without a mesh-CA-signed client cert fails the
+  handshake. A node without a mesh CA has no mesh port.
+- **Join listener** (`mesh-bootstrap.orca.local`, mesh port + 1). Open only
+  while a join token or an outbound offer is outstanding; it closes when the
+  last one is used or expires. It serves only `mesh/ca-attest`,
+  `mesh/request-offer` and `mesh/join-confirm`, authenticated by the
+  one-time token and the pinned inviter fingerprint, with its own per-source
+  and global rate limit. A joiner tries the join port first and falls back to
+  the mesh port only when the join port refuses the connection (an older
+  inviter).
 - `mesh/exec` dispatches in-process through the shared `ToolCtx` the daemon
   installs at startup. There is no loopback HTTP hop and no token
   impersonation; authorization is the caller's role, not the relaying peer's.
+
+### Binding and admission
+
+- The mesh port binds only to this system's routes whose kind is mesh-facing
+  (`systems.patch` `mesh_routes`, default `lan_v4`, `lan_v6`, `tailscale_v4`,
+  `tailscale_v6`), and rebinds within 30 s when routes change. With no
+  mesh-facing route it binds nothing, never `0.0.0.0`, and raises the
+  `mesh-transport/no-mesh-route` finding with its remediation.
+- Every accepted TCP connection is checked against `admission::admitted_peers()`
+  (roster addresses plus linked meshes' routes) and dropped before TLS when the
+  source is not in it. At most four handshakes per source run at once, each
+  bounded to 10 s.
+- Sources from a linked mesh get a federation acceptor that trusts only the
+  CA fingerprints `federation::admitted_peers()` admits; they may send only
+  `mesh/federation` frames.
+- The reconcile loop keeps a firewall in step with the roster: an allow and a
+  deny rule through every registered `rules` provider (the router), and the
+  `inet orca_mesh` nftables table through the root helper
+  `orca admin mesh-firewall-apply`, which takes a `MeshFirewallIntent`.
+- `systems.get` on the answering system carries `transport`: listener state,
+  bound routes, whether the join listener is open, the admitted-peer count,
+  firewall sync state, the mDNS setting and the mesh route kinds.
+
+**Compatibility (removed in N+2).** While
+`pki::mesh_compat::ACCEPT_CERTLESS_ROSTER_PEERS` is set, a roster member may
+still connect without a client cert and reach the bootstrap methods on the
+mesh port; each such connection logs a deprecation warning.
 
 ### Dial targets
 
@@ -464,27 +496,14 @@ the peer's known addresses. Callers try the returned list in order:
 
 ### mDNS
 
-Service type `_orca._tcp.local.`, TXT version `txtvers=2`. Every key is
-public; no secret is advertised.
+mDNS is off by default; turn it on per system with `systems.patch` `mdns`
+(applies on restart). Service type `_orca._tcp.local.`, instance and host
+name `orca-<first 8 of pubkey_fp>`. The TXT carries only:
 
 | Key | Value |
 | --- | --- |
-| `txtvers` | `2` |
-| `peer_id` | the full `machine_id` UUID, never the OS hostname |
-| `state` | `unjoined`, or `mesh:<mesh_id>` for a member |
-| `mesh_id` | the mesh's UUIDv7 (members only) |
-| `mesh_fp` | SHA-256 (hex) of the mesh CA certificate (members only) |
-| `mesh_name` | the `mesh.name` setting, when set (members only) |
-| `api` | the preferred reachable URL (first entry of the endpoint list) |
-| `endpoints` | comma-separated URLs, in preference order, cut to fit one TXT value |
-| `discovery` | `/api/discovery`, where the full endpoint list is served |
-| `ui` | the web UI URL, when the UI is enabled |
-| `signin` | `/signin` |
-| `api_version` | `1` |
-| `tls_fp` | SHA-256 (hex) of the HTTPS certificate's SubjectPublicKeyInfo, for pinning |
-| `can_invite` | `1` when this host holds the CA key and is secure |
 | `pubkey_fp` | first 16 bytes of the bootstrap key's SHA-256, hex |
-| `port` | the mesh port |
+| `mesh_id` | the mesh's UUIDv7 (members only) |
 
 Readers accept both `unjoined` and the older `unclaimed`. Discovery rows only
 resolve targets for an operator-pushed `orca mesh offer`; discovery never

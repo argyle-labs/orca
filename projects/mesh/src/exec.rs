@@ -120,16 +120,18 @@ pub(crate) async fn confirm_join(
     };
     let mut last_err: Option<anyhow::Error> = None;
     for addr in &candidates {
-        match dial_bootstrap_pub(
-            addr,
-            offer.peer_port,
-            &offer.peer_pubkey_fp,
-            "mesh/join-confirm",
-            params.clone(),
-        )
-        .await
-        {
-            Ok(v) => return Ok((serde_json::from_value(v)?, addr.clone())),
+        let dialed = crate::cli::via_join_port(offer.peer_port, |port| {
+            dial_bootstrap_pub(
+                addr,
+                port,
+                &offer.peer_pubkey_fp,
+                "mesh/join-confirm",
+                params.clone(),
+            )
+        })
+        .await;
+        match dialed {
+            Ok((v, _)) => return Ok((serde_json::from_value(v)?, addr.clone())),
             Err(e) => last_err = Some(e),
         }
     }
@@ -440,6 +442,7 @@ pub fn issue_join_token() -> Result<MeshJoinTokenOutput> {
     let expires_at = db::pool::with_pooled_or_open(|conn| {
         pdb::insert_join_token(conn, &secret, OFFER_TTL_SECS)
     })?;
+    crate::join_listener::wake();
     Ok(MeshJoinTokenOutput {
         token: format!("{secret}.{ca_pin}"),
         expires_at,

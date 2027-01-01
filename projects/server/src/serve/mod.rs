@@ -1167,8 +1167,13 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
                 }
                 Err(e) => tracing::warn!("[mesh] stale-self eviction: db open failed: {e:#}"),
             }
+            let mdns_on = db::pool::with_read_pooled_or_open(mesh::mdns::enabled)
+                .inspect_err(|e| tracing::warn!("[mesh] mDNS setting unreadable: {e:#}"))
+                .unwrap_or_default();
             if dev::mode::is_dev_overlay_instance(env) {
                 info!("[mesh] dev overlay instance: mDNS disabled (no discovery)");
+            } else if !mdns_on {
+                info!("[mesh] mDNS is off; turn it on with the system's `mdns` setting");
             } else {
                 match mesh::mdns::Mdns::start(ad) {
                     Ok(handle) => {
@@ -1190,13 +1195,12 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     drop(mesh::exec::spawn_liveness_refresher());
     info!("[mesh] liveness refresher armed");
 
-    match mesh::mesh_listener::spawn(pki_dir).await {
-        Ok(handle) => {
-            info!("[mesh] mesh listener up on :{}", db::ports::mesh_port());
-            drop(handle);
-        }
-        Err(e) => tracing::warn!("[mesh] mesh listener spawn failed: {e:#}"),
-    }
+    drop(mesh::mesh_listener::spawn(pki_dir));
+    info!(
+        "[mesh] mesh listener armed on mesh-facing routes, port {}",
+        db::ports::mesh_port()
+    );
+    drop(mesh::join_listener::spawn(pki_dir));
 
     drop(mesh::cert_rotation::spawn());
     info!("[mesh] cert-rotation scheduler armed (daily)");

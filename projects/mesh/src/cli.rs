@@ -14,6 +14,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use wire::framing::{read_frame, write_frame};
 use wire::jsonrpc::{Message, Request};
+use wire::mesh_frame::{Codec, read_message, write_message};
 
 use crate::pki_dir;
 use db::mesh as pdb;
@@ -264,8 +265,12 @@ pub async fn mesh_join_core(
     let pki_d = pki_dir();
     let signing = pki::load_or_init_bootstrap_key(&pki_d)?;
 
-    let attest_env = pki::sign_envelope(&signing, &serde_json::json!({}))?;
-    let inviter_fp = attested_inviter_fp(&host, port, attest_env, ca_pin).await?;
+    let (inviter_fp, port) = via_join_port(port, |p| {
+        let host = host.clone();
+        let attest_env = pki::sign_envelope(&signing, &serde_json::json!({}));
+        async move { attested_inviter_fp(&host, p, attest_env?, ca_pin).await }
+    })
+    .await?;
     if let Some(expected) = expected_fp
         && inviter_fp != expected
     {
@@ -949,7 +954,7 @@ async fn call_mesh_frame(host: &str, port: u16, request: &[u8]) -> Result<serde_
     dial_mesh_mtls(
         host,
         port,
-        pki::mesh_tls::mesh_client_config(&bundle)?,
+        pki::mesh_tls::mesh_client_config(&bundle, &wire::mesh_frame::ALPN_PROTOCOLS)?,
         request,
     )
     .await
@@ -997,11 +1002,13 @@ async fn dial_mesh_mtls(
         let sni = ServerName::try_from(pki::MESH_SERVER_SAN)?.to_owned();
         let mut tls = connector.connect(sni, tcp).await.context("TLS handshake")?;
         crate::verify_dialled_peer(host, &tls).await?;
-        write_frame(&mut tls, request).await?;
-        let raw = tokio::time::timeout(Duration::from_secs(15), read_frame(&mut tls))
+        let codec = Codec::negotiated(tls.get_ref().1.alpn_protocol());
+        let message = wire::mesh_frame::decode(Codec::Json, request)?;
+        write_message(&mut tls, codec, &message).await?;
+        let reply = tokio::time::timeout(Duration::from_secs(15), read_message(&mut tls, codec))
             .await
             .context("response timed out")??;
-        parse_resp(&raw)
+        parse_resp(&serde_json::to_vec(&reply)?)
     };
     tokio::time::timeout(DIAL_EXCHANGE_TIMEOUT, exchange)
         .await
@@ -1090,6 +1097,30 @@ async fn attested_inviter_fp(
         .context("TLS verifier did not capture a server cert fp")?;
     pki::verify_bootstrap_attestation(&attest.mesh_ca_cert_pem, &fp, &attest.attestation_b64)?;
     Ok(fp)
+}
+
+pub(crate) async fn via_join_port<T, F, Fut>(mesh_port: u16, dial: F) -> Result<(T, u16)>
+where
+    F: Fn(u16) -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let join = crate::join_listener::join_port(mesh_port);
+    match dial(join).await {
+        Ok(v) => Ok((v, join)),
+        Err(e) if refused(&e) => {
+            tracing::debug!("[mesh] no join listener on {join}; trying the mesh port {mesh_port}");
+            Ok((dial(mesh_port).await?, mesh_port))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn refused(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
+    })
 }
 
 async fn dial_bootstrap(
@@ -1956,7 +1987,7 @@ mod tests {
     async fn serve_fake_inviter(
         pki: std::path::PathBuf,
     ) -> (u16, Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>) {
-        let acceptor = crate::mesh_listener::build_acceptor(&pki).unwrap();
+        let acceptor = crate::mesh_listener::build_join_acceptor(&pki).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let frames = Arc::new(std::sync::Mutex::new(Vec::new()));

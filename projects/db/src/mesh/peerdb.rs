@@ -484,6 +484,33 @@ pub fn consume_join_token(conn: &Connection, raw: &str) -> Result<bool> {
     Ok(n == 1)
 }
 
+pub fn join_window_closes_at(conn: &Connection) -> Result<Option<i64>> {
+    let closes_at = conn.query_row(
+        "SELECT MAX(expires_at) FROM (
+             SELECT expires_at FROM mesh_join_tokens WHERE expires_at >= ?1
+             UNION ALL
+             SELECT expires_at FROM mesh_pending_offers WHERE direction = 'out' AND expires_at >= ?1
+         )",
+        params![now_secs()],
+        |r| r.get::<_, Option<i64>>(0),
+    )?;
+    Ok(closes_at)
+}
+
+pub fn roster_addresses(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT peer_addr FROM mesh_peers WHERE departed_at IS NULL
+         UNION
+         SELECT a.value FROM mesh_peer_addresses a
+         JOIN mesh_peers p ON p.peer_id = a.peer_id
+         WHERE p.departed_at IS NULL",
+    )?;
+    let rows = stmt
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(rows)
+}
+
 pub(crate) const PRIMARY_ROUTE: &str = "\
     SELECT peer_id, value FROM (\
         SELECT peer_id, value, ROW_NUMBER() OVER (\

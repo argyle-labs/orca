@@ -45,8 +45,8 @@ impl fmt::Debug for RaftTls {
 
 impl RaftTls {
     pub fn from_mesh_pki(pki_dir: &Path) -> anyhow::Result<Self> {
-        let client = pki::mesh_tls::mesh_client_config(&pki::load_mesh_client(pki_dir)?)?;
-        let server = pki::mesh_tls::mesh_server_config(pki_dir)?;
+        let client = pki::mesh_tls::mesh_client_config(&pki::load_mesh_client(pki_dir)?, &[])?;
+        let server = pki::mesh_tls::mesh_server_config(pki_dir, &[])?;
         Ok(Self {
             connector: TlsConnector::from(Arc::new(client)),
             acceptor: TlsAcceptor::from(Arc::new(server)),
