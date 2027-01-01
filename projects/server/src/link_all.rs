@@ -68,6 +68,7 @@ pub fn link_all() -> Vec<&'static str> {
         ::contract::template_kind::TemplateKindProviderSeam::link(),
         ::contract::agent_host::AgentHostSeam::link(),
         ::contract::change_host::ChangeHostSeam::link(),
+        ::contract::forge::ForgeHostSeam::link(),
         ::contract::host_reclaim::HostReclaimProviderSeam::link(),
         ::contract::model_backend::ModelBackendProviderSeam::link(),
         ::contract::release_host::ReleaseHostSeam::link(),

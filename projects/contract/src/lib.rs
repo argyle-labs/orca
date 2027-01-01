@@ -254,6 +254,7 @@ pub use template_kind::{
 
 pub mod agent_host;
 pub mod change_host;
+pub mod forge;
 pub mod host_reclaim;
 pub mod host_registry;
 pub mod model_backend;

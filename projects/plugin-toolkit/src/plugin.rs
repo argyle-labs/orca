@@ -648,6 +648,27 @@ impl PluginServer {
     }
 
     #[must_use]
+    pub fn forge<H: contract::forge::ForgeHost + 'static>(self, host: H) -> Self {
+        let name = host.name().to_owned();
+        let prefix = format!("forge.__backend.{name}");
+        let def = BackendDef {
+            domain: "forge".to_owned(),
+            name,
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        };
+        self.backend(
+            def,
+            Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
+                Some(crate::reactor::block_on(contract::forge::dispatch_op(
+                    &host, op, args,
+                )))
+            }),
+        )
+    }
+
+    #[must_use]
     pub fn agent_host<H: contract::agent_host::AgentHost + 'static>(self, host: H) -> Self {
         let name = host.name().to_owned();
         let prefix = format!("agent_host.__backend.{name}");
