@@ -122,7 +122,7 @@ pub fn identify(
         .map(|u| Approver {
             user_id: u.id,
             username: u.username,
-            role: u.role,
+            role: u.role.as_str().to_owned(),
         });
     let blocked = is_proposal_identity(&meta.author_email)
         || merges_admitted_proposals(meta, user.as_ref(), &crate::fleet_docs::known_paths())

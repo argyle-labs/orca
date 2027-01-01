@@ -86,7 +86,7 @@ fn publish_http_port_under(home: &std::path::Path, port: u16) {
 fn guard_dev_single_user(db_path: &std::path::Path) -> Result<()> {
     let conn =
         db::open(db_path).with_context(|| format!("open {} for --dev guard", db_path.display()))?;
-    let users = identities::users::count(&conn).context("count users for --dev guard")?;
+    let users = identities::users::count().context("count users for --dev guard")?;
     drop(conn);
     dev_multi_user_guard(users)
 }

@@ -786,7 +786,14 @@ fn back_up_before(conn: &Connection, m: &Migration) -> Result<()> {
         return Ok(());
     };
     let live = Path::new(db);
-    let backup = std::path::PathBuf::from(format!("{db}.before-{}-{}", m.version, m.slug));
+    let mut backup = std::path::PathBuf::from(format!("{db}.before-{}-{}", m.version, m.slug));
+    if backup.exists() {
+        backup = std::path::PathBuf::from(format!(
+            "{}-{}",
+            backup.display(),
+            utils::time::now_millis_since_epoch()
+        ));
+    }
     let mut copy = if is_plain_sqlite(live)? {
         Connection::open(&backup)?
     } else {
@@ -1256,6 +1263,48 @@ pub mod testing {
             is_replica: true,
             uuidv7: "",
             version: crate::config_store::RowVersion::from_updated_at(updated_at, origin),
+        }
+    }
+
+    #[derive(Debug)]
+    pub struct TestDb {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+        previous: Option<String>,
+    }
+
+    pub fn test_db() -> Result<TestDb> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("orca.db");
+        let previous = super::THREAD_DB_PATH.with(|p| p.borrow().clone());
+        super::set_thread_db_path(Some(&path.to_string_lossy()));
+        let db = TestDb {
+            _dir: dir,
+            path,
+            previous,
+        };
+        drop(super::open_default()?);
+        Ok(db)
+    }
+
+    impl TestDb {
+        pub fn conn(&self) -> Result<Connection> {
+            self.enter(super::open_default)
+        }
+
+        #[must_use]
+        pub fn path(&self) -> &std::path::Path {
+            &self.path
+        }
+
+        pub fn enter<R>(&self, f: impl FnOnce() -> R) -> R {
+            super::with_thread_db_path(&self.path, f)
+        }
+    }
+
+    impl Drop for TestDb {
+        fn drop(&mut self) {
+            super::set_thread_db_path(self.previous.as_deref());
         }
     }
 

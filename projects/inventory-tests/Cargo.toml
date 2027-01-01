@@ -32,6 +32,7 @@ utils = { workspace = true, features = ["test-scope"] }
 
 agents = { workspace = true, default-features = true }
 auth = { workspace = true }
+identities = { workspace = true }
 plugins = { workspace = true }
 system = { workspace = true }
 mesh = { workspace = true }

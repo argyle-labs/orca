@@ -257,17 +257,7 @@ impl TableParts {
             quote!(#db::schema::Constraint::#variant)
         }));
         let optional = keys.nulls == Nulls::Optional;
-        if keys.cascade && keys.references.is_none() {
-            return Err(syn::Error::new_spanned(
-                &ident,
-                "`cascade` needs `references = Row`",
-            ));
-        }
-        let cascade = keys.cascade;
-        let references = optional_tokens(
-            keys.references
-                .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
-        );
+        let (references, cascade) = references(db, &ident, &keys)?;
         let now = matches!(keys.default, Some(ColumnDefault::Now));
         let default = optional_tokens(keys.default.map(|default| match default {
             ColumnDefault::Now => quote!(#db::schema::NOW),
@@ -285,6 +275,7 @@ impl TableParts {
                 constraint: #constraint,
                 references: #references,
                 cascade: #cascade,
+                check: <#ty as #db::schema::Column>::CHECK,
                 default: #default,
                 was: #was,
             }
@@ -308,6 +299,25 @@ impl TableParts {
         self.columns.push(name);
         Ok(())
     }
+}
+
+fn references(
+    db: &TokenStream2,
+    ident: &syn::Ident,
+    keys: &ColumnKeys,
+) -> syn::Result<(TokenStream2, bool)> {
+    if keys.cascade && keys.references.is_none() {
+        return Err(syn::Error::new_spanned(
+            ident,
+            "`cascade` needs `references = Row`",
+        ));
+    }
+    let references = optional_tokens(
+        keys.references
+            .as_ref()
+            .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
+    );
+    Ok((references, keys.cascade))
 }
 
 fn extras_schema(

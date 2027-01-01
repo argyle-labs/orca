@@ -51,6 +51,7 @@ fn locked(column: &ColumnSchema) -> LockedColumn {
             .references
             .map(|target| reference(target, column.cascade)),
         default: column.default.map(str::to_owned),
+        check: column.check.map(|check| check.sql(column.name)),
     }
 }
 
@@ -163,6 +164,7 @@ impl Pair<'_> {
                 || (old.is_key() != self.new.is_key())
                 || old.references != self.new.references
                 || old.default != self.new.default
+                || old.check != self.new.check
         })
     }
 
@@ -312,6 +314,11 @@ fn column_def(column: &LockedColumn, inline_key: bool) -> String {
     if let Some(references) = &column.references {
         sql.push_str(" REFERENCES ");
         sql.push_str(references);
+    }
+    if let Some(check) = &column.check {
+        sql.push_str(" CHECK (");
+        sql.push_str(check);
+        sql.push(')');
     }
     sql
 }

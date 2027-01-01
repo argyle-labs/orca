@@ -838,20 +838,14 @@ fn new_user(username: &str) -> String {
 
 fn add_user(id: &str, username: &str) {
     let now = utils::time::now_rfc3339();
-    db::pool::Db::process()
-        .write(|c| {
-            identities::users::insert(
-                c,
-                &identities::users::NewUser {
-                    id,
-                    username,
-                    password_hash: identities::users::NO_LOCAL_PASSWORD,
-                    role: "member",
-                    now: &now,
-                },
-            )
-        })
-        .unwrap();
+    identities::users::insert(&identities::users::NewUser {
+        id,
+        username,
+        password_hash: identities::users::NO_LOCAL_PASSWORD,
+        role: identities::users::UserRole::Member,
+        now: &now,
+    })
+    .unwrap();
 }
 
 fn at(ago_ms: i64) -> String {
@@ -991,7 +985,7 @@ async fn deleting_a_user_cascades_to_their_credentials() {
                         ..Default::default()
                     },
                 )?;
-                identities::users::delete_by_id(c, &user)
+                identities::users::delete_by_id(&user)
             })
             .unwrap();
         assert!(store::get("cred").unwrap().is_none());

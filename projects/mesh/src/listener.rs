@@ -734,7 +734,7 @@ fn authorize_role_gated(
     );
 
     let user =
-        identities::users::find_by_id(conn, &verified.claims.caller_user_id)?.ok_or_else(|| {
+        identities::users::find_by_id(&verified.claims.caller_user_id)?.ok_or_else(|| {
             denial(
                 tool,
                 &format!(
@@ -749,7 +749,7 @@ fn authorize_role_gated(
         tool,
         "not marked remote_admin and peer {peer_cn} presented no valid mesh CA proof"
     );
-    let role = effective_role(&user.role, &verified.claims.role);
+    let role = effective_role(user.role.as_str(), &verified.claims.role);
     deny_unless!(
         role_satisfies(role, required_role),
         tool,
@@ -1921,16 +1921,13 @@ mod tests {
             "",
         )
         .unwrap();
-        identities::users::insert(
-            conn,
-            &identities::users::NewUser {
-                id: "u-admin",
-                username: "root",
-                password_hash: "h",
-                role,
-                now: "t0",
-            },
-        )
+        identities::users::insert(&identities::users::NewUser {
+            id: "u-admin",
+            username: "root",
+            password_hash: "h",
+            role: identities::users::UserRole::parse(role).unwrap(),
+            now: "t0",
+        })
         .unwrap();
         signer
     }
@@ -1990,19 +1987,16 @@ mod tests {
     fn a_refused_caller_token_does_not_spend_its_nonce() {
         with_role_gate_fixture("admin", |conn, mint, _| {
             let env = mint("test.gate.probe");
-            assert!(identities::users::delete_by_id(conn, "u-admin").unwrap());
+            assert!(identities::users::delete_by_id("u-admin").unwrap());
             let err = authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap_err();
             assert!(err.to_string().contains(DENIED), "{err}");
-            identities::users::insert(
-                conn,
-                &identities::users::NewUser {
-                    id: "u-admin",
-                    username: "root",
-                    password_hash: "h",
-                    role: "admin",
-                    now: "t0",
-                },
-            )
+            identities::users::insert(&identities::users::NewUser {
+                id: "u-admin",
+                username: "root",
+                password_hash: "h",
+                role: identities::users::UserRole::Admin,
+                now: "t0",
+            })
             .unwrap();
             let err =
                 authorize_as_peer(conn, "test.gate.probe", "super-admin", &env, None).unwrap_err();
@@ -2046,7 +2040,7 @@ mod tests {
             let env = mint(tool);
             let role = authorize_as_peer(conn, tool, "super-admin", &env, Some(&proof_for(&env)))
                 .unwrap_err();
-            assert!(identities::users::delete_by_id(conn, "u-admin").unwrap());
+            assert!(identities::users::delete_by_id("u-admin").unwrap());
             let env = mint(tool);
             let unknown_user =
                 authorize_as_peer(conn, tool, "admin", &env, Some(&proof_for(&env))).unwrap_err();
@@ -2339,16 +2333,13 @@ mod tests {
                 "",
             )
             .unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-admin",
-                    username: "root",
-                    password_hash: "h",
-                    role: "admin",
-                    now: "t0",
-                },
-            )
+            identities::users::insert(&identities::users::NewUser {
+                id: "u-admin",
+                username: "root",
+                password_hash: "h",
+                role: identities::users::UserRole::Admin,
+                now: "t0",
+            })
             .unwrap();
             pdb::set_secure(&conn, false).unwrap();
             let caller = contract::CallerIdentity {

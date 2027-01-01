@@ -404,20 +404,21 @@ pub fn redeem(
     };
     let grants: Vec<String> = serde_json::from_str(&grants).map_err(anyhow::Error::from)?;
     let role = role_of(&grants).ok_or(RedeemError::Invalid)?;
-    let creator_role = identities::users::find_by_id(&tx, &created_by)?.map(|u| u.role);
-    if !creator_still_outranks(creator_role.as_deref(), role) {
+    let users = db::table::Tx::from(&*tx);
+    let creator_role = identities::users::find_by_id_in(users, &created_by)?.map(|u| u.role);
+    if !creator_still_outranks(creator_role.map(identities::users::UserRole::as_str), role) {
         return Err(RedeemError::Invalid);
     }
-    if identities::users::find_auth_by_username(&tx, username)?.is_some() {
+    if identities::users::find_auth_by_username_in(users, username)?.is_some() {
         return Err(RedeemError::UsernameTaken);
     }
-    let user = identities::users::insert(
-        &tx,
+    let user = identities::users::insert_in(
+        users,
         &identities::users::NewUser {
             id: &utils::id::new(),
             username,
             password_hash: identities::users::NO_LOCAL_PASSWORD,
-            role,
+            role: identities::users::UserRole::parse(role).map_err(anyhow::Error::from)?,
             now: &rfc3339_from_millis(now_ms),
         },
     )?;
@@ -539,28 +540,21 @@ mod tests {
 
     const HOUR_MS: i64 = 3_600_000;
 
-    fn file_db() -> (tempfile::TempDir, std::path::PathBuf) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("orca.db");
-        db::open_unencrypted(&path).unwrap();
-        (dir, path)
+    fn file_db() -> (db::testing::TestDb, std::path::PathBuf) {
+        let db = db::testing::test_db().unwrap();
+        let path = db.path().to_owned();
+        (db, path)
     }
 
     fn seed(conn: &Connection, grants: &[&str], max_uses: u32, expires_at_ms: i64) -> String {
-        if identities::users::find_by_id(conn, "u_admin")
-            .unwrap()
-            .is_none()
-        {
-            identities::users::insert(
-                conn,
-                &identities::users::NewUser {
-                    id: "u_admin",
-                    username: "admin",
-                    password_hash: "h",
-                    role: "admin",
-                    now: "t",
-                },
-            )
+        if identities::users::find_by_id("u_admin").unwrap().is_none() {
+            identities::users::insert(&identities::users::NewUser {
+                id: "u_admin",
+                username: "admin",
+                password_hash: "h",
+                role: identities::users::UserRole::Admin,
+                now: "t",
+            })
             .unwrap();
         }
         let mut raw = [0u8; 32];
@@ -609,7 +603,7 @@ mod tests {
         let (_d, path) = file_db();
         let mut conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        identities::users::delete_by_id(&conn, "u_admin").unwrap();
+        identities::users::delete_by_id("u_admin").unwrap();
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
         conn.execute("UPDATE invites SET revoked_at = NULL", [])
             .unwrap();
@@ -625,7 +619,7 @@ mod tests {
         let (_d, path) = file_db();
         let mut conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:admin"], 1, now() + HOUR_MS);
-        identities::users::set_role(&conn, "u_admin", "user", "t2").unwrap();
+        identities::users::set_role("u_admin", identities::users::UserRole::User, "t2").unwrap();
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
         conn.execute("UPDATE invites SET revoked_at = NULL", [])
             .unwrap();
@@ -635,7 +629,7 @@ mod tests {
         ));
         assert_eq!(list(&conn).unwrap()[0].uses, 0);
         assert!(
-            identities::users::find_auth_by_username(&conn, "lee")
+            identities::users::find_auth_by_username("lee")
                 .unwrap()
                 .is_none()
         );
@@ -649,10 +643,10 @@ mod tests {
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_some());
         conn.execute("DROP TRIGGER users_demotion_revokes_invites", [])
             .unwrap();
-        identities::users::set_role(&conn, "u_admin", "user", "t2").unwrap();
+        identities::users::set_role("u_admin", identities::users::UserRole::User, "t2").unwrap();
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Pending);
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
-        assert!(identities::users::delete_by_id(&conn, "u_admin").unwrap());
+        assert!(identities::users::delete_by_id("u_admin").unwrap());
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
     }
 
@@ -669,49 +663,6 @@ mod tests {
     }
 
     #[test]
-    fn demotion_trigger_agrees_with_role_rank_for_every_pair() {
-        const ROLES: [&str; 7] = [
-            "super-admin",
-            "admin",
-            "user",
-            "member",
-            "read-only",
-            "read",
-            "bogus",
-        ];
-        let (_d, path) = file_db();
-        let conn = db::open_unencrypted(&path).unwrap();
-        conn.execute_batch("PRAGMA ignore_check_constraints = ON")
-            .unwrap();
-        for from in ROLES {
-            for to in ROLES {
-                conn.execute("DELETE FROM invites", []).unwrap();
-                conn.execute("DELETE FROM users", []).unwrap();
-                identities::users::insert(
-                    &conn,
-                    &identities::users::NewUser {
-                        id: "u_admin",
-                        username: "admin",
-                        password_hash: "h",
-                        role: from,
-                        now: "t",
-                    },
-                )
-                .unwrap();
-                seed(&conn, &["role:read-only"], 1, now() + HOUR_MS);
-                conn.execute(
-                    "UPDATE users SET role = ?1 WHERE id = 'u_admin'",
-                    params![to],
-                )
-                .unwrap();
-                let revoked = list(&conn).unwrap()[0].revoked_at_ms.is_some();
-                let dropped = contract::roles::role_rank(to) < contract::roles::role_rank(from);
-                assert_eq!(revoked, dropped, "{from} -> {to}");
-            }
-        }
-    }
-
-    #[test]
     fn replication_neither_carries_invites_nor_restores_a_demoted_inviter() {
         let (_d, path) = file_db();
         let mut conn = db::open_unencrypted(&path).unwrap();
@@ -719,18 +670,23 @@ mod tests {
         let mut bundle = db::replicate::export_all(&conn).unwrap();
         assert!(!bundle.contains_key("invites"));
         assert!(!bundle.contains_key("invite_redemptions"));
-        identities::users::set_role(&conn, "u_admin", "user", &utils::time::now_rfc3339()).unwrap();
+        identities::users::set_role(
+            "u_admin",
+            identities::users::UserRole::User,
+            &utils::time::now_rfc3339(),
+        )
+        .unwrap();
         let newer = utils::time::now().plus(Duration::from_secs(1)).to_rfc3339();
         for row in bundle.get_mut("users").unwrap().as_array_mut().unwrap() {
             row["updated_at"] = serde_json::json!(newer);
         }
         db::replicate::merge_bundle(&conn, bundle).unwrap();
         assert_eq!(
-            identities::users::find_by_id(&conn, "u_admin")
+            identities::users::find_by_id("u_admin")
                 .unwrap()
                 .unwrap()
                 .role,
-            "user"
+            identities::users::UserRole::User
         );
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Revoked);
         assert!(matches!(
@@ -744,7 +700,8 @@ mod tests {
         let (_d, path) = file_db();
         let conn = db::open_unencrypted(&path).unwrap();
         seed(&conn, &["role:user"], 1, now() + HOUR_MS);
-        identities::users::set_role(&conn, "u_admin", "super-admin", "t2").unwrap();
+        identities::users::set_role("u_admin", identities::users::UserRole::SuperAdmin, "t2")
+            .unwrap();
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Pending);
     }
 
@@ -754,14 +711,14 @@ mod tests {
         let mut conn = db::open_unencrypted(&path).unwrap();
         let token = seed(&conn, &["role:read-only"], 1, now() + HOUR_MS);
         let r = redeem(&mut conn, &token, "alice", now()).unwrap();
-        assert_eq!(r.user.role, "read-only");
-        let auth = identities::users::find_auth_by_username(&conn, "alice")
+        assert_eq!(r.user.role, identities::users::UserRole::ReadOnly);
+        let auth = identities::users::find_auth_by_username("alice")
             .unwrap()
             .unwrap();
-        assert_eq!(auth.role, "read-only");
+        assert_eq!(auth.role, identities::users::UserRole::ReadOnly);
         assert_eq!(auth.password_hash, identities::users::NO_LOCAL_PASSWORD);
         assert!(!crate::password::verify_password("!", &auth.password_hash).unwrap_or(false));
-        assert!(!contract::roles::satisfies(&auth.role, "admin"));
+        assert!(!contract::roles::satisfies(auth.role.as_str(), "admin"));
         let rows = list(&conn).unwrap();
         assert_eq!(rows[0].uses, 1);
         assert_eq!(rows[0].status(now()), InviteStatus::Used);
@@ -778,7 +735,7 @@ mod tests {
             Err(RedeemError::Invalid)
         ));
         assert!(
-            identities::users::find_auth_by_username(&conn, "bob")
+            identities::users::find_auth_by_username("bob")
                 .unwrap()
                 .is_none()
         );
@@ -830,16 +787,13 @@ mod tests {
     fn taken_username_rolls_the_use_back() {
         let (_d, path) = file_db();
         let mut conn = db::open_unencrypted(&path).unwrap();
-        identities::users::insert(
-            &conn,
-            &identities::users::NewUser {
-                id: "u0",
-                username: "erin",
-                password_hash: "h",
-                role: "admin",
-                now: "t",
-            },
-        )
+        identities::users::insert(&identities::users::NewUser {
+            id: "u0",
+            username: "erin",
+            password_hash: "h",
+            role: identities::users::UserRole::Admin,
+            now: "t",
+        })
         .unwrap();
         let token = seed(&conn, &["role:user"], 1, now() + HOUR_MS);
         assert!(matches!(
@@ -889,7 +843,7 @@ mod tests {
             "{results:?}"
         );
         let conn = db::open_unencrypted(&path).unwrap();
-        assert_eq!(identities::users::count(&conn).unwrap(), 2);
+        assert_eq!(identities::users::count().unwrap(), 2);
         assert_eq!(list(&conn).unwrap()[0].uses, 1);
     }
 

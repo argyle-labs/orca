@@ -165,6 +165,7 @@ default = "0"
 name = "client"
 type = "text"
 nullable = true
+check = "client <> ''"
 
 [[table.sessions.indexes]]
 name = "idx_sessions_user_active"
@@ -344,6 +345,7 @@ nullable = false
 name = "role"
 type = "text"
 nullable = false
+check = "role IN ('admin', 'member', 'read-only', 'read', 'user', 'super-admin')"
 
 [[table.users.columns]]
 name = "created_at"

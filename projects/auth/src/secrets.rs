@@ -486,7 +486,7 @@ fn set_grants(id: &str, wanted: &Holders, by: &str) -> anyhow::Result<()> {
             secrets::revoke_user(conn, user, id)?;
         }
         for user in wanted.users.iter().filter(|u| !users.contains(u)) {
-            if identities::users::find_by_id(conn, user)?.is_none() {
+            if identities::users::find_by_id_in(db::table::Tx::from(&**conn), user)?.is_none() {
                 return Err(OrcaError::invalid_field(
                     "grants",
                     format!("no user has the id `{user}`"),
@@ -1400,20 +1400,14 @@ mod tests {
                 vec![grant("sonarr")]
             );
             let user = Id::mint();
-            db::pool::Db::process()
-                .write(|conn| {
-                    identities::users::insert(
-                        conn,
-                        &identities::users::NewUser {
-                            id: user.as_str(),
-                            username: "amy",
-                            password_hash: "h",
-                            role: "user",
-                            now: "t",
-                        },
-                    )
-                })
-                .unwrap();
+            identities::users::insert(&identities::users::NewUser {
+                id: user.as_str(),
+                username: "amy",
+                password_hash: "h",
+                role: identities::users::UserRole::User,
+                now: "t",
+            })
+            .unwrap();
             let amy = user_read(user);
             let both = applied(
                 OrcaSecret::patch(shared(), set(vec![grant("sonarr"), amy.clone()]), &ctx).await,

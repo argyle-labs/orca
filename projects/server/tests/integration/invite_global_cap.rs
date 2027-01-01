@@ -19,17 +19,16 @@ fn ctx_from(last: u8, home: &std::path::Path) -> ToolCtx {
     ctx
 }
 
-fn seed_admin_and_invite(conn: &db::Conn) -> anyhow::Result<()> {
-    identities::users::insert(
-        conn,
-        &identities::users::NewUser {
+fn seed_admin_and_invite(path: &std::path::Path, conn: &db::Conn) -> anyhow::Result<()> {
+    db::with_thread_db_path(path, || {
+        identities::users::insert(&identities::users::NewUser {
             id: "u_admin",
             username: "root-admin",
             password_hash: "h",
-            role: "admin",
+            role: identities::users::UserRole::Admin,
             now: "t",
-        },
-    )?;
+        })
+    })?;
     auth::invites::insert(
         conn,
         &auth::invites::NewInvite {
@@ -54,7 +53,7 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     let conn = db::open_unencrypted(&path).unwrap();
-    seed_admin_and_invite(&conn).unwrap();
+    seed_admin_and_invite(&path, &conn).unwrap();
     drop(conn);
 
     let mut last = auth::throttle::CheckOutcome::Allowed;

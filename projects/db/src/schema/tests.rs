@@ -178,3 +178,53 @@ fn a_dropped_column_reads_as_its_default() {
         ("w", "t", Some(3), None)
     );
 }
+
+#[orca::object(no_schema, copy, eq, rename_all = "kebab-case")]
+enum Shade {
+    Light,
+    Dark,
+}
+
+impl super::Column for Shade {
+    const KIND: super::ColumnKind = super::ColumnKind::Text;
+    const CHECK: Option<super::Check> = Some(super::Check::OneOf(Self::VARIANTS));
+}
+
+#[orca::object(table = "swatches")]
+struct SwatchV1 {
+    #[orca(key)]
+    id: String,
+    shade: Shade,
+    #[orca(default = 0)]
+    weight: i64,
+}
+
+#[orca::object(table = "swatches")]
+struct SwatchV2 {
+    #[orca(key)]
+    id: String,
+    shade: Shade,
+    #[orca(default = 0)]
+    weight: Option<i64>,
+}
+
+#[test]
+fn an_enum_column_keeps_its_check_through_a_rebuild() {
+    let created = plan(&declared::<SwatchV1>(), &Lock::default()).unwrap();
+    assert!(
+        created
+            .up
+            .contains("shade TEXT NOT NULL CHECK (shade IN ('light', 'dark'))"),
+        "{}",
+        created.up
+    );
+    let rebuilt = plan(&declared::<SwatchV2>(), &created.lock).unwrap();
+    assert!(rebuilt.up.contains("swatches__rebuild"), "{}", rebuilt.up);
+    assert!(
+        rebuilt
+            .up
+            .contains("shade TEXT NOT NULL CHECK (shade IN ('light', 'dark'))"),
+        "{}",
+        rebuilt.up
+    );
+}

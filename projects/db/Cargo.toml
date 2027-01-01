@@ -13,7 +13,7 @@ path = "src/lib.rs"
 default = ["http", "config"]
 http = ["dep:reqwest"]
 config = ["dep:fleet-config"]
-test-util = []
+test-util = ["dep:tempfile"]
 
 [dependencies]
 fleet-config = { workspace = true, optional = true }
@@ -38,6 +38,7 @@ sha2 = { workspace = true }
 async-trait = { workspace = true }
 inventory = { workspace = true }
 reqwest = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
 
 moka = { workspace = true }
 thiserror = { workspace = true }

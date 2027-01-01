@@ -37,14 +37,38 @@ impl ColumnKind {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub enum Check {
+    OneOf(&'static [&'static str]),
+    NotEmpty,
+}
+
+impl Check {
+    #[must_use]
+    pub fn sql(self, column: &str) -> String {
+        match self {
+            Self::OneOf(values) => {
+                let quoted: Vec<String> = values
+                    .iter()
+                    .map(|v| format!("'{}'", v.replace('\'', "''")))
+                    .collect();
+                format!("{column} IN ({})", quoted.join(", "))
+            }
+            Self::NotEmpty => format!("{column} <> ''"),
+        }
+    }
+}
+
 pub trait Column {
     const KIND: ColumnKind;
     const NULLABLE: bool = false;
+    const CHECK: Option<Check> = None;
 }
 
 impl<T: Column> Column for Option<T> {
     const KIND: ColumnKind = T::KIND;
     const NULLABLE: bool = true;
+    const CHECK: Option<Check> = T::CHECK;
 }
 
 macro_rules! columns {
@@ -72,6 +96,7 @@ pub struct ColumnSchema {
     pub constraint: Option<Constraint>,
     pub references: Option<&'static TableSchema>,
     pub cascade: bool,
+    pub check: Option<Check>,
     pub default: Option<&'static str>,
     pub was: Option<&'static str>,
 }

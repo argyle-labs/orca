@@ -358,6 +358,26 @@ impl Tx<'_> {
         Ok(self.0.execute(&sql, [value(key)?])? > 0)
     }
 
+    pub fn note_write(&self, entity: &str, key_col: &str, key_val: &str) -> Result<()> {
+        crate::replication_ops::note_write(
+            self.0,
+            entity,
+            key_col,
+            key_val,
+            utils::time::now_millis_since_epoch(),
+        )
+    }
+
+    pub fn note_delete(&self, entity: &str, key_col: &str, key_val: &str) -> Result<()> {
+        crate::replication_ops::note_delete(
+            self.0,
+            entity,
+            key_col,
+            key_val,
+            utils::time::now_millis_since_epoch(),
+        )
+    }
+
     pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
         crate::settings::secret_get(self.0, name)
     }

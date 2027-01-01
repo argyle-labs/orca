@@ -64,13 +64,17 @@ pub fn trusted_by_name(
     )
 }
 
-pub fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> bool {
+#[must_use]
+pub fn writer_is_admin(updated_by: &str) -> bool {
     updated_by == LOCAL_WRITER
-        || identities::users::find_by_id(conn, updated_by)
+        || identities::users::find_by_id(updated_by)
             .ok()
             .flatten()
             .is_some_and(|u| {
-                dispatch::tool_roles::satisfies(&u.role, contract::roles::RoleName::Admin.as_str())
+                dispatch::tool_roles::satisfies(
+                    u.role.as_str(),
+                    contract::roles::RoleName::Admin.as_str(),
+                )
             })
 }
 
@@ -179,7 +183,7 @@ pub fn load_most_specific<T: serde::de::DeserializeOwned + Default>(noun: &str) 
     let classes = member_classes(files::ops::orca_home().as_deref());
     let stored = db::pool::with_pooled_or_open(|conn| {
         let rows = db::config_store::list(conn, Some(noun), None)?;
-        Ok(trusted_by_name(rows, &local, |w| writer_is_admin(conn, w)).0)
+        Ok(trusted_by_name(rows, &local, writer_is_admin).0)
     });
     match stored {
         Ok(by_name) => pick(noun, &by_name, &scope_preference(&local, &classes)),

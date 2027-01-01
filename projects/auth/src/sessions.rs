@@ -1,7 +1,7 @@
 use anyhow::Result;
-use db::table::{SqlValue, Tx, value};
-use identities::users::UserRow;
-use rusqlite::Connection;
+use db::schema::{Check, Column, ColumnKind};
+use db::table::{SqlValue, Tx, in_transaction, reading, value};
+use identities::users::{UserRole, UserRow};
 
 #[orca::object(
     table = "sessions",
@@ -31,7 +31,42 @@ pub struct Session {
     pub revoked_at: Option<String>,
     #[orca(default = 0)]
     pub flags: SessionFlags,
-    pub client: Option<String>,
+    pub client: Option<ClientName>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientName(String);
+
+impl ClientName {
+    pub fn new(name: &str) -> Result<Self> {
+        anyhow::ensure!(
+            crate::native_signin::valid_client(name),
+            "client must be 1-64 characters of [A-Za-z0-9._-]"
+        );
+        Ok(Self(name.to_owned()))
+    }
+
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Column for ClientName {
+    const KIND: ColumnKind = ColumnKind::Text;
+    const CHECK: Option<Check> = Some(Check::NotEmpty);
+}
+
+impl rusqlite::ToSql for ClientName {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        self.0.to_sql()
+    }
+}
+
+impl rusqlite::types::FromSql for ClientName {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        String::column_result(value).map(Self)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,7 +74,7 @@ pub struct SessionWithUser {
     pub session_id: String,
     pub user_id: String,
     pub username: String,
-    pub role: String,
+    pub role: UserRole,
     pub expires_at: String,
     pub can_mutate: bool,
     pub client: Option<String>,
@@ -82,8 +117,8 @@ impl SessionFlags {
     }
 }
 
-impl db::schema::Column for SessionFlags {
-    const KIND: db::schema::ColumnKind = db::schema::ColumnKind::Integer;
+impl Column for SessionFlags {
+    const KIND: ColumnKind = ColumnKind::Integer;
 }
 
 impl rusqlite::ToSql for SessionFlags {
@@ -98,25 +133,16 @@ impl rusqlite::types::FromSql for SessionFlags {
     }
 }
 
-pub fn insert(
-    conn: &Connection,
-    id: &str,
-    user_id: &str,
-    now: &str,
-    expires_at: &str,
-) -> Result<Session> {
-    insert_for_client(
-        conn,
-        &NewSession {
-            id,
-            user_id,
-            client: None,
-            client_verified: false,
-            insecure: false,
-            now,
-            expires_at,
-        },
-    )
+pub fn insert(id: &str, user_id: &str, now: &str, expires_at: &str) -> Result<Session> {
+    insert_for_client(&NewSession {
+        id,
+        user_id,
+        client: None,
+        client_verified: false,
+        insecure: false,
+        now,
+        expires_at,
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -130,7 +156,7 @@ pub struct NewSession<'a> {
     pub expires_at: &'a str,
 }
 
-pub fn insert_for_client(conn: &Connection, s: &NewSession<'_>) -> Result<Session> {
+pub fn insert_for_client(s: &NewSession<'_>) -> Result<Session> {
     let session = Session {
         id: s.id.to_owned(),
         user_id: s.user_id.to_owned(),
@@ -141,14 +167,17 @@ pub fn insert_for_client(conn: &Connection, s: &NewSession<'_>) -> Result<Sessio
         flags: SessionFlags::default()
             .with(SessionFlag::ClientVerified, s.client_verified)
             .with(SessionFlag::Insecure, s.insecure),
-        client: s.client.map(str::to_owned),
+        client: s.client.map(ClientName::new).transpose()?,
     };
-    Tx::from(conn).insert(&session)?;
+    in_transaction(|tx| tx.insert(&session))?;
     Ok(session)
 }
 
-pub fn find_active(conn: &Connection, id: &str) -> Result<Option<SessionWithUser>> {
-    let tx = Tx::from(conn);
+pub fn find_active(id: &str) -> Result<Option<SessionWithUser>> {
+    reading(|tx| find_active_in(tx, id))
+}
+
+fn find_active_in(tx: Tx<'_>, id: &str) -> Result<Option<SessionWithUser>> {
     let Some(session) = tx
         .get::<Session, _>(&id)?
         .filter(|s| s.revoked_at.is_none())
@@ -168,7 +197,7 @@ pub fn find_active(conn: &Connection, id: &str) -> Result<Option<SessionWithUser
         role: user.role,
         expires_at: session.expires_at,
         can_mutate: session.flags.has(SessionFlag::CanMutate),
-        client: session.client,
+        client: session.client.map(|c| c.0),
         flags: session.flags,
     }))
 }
@@ -177,15 +206,18 @@ fn active(column: &'static str, key: &str) -> Result<[(&'static str, SqlValue); 
     Ok([(column, value(key)?), ("revoked_at", SqlValue::Null)])
 }
 
-pub fn touch(conn: &Connection, id: &str, now: &str, new_expires_at: &str) -> Result<()> {
-    Tx::from(conn).update_matching::<Session>(
-        &active("id", id)?,
-        &SessionChanges {
-            last_used_at: Some(now.to_owned()),
-            expires_at: Some(new_expires_at.to_owned()),
-            ..SessionChanges::default()
-        },
-    )?;
+pub fn touch(id: &str, now: &str, new_expires_at: &str) -> Result<()> {
+    let filter = active("id", id)?;
+    in_transaction(|tx| {
+        tx.update_matching::<Session>(
+            &filter,
+            &SessionChanges {
+                last_used_at: Some(now.to_owned()),
+                expires_at: Some(new_expires_at.to_owned()),
+                ..SessionChanges::default()
+            },
+        )
+    })?;
     Ok(())
 }
 
@@ -196,88 +228,84 @@ fn revoked(now: &str) -> SessionChanges {
     }
 }
 
-pub fn revoke(conn: &Connection, id: &str, now: &str) -> Result<bool> {
-    Ok(Tx::from(conn).update_matching::<Session>(&active("id", id)?, &revoked(now))? > 0)
+pub fn revoke(id: &str, now: &str) -> Result<bool> {
+    let filter = active("id", id)?;
+    Ok(in_transaction(|tx| tx.update_matching::<Session>(&filter, &revoked(now)))? > 0)
 }
 
-pub fn revoke_all_for_user(conn: &Connection, user_id: &str, now: &str) -> Result<usize> {
-    Tx::from(conn).update_matching::<Session>(&active("user_id", user_id)?, &revoked(now))
+pub fn revoke_all_for_user(user_id: &str, now: &str) -> Result<usize> {
+    let filter = active("user_id", user_id)?;
+    in_transaction(|tx| tx.update_matching::<Session>(&filter, &revoked(now)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use db::testing::test_conn;
+    use db::testing::test_db;
 
-    fn seed_user(conn: &Connection) -> String {
-        identities::users::insert(
-            conn,
-            &identities::users::NewUser {
-                id: "u1",
-                username: "alice",
-                password_hash: "$h$",
-                role: "admin",
-                now: "2026-05-15T00:00:00Z",
-            },
-        )
+    fn seed_user() -> String {
+        identities::users::insert(&identities::users::NewUser {
+            id: "u1",
+            username: "alice",
+            password_hash: "$h$",
+            role: UserRole::Admin,
+            now: "2026-05-15T00:00:00Z",
+        })
         .unwrap()
         .id
     }
 
     #[test]
     fn create_lookup_slide_revoke() {
-        let conn = test_conn().unwrap();
-        let uid = seed_user(&conn);
+        let _db = test_db().unwrap();
+        let uid = seed_user();
 
-        insert(&conn, "s1", &uid, "t0", "t30").unwrap();
-        let hit = find_active(&conn, "s1").unwrap().unwrap();
+        insert("s1", &uid, "t0", "t30").unwrap();
+        let hit = find_active("s1").unwrap().unwrap();
         assert_eq!(hit.user_id, uid);
         assert_eq!(hit.username, "alice");
 
-        touch(&conn, "s1", "t1", "t31").unwrap();
-        let after = find_active(&conn, "s1").unwrap().unwrap();
+        touch("s1", "t1", "t31").unwrap();
+        let after = find_active("s1").unwrap().unwrap();
         assert_eq!(after.expires_at, "t31");
 
-        assert!(revoke(&conn, "s1", "t2").unwrap());
-        assert!(find_active(&conn, "s1").unwrap().is_none());
+        assert!(revoke("s1", "t2").unwrap());
+        assert!(find_active("s1").unwrap().is_none());
     }
 
     #[test]
     fn a_client_session_is_its_own_row_and_revokes_alone() {
-        let conn = test_conn().unwrap();
-        let uid = seed_user(&conn);
-        insert(&conn, "cli", &uid, "t0", "t30").unwrap();
-        insert_for_client(
-            &conn,
-            &NewSession {
-                id: "app",
-                user_id: &uid,
-                client: Some("Keelhaven"),
-                client_verified: true,
-                insecure: true,
-                now: "t0",
-                expires_at: "t30",
-            },
-        )
+        let _db = test_db().unwrap();
+        let uid = seed_user();
+        insert("cli", &uid, "t0", "t30").unwrap();
+        insert_for_client(&NewSession {
+            id: "app",
+            user_id: &uid,
+            client: Some("Keelhaven"),
+            client_verified: true,
+            insecure: true,
+            now: "t0",
+            expires_at: "t30",
+        })
         .unwrap();
-        let app = find_active(&conn, "app").unwrap().unwrap();
+        let app = find_active("app").unwrap().unwrap();
         assert_eq!(app.client.as_deref(), Some("Keelhaven"));
         assert!(app.flags.has(SessionFlag::ClientVerified) && app.flags.has(SessionFlag::Insecure));
-        assert!(revoke(&conn, "app", "t1").unwrap());
-        assert!(find_active(&conn, "app").unwrap().is_none());
-        let cli = find_active(&conn, "cli").unwrap().unwrap();
+        assert!(revoke("app", "t1").unwrap());
+        assert!(find_active("app").unwrap().is_none());
+        let cli = find_active("cli").unwrap().unwrap();
         assert_eq!(cli.client, None);
     }
 
     #[test]
     fn revoke_all_for_user_clears_every_active() {
-        let conn = test_conn().unwrap();
-        let uid = seed_user(&conn);
-        insert(&conn, "s1", &uid, "t0", "t30").unwrap();
-        insert(&conn, "s2", &uid, "t0", "t30").unwrap();
-        insert(&conn, "s3", &uid, "t0", "t30").unwrap();
-        assert_eq!(revoke_all_for_user(&conn, &uid, "t1").unwrap(), 3);
-        assert!(find_active(&conn, "s1").unwrap().is_none());
-        assert_eq!(revoke_all_for_user(&conn, &uid, "t2").unwrap(), 0);
+        let _db = test_db().unwrap();
+        let uid = seed_user();
+        insert("s1", &uid, "t0", "t30").unwrap();
+        insert("s2", &uid, "t0", "t30").unwrap();
+        insert("s3", &uid, "t0", "t30").unwrap();
+        assert_eq!(revoke_all_for_user(&uid, "t1").unwrap(), 3);
+        assert!(find_active("s1").unwrap().is_none());
+        assert_eq!(revoke_all_for_user(&uid, "t2").unwrap(), 0);
     }
 }

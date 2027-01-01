@@ -199,10 +199,7 @@ fn ensure_owner_allowed(kind: AccountKind, owner: &Id) -> Result<()> {
     if kind != AccountKind::AppUser {
         bail!("only an app_user account can belong to a person");
     }
-    if db::pool::Db::process()
-        .read(|c| identities::users::find_by_id(c, owner.as_str()))?
-        .is_none()
-    {
+    if identities::users::find_by_id(owner.as_str())?.is_none() {
         bail!("no orca user has the id {owner}");
     }
     Ok(())
