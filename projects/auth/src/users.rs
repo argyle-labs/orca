@@ -128,8 +128,8 @@ impl std::fmt::Debug for UserInvite {
         passkeys = crate::passkeys::UserPasskeys,
     ),
     sublist(passkeys = crate::passkeys::UserPasskeyList),
-    step_up(credentials, second_factor, recovery_codes, passkeys),
-    second_factor(credentials),
+    step_up(tokens, credentials, second_factor, recovery_codes, passkeys),
+    second_factor(tokens, credentials, passkeys),
 )]
 pub struct OrcaUser {
     pub id: Id,
@@ -1105,6 +1105,14 @@ impl SubResource for UserTokenSecret {
 mod tests {
     use super::*;
     use contract::resource::Query;
+
+    #[test]
+    fn minting_a_token_needs_step_up_and_a_fresh_second_factor() {
+        use contract::OrcaToolDef;
+        use tool_registry::resource::SubPostTool;
+        const { assert!(<SubPostTool<UserTokenSecret> as OrcaToolDef>::REQUIRES_STEP_UP) };
+        const { assert!(<SubPostTool<UserTokenSecret> as OrcaToolDef>::REQUIRES_SECOND_FACTOR) };
+    }
 
     fn ctx_as(user_id: &str, role: &str) -> ToolCtx {
         let mut ctx = ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(

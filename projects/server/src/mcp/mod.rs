@@ -32,6 +32,7 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     dispatch::tool_roles::install(dispatch::role_table());
     dispatch::tool_roles::install_mutations(dispatch::data_mutation_names());
     dispatch::tool_roles::install_second_factor(dispatch::second_factor_names());
+    dispatch::tool_roles::install_step_up(dispatch::step_up_names());
     let token_operator = || resolve_token_operator(&ctx.config.env);
     match resolve_host_operator().or_else(token_operator) {
         Some(id) => ctx.with_auth(id),
@@ -323,12 +324,11 @@ async fn tools_list(
 }
 
 fn call_refusal(name: &str, federated: &FederatedTools, caller: RpcCaller<'_>) -> Option<String> {
-    if !caller.in_daemon {
+    if !caller.in_daemon || federated.0.contains_key(name) {
         return None;
     }
     let name = tool_registry::resource::from_mcp_name(name).unwrap_or(name);
-    let unknown =
-        dispatch::tool_roles::known_role(name).is_none() && !federated.0.contains_key(name);
+    let unknown = dispatch::tool_roles::known_role(name).is_none();
     if unknown && crate::serve::middleware::below_admin(caller.role) {
         Some("unknown tool".to_owned())
     } else if !crate::serve::middleware::mcp_tool_role_allows(name, caller.role, caller.can_mutate)
@@ -350,10 +350,10 @@ async fn tools_call(
     let requested = str_field(params, "name").unwrap_or("");
     let name = tool_registry::resource::from_mcp_name(requested).unwrap_or(requested);
     let args = params.get("arguments").unwrap_or(&JsonRpcValue::Null);
-    if let Some(detail) = call_refusal(name, federated, caller) {
+    if let Some(detail) = call_refusal(requested, federated, caller) {
         return error_reply(id, -32000, &contract::refusal::deny(name, &detail));
     }
-    if let Some((server_name, internal_name)) = federated.0.get(name).cloned() {
+    if let Some((server_name, internal_name)) = federated.0.get(requested).cloned() {
         let result = call_federated(rpc.pool, &server_name, &internal_name, args, &id).await;
         reply(id, result)
     } else if !caller.in_daemon && tool_registry::resource::is_resource_tool(name) {

@@ -305,7 +305,7 @@ Record one of the passkeys of users by `id`.
 
 | Method | Path | Operation | Needs |
 |---|---|---|---|
-| `POST` | `/v1/users/{id}/passkeys` | `users_passkeys_create` | step-up |
+| `POST` | `/v1/users/{id}/passkeys` | `users_passkeys_create` | step-up and second factor |
 
 #### Parameters
 
@@ -421,7 +421,7 @@ Record one of the tokens of users by `id`.
 
 | Method | Path | Operation | Needs |
 |---|---|---|---|
-| `POST` | `/v1/users/{id}/tokens` | `users_tokens_create` | — |
+| `POST` | `/v1/users/{id}/tokens` | `users_tokens_create` | step-up and second factor |
 
 #### Parameters
 

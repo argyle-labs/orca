@@ -195,7 +195,14 @@ pub fn camel_case(key: &str) -> String {
 pub fn test_ctx() -> ToolCtx {
     use contract::config::Config;
     use std::path::PathBuf;
-    ToolCtx::new(std::sync::Arc::new(Config::under(&PathBuf::from("/tmp"))))
+    let mut ctx = ToolCtx::new(std::sync::Arc::new(Config::under(&PathBuf::from("/tmp"))));
+    ctx.set_caller(Some(contract::CallerIdentity {
+        user_id: "u_test".into(),
+        username: "test".into(),
+        role: "super-admin".into(),
+        can_mutate: true,
+    }));
+    ctx
 }
 
 #[cfg(any(test, feature = "testing"))]
@@ -236,44 +243,17 @@ pub trait ErasedTool: Send + Sync {
 pub struct ToolWrapper<T>(pub PhantomData<fn() -> T>);
 
 fn authorize_call<T: OrcaTool>(args: &Value, ctx: &ToolCtx) -> Result<()> {
-    if ctx.has_no_role() && T::REQUIRED_ROLE != "any" {
-        return Err(contract::refusal::denied(
-            T::NAME,
-            &format!(
-                "requires role '{}'; a token with no resolvable user has no role",
-                T::REQUIRED_ROLE
-            ),
-        )
-        .into());
-    }
-    if let Some(caller) = ctx.relay_caller()
-        && !crate::authorize(
-            crate::CallerGrant::new(&caller.role, caller.can_mutate),
-            crate::ToolRequirement::new(T::REQUIRED_ROLE, T::DATA_MUTATION),
-        )
-    {
-        let Some(scope) = T::OWNER_SCOPE else {
-            return Err(contract::refusal::denied(
-                T::NAME,
-                &format!(
-                    "requires role '{}'; caller '{}' has '{}'",
-                    T::REQUIRED_ROLE,
-                    caller.username,
-                    caller.role
-                ),
-            )
-            .into());
-        };
-        owner_check::<T>(scope, &caller, args, ctx)?;
-    }
-    if let Some(needed) = crate::missing_factor(crate::Needs::of::<T>(), ctx) {
-        return Err(
-            contract::refusal::denied(T::NAME, &format!("this needs {needed}"))
-                .with_code(contract::ErrorCode::AuthForbidden)
-                .into(),
-        );
-    }
-    Ok(())
+    let owner =
+        T::OWNER_SCOPE.map(|scope| move |caller: &_| owner_check::<T>(scope, caller, args, ctx));
+    let needs = crate::CallNeeds {
+        factors: crate::Needs::of::<T>(),
+        owner: owner.as_ref().map(|check| {
+            let check: crate::OwnerCheck<'_> = check;
+            check
+        }),
+        ..crate::CallNeeds::role(T::REQUIRED_ROLE, T::DATA_MUTATION)
+    };
+    crate::authorize_call(T::NAME, needs, &crate::Caller::of(ctx))
 }
 
 fn owner_check<T: OrcaTool>(
@@ -916,6 +896,14 @@ mod tests {
 
         let mut owner = ctx();
         owner.set_caller(None);
+        assert!(
+            gated
+                .run_json(serde_json::json!({"n": 1}), &owner)
+                .await
+                .is_err(),
+            "no verified caller fails closed"
+        );
+        owner.set_owner_cli(true);
         let v = gated
             .run_json(serde_json::json!({"n": 1}), &owner)
             .await

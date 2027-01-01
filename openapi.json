@@ -49622,6 +49622,7 @@
         "tags": [
           "users"
         ],
+        "x-orca-second-factor": true,
         "x-orca-step-up": true
       }
     },
@@ -49859,7 +49860,9 @@
         "tags": [
           "users"
         ],
-        "x-orca-sensitive": true
+        "x-orca-second-factor": true,
+        "x-orca-sensitive": true,
+        "x-orca-step-up": true
       }
     },
     "/v1/workloads": {

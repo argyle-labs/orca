@@ -820,9 +820,8 @@ async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_until_confirmed(
         let id = utils::encoding::base64url_encode(CRED_ID);
         assert!(store::get(&id).unwrap().unwrap().suspect);
         assert!(finish(CRED_ID, 6).is_err());
-        assert!(super::reconfirm(Some(&id), OWNER, false).is_err());
-        assert!(super::reconfirm(Some(&id), "u2", true).is_err());
-        assert!(!super::reconfirm(Some(&id), OWNER, true).unwrap().suspect);
+        assert!(super::reconfirm(Some(&id), "u2").is_err());
+        assert!(!super::reconfirm(Some(&id), OWNER).unwrap().suspect);
         assert_eq!(finish(CRED_ID, 6).unwrap().sign_count, 6);
     })
     .await;

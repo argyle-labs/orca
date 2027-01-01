@@ -69,16 +69,136 @@ impl Needs {
 }
 
 #[must_use]
-pub const fn missing_factor(needs: Needs, ctx: &contract::ToolCtx) -> Option<&'static str> {
-    if ctx.owner_cli() {
-        None
-    } else if needs.step_up && !ctx.step_up() {
-        Some("a fresh step-up: `POST /v1/sessions/current/step_up`")
-    } else if needs.second_factor && !ctx.second_factor() {
-        Some("a fresh second factor: `POST /v1/sessions/current/second_factor`")
-    } else {
-        None
+pub fn missing_factor(needs: Needs, ctx: &contract::ToolCtx) -> Option<&'static str> {
+    Caller::of(ctx).missing_factor(needs)
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct Caller {
+    pub identity: Option<contract::CallerIdentity>,
+    pub owner_cli: bool,
+    pub fresh: Needs,
+}
+
+impl Caller {
+    #[must_use]
+    pub fn of(ctx: &contract::ToolCtx) -> Self {
+        let bound = !ctx.has_no_role();
+        Self {
+            identity: ctx.relay_caller().filter(|_| bound),
+            owner_cli: bound && ctx.owner_cli(),
+            fresh: Needs {
+                step_up: ctx.step_up(),
+                second_factor: ctx.second_factor(),
+            },
+        }
     }
+
+    #[must_use]
+    pub fn with_role(role: Option<&str>, can_mutate: bool) -> Self {
+        Self {
+            identity: role.map(|role| contract::CallerIdentity {
+                user_id: String::new(),
+                username: String::new(),
+                role: role.to_owned(),
+                can_mutate,
+            }),
+            ..Self::default()
+        }
+    }
+
+    const fn missing_factor(&self, needs: Needs) -> Option<&'static str> {
+        if self.owner_cli {
+            None
+        } else if needs.step_up && !self.fresh.step_up {
+            Some("a fresh step-up: `POST /v1/sessions/current/step_up`")
+        } else if needs.second_factor && !self.fresh.second_factor {
+            Some("a fresh second factor: `POST /v1/sessions/current/second_factor`")
+        } else {
+            None
+        }
+    }
+}
+
+pub type OwnerCheck<'a> = &'a dyn Fn(&contract::CallerIdentity) -> anyhow::Result<()>;
+
+#[derive(Clone, Copy)]
+pub struct CallNeeds<'a> {
+    pub role: &'a str,
+    pub data_mutation: bool,
+    pub factors: Needs,
+    pub owner: Option<OwnerCheck<'a>>,
+}
+
+impl std::fmt::Debug for CallNeeds<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CallNeeds")
+            .field("role", &self.role)
+            .field("data_mutation", &self.data_mutation)
+            .field("factors", &self.factors)
+            .field("owner", &self.owner.is_some())
+            .finish()
+    }
+}
+
+impl<'a> CallNeeds<'a> {
+    #[must_use]
+    pub const fn role(role: &'a str, data_mutation: bool) -> Self {
+        Self {
+            role,
+            data_mutation,
+            factors: Needs {
+                step_up: false,
+                second_factor: false,
+            },
+            owner: None,
+        }
+    }
+}
+
+pub fn authorize_call(name: &str, needs: CallNeeds<'_>, caller: &Caller) -> anyhow::Result<()> {
+    if needs.role != "any" {
+        match &caller.identity {
+            None if !caller.owner_cli => {
+                return Err(contract::refusal::denied(
+                    name,
+                    &format!(
+                        "requires role '{}'; a token with no resolvable user has no role",
+                        needs.role
+                    ),
+                )
+                .with_code(contract::ErrorCode::AuthForbidden)
+                .into());
+            }
+            Some(identity)
+                if !authorize(
+                    CallerGrant::new(&identity.role, identity.can_mutate),
+                    ToolRequirement::new(needs.role, needs.data_mutation),
+                ) =>
+            {
+                let Some(owner) = needs.owner else {
+                    return Err(contract::refusal::denied(
+                        name,
+                        &format!(
+                            "requires role '{}'; caller '{}' has '{}'",
+                            needs.role, identity.username, identity.role
+                        ),
+                    )
+                    .into());
+                };
+                owner(identity)?;
+            }
+            _ => {}
+        }
+    }
+    if let Some(needed) = caller.missing_factor(needs.factors) {
+        return Err(
+            contract::refusal::denied(name, &format!("this needs {needed}"))
+                .with_code(contract::ErrorCode::AuthForbidden)
+                .into(),
+        );
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy)]
