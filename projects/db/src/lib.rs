@@ -625,7 +625,29 @@ pub fn applied_count(conn: &Connection) -> Result<u32> {
     Ok(u32::try_from(n.max(0)).unwrap_or(u32::MAX))
 }
 
+fn duplicate_versions(migrations: &[Migration]) -> Vec<i64> {
+    let mut seen = HashSet::new();
+    let mut duplicates: Vec<i64> = migrations
+        .iter()
+        .filter(|m| !seen.insert(m.version))
+        .map(|m| m.version)
+        .collect();
+    duplicates.dedup();
+    duplicates
+}
+
+fn refuse_duplicate_versions() -> Result<()> {
+    let duplicates = duplicate_versions(discover_migrations());
+    anyhow::ensure!(
+        duplicates.is_empty(),
+        "this build carries more than one migration at version(s) {duplicates:?}; \
+         each migration needs its own version"
+    );
+    Ok(())
+}
+
 fn run_pending_migrations(conn: &Connection) -> Result<()> {
+    refuse_duplicate_versions()?;
     migrate(conn, MigrateDirection::Up, usize::MAX)?;
     converge_mesh_self_tier(conn)?;
     Ok(())
@@ -678,19 +700,29 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
     register_sql_functions(conn)?;
     ensure_migrations_table(conn)?;
 
-    let applied: HashSet<i64> = {
-        let mut stmt = conn.prepare("SELECT version FROM schema_migrations")?;
-        let rows = stmt.query_map([], |r| r.get::<_, i64>(0))?;
+    let applied_slugs: HashMap<i64, String> = {
+        let mut stmt = conn.prepare("SELECT version, slug FROM schema_migrations")?;
+        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
         rows.filter_map(std::result::Result::ok).collect()
     };
+    let applied: HashSet<i64> = applied_slugs.keys().copied().collect();
 
     let all = discover_migrations();
 
     match direction {
         MigrateDirection::Up => {
+            for (version, slug) in &applied_slugs {
+                if *version > 0 && !all.iter().any(|m| m.version == *version) {
+                    tracing::warn!(
+                        version,
+                        slug,
+                        "schema_migrations row unknown to this build; skipping it"
+                    );
+                }
+            }
             let pending: Vec<&Migration> = all
                 .iter()
-                .filter(|m| !applied.contains(&m.version))
+                .filter(|m| applied_slugs.get(&m.version) != Some(&m.slug))
                 .take(steps)
                 .collect();
 
@@ -699,7 +731,20 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
             }
 
             for m in pending {
+                let foreign_slug = applied_slugs.get(&m.version);
+                if let Some(foreign) = foreign_slug {
+                    tracing::warn!(
+                        version = m.version,
+                        ours = m.slug,
+                        recorded = foreign,
+                        "schema_migrations holds another migration at this version; \
+                         applying ours without recording it"
+                    );
+                }
                 let record = |c: &Connection| {
+                    if foreign_slug.is_some() {
+                        return Ok(());
+                    }
                     c.execute(
                         "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
                         rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
@@ -2042,6 +2087,63 @@ mod registry_tests {
             )
             .unwrap();
         assert!(!has_baseline);
+    }
+
+    #[test]
+    fn every_discovered_migration_has_its_own_version() {
+        assert_eq!(duplicate_versions(discover_migrations()), Vec::<i64>::new());
+    }
+
+    #[test]
+    fn duplicate_versions_are_named() {
+        let at = |version: i64, slug: &str| Migration {
+            version,
+            slug: slug.to_owned(),
+            up: String::new(),
+            down: None,
+        };
+        assert_eq!(
+            duplicate_versions(&[at(1, "a"), at(2, "b"), at(2, "c"), at(2, "d")]),
+            vec![2]
+        );
+    }
+
+    #[test]
+    fn a_row_unknown_to_this_build_does_not_stop_startup() {
+        let conn = testing::test_conn().unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (99991231000000, 'from_a_newer_branch', 0)",
+            [],
+        )
+        .unwrap();
+        run_pending_migrations(&conn).unwrap();
+    }
+
+    #[test]
+    fn a_different_slug_at_our_version_does_not_count_as_applied() {
+        let conn = Connection::open_in_memory().unwrap();
+        apply_tuning_pragmas(&conn).unwrap();
+        apply_schema(&conn).unwrap();
+        let bootstrap = discover_migrations()
+            .iter()
+            .find(|m| m.slug == "bootstrap_token")
+            .expect("bootstrap_token migration");
+        ensure_migrations_table(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, 'scenes', 0)",
+            rusqlite::params![bootstrap.version],
+        )
+        .unwrap();
+        run_pending_migrations(&conn).unwrap();
+        let bootstrap_table: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'bootstrap_token')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(bootstrap_table);
+        run_pending_migrations(&conn).unwrap();
     }
 
     #[test]

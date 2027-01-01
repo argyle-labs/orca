@@ -102,6 +102,43 @@ pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, ReplicaJson>
 }
 
 #[derive(Debug, Clone, Copy)]
+pub struct PeerVersionGate {
+    pub table: &'static str,
+    pub since: &'static str,
+}
+
+inventory::collect!(PeerVersionGate);
+
+fn peer_version(conn: &Connection, peer_id: &str) -> Option<String> {
+    conn.query_row(
+        "SELECT version FROM peer_update_state WHERE peer_id = ?1",
+        rusqlite::params![peer_id],
+        |r| r.get::<_, Option<String>>(0),
+    )
+    .ok()
+    .flatten()
+}
+
+#[must_use]
+pub fn withheld_from(conn: &Connection, peer_id: &str) -> Vec<&'static str> {
+    let version = peer_version(conn, peer_id);
+    inventory::iter::<PeerVersionGate>()
+        .filter(|gate| {
+            version
+                .as_deref()
+                .is_none_or(|v| utils::version::below(v, gate.since))
+        })
+        .map(|gate| gate.table)
+        .collect()
+}
+
+pub fn withhold<V>(conn: &Connection, peer_id: &str, bundle: &mut BTreeMap<String, V>) {
+    for table in withheld_from(conn, peer_id) {
+        bundle.remove(table);
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
 pub struct MergeHook {
     pub name: &'static str,
     pub run: fn(&Connection) -> Result<()>,

@@ -185,7 +185,7 @@ fn assert_with(
     verify::assert(
         expected(&rp()),
         &soft.key(),
-        stored,
+        verify::Counters::local(stored),
         Assertion {
             client_data_json: cdj,
             authenticator_data: &data,
@@ -206,7 +206,7 @@ fn a_p256_and_an_ed25519_passkey_register_then_assert() {
         let asserted = verify::assert(
             expected(&rp()),
             &key,
-            registration.authenticated.sign_count,
+            verify::Counters::local(registration.authenticated.sign_count),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -359,7 +359,7 @@ fn authenticator_data_checks_rp_id_and_flags() {
         verify::assert(
             expected(&rp()),
             &soft.key(),
-            0,
+            verify::Counters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -385,7 +385,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
             verify::assert(
                 expected(&rp()),
                 &soft.key(),
-                0,
+                verify::Counters::local(0),
                 Assertion {
                     client_data_json: &cdj,
                     authenticator_data: &data,
@@ -404,7 +404,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
         verify::assert(
             expected(&rp()),
             &Soft::ed().key(),
-            0,
+            verify::Counters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -418,19 +418,32 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
 
 #[test]
 fn the_sign_count_must_grow_unless_both_are_zero() {
-    assert!(verify::sign_count(0, 0).is_ok());
-    assert!(verify::sign_count(0, 1).is_ok());
-    assert!(verify::sign_count(4, 5).is_ok());
+    assert!(verify::sign_count(verify::Counters::local(0), 0).is_ok());
+    assert!(verify::sign_count(verify::Counters::local(0), 1).is_ok());
+    assert!(verify::sign_count(verify::Counters::local(4), 5).is_ok());
     assert_eq!(
-        verify::sign_count(5, 5),
+        verify::sign_count(verify::Counters::local(5), 5),
         Err(PasskeyRefusal::CounterRollback)
     );
     assert_eq!(
-        verify::sign_count(5, 2),
+        verify::sign_count(verify::Counters::local(5), 2),
         Err(PasskeyRefusal::CounterRollback)
     );
     assert_eq!(
-        verify::sign_count(5, 0),
+        verify::sign_count(verify::Counters::local(5), 0),
+        Err(PasskeyRefusal::CounterRollback)
+    );
+}
+
+#[test]
+fn a_count_a_peer_raised_is_not_a_clone_while_the_authenticator_beats_the_local_count() {
+    let raised = verify::Counters {
+        stored: 1005,
+        verified_here: 5,
+    };
+    assert!(verify::sign_count(raised, 6).is_ok());
+    assert_eq!(
+        verify::sign_count(raised, 5),
         Err(PasskeyRefusal::CounterRollback)
     );
 }
@@ -504,7 +517,7 @@ fn attested_credential_data_on_an_assertion_is_refused() {
         verify::assert(
             expected(&rp()),
             &soft.key(),
-            0,
+            verify::Counters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -1104,6 +1117,20 @@ async fn an_immutable_field_change_is_refused() {
     .await;
 }
 
+fn rejected(reason: &str) -> u64 {
+    orca::replicate_table::rejection_counts()
+        .get(&(
+            "member-b".to_owned(),
+            "user_passkeys".to_owned(),
+            reason.to_owned(),
+        ))
+        .copied()
+        .unwrap_or_default()
+}
+
+const IMMUTABLE_CHANGE: &str = "peer change to immutable fields refused";
+const FOREIGN_RESEAL: &str = "re-seal by a member other than the original sealer refused";
+
 #[tokio::test]
 async fn a_backdated_conflicting_passkey_is_refused() {
     in_db(|| async {
@@ -1113,31 +1140,51 @@ async fn a_backdated_conflicting_passkey_is_refused() {
         let mut forged = passkey("cred", &alice);
         forged.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
         forged.updated_at = at(0);
+        let before = rejected(IMMUTABLE_CHANGE);
         replicate(&[sealed(forged, 60_000)]);
+        assert_eq!(rejected(IMMUTABLE_CHANGE), before + 1);
         assert_eq!(store::get("cred").unwrap(), Some(original));
     })
     .await;
 }
 
+fn resealed_by_other(
+    original: &store::StoredPasskey,
+    other: &tempfile::TempDir,
+    suspect: bool,
+) -> store::StoredPasskey {
+    let mut resealed = original.clone();
+    resealed.suspect = suspect;
+    resealed.updated_at = at(0);
+    store::sealed_by(
+        &store::PkiSealer(Some(other.path().to_owned())),
+        resealed,
+        at(0),
+    )
+    .unwrap()
+}
+
 #[tokio::test]
-async fn a_re_seal_by_a_different_member_is_refused() {
+async fn a_re_seal_by_a_different_member_is_refused_unless_it_only_raises_suspect() {
     in_db(|| async {
         let alice = new_user("alice");
-        let original = sealed(passkey("cred", &alice), 1_000);
+        let mut original = passkey("cred", &alice);
+        original.updated_at = at(60_000);
+        let original = sealed(original, 60_000);
         replicate(std::slice::from_ref(&original));
         let other = other_member_pki("member-z");
-        let mut resealed = original.clone();
-        resealed.suspect = true;
-        resealed.updated_at = at(0);
-        let resealed = store::sealed_by(
-            &store::PkiSealer(Some(other.path().to_owned())),
-            resealed,
-            at(0),
-        )
-        .unwrap();
-        assert_eq!(resealed.sealed_by, "member-z");
-        replicate(&[resealed]);
-        assert_eq!(store::get("cred").unwrap(), Some(original));
+        let before = rejected(FOREIGN_RESEAL);
+        replicate(&[resealed_by_other(&original, &other, false)]);
+        assert_eq!(rejected(FOREIGN_RESEAL), before + 1);
+        assert_eq!(store::get("cred").unwrap(), Some(original.clone()));
+        let flagged = resealed_by_other(&original, &other, true);
+        replicate(std::slice::from_ref(&flagged));
+        assert_eq!(rejected(FOREIGN_RESEAL), before + 1);
+        assert!(store::get("cred").unwrap().unwrap().suspect);
+        let cleared = resealed_by_other(&flagged, &other_member_pki("member-y"), false);
+        replicate(&[cleared]);
+        assert_eq!(rejected(FOREIGN_RESEAL), before + 2);
+        assert!(store::get("cred").unwrap().unwrap().suspect);
     })
     .await;
 }
@@ -1174,7 +1221,8 @@ async fn the_sign_count_merges_as_max() {
         replicate(std::slice::from_ref(&row));
         assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5);
         row.sign_count = 9;
-        row.updated_at = at(3_000);
+        row.last_used_at = Some(at(500));
+        row.updated_at = at(500);
         replicate(std::slice::from_ref(&row));
         assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 9);
     })
@@ -1182,20 +1230,30 @@ async fn the_sign_count_merges_as_max() {
 }
 
 #[tokio::test]
-async fn a_peer_sign_count_grows_no_faster_than_the_time_since_the_stored_change() {
+async fn repeated_peer_bumps_cannot_outrun_the_per_merge_bound() {
     in_db(|| async {
         let user = new_user("alice");
         let mut row = sealed(passkey("cred", &user), 0);
         row.sign_count = 5;
+        row.last_used_at = Some(at(100_000));
         row.updated_at = at(100_000);
         replicate(std::slice::from_ref(&row));
-        row.sign_count = 5 + 20_000;
-        row.updated_at = at(50_000);
+        row.sign_count = 6;
+        row.updated_at = at(95_000);
         replicate(std::slice::from_ref(&row));
         assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5);
-        row.sign_count = 5 + 5_000;
-        replicate(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5_005);
+        for merge in 1..=5 {
+            row.sign_count += 1_001;
+            row.last_used_at = Some(at(90_000 - merge * 1_000));
+            row.updated_at = at(90_000 - merge * 1_000);
+            replicate(std::slice::from_ref(&row));
+            row.sign_count = store::get("cred").unwrap().unwrap().sign_count + 1_000;
+            replicate(std::slice::from_ref(&row));
+        }
+        assert_eq!(
+            store::get("cred").unwrap().unwrap().sign_count,
+            5 + 5 * 1_000
+        );
     })
     .await;
 }
