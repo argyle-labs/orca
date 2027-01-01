@@ -3,7 +3,7 @@ use crate::node::{NodeConfig, RaftNode};
 use crate::protocol::NodeStatus;
 use crate::transport::RaftTransport;
 use crate::types::{MeshNode, NodeId};
-use db::consistent::{Consensus, Outcome, TableOp, Unavailable};
+use db::consistent::{Consensus, TableOp, Unavailable, WriteOutcome};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
@@ -128,7 +128,7 @@ impl ConsistentStore {
 }
 
 impl Consensus for ConsistentStore {
-    fn write(&self, ops: Vec<TableOp>) -> Result<Vec<Outcome>, Unavailable> {
+    fn write(&self, ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>, Unavailable> {
         let client = Arc::clone(&self.client);
         self.blocking(async move { Ok(client.transact(ops).await?.outcomes().to_vec()) })
     }

@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use db::consistent::{Cell, Outcome, RowKey, RowOp, TableOp};
+use db::consistent::{Cell, RowKey, RowOp, TableOp, WriteOutcome};
 use db::table::TableRow;
 use raft_store::probe::ProbeEntry;
 use raft_store::{
@@ -961,9 +961,9 @@ async fn concurrent_conditional_inserts_admit_exactly_one_winner() -> Result<()>
         let (proposer, written) = proposal.await??;
         last = last.max(written.index());
         match written.outcome() {
-            Outcome::Applied => winners.push(format!("owner-{proposer}")),
-            Outcome::Conflict => {}
-            other @ (Outcome::Missing | Outcome::Rejected) => {
+            WriteOutcome::Applied => winners.push(format!("owner-{proposer}")),
+            WriteOutcome::Conflict => {}
+            other @ (WriteOutcome::Missing | WriteOutcome::Rejected) => {
                 anyhow::bail!("unexpected outcome {other:?}")
             }
         }
@@ -1031,14 +1031,14 @@ async fn typed_rows_survive_leader_failover_and_snapshot_restore() -> Result<()>
     let survivor = cluster.node(successor)?.client();
     assert_eq!(
         cluster.commit(&survivor, relabel).await?.outcome(),
-        Outcome::Applied
+        WriteOutcome::Applied
     );
     assert_eq!(
         cluster
             .commit(&survivor, claim("kept", "third"))
             .await?
             .outcome(),
-        Outcome::Conflict
+        WriteOutcome::Conflict
     );
     cluster.start(leader).await?;
     cluster.catch_up(leader, successor).await?;

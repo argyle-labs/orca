@@ -2,7 +2,7 @@ use crate::types::{
     Applied, LogId, Membership, RaftSnapshot, SnapshotFile, SnapshotMeta, StoreCommand, TypeConfig,
     Written, io_error,
 };
-use db::consistent::{Cell, ConsistentTables, Outcome, RowKey};
+use db::consistent::{Cell, ConsistentTables, RowKey, WriteOutcome};
 use db::table::TableRow;
 use futures_util::{Stream, TryStreamExt};
 use openraft::storage::{EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
@@ -111,7 +111,10 @@ fn sql_integer(n: u64) -> rusqlite::Result<i64> {
     i64::try_from(n).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-fn last_serial(tx: &Transaction<'_>, client: &[u8]) -> anyhow::Result<Option<(i64, Vec<Outcome>)>> {
+fn last_serial(
+    tx: &Transaction<'_>,
+    client: &[u8],
+) -> anyhow::Result<Option<(i64, Vec<WriteOutcome>)>> {
     let row = tx
         .prepare_cached("SELECT serial, outcome FROM raft_sessions WHERE client = ?1")?
         .query_row([client], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
@@ -412,7 +415,7 @@ mod tests {
         })
     }
 
-    fn written(index: u64, outcome: Outcome) -> Applied {
+    fn written(index: u64, outcome: WriteOutcome) -> Applied {
         Applied::Written(Written::Applied {
             index,
             outcomes: vec![outcome],
@@ -433,18 +436,18 @@ mod tests {
         let tx = state.conn.transaction()?;
         assert_eq!(
             apply_command(&tx, &tables, &command(1, 1)?, 10)?,
-            written(10, Outcome::Applied)
+            written(10, WriteOutcome::Applied)
         );
         assert_eq!(
             apply_command(&tx, &tables, &command(1, 1)?, 11)?,
             Applied::Written(Written::Duplicate {
                 index: 11,
-                outcomes: vec![Outcome::Applied]
+                outcomes: vec![WriteOutcome::Applied]
             })
         );
         assert_eq!(
             apply_command(&tx, &tables, &command(1, 2)?, 12)?,
-            written(12, Outcome::Conflict)
+            written(12, WriteOutcome::Conflict)
         );
         assert_eq!(
             apply_command(&tx, &tables, &command(2, 5)?, 13)?,

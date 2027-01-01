@@ -16,7 +16,7 @@ Membership follows the roster every 30 seconds. Voters are the roster systems na
 
 - `get`, `all` and `matching` read the local applied state.
 - `get_linearizable` first waits until the local state has applied the leader's read index.
-- `insert`, `upsert`, `update` (mutable columns only), `delete` and `compare_delete` return an `Outcome`: `Applied`, `Conflict`, `Missing` or `Rejected`.
+- `insert`, `upsert`, `update` (mutable columns only), `delete` and `compare_delete` return a `WriteOutcome`: `Applied`, `Conflict`, `Missing` or `Rejected`.
 - `db::consistent::transaction(|batch| ...)` commits several ops as one entry. A `Conflict` or `Rejected` op rolls back the whole entry.
 
 Writes go to the leader. Without a quorum, or in a process that runs no node, a write fails closed with `Unavailable`, which maps to an `unavailable` error with remediation. Reads keep answering from the local state, so existing sessions and passkey sign-in verify offline.

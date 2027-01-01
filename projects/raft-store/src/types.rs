@@ -1,5 +1,5 @@
 pub use db::consistent::Unavailable;
-use db::consistent::{Outcome, TableOp};
+use db::consistent::{TableOp, WriteOutcome};
 use std::fmt;
 
 #[orca_macros::object(no_schema, verbatim, copy, eq)]
@@ -24,8 +24,14 @@ impl fmt::Display for StoreCommand {
 
 #[orca_macros::object(no_schema, verbatim, eq)]
 pub enum Written {
-    Applied { index: u64, outcomes: Vec<Outcome> },
-    Duplicate { index: u64, outcomes: Vec<Outcome> },
+    Applied {
+        index: u64,
+        outcomes: Vec<WriteOutcome>,
+    },
+    Duplicate {
+        index: u64,
+        outcomes: Vec<WriteOutcome>,
+    },
 }
 
 impl Written {
@@ -37,15 +43,18 @@ impl Written {
     }
 
     #[must_use]
-    pub fn outcomes(&self) -> &[Outcome] {
+    pub fn outcomes(&self) -> &[WriteOutcome] {
         match self {
             Self::Applied { outcomes, .. } | Self::Duplicate { outcomes, .. } => outcomes,
         }
     }
 
     #[must_use]
-    pub fn outcome(&self) -> Outcome {
-        self.outcomes().first().copied().unwrap_or(Outcome::Missing)
+    pub fn outcome(&self) -> WriteOutcome {
+        self.outcomes()
+            .first()
+            .copied()
+            .unwrap_or(WriteOutcome::Missing)
     }
 }
 

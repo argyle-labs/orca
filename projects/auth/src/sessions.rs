@@ -1,5 +1,5 @@
 use anyhow::Result;
-use db::consistent::{Consistent, Outcome};
+use db::consistent::{Consistent, WriteOutcome};
 
 #[orca::object(
     no_schema,
@@ -130,7 +130,7 @@ pub fn revoke(id: &str, now: &str) -> Result<bool> {
         return Ok(false);
     };
     session.revoked_at = Some(now.to_owned());
-    Ok(Sessions::update(&session)? == Outcome::Applied)
+    Ok(Sessions::update(&session)? == WriteOutcome::Applied)
 }
 
 pub fn revoke_all_for_user(user_id: &str, now: &str) -> Result<usize> {
@@ -145,7 +145,10 @@ pub fn revoke_all_for_user(user_id: &str, now: &str) -> Result<usize> {
             batch.update(&revoked)
         })
     })?;
-    Ok(outcomes.iter().filter(|o| **o == Outcome::Applied).count())
+    Ok(outcomes
+        .iter()
+        .filter(|o| **o == WriteOutcome::Applied)
+        .count())
 }
 
 #[cfg(test)]

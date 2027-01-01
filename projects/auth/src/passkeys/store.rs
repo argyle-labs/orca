@@ -1,6 +1,6 @@
 use anyhow::Result;
 use contract::OrcaError;
-use db::consistent::{Consistent, Outcome};
+use db::consistent::{Consistent, WriteOutcome};
 use db::table::Table;
 use rusqlite::{OptionalExtension, params};
 use std::path::Path;
@@ -107,7 +107,7 @@ pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
         row,
         utils::time::now_rfc3339(),
     )?;
-    if Passkeys::insert(&row)? == Outcome::Applied {
+    if Passkeys::insert(&row)? == WriteOutcome::Applied {
         Ok(row)
     } else {
         Err(OrcaError::conflict("this passkey is already registered").into())
@@ -138,7 +138,7 @@ pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
 }
 
 pub fn delete(id: &str) -> Result<bool> {
-    Ok(Passkeys::delete(&id)? == Outcome::Applied)
+    Ok(Passkeys::delete(&id)? == WriteOutcome::Applied)
 }
 
 pub fn user_handle(user_id: &str) -> Result<Vec<u8>> {

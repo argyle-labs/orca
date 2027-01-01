@@ -129,7 +129,7 @@ pub fn prune_revocations(conn: &Connection, now: i64) -> Result<usize> {
     })?;
     Ok(outcomes
         .iter()
-        .filter(|o| **o == crate::consistent::Outcome::Applied)
+        .filter(|o| **o == crate::consistent::WriteOutcome::Applied)
         .count())
 }
 
