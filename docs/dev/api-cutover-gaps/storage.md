@@ -374,7 +374,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Plan freeing disk space on this system from rebuildable data only: Rust `target/` output under the dev roots idle for `idleDays` (skipping any whose cargo lock is held, whose checkout a build process works in, or whose checkout has uncommitted changes), CI slots beyond the cache budget oldest first, sccache trimmed oldest first to its budget, the Go build cache, npm's cache and unreferenced pnpm packages, and, only when `worktrees` is named, clean idle worktrees whose branch is merged into the remote default branch. The plan pins every item with its size and last use; `activities.patch` removes only those, re-checking each and skipping any that changed. Without pinned items the verb only plans. Never touches VM disks, user data or anything outside the configured roots, and refuses to run as root.
 - **Callers:** generated CLI `orca disk cleanup`, MCP, `docs/README.md`, `docs/disk-guard.md`, `docs/planned/plugin-seams.md`, `docs/quick-view.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/system-lifecycle/src/maintenance.rs`
-- **Status:** gap -> alerts (disk guard) + activities (cleanup)
+- **Status:** built -> `POST /v1/systems/{id}/repair` (kind `disk_cleanup`)
 
 ## disk.logs.repair
 
@@ -385,7 +385,7 @@ Every legacy tool removed from system-storage, files, backup and system-ops. Rec
 - **Flags:** role="admin", core_planned=false, dry_run_aware=true
 - **Behaviour:** Plan, then apply, repairs for runaway logs on this system: set the engine's log default (`logMaxSizeMb` x `logMaxFiles`) and restart the engine through its runtime adapter, truncate oversized container logs in place without stopping the container, recreate containers through their runtime adapter so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `activities.patch` replays exactly the pinned actions, and host repairs are re-checked as root.
 - **Callers:** generated CLI `orca disk logs repair`, MCP, `docs/disk-guard.md`, `projects/inventory-tests/tests/fixtures/server_tool_names.txt`, `projects/inventory-tests/tests/integration/dry_run_gate.rs`, `projects/inventory-tests/tests/integration/id_args.rs`, `projects/system-lifecycle/src/maintenance.rs`
-- **Status:** gap -> alerts (disk guard) + activities (cleanup)
+- **Status:** built -> `POST /v1/systems/{id}/repair` (kind `log_repair`)
 
 ## host.inventory
 

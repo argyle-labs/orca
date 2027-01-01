@@ -72,27 +72,19 @@ path `update = "protected"`.
 
 ## Validating and applying
 
-`orca config source diff` validates every fleet document committed at the config repo's head,
-including this one, alongside the per-host rows. Every problem, type errors
-included, is listed at once.
+No `/v1` resource validates, applies or reads a rollout policy yet; the
+planned `settings/rollout-policies` resource is in [`dev/api-cutover-gaps/README.md`](dev/api-cutover-gaps/README.md#rollouts).
 
-`orca rollout policy apply` applies the document at the config repo commit this
-system last applied (read from that commit, never the unapplied head or a working
-tree) on the controller it names, and is refused anywhere else. The commit that
-last changed the document, along the first-parent history, must carry `admin`
-authority: a bound signer's, an approval of that commit, or an unsigned commit when
-`allowUnsigned` is set. It needs an admin, and automatic rolls act with the
-applying operator's authority.
-
-- `--dry-run` validates and returns the revision and what would change.
-- `--revision <sha256>` applies only if the document is still the revision that
-  was reviewed.
-- Re-applying an unchanged document renews the authority.
-- Applying asks every other system to drop a policy that names a different
-  controller, so only one controller rolls.
-
-`orca rollout policy detail` shows the applied document, its revision, and the
-resolved mode, channel, ring and window of every system.
+Applying takes the document at the config repo commit this system last applied
+(never the unapplied head or a working tree) on the controller it names, and is
+refused anywhere else. The commit that last changed the document, along the
+first-parent history, must carry `admin` authority: a bound signer's, an
+approval of that commit, or an unsigned commit when `allowUnsigned` is set. It
+needs an admin, and automatic rolls act with the applying operator's authority.
+A dry run returns the revision and what would change; an apply can be bound to
+the reviewed revision. Re-applying an unchanged document renews the authority.
+Applying asks every other system to drop a policy that names a different
+controller, so only one controller rolls.
 
 ## Watching releases
 
@@ -114,16 +106,14 @@ name. The forge's prerelease flag is the channel:
    Drafts have no assets and are never resolved.
 2. Publishing the draft builds it once and attaches the assets. It is now on
    `beta`.
-3. `orca release promote --version X.Y.Z [--plugins a,b]` clears the
-   prerelease flag on orca's release and on the same version of each named
-   plugin, through the registered `release_host` seam (the forge plugin). Run
-   it with `dryRun` first: the plan lists each release and refuses drafts and
-   releases without assets. Promotion is a release edit, so nothing rebuilds;
-   `stable` gets the assets `beta` already ran.
+3. Promotion clears the prerelease flag on orca's release and on the same
+   version of each named plugin, through the registered `release_host` seam
+   (the forge plugin). It refuses drafts and releases without assets. Nothing
+   rebuilds; `stable` gets the assets `beta` already ran. No `/v1` operation
+   promotes yet; see [`dev/api-cutover-gaps/config.md`](dev/api-cutover-gaps/config.md#releasepromote).
 4. A release that is never promoted stays on `beta` and is passed by the next.
 
-Releases tagged `vX.Y.Z-rc.N` before this scheme still resolve on `beta`, and
-never on `stable`.
+Releases tagged `vX.Y.Z-rc.N` resolve on `beta`, never on `stable`.
 
 Every ten minutes the controller checks, for each channel in use, the newest
 orca release on the configured release source and the newest release of each
@@ -173,11 +163,9 @@ or paused plan that has not started rolling. A plan that has started keeps
 going, but each system is checked against the current policy before it is
 updated.
 
-`orca rollout list` shows active plans, and `--scope history` shows finished
-ones; pages come from `nextCursor`. The output also shows what each release feed
-last showed. `orca rollout detail <id>` shows one plan in full, with its audit.
-Both read the controller's records and never call the network. The 200 most
-recent finished plans and their audit are kept.
+The controller keeps the 200 most recent finished plans and their audit. No
+`/v1` resource lists plans yet; the planned `workloads/{id}/rollouts` is in
+[`dev/api-cutover-gaps/README.md`](dev/api-cutover-gaps/README.md#rollouts).
 
 ## Rolling
 
@@ -221,19 +209,18 @@ operator and the per-system result.
 
 ## Controls
 
-`orca rollout control <id> --action <pause|resume|skip|force>` needs an admin.
+A plan takes four controls, each needing an admin. No `/v1` operation sends
+them yet; see [`dev/api-cutover-gaps/README.md`](dev/api-cutover-gaps/README.md#rollouts).
 
 | Action | Allowed from | Effect |
 |---|---|---|
 | `pause` | scheduled, rolling, halted | Stops after the system in flight. |
 | `resume` | paused, halted | Continues in maintenance windows and retries the failed systems of the current ring. |
 | `skip` | any active state | Abandons the release. Terminal. |
-| `force` | scheduled, paused, halted | Rolls the current ring now, ignoring its window and soak. Without `--confirm` it only describes what it would do. It never touches `manual` or `protected` systems. |
+| `force` | scheduled, paused, halted | Rolls the current ring now, ignoring its window and soak. Unconfirmed, it only describes what it would do. It never touches `manual` or `protected` systems. |
 
 A control changes the recorded plan only; the controller acts on it within a
-minute. `--dry-run` checks that the action is allowed without changing anything.
-Their REST and MCP tools are retired; see
-[`dev/api-cutover-gaps/config.md`](dev/api-cutover-gaps/config.md).
+minute.
 
 To stop everything automatic, set the systems to `manual` (or
 `defaults.update = "manual"`) and re-apply. Every system is checked against the
@@ -259,14 +246,6 @@ the mesh has no fleet-wide lease yet.
    - name the controller;
    - mark the gateway, DNS and the mesh anchor `update = "protected"`;
    - keep `defaults.update = "manual"` until the rings are as wanted.
-4. Check it: `orca config source diff` lists any problem under
-   `fleetDocuments`.
-5. Let the controller apply that commit: `orca config source status` shows it
-   as `appliedCommit`.
-6. On the controller, as an admin, run
-   `orca rollout policy apply --dry-run`. Review the changes,
-   then apply with `--revision <sha256>` from the dry run.
-7. Confirm with `orca rollout policy detail`.
-8. Within ten minutes `orca rollout list` shows the release feeds and any plan.
-   Check it with `orca rollout detail <id>`, then switch the canary to `auto`
-   and re-apply, and later the other rings.
+4. Let the controller apply that commit and the policy, then switch the
+   canary to `auto` and re-apply, and later the other rings. The policy and
+   plan operations are not on `/v1` yet; see [`dev/api-cutover-gaps/README.md`](dev/api-cutover-gaps/README.md#rollouts).

@@ -6,7 +6,7 @@ Two meshes link and show up as one combined experience, while each stays its own
 
 - Each mesh keeps its own CA, roster, raft group and admins. A link never merges them.
 - A link is mutual and explicit:
-  1. An admin of mesh A makes an invite with `POST /v1/meshes/{a}/invite {expectedCaFp, routes}` (step-up). `expectedCaFp` comes from mesh B's link code, and the invite is pinned to it. The token holds A's trust anchor (CA fingerprint, federation routes, grant-signing key), the pinned fingerprint and a one-time nonce. It expires in 10 minutes. Making it opens a handshake window on the transport for that nonce and CA only; redeeming, revoking (`{revoke: nonce}`) or expiry closes it.
+  1. An admin of mesh A makes an invite with `POST /v1/meshes/{a}/invite {expectedCaFp, routes}` (step-up). `expectedCaFp` comes from mesh B's link code, and the invite is pinned to it. The token holds A's trust anchor (CA fingerprint, federation routes, grant-signing key), the pinned fingerprint and a one-time nonce. It expires in 10 minutes. Making it opens the federation invite listener (mesh port + 2) for that nonce and CA only, taking just the first handshake; redeeming, revoking (`{revoke: nonce}`) or expiry closes it.
   2. An admin of mesh B redeems it with `POST /v1/meshes {token}`. B records the link and sends A a handshake with its own anchor. A redeems the nonce once.
   3. An admin of each side approves it with `PATCH /v1/meshes/{id} {approve: true}`. The approval signs that side's grant to the other. The link is `active` only when both signed grants are present.
 - Either side revokes with `DELETE /v1/meshes/{id}`. The local side refuses at once; the other side is told with a `revoke` frame.
@@ -30,7 +30,7 @@ A federated call runs as `mesh:<id>/user:<id>` with role `federated`. That role 
 
 ## Transport
 
-Federated peers use the same hardened mesh transport. The remote CA is an extra trust anchor for its link only: `federation::admitted_peers()` returns one entry per active link, and `federation::admits(link_id, ca_fp)` checks one link. The transport delivers frames (`handshake`, `grant`, `revoke`) through `federation::wire::set_courier` and `wire::receive`, which checks the frame arrived over that link's anchor.
+Once linked, federated peers use the mesh port and its mTLS transport; a linked mesh's sources get a federation acceptor and may send only `mesh/federation` frames. The remote CA is an extra trust anchor for its link only: `federation::admitted_peers()` returns one entry per active link, and `federation::admits(link_id, ca_fp)` checks one link. The transport delivers frames (`handshake`, `grant`, `revoke`) through `federation::wire::set_courier` and `wire::receive`, which checks the frame arrived over that link's anchor.
 
 ## Data
 
@@ -48,8 +48,6 @@ Links and grants are signed replicated rows (`#[replicate(signed)]`) in `federat
 - only an admin session on the granting mesh creates them;
 - the member that wrote a row signs it;
 - rows are immutable except `revoked_at`.
-
-They move to the `consistent` tier once the raft-consistent store lands.
 
 ## Threat model
 

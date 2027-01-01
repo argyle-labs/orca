@@ -1,15 +1,14 @@
-# Toolkit capabilities & exposed surface
+# Toolkit capabilities
 
 A native plugin links **no** `reqwest`, `rustls`, `tokio`, `futures`, or
 `chrono`. Everything heavy lives host-side and is reached over a **capability**;
-the plugin only ever sees the orca-owned type at the seam. This page lists what
-the toolkit exposes.
+the plugin only sees the orca-owned type at the seam.
 
 ## Host capabilities
 
 The daemon offers these to a plugin over the socket; the toolkit wraps each as a
-plain Rust call. "Re-export is not abstraction" — the plugin builds an orca
-`Request` / row / secret ref, never the crate underneath.
+plain Rust call; the plugin builds an orca `Request`, row or secret ref, never
+the crate underneath.
 
 | Capability | Reached via | Purpose |
 |---|---|---|
@@ -31,14 +30,12 @@ validated against the handshake) and scopes `db.op`/`secret.op` to it:
 - `secret.op` may only touch secrets named `<id>` or `<id>.…` — build names with
   `plugin_toolkit::secrets::scoped_name` so `provider` == your plugin id.
 
-A plugin therefore cannot read or write another plugin's tables or secrets. (This
-is currently *warn-first*: a cross-namespace access is logged and allowed for one
-release, then rejected — keep your `provider`/`namespace` equal to your plugin id
-to stay compatible.)
+A foreign namespace is refused (`projects/db/src/plugin_db_policy.rs`), so a
+plugin cannot read or write another plugin's tables or secrets.
 
-### Calling core tools (`tool.call`)
+### Calling core (`tool.call`)
 
-A plugin calls another tool through `tool.call` **as the user who invoked it** —
+A plugin calls a core verb through `tool.call` **as the user who invoked it** —
 never as itself. The target must be marked `tool_callable`, declared in the
 plugin's `tool_calls`, and allowed for that user's role. A parent invocation that
 runs under `dryRun` forces the child into `dryRun`, so a tool without
@@ -79,16 +76,16 @@ admin caller.
 
 A security scanner reads the fleet tree through `workloads.list`. Guest package reads have no resource yet (see `docs/dev/api-cutover-gaps/system.md`).
 
-## Exposed toolkit tools & macros
+## The prelude
 
 The gateway is one import: `use plugin_toolkit::prelude::*;`. What it gives you:
 
 | Item | Kind | What it does |
 |---|---|---|
-| `#[orca::tool]` | attr macro | register an async tool ([registering tools](registering-tools.md)) |
+| `#[orca::tool]` | attr macro | a verb core calls ([plugin tools](registering-tools.md)) |
 | `#[orca::tool(endpoint = make_client)]` | attr macro | sugar: args-struct + `#[orca::tool]` wrapper |
-| `#[orca::object(table(...))]` | attr macro | CRUD resource + table ([CRUD](endpoint-resource-crud.md)) |
-| `#[orca::object]` / `#[orca::object(args)]` | attr macro | every data type: serde + schemars + `Clone` + `Debug`, camelCase; flags `eq`, `partial_eq`, `ord`, `hash`, `copy`, `default`, `verbatim`, `no_clone`, `no_debug`, `serialize_only`, `deserialize_only`, `no_schema`, `args`, `no_default`; `rename_all = "..."`, `description = "..."`; `args` structs deny unknown fields ([data types](../dev/02-patterns.md#8-data-types-orca::object)) |
+| `#[orca::object(table(...))]` | attr macro | stored rows + table ([config tables](endpoint-resource-crud.md)) |
+| `#[orca::object]` / `#[orca::object(args)]` | attr macro | every data type: serde + schemars + `Clone` + `Debug`, camelCase; flags `eq`, `partial_eq`, `ord`, `hash`, `copy`, `default`, `verbatim`, `no_clone`, `no_debug`, `serialize_only`, `deserialize_only`, `no_schema`, `args`, `no_default`; `rename_all = "..."`, `description = "..."`; `args` structs deny unknown fields ([data types](../dev/02-patterns.md#8-data-types-orcaobject)) |
 | `#[orca::object(error)]` | attr macro | error enum with `#[orca(display=…, from)]` |
 | `#[orca::seam]` | attr macro | implement a core async trait with plain `async fn` |
 | `ToolCtx`, `JsonAny` | types | the tool context + typed-JSON value |
@@ -99,9 +96,8 @@ The gateway is one import: `use plugin_toolkit::prelude::*;`. What it gives you:
 | `sha256_hex`, `tracing` | fns/macros | hashing, structured logging |
 | `http`, `graphql`, `openapi`, `ApiClientBuilder` | modules | transport primitives |
 
-Authority: [`../../projects/plugin-toolkit/src/prelude.rs`](../../projects/plugin-toolkit/src/prelude.rs)
-(the only import a plugin source file writes — if something isn't in the prelude,
-treat it as nonexistent from the plugin's perspective).
+[`../../projects/plugin-toolkit/src/prelude.rs`](../../projects/plugin-toolkit/src/prelude.rs)
+is the only import a plugin source file needs.
 
 ### `#[orca::seam]`
 
@@ -122,9 +118,8 @@ written.
 
 ### The serve loop (the `Plugin` builder, from the crate root)
 
-`fn main()` is a short chain on `plugin_toolkit::plugin::Plugin` —
-`.tools(..)`, `.service(..)`, `.storage(..)`, `.replication(..)`, `.unit(..)`,
-etc. — ending in `.serve()`:
+`fn main()` is a short chain of seam facets on `plugin_toolkit::plugin::Plugin`
+(`.service(..)`, `.storage(..)`, `.unit(..)`, ...) ending in `.serve()`:
 [`../../projects/plugin-toolkit/src/plugin.rs`](../../projects/plugin-toolkit/src/plugin.rs).
 See [Native plugin](native-plugin.md).
 
@@ -201,9 +196,11 @@ killed on drop). Never name the runtime's process API.
 
 ## Core tables (`core_tables`)
 
-A plugin's own data lives in **namespaced** tables. A fixed set of orca-owned
-core tables (`mcp_servers`, `mcp_tool_mappings`, `openapi_specs`, `plugins`,
-`plugin_credentials`) is reached through `plugin_toolkit::core_tables::*`:
+A plugin's own data lives in namespaced tables. A fixed set of core tables is
+reached through `plugin_toolkit::core_tables::*`, each only by the plugin
+`projects/db/src/plugin_db_policy.rs` names as its owner (`mcp_servers`,
+`mcp_tool_mappings`, `openapi_specs`, `plugin_credentials` for `mcp`, `plugins`
+read-only; `ntfy_endpoints` for `ntfy`):
 
 ```rust
 use plugin_toolkit::core_tables::{mcp_servers, plugins};

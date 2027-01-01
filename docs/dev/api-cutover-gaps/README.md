@@ -24,7 +24,7 @@ Per-slice detail (source, args, callers of every removed tool):
 | `GET /v1/activities/{id}` | built |  |
 | `PATCH /v1/activities/{id}` | built |  |
 | `PATCH /v1/activities` | built |  |
-| `POST /v1/activities` | planned | backup.run, backup.check, backup.restore, backup.sync, backup.verify, db.update, disk.cleanup, disk.logs.repair, reclaim.plan, reclaim.apply |
+| `POST /v1/activities` | planned | backup.run, backup.check, backup.restore, backup.sync, backup.verify, db.update, reclaim.plan, reclaim.apply |
 | `GET /v1/activities?watch=true` | planned | config.source.event.list |
 
 ### alerts
@@ -193,6 +193,12 @@ Per-slice detail (source, args, callers of every removed tool):
 | `GET /v1/workloads/{id}/cron` | planned | system.cron.list |
 | `PATCH /v1/workloads/{id}/cron` | planned | system.cron.update, system.cron.diff |
 | `POST /v1/workloads/{id}/units/{unit}/restart` | planned | system.service.restart |
+
+### systems
+
+| Endpoint | Status | Absorbs |
+|---|---|---|
+| `POST /v1/systems/{id}/repair` | built | disk.cleanup (kind `disk_cleanup`), disk.logs.repair (kind `log_repair`) |
 
 ### sessions
 

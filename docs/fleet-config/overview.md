@@ -6,7 +6,7 @@ Status: Proposal.
 
 ## The model
 
-Every file in the config repo decodes into a Rust type in orca core. orca generates three things from those same types: the JSON Schema for editors, the `orca config lint` checker, and the sync pipeline. Every reference is a typed ID that must resolve, every enum is closed, and lint rejects unknown fields.
+Every file in the config repo decodes into a Rust type in orca core. orca generates three things from those same types: the JSON Schema for editors, the the config lint checker, and the sync pipeline. Every reference is a typed ID that must resolve, every enum is closed, and lint rejects unknown fields.
 
 | Type | File | Declares |
 |---|---|---|

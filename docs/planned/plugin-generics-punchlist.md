@@ -177,7 +177,7 @@ The derive crate already names most macros `orca_*` / `endpoint_*` (`orca::seam`
 > **Scope decision needed — the `plugin_toolkit` crate itself.** "All `plugin_` gone" could extend to
 > renaming the `plugin_toolkit` crate → `orca_toolkit` (64+ in-repo files + the `branch=main` git-dep in
 > every external plugin repo + every `use plugin_toolkit::…`). That's a large coordinated rename, distinct
-> from the derive cleanup above. Likewise the plugin-management **domain** (`plugin.list`/`install`/`invoke`,
+> from the derive cleanup above. Likewise the plugin-management **domain** (the `plugins` resource,
 > `plugin-toolkit-build`) is legitimately *about* the plugin subsystem, not a mislabeled core primitive —
 > probably keep. Confirm whether the crate rename is in scope before doing N22's cross-repo sweep so both
 > land in one release.

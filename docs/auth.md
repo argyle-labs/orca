@@ -98,19 +98,9 @@ A user manages their own factors after a step-up:
   as argon2 hashes and each works once. `POST /v1/users/{id}/recovery_codes`
   replaces the whole set at once.
 
-### TOTP re-enrolment
-
-Earlier TOTP enrolments used HMAC-SHA256 and do not verify under SHA-1.
-Stored secrets carry no algorithm, so the upgrade clears every TOTP
-enrolment:
-
-* every user's TOTP secret, pending enrolment and last-used step are
-  deleted, and every user is marked not enrolled;
-* existing authenticator-app entries for orca stop working; remove them and
-  `enroll` again;
-* until a covered user enrols again, `GET /v1/sessions/current` shows
-  `secondFactorEnrollment: "required"` and sub-resources that need a second factor
-  refuse with `403`.
+A TOTP enrolment made under HMAC-SHA256 does not verify; migration
+`20261231000200__totp_sha1_reenrol` cleared them, so such a user removes the
+old authenticator entry and enrols again.
 
 `settings.secondFactorPolicy` (super-admin) says who must hold a second
 factor: `optional`, `required_for_admins` (the default) or

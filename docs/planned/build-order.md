@@ -100,7 +100,7 @@ Internal order by dependency:
    crate mirroring deploy-target; `dns_converge.rs` pure `plan()`; producers for
    OPNsense Unbound then AdGuard; split-DNS multi-resolver. Incident-driven
    (gitea.example.com NXDOMAIN negative-cache).
-8. **§1.8 host lifecycle** — `system.doctor`, `system.uninstall`, decommission
+8. **§1.8 host lifecycle** — doctor, uninstall, decommission
    (drain → deregister → wipe secrets/certs).
 9. **Plugin self-heal + correlation** (directive, woven across plugins as they're
    touched) — every plugin Detect/Notify/Offer-fix/Point-to-root-cause via

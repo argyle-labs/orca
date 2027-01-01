@@ -19,8 +19,8 @@ surfaces automatically:
 | Surface | Entry point |
 |---|---|
 | CLI | clap subcommand under `orca <noun> <verb>` |
-| REST | `/api/v1/<tool>` on `:12000` (HTTP) and `:12443` (HTTPS) |
-| MCP | JSON-RPC 2.0 over stdio for Claude Code / agentic clients |
+| REST | `/v1/<resource>` on `:12000` (HTTP) and `:12443` (HTTPS) |
+| MCP | JSON-RPC 2.0 at `/api/mcp` and over stdio (`orca mcp-serve`) |
 
 The web UI is a separate surface: the out-of-process `peacock` plugin
 consumes the REST surface and owns route `/`.
@@ -36,6 +36,7 @@ Transport-specific domain logic lives in the domain crates;
 projects/
   acquisition/     generic acquisition domain (search/grab drivers, blocklist, matching)
   agents/          core agents domain: agent/hook/skill/command/fragment registry (the base roster is registered by the external argyle-labs/agents plugin)
+  api-docs/        renders docs/api, docs/cli, docs/mcp and docs/seams from the registrations (orca-api-docs)
   auth/            credentials, sessions/tokens, PKI (CA + cert mint/rotate)
   backup/          backup runs, stores, restore and retention tools (orca-backup)
   build-env/       the one place build scripts read environment: the build kind (dev or release) and the dev build's commit sha (orca-build-env, no dependencies)
@@ -46,38 +47,39 @@ projects/
   conversation/    agent session state + background agent jobs
   db/              encrypted SQLite: config rows, migrations, registries, manifest parser
   deploy-target/   generic deploy-target domain (one model, one adapter trait, one registry)
-  derive/          stable proc-macros (orca::object/orca::object(error)/orca::seam, aliases)
-  orca-macros/ #[orca::object(table(...))] + #[orca::object(replicate(...))] proc-macros
-  orca-macros/  expansion helpers shared by the derive crates
-  orca-macros/     #[orca::tool] + #[orca::tool(endpoint = make_client)] proc-macros
   dev/             developer-only tooling (cargo-watch supervisor, dist helpers)
   dispatch/        tool dispatcher (routing + manifest emit); exports DISPATCHER
-  eslint-config/   shared ESLint config for TypeScript surfaces
+  env/             process environment read once per entry point into a typed, validated set (orca-env)
   files/           generic fs primitives (list/read/search/tree/stat) + vault
+  fleet-config/    typed config-repo documents: fleet, apps, networks (orca-fleet-config)
   graphql/         generic stateless GraphQL client
   hosts/           host status: which hosts exist and whether they are up
   identities/      principals: users, groups, hosts, systems
   inventory-tests/ test-only crate linking every domain (inventory population)
+  link-all/        build-time generator of the server's `use <crate> as _;` link list (orca-link-all)
   lint-ratchet/    clippy warning ratchet against .config/lint-baseline.json
-  orca/   registration types/paths the derive macros expand into
   mcp/             MCP serving core: the long-lived McpPool JSON-RPC client
   media/           generic media domain: media types, units, served_by/downloaded_by
-  mesh/            mesh: mTLS, mDNS discovery, pairing, peer exec, cert rotation, power and wake (orca-mesh)
+  mesh/            mesh: mTLS, pairing, re-enrolment, cert renewal, peer exec, federation, power and wake (orca-mesh)
   model/           LLM engine + backends (Claude / LMStudio / Ollama) + glob search — core
-  net/             HTTP client (reqwest + rustls), TLS pinning, probe-error classification, route probe (orca-net)
   namespace/       resource grouping — shareable per-user workspaces
+  net/             HTTP client (reqwest + rustls), TLS pinning, probe-error classification, route probe (orca-net)
   notifications/   backend-agnostic event/notification dispatcher
   openapi/         OpenAPI parser + navigable view
+  orca/            the `orca` facade the macros expand into: orca::object/tool/seam/route + prelude re-exports
   orca-inventory/  topology aggregator (mesh members + system nodes)
-  pki/             X.509 CA + cert issuance, signed envelopes, mesh SAN compat, rustls crypto provider (orca-pki)
+  orca-macros/     the proc-macro entry points (object, tool, seam, route, SqlRow)
+  orca-macros-impl/  expansion code behind orca-macros
+  pki/             X.509 CA + cert issuance, signed envelopes, leaf lifetime, revocation (orca-pki)
   plugin-abi/      plain-serde plugin capability contract (re-exported as plugin_toolkit::abi)
-  plugin-proto/    out-of-process plugin wire protocol (Unix socket, JSON frames)
   plugin-loader/   spawns + supervises subprocess plugins; capability delegation
+  plugin-proto/    out-of-process plugin wire protocol (Unix socket, JSON frames)
   plugin-toolkit/  the plugin authoring surface (no core crates)
   plugin-toolkit-build/  build.rs codegen for typed OpenAPI/GraphQL clients
-  replicate/       mesh table replication: LWW export/merge (package orca-replicate, depends on utils only)
-  route/           route model and route invocation
-  runtime/         plugin host (package name `plugins`): registry + KV + install
+  raft-store/      openraft over SQLite on the mesh mTLS transport; not yet used by other crates (orca-raft-store)
+  replicate/       mesh table replication: LWW export/merge (package orca-replicate)
+  rollout/         fleet rollout: release selection, roll plans and policy (orca-rollout)
+  runtime/         plugin host (package name `orca-plugins`): registry + KV + install
   scrub/           secret scrubbing: the one keyword list and redactors (orca-scrub)
   secrets/         secret storage and references
   server/          thin HTTP+MCP transport layer (binary `orca`)
@@ -85,17 +87,19 @@ projects/
   spec/            OpenAPI/GraphQL spec registry tools
   storage/         generic storage adapter trait + registry
   system/          system base: host identity, system id/info, release + self-update, periodic jobs, policy scope, capability, fleet types (orca-system)
-  system-lifecycle/  install, daemon, scheduler, cron, packages, lxc exec, config tools, the system.* tools and the fleet update fan-out (orca-system-lifecycle)
+  system-lifecycle/  install, daemon, scheduler, cron, packages, lxc exec, config tools, the systems tools and the fleet update fan-out (orca-system-lifecycle)
   system-ops/      logs, notifications, telemetry, security, certs, dns/disk/config/capacity diagnostics (orca-system-ops)
   system-plugins/  plugin manager, fetch, discovery, apply, signature checks, release targets (orca-system-plugins)
   system-services/ service endpoints/instances/tools and the container reconciler (orca-system-services)
   system-storage/  quotas, mounts, shares, autofs, replication, source election, CI runner (orca-system-storage)
   thin-plugin-fixture/  minimal plugin used to test the plugin toolkit surface
+  tls/             the one rustls crypto provider and client/server config builders (orca-tls)
   tool-registry/   what #[orca::tool] expands into: registrations, ErasedTool, CliOp, register_op!
   utils/           dependency-free primitives: ids, hashing, encoding, time, paths, atomic writes, Route types, procs, privileged exec, daemon state
-  verb-shape/      canonical verb names and shapes
+  views/           cross-domain views, e.g. workload logs (orca-views)
   wire/            JSON schema/validate/wire coercion, JSON-RPC, framing, YAML (orca-wire)
   wol/             Wake-on-LAN magic packets
+  wol-helper/      the `orca-wol` helper binary that sends wake packets for the power actions
   workspace-hack/  cargo-hakari feature-unification crate
 ```
 
@@ -123,11 +127,11 @@ orca-system (base)
 
 Leaves depend on the base and on lower leaves only. Where the base must reach
 code that lives in a leaf, the leaf registers an `inventory` hook the base
-iterates: `host::LocalSummaryWarmer` (mesh warms the `system.detail` summary
+iterates: `host::LocalSummaryWarmer` (mesh warms the `systems.get` summary
 owned by lifecycle), `update::PostApplyHook` (lifecycle refreshes the
 privileged copy after a self-update) and `policy_scope::MemberClassProbe`
 (storage reports `ci-runner`, mesh reports `workstation`). The fleet fan-out
-behind `system.update` lives in lifecycle and reaches mesh's
+behind `systems/{id}/update` lives in lifecycle and reaches mesh's
 `fleet_targets`. `server` links every leaf with `use <leaf> as _;` so each
 leaf's `#[orca::tool]` registrations reach the binary;
 `inventory-tests/tests/server_tool_set.rs` pins the linked tool set.
@@ -140,8 +144,8 @@ tracked in [`planned/`](planned/) extend.
 driver that lists the local container inventory, compares it to desired state,
 and acts under a `RemediationPolicy` — `Notify` (default: raise a dismissable
 proposal, change nothing), `AutoFix` / `AutoFixNotify` (apply and optionally
-notify), or `Disabled`. The policy is read/written via the
-`system.remediation.get` / `system.remediation.set` tools. Under the default
+notify), or `Disabled`. The policy is the `remediation` field of
+`systems.get` / `systems.patch`. Under the default
 `Notify` policy the pass is dry-run: it proposes, and the operator opts a host
 into an acting policy to let it remediate.
 
@@ -185,19 +189,22 @@ the call fails and is ignored, and there is nothing to clear.
 | 12000 | HTTP | REST + MCP-over-HTTP, browser UI |
 | 12443 | HTTPS | Same as 12000 with TLS |
 | 12002 | mTLS | Mesh (peer-to-peer dispatch + replication) |
+| 12003 | TLS | Join listener (mesh port + 1): pairing and re-enrolment |
+| 12004 | TLS | Federation invite listener (mesh port + 2), open only during an invite |
 
 All three are per-host configurable. Resolution precedence
 (`projects/db/src/ports.rs`): env (`ORCA_HTTP_PORT` / `ORCA_HTTPS_PORT` /
 `ORCA_MESH_PORT`), then the DB config store (`config_rows[noun="ports",
-name="rest"]`, written by the `config.*` tools), then the compile-time
+name="rest"]`), then the compile-time
 defaults. Always read via `http_port()` / `https_port()` / `mesh_port()`
 — never the consts at runtime.
 
 ## Identity, trust, and pairing
 
 Each host has a stable `peer_id` anchored to `/etc/machine-id` (or
-a fixed path on systems where `$HOME` churns). Pairing = mutual mTLS trust;
-no asserted-role fallbacks. Each member is `secure` (may hold other members' secrets) or insecure
+a fixed path on systems where `$HOME` churns). Membership = mesh-CA-signed
+mTLS leaves (12 h, renewed at half-life); no asserted-role fallbacks. See
+[`mesh.md`](mesh.md). Each member is `secure` (may hold other members' secrets) or insecure
 (holds only its own plugins' secrets); promotion is relayed from a trusted member.
 
 Cross-host dispatch is opt-out via `local_only` flag. A verb's system id argument
@@ -231,7 +238,7 @@ Canonical map. State of a given kind has exactly one owner.
 | Runtime state (peers, tasks, scheduler runs, lifecycle events) | SQLite DB on each peer (`~/.orca/orca.db`) | orca daemon |
 | Non-secret envs | DB (config store) | orca daemon |
 | Secrets | secret backend (orca-native / 1Password / bw / vaultwarden) | backend |
-| Mesh-replicated state (peer roster, trust info) | mesh CRDT | orca daemon (replicated) |
+| Mesh-replicated state (peer roster, trust info) | replicated SQLite tables, last-write-wins | orca daemon (replicated) |
 | Escrow state (DR keys, founding-peer CA) | secret backend, k-of-n distributed | gated subset of peers |
 
 Boundaries:
@@ -242,15 +249,17 @@ Boundaries:
 - Secrets never sit in the config repo — only handles do. Resolved
   values live in memory on a holder node at projection time and are
   zeroed after the write.
-- The mesh CRDT is the only state replicated by gossip; everything
-  else is per-peer-local or backend-owned.
+- Replicated tables ([`replication.md`](replication.md)) are the only state
+  synced between members; everything else is per-peer-local or backend-owned.
 - Escrow is the **only** state where a key is intentionally split
   across peers without a single owner — k-of-n unlock by design.
 
 ## See also
 
 - [`single-binary.md`](single-binary.md) — why one binary, build sequence
+- [`mesh.md`](mesh.md) — membership, PKI and transport
 - [`replication.md`](replication.md) — how replicated tables merge across the mesh
+- [`raft-store.md`](raft-store.md) — the raft-replicated store
 - [`repo-structure.md`](repo-structure.md) — directory-level map
 - [`planned/`](planned/README.md) "Cross-cutting standing rules" — dev + deploy + hard rules
 - [`install-runbook.md`](install-runbook.md) — fresh-host bootstrap
@@ -260,6 +269,6 @@ Boundaries:
 ## Host identity and system invariants
 
 - `machine_id` is set once by `host_identity::init()` and never re-derived in-process: certificates are minted with it as their CN and later compared against it, so a value that changed mid-process would break that comparison. Reading it before `init()` panics by design; `try_machine_id()` is the degrading variant. The display hostname, by contrast, self-heals from the OS on a cache miss.
-- Restarting an OpenRC service that is in the `crashed` state requires `rc-service <name> zap` before `start`; a plain `start` reports "already started" and leaves it crashed. `system.service.restart` encodes this.
+- Restarting an OpenRC service that is in the `crashed` state requires `rc-service <name> zap` before `start`; a plain `start` reports "already started" and leaves it crashed. Service restart encodes this.
 - Container detection checks container signals before DMI (inside a container DMI describes the host). An lxcfs mount over `/proc` marks an LXC guest even when cgroup v2 hides `/lxc/` and Alpine writes no `/run/systemd/container`; a Proxmox host mounts lxcfs at `/var/lib/lxcfs`, never over `/proc`.
 - Container reconcile is gated by the host remediation policy: `auto_fix` acts silently, `auto_fix_notify` acts and raises a notification, and `notify` (the default) reconciles read-only and never restarts a container.
