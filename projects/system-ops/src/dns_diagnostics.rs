@@ -2,9 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Result, anyhow};
 use contract::BoxFuture;
-use contract::diagnostics::{
-    DiagnoseArgs, DiagnosticsProvider, Finding, RepairArgs, RepairOutcome, Severity,
-};
+use contract::diagnostics::{DiagnoseArgs, DiagnosticsProvider, Finding, Severity};
 
 pub const PROVIDER_NAME: &str = "dns-resolver";
 
@@ -89,12 +87,13 @@ fn finding_for(
         None => format!("{hostname}: resolv.conf doesn't have the internal search domain"),
     };
     Some(Finding {
-        id: format!("dns-resolver-drift::{hostname}"),
-        provider: PROVIDER_NAME.to_owned(),
+        source: PROVIDER_NAME.to_owned(),
+        kind: "dns-resolver-drift".to_owned(),
+        subject: hostname.to_owned(),
         severity: Severity::Warn,
-        title,
+        cause: title,
         detail,
-        repair: None,
+        remediation: None,
     })
 }
 
@@ -137,16 +136,6 @@ impl DiagnosticsProvider for DnsDiagnostics {
             )
             .into_iter()
             .collect())
-        })
-    }
-
-    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
-        Box::pin(async move {
-            Err(anyhow!(
-                "{PROVIDER_NAME} has no automatic repair for {:?} yet: fixing resolv.conf \
-                 is a separate follow-up",
-                args.repair_id
-            ))
         })
     }
 }
@@ -210,10 +199,13 @@ domain example.com
     fn public_resolvers_are_flagged() {
         let drift = parse(PUBLIC_RESOLVERS, Some(NS), DOMAIN);
         let f = finding_for(&drift, "falko", Some(NS), DOMAIN).expect("must report");
-        assert_eq!(f.id, "dns-resolver-drift::falko");
+        assert_eq!(
+            (f.kind.as_str(), f.subject.as_str()),
+            ("dns-resolver-drift", "falko")
+        );
         assert_eq!(f.severity, Severity::Warn);
         assert!(f.detail.contains("1.1.1.1"));
-        assert!(f.repair.is_none());
+        assert!(f.remediation.is_none());
     }
 
     #[test]
@@ -286,17 +278,5 @@ domain example.com
             .filter(|p| p.name() == PROVIDER_NAME)
             .count();
         assert_eq!(n, 1, "re-register must replace, not duplicate");
-    }
-
-    #[tokio::test]
-    async fn repair_is_an_honest_error_not_a_fake_success() {
-        let r = DnsDiagnostics::from_env(&contract::config::OrcaEnv::default())
-            .repair(RepairArgs {
-                provider: PROVIDER_NAME.to_owned(),
-                repair_id: "dns-resolver-drift::falko".to_owned(),
-                confirm: true,
-            })
-            .await;
-        assert!(r.is_err(), "no repair path implemented yet");
     }
 }

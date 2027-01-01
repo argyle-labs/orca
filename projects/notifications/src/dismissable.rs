@@ -1,5 +1,4 @@
 use anyhow::Result;
-use contract::unit::UnitId;
 use db::table::{SqlValue, Table};
 use utils::id::Id;
 use utils::time::Timestamp;
@@ -54,28 +53,21 @@ pub enum State {
     Dismissed,
     #[orca(description = "\"Ignore permanently\" — a later re-raise is a no-op.")]
     Suppressed,
+    #[orca(description = "Its condition cleared. A later re-raise reactivates it.")]
+    Resolved,
 }
 
 #[orca::object(
     omit_empty,
     eq,
     default,
-    description = "How to fix an alert: a URL to follow, a diagnostics repair, or an action on a unit."
+    description = "How to fix an alert: a page to follow and the remediation orca can plan and apply."
 )]
 pub struct Fix {
     #[orca(optional)]
     pub url: Option<WebUrl>,
-    #[orca(
-        optional,
-        description = "The diagnostics provider that owns the repair."
-    )]
-    pub provider: Option<String>,
-    #[orca(optional, description = "The provider's repair to run.")]
-    pub repair_id: Option<String>,
-    #[orca(optional, description = "The unit the action runs on.")]
-    pub unit: Option<UnitId>,
-    #[orca(optional, description = "The unit action to run.")]
-    pub action: Option<String>,
+    #[orca(optional)]
+    pub remediation: Option<contract::Remediation>,
 }
 
 db::json_column!(Fix);
@@ -101,6 +93,10 @@ pub struct Notification {
         description = "Where it came from, e.g. `unraid@<host>`."
     )]
     pub source: String,
+    #[orca(filter, description = "What is wrong, stable within its source.")]
+    pub kind: String,
+    #[orca(filter, search, description = "What it is wrong with.")]
+    pub subject: String,
     #[orca(
         optional,
         description = "The source's own id, used to dismiss it at the source."
@@ -147,6 +143,12 @@ pub struct RaiseInput {
     pub key: String,
     #[arg(long)]
     pub source: String,
+    #[arg(long, default_value = "")]
+    #[orca(default)]
+    pub kind: String,
+    #[arg(long, default_value = "")]
+    #[orca(default)]
+    pub subject: String,
     #[arg(long)]
     #[orca(optional)]
     pub source_ref: Option<String>,
@@ -172,9 +174,15 @@ pub struct RaiseInput {
     args,
     copy,
     default,
-    description = "Dismiss, suppress or reactivate an alert."
+    description = "Dismiss, suppress or reactivate an alert, or plan its remediation."
 )]
 pub struct AlertChanges {
+    #[arg(long)]
+    #[orca(
+        default,
+        description = "Plan the alert's automatic remediation; apply the returned plan with `activities.patch`."
+    )]
+    pub remediate: bool,
     #[arg(long)]
     #[orca(
         optional,
@@ -204,6 +212,8 @@ pub fn raise(input: &RaiseInput) -> Result<Notification> {
         id: existing.as_ref().map_or_else(Id::mint, |n| n.id.clone()),
         key: input.key.clone(),
         source: input.source.clone(),
+        kind: input.kind.clone(),
+        subject: input.subject.clone(),
         source_ref: input.source_ref.clone(),
         severity: input.severity,
         actionable: input.actionable,
@@ -232,6 +242,10 @@ pub fn set_state(key: &str, state: State) -> Result<Option<Notification>> {
     })
 }
 
+pub fn resolve(key: &str) -> Result<Option<Notification>> {
+    set_state(key, State::Resolved)
+}
+
 pub fn dismiss(key: &str) -> Result<Option<Notification>> {
     set_state(key, State::Dismissed)
 }
@@ -253,6 +267,11 @@ pub fn list(filter: &AlertFilter) -> Result<Vec<Notification>> {
 }
 
 pub const AUDIT_SOURCE: &str = "diagnostics:";
+
+#[must_use]
+pub fn finding_key(source: &str, kind: &str, subject: &str) -> String {
+    format!("{AUDIT_SOURCE}{source}:{kind}:{subject}")
+}
 
 pub const AUDITS_TABLE: &str = <Notification as db::table::TableRow>::TABLE;
 
@@ -286,7 +305,7 @@ impl OpenAudits {
             .iter()
             .filter(|n| {
                 let provider = n.source.strip_prefix(AUDIT_SOURCE).unwrap_or_default();
-                n.source_ref.as_deref().is_some_and(|id| keyed(provider, id))
+                keyed(provider, &n.subject)
             })
             .map(|n| contract::api::Finding {
                 id: n.key.clone(),
@@ -294,7 +313,11 @@ impl OpenAudits {
                     .body
                     .as_ref()
                     .map_or_else(|| n.title.clone(), |body| format!("{}: {body}", n.title)),
-                remediation: vec![
+                remediation: n
+                    .fix
+                    .as_ref()
+                    .and_then(|f| f.remediation.clone())
+                    .map_or_else(|| vec![
                     contract::ManualSteps::new(n.title.clone())
                         .step(
                             "Resolve it",
@@ -304,7 +327,7 @@ impl OpenAudits {
                             ),
                         )
                         .into(),
-                ],
+                ], |r| vec![r]),
                 dismissed: false,
             })
             .collect();
@@ -324,6 +347,8 @@ mod tests {
         RaiseInput {
             key: key.into(),
             source: "test".into(),
+            kind: String::new(),
+            subject: String::new(),
             source_ref: None,
             severity: sev,
             actionable,
@@ -347,11 +372,11 @@ mod tests {
         in_db(|| {
             let mut open = input("diag:p:share-a", Severity::Warn, false);
             open.source = format!("{AUDIT_SOURCE}p");
-            open.source_ref = Some("share-a".into());
+            open.subject = "share-a".into();
             raise(&open).unwrap();
             let mut cleared = open;
             cleared.key = "diag:p:share-b".into();
-            cleared.source_ref = Some("share-b".into());
+            cleared.subject = "share-b".into();
             raise(&cleared).unwrap();
             dismiss("diag:p:share-b").unwrap();
             let audits = OpenAudits::load(&["p"]).unwrap();
@@ -416,14 +441,18 @@ mod tests {
         in_db(|| {
             let mut with_fix = input("f", Severity::Error, true);
             with_fix.fix = Some(Fix {
-                provider: Some("proxmox".into()),
-                repair_id: Some("install-qemu-guest-agent".into()),
+                remediation: Some(contract::Remediation::Automatic {
+                    tool: "units.patch".into(),
+                    args: serde_json::json!({ "action": "install-qemu-guest-agent" }).into(),
+                }),
                 url: Some("https://example.invalid/docs".parse().unwrap()),
-                ..Fix::default()
             });
             raise(&with_fix).unwrap();
             let fix = get("f").unwrap().unwrap().fix.unwrap();
-            assert_eq!(fix.repair_id.as_deref(), Some("install-qemu-guest-agent"));
+            assert!(matches!(
+                fix.remediation,
+                Some(contract::Remediation::Automatic { ref tool, .. }) if tool == "units.patch"
+            ));
             let mut empty = input("e", Severity::Info, false);
             empty.fix = Some(Fix::default());
             raise(&empty).unwrap();
@@ -450,6 +479,52 @@ mod tests {
             })
             .unwrap();
             assert_eq!(user[0].key, "usr");
+        });
+    }
+
+    #[test]
+    fn a_resolved_finding_reopens_in_place_on_reraise() {
+        in_db(|| {
+            let mut f = input(&finding_key("p", "write-denied", "a"), Severity::Warn, true);
+            f.kind = "write-denied".into();
+            f.subject = "a".into();
+            let first = raise(&f).unwrap();
+            let resolved = resolve(&f.key).unwrap().unwrap();
+            assert_eq!(resolved.state, State::Resolved);
+            assert_eq!(resolved.id, first.id);
+            let reopened = raise(&f).unwrap();
+            assert_eq!(reopened.state, State::Active);
+            assert_eq!(reopened.id, first.id);
+            assert_eq!(reopened.subject, "a");
+            assert_eq!(list(&AlertFilter::default()).unwrap().len(), 1);
+        });
+    }
+
+    #[test]
+    fn an_open_finding_carries_its_remediation_into_health() {
+        in_db(|| {
+            let mut f = input("diag:p:k:s", Severity::Warn, true);
+            f.source = format!("{AUDIT_SOURCE}p");
+            f.subject = "s".into();
+            f.fix = Some(Fix {
+                url: None,
+                remediation: Some(contract::Remediation::Automatic {
+                    tool: "shares.patch".into(),
+                    args: serde_json::json!({ "id": "s" }).into(),
+                }),
+            });
+            raise(&f).unwrap();
+            let health = OpenAudits::load(&["p"]).unwrap().health(
+                contract::api::Health {
+                    state: contract::api::HealthState::Ok,
+                    findings: Vec::new(),
+                },
+                |_, id| id == "s",
+            );
+            assert!(matches!(
+                health.findings[0].remediation[..],
+                [contract::Remediation::Automatic { .. }]
+            ));
         });
     }
 

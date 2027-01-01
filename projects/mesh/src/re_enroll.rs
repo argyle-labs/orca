@@ -153,12 +153,17 @@ fn audit(conn: &Connection, system_id: &str, key_fp: &str, now: i64) -> Result<(
     let input = RaiseInput {
         key: format!("{SPIKE_KEY_PREFIX}:{system_id}"),
         source: NOTIFY_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: system_id.to_owned(),
         source_ref: Some(system_id.to_owned()),
         severity: Severity::Error,
         actionable: true,
         fix: Some(notifications::dismissable::Fix {
-            action: Some("systems.delete".to_owned()),
-            ..Default::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: "systems.delete".to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: format!("{system_id} re-enrolled {recent} times in the last hour"),
         body: Some(format!(

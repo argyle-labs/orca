@@ -121,6 +121,8 @@ fn raise_notification(dry_run: bool, summary: &[String]) {
     let input = RaiseInput {
         key: NOTIFY_KEY.to_owned(),
         source: NOTIFY_SOURCE.to_owned(),
+        kind: String::new(),
+        subject: String::new(),
         source_ref: None,
         severity: Severity::Warn,
         actionable: dry_run,

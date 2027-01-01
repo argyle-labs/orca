@@ -17,10 +17,7 @@ const fn map_severity(s: SourceSeverity) -> NotifySeverity {
 fn map_fix(f: FixLink) -> Fix {
     Fix {
         url: f.url.and_then(|u| u.parse().ok()),
-        provider: f.provider,
-        repair_id: f.repair_id,
-        unit: f.unit.as_deref().and_then(contract::unit::UnitId::of_path),
-        action: f.action,
+        remediation: f.remediation,
     }
 }
 
@@ -32,6 +29,8 @@ fn raise_input_for(source: &str, ing: Ingested) -> RaiseInput {
     RaiseInput {
         key: ingest_key(source, &ing.source_ref),
         source: source.to_owned(),
+        kind: String::new(),
+        subject: ing.source_ref.clone(),
         source_ref: Some(ing.source_ref),
         severity: map_severity(ing.severity),
         actionable: ing.actionable,

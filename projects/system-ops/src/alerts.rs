@@ -8,6 +8,7 @@ use notifications::dismissable::{
 };
 use utils::BoxFuture;
 use utils::id::Id;
+use utils::json::JsonRpcValue;
 
 #[orca::object(plain, resource = "alerts", verbs(list, get, create, patch))]
 #[derive(Debug, Clone, Copy)]
@@ -103,6 +104,9 @@ impl Resource for Alerts {
     ) -> BoxFuture<'_, Result<Mutation<Notification>>> {
         Box::pin(async move {
             let current = by_id(&key.id)?;
+            if changes.remediate {
+                return plan_remediation(&current, ctx).await;
+            }
             let Some(state) = changes.state else {
                 return Ok(Mutation::Applied { value: current });
             };
@@ -129,5 +133,37 @@ const fn state_word(state: State) -> &'static str {
         State::Active => "reactivated",
         State::Dismissed => "dismissed",
         State::Suppressed => "suppressed",
+        State::Resolved => "resolved",
     }
+}
+
+async fn plan_remediation(n: &Notification, ctx: &ToolCtx) -> Result<Mutation<Notification>> {
+    let Some(contract::Remediation::Automatic { tool, args }) =
+        n.fix.as_ref().and_then(|f| f.remediation.as_ref())
+    else {
+        return Err(OrcaError::conflict(format!(
+            "alert `{}` has no automatic remediation to plan",
+            n.key
+        ))
+        .into());
+    };
+    let mut args: JsonRpcValue = args.0.clone();
+    if !args.is_object() {
+        args = JsonRpcValue::Object(serde_json::Map::new());
+    }
+    if let Some(obj) = args.as_object_mut() {
+        obj.insert(
+            contract::plan::DRY_RUN_FIELD.to_owned(),
+            JsonRpcValue::Bool(true),
+        );
+    }
+    let planned = dispatch::dispatch(tool, args, ctx).await?;
+    let plan: contract::plan::ExecutionPlan = serde_json::from_value(planned).map_err(|e| {
+        OrcaError::internal(format!(
+            "{tool}: planning the remediation returned no plan: {e}"
+        ))
+    })?;
+    Ok(Mutation::Plan {
+        plan: Box::new(plan),
+    })
 }

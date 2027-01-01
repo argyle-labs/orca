@@ -95,12 +95,17 @@ fn raise(problem: ReconcileProblem, s: &MeshInstance) -> Result<()> {
     notifications::dismissable::raise(&RaiseInput {
         key: key(problem, s),
         source: SOURCE.to_owned(),
+        kind: String::new(),
+        subject: s.id.clone(),
         source_ref: Some(s.id.clone()),
         severity: Severity::Warn,
         actionable: true,
         fix: Some(Fix {
-            action: Some(problem.action().to_owned()),
-            ..Fix::default()
+            url: None,
+            remediation: Some(contract::Remediation::Automatic {
+                tool: problem.action().to_owned(),
+                args: contract::JsonAny::default(),
+            }),
         }),
         title: problem.title(s),
         body: Some(problem.cause(s)),

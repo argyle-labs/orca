@@ -388,21 +388,17 @@ fn audit_findings() -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::di
             .findings
             .into_iter()
             .map(|f| contract::diagnostics::Finding {
-                id: format!(
-                    "{}:{}:{}",
-                    f.kind,
-                    f.principal,
-                    f.source.clone().unwrap_or_default()
-                ),
-                provider: AUDIT.to_owned(),
+                source: AUDIT.to_owned(),
+                kind: f.kind.clone(),
+                subject: format!("{}:{}", f.principal, f.source.clone().unwrap_or_default()),
                 severity: match f.severity.as_str() {
                     "high" => contract::diagnostics::Severity::Crit,
                     "medium" => contract::diagnostics::Severity::Warn,
                     _ => contract::diagnostics::Severity::Info,
                 },
-                title: format!("{} grant for {}", f.kind, f.principal),
+                cause: format!("{} grant for {}", f.kind, f.principal),
                 detail: f.detail,
-                repair: None,
+                remediation: None,
             })
             .collect())
     })
