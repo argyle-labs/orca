@@ -149,6 +149,10 @@ impl<R: TableRow> Table<R> {
         in_transaction(|tx| tx.replace_matching(columns, rows))
     }
 
+    pub fn overwrite(row: &R) -> Result<bool> {
+        in_transaction(|tx| tx.overwrite(row))
+    }
+
     pub fn upsert(row: &R) -> Result<()> {
         in_transaction(|tx| tx.upsert(row))
     }
@@ -197,6 +201,24 @@ impl Tx<'_> {
         self.0
             .execute(&insert_sql::<R>(), params_from_iter(row.written()?))?;
         Ok(())
+    }
+
+    pub fn overwrite<R: TableRow>(&self, row: &R) -> Result<bool> {
+        let sets = R::WRITTEN
+            .iter()
+            .enumerate()
+            .map(|(i, c)| format!("{c} = ?{}", i + 1))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "UPDATE {} SET {sets} WHERE {} = ?{}",
+            R::TABLE,
+            R::KEY,
+            R::WRITTEN.len() + 1
+        );
+        let mut values = row.written()?;
+        values.push(row.key()?);
+        Ok(self.0.execute(&sql, params_from_iter(values))? > 0)
     }
 
     pub fn replace_matching<R: TableRow>(

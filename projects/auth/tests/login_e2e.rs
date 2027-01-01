@@ -66,6 +66,9 @@ async fn login(h: &Fixture, username: &str, password: &str) -> anyhow::Result<Or
             code: None,
             code_verifier: None,
             insecure_ok: false,
+            phase: None,
+            ceremony: None,
+            credential: None,
         },
         &make_ctx(h),
     )
@@ -191,6 +194,7 @@ async fn host_sign_in_is_refused_from_another_machine() {
         tls: true,
         forwarded_for: Vec::new(),
         session_id: None,
+        host: None,
     });
     let err = OrcaSession::create(
         SessionDraft {
@@ -205,6 +209,9 @@ async fn host_sign_in_is_refused_from_another_machine() {
             code: None,
             code_verifier: None,
             insecure_ok: false,
+            phase: None,
+            ceremony: None,
+            credential: None,
         },
         &ctx,
     )

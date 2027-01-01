@@ -39,6 +39,7 @@ Every sign-in is `POST /v1/sessions`, chosen by `kind`:
 | `native` | `username`, `password` and the PKCE request | the `redirect` with a one-time code |
 | `code` | `code`, `codeVerifier`, `redirectUri` | the session with its Bearer `token` |
 | `host` | `username`, `password` | the session; writes `$ORCA_HOME/session`. Loopback only, unless `auth.local_login_enabled=false` |
+| `passkey` | `phase: begin`, then `phase: finish`, `ceremony`, `credential` | `begin`: the `challenge`, user fields empty; `finish`: the session, and sets the cookie |
 
 `GET /v1/sessions/current` reads the caller's session. `PATCH
 /v1/sessions/current` sets the active `profile`.
@@ -80,6 +81,7 @@ cookie:
 | --- | --- |
 | `totp` | `code` from an authenticator app |
 | `recovery_code` | one recovery `code`; it is spent |
+| `passkey` | a [passkey](#passkeys) ceremony: `phase: begin`, then `phase: finish` with `ceremony` and `credential`; it also counts as a step-up |
 
 Each proof stays fresh on that session for 5 minutes. A sub-resource
 declared `step_up(...)` or `second_factor(...)` refuses with `403` without
@@ -95,8 +97,6 @@ A user manages their own factors after a step-up:
 * The first factor enrolled returns 10 recovery codes, once. They are stored
   as argon2 hashes and each works once. `POST /v1/users/{id}/recovery_codes`
   replaces the whole set at once.
-
-Passkeys are not yet supported; see [dev/passkeys.md](dev/passkeys.md).
 
 ### TOTP re-enrolment
 
@@ -118,6 +118,37 @@ factor: `optional`, `required_for_admins` (the default) or
 second factor for every step-up; a covered user without one sees
 `secondFactorEnrollment: "required"` on `GET /v1/sessions/current`.
 `POST /v1/sessions/current/password` changes the password.
+
+## Passkeys
+
+Passkeys (WebAuthn) are discoverable credentials with user verification
+required. orca runs the WebAuthn L3 §7.1/§7.2 relying-party checks itself:
+client data `type`, the one-time challenge (constant time), an allowed
+origin and no `crossOrigin`; the rpIdHash, UP and UV flags, BE/BS; a
+signature over authData‖SHA-256(clientDataJSON) with an ES256 or EdDSA key;
+and a signature counter that must grow unless both counts are 0. Attestation
+is `none` or `packed` self-attestation; `x5c` is refused.
+
+| Call | Body |
+| --- | --- |
+| `GET /v1/users/{id}/passkeys` | the caller's own passkeys |
+| `POST /v1/users/{id}/passkeys` | `action: register`, `phase: begin` (`name?`, at most 64) then `phase: finish`, `ceremony`, `credential`; or `action: delete`, `passkeyId` |
+| `POST /v1/sessions` | `kind: passkey`: a passwordless sign-in |
+| `POST /v1/sessions/current/second_factor` | `method: passkey`, `phase: begin` / `finish` |
+
+* `begin` returns `challenge: {ceremony, options}`; pass `options` as
+  `publicKey` to `navigator.credentials.create/get` and send
+  `credential.toJSON()` back with `finish`.
+* Ceremonies are replicated rows (`webauthn_ceremonies`), so any member can
+  finish one. Each lives 5 minutes, is taken once, is bound to the user who
+  began it, and at most 1024 are open.
+* Passkeys are replicated rows in `user_passkeys`, keyed by credential id,
+  unique across users. The user handle is the user id.
+* `users/{id}/passkeys` is only for its own user, after a step-up. A passkey
+  second factor also counts as a step-up.
+* The relying party is `settings.webauthnRpId` and `settings.webauthnOrigin`
+  (comma-separated), set by a `super-admin`. Unset, the origin is
+  `https://<Host>`, `http` only from loopback, and the id is its host.
 
 ## Browser hand-off (code + PKCE)
 

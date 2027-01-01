@@ -50,7 +50,7 @@ impl SecondFactorPolicy {
     }
 }
 
-fn active_key(user_id: &str) -> String {
+pub(crate) fn active_key(user_id: &str) -> String {
     format!("auth.totp.{user_id}")
 }
 

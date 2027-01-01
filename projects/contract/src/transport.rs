@@ -13,6 +13,7 @@ pub struct CallerTransport {
     pub tls: bool,
     pub forwarded_for: Vec<String>,
     pub session_id: Option<String>,
+    pub host: Option<String>,
 }
 
 #[derive(Debug, Clone, Default)]

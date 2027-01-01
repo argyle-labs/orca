@@ -42,7 +42,7 @@ static SECOND_FACTOR_FAILURES: LazyLock<InviteThrottle> = LazyLock::new(InviteTh
     copy,
     eq,
     rename_all = "snake_case",
-    description = "How a session is signed in: `web` sets the browser cookie, `client` returns a Bearer token for a named client, `native` returns the one-time-code redirect of a native sign-in, `code` redeems that code with the PKCE verifier, and `host` writes this host's CLI session."
+    description = "How a session is signed in: `web` sets the browser cookie, `client` returns a Bearer token for a named client, `native` returns the one-time-code redirect of a native sign-in, `code` redeems that code with the PKCE verifier, `host` writes this host's CLI session, and `passkey` signs in with a passkey and sets the browser cookie."
 )]
 pub enum SessionKind {
     Web,
@@ -50,6 +50,7 @@ pub enum SessionKind {
     Native,
     Code,
     Host,
+    Passkey,
 }
 
 #[orca::object(
@@ -93,6 +94,11 @@ pub struct OrcaSession {
     pub profile: Option<String>,
     #[orca(default)]
     pub second_factor_enrollment: SecondFactorEnrollment,
+    #[orca(
+        optional,
+        description = "A `passkey` sign-in's `begin`: the ceremony to finish; the user fields are empty."
+    )]
+    pub challenge: Option<crate::passkeys::PasskeyChallenge>,
 }
 
 #[orca::object(
@@ -123,7 +129,7 @@ pub struct SessionKey {
     args,
     no_debug,
     no_default,
-    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`."
+    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`; `passkey` takes `phase`, and on `finish` `ceremony` and `credential`."
 )]
 pub struct SessionDraft {
     #[arg(long, value_enum)]
@@ -173,6 +179,18 @@ pub struct SessionDraft {
         description = "Sign in over plain http after the user accepts the warning."
     )]
     pub insecure_ok: bool,
+    #[arg(long, value_enum)]
+    #[orca(optional, description = "A `passkey` sign-in's phase.")]
+    pub phase: Option<crate::passkeys::PasskeyPhase>,
+    #[arg(long)]
+    #[orca(optional, description = "The ceremony `begin` returned.")]
+    pub ceremony: Option<String>,
+    #[arg(long, value_parser = contract::api::parse_json::<crate::passkeys::PasskeyCredential>)]
+    #[orca(
+        optional,
+        description = "The browser's reply to `navigator.credentials.get`."
+    )]
+    pub credential: Option<crate::passkeys::PasskeyCredential>,
 }
 
 impl std::fmt::Debug for SessionDraft {
@@ -223,18 +241,19 @@ impl std::fmt::Debug for SessionProof {
     copy,
     eq,
     rename_all = "snake_case",
-    description = "How a second factor is proven. `totp` takes an authenticator code; `recovery_code` spends one recovery code."
+    description = "How a second factor is proven. `totp` takes an authenticator code; `recovery_code` spends one recovery code; `passkey` runs a passkey ceremony, which also counts as a step-up."
 )]
 pub enum SecondFactorMethod {
     Totp,
     RecoveryCode,
+    Passkey,
 }
 
 #[orca::object(
     args,
     no_debug,
     no_default,
-    description = "A second-factor proof: a `code` for its `method`."
+    description = "A second-factor proof by `method`: a `code` for `totp` and `recovery_code`, or a passkey `phase` with, on `finish`, `ceremony` and `credential`."
 )]
 pub struct SecondFactorProof {
     #[arg(long, value_enum)]
@@ -246,6 +265,15 @@ pub struct SecondFactorProof {
     )]
     #[schemars(extend("x-orca-secret" = true))]
     pub code: Option<String>,
+    #[arg(long, value_enum)]
+    #[orca(optional)]
+    pub phase: Option<crate::passkeys::PasskeyPhase>,
+    #[arg(long)]
+    #[orca(optional)]
+    pub ceremony: Option<String>,
+    #[arg(long, value_parser = contract::api::parse_json::<crate::passkeys::PasskeyCredential>)]
+    #[orca(optional)]
+    pub credential: Option<crate::passkeys::PasskeyCredential>,
 }
 
 impl std::fmt::Debug for SecondFactorProof {
@@ -253,7 +281,7 @@ impl std::fmt::Debug for SecondFactorProof {
         f.debug_struct("SecondFactorProof")
             .field("method", &self.method)
             .field("code", &self.code.as_ref().map(|_| "<redacted>"))
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -288,9 +316,15 @@ pub struct SessionStepUp {
     pub fresh_until: String,
 }
 
-#[orca::object(description = "A fresh second factor on the session and when it lapses.")]
+#[orca::object(
+    omit_empty,
+    description = "A fresh second factor on the session and when it lapses, or a passkey `begin`'s challenge."
+)]
 pub struct SessionSecondFactor {
-    pub fresh_until: String,
+    #[orca(optional)]
+    pub fresh_until: Option<String>,
+    #[orca(optional)]
+    pub challenge: Option<crate::passkeys::PasskeyChallenge>,
 }
 
 #[orca::object(copy, description = "The password was changed.")]
@@ -415,6 +449,7 @@ fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Result<OrcaSes
         redirect: None,
         profile: None,
         second_factor_enrollment: SecondFactorEnrollment::Settled,
+        challenge: None,
     })
 }
 
@@ -669,6 +704,9 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     if draft.kind == SessionKind::Code {
         return redeem_code(&conn, ctx, draft, transport);
     }
+    if draft.kind == SessionKind::Passkey {
+        return passkey_sign_in(&conn, ctx, draft, transport);
+    }
     if draft
         .client
         .as_deref()
@@ -718,7 +756,69 @@ fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
             session.redirect = Some(location);
             Ok(session)
         }
-        SessionKind::Code => Err(OrcaError::internal("a code exchange is redeemed above").into()),
+        SessionKind::Code | SessionKind::Passkey => {
+            Err(OrcaError::internal("this sign-in is handled above").into())
+        }
+    }
+}
+
+fn passkey_sign_in(
+    conn: &db::Conn,
+    ctx: &ToolCtx,
+    draft: &SessionDraft,
+    transport: LoginTransport,
+) -> anyhow::Result<OrcaSession> {
+    use crate::passkeys::{self, PasskeyPhase, store::CeremonyKind};
+    match draft.phase {
+        Some(PasskeyPhase::Begin) => {
+            let mut session = signed_in(
+                SessionKind::Passkey,
+                SessionUser {
+                    user_id: "",
+                    username: "",
+                    role: RoleName::Any.as_str(),
+                },
+            )?;
+            session.challenge = Some(passkeys::begin_assertion(CeremonyKind::SignIn, "", ctx)?);
+            ctx.reply_header("cache-control", "no-store".to_owned());
+            Ok(session)
+        }
+        Some(PasskeyPhase::Finish) => {
+            let ip = client_key(conn, ctx);
+            let row = match passkeys::finish_assertion(
+                CeremonyKind::SignIn,
+                "",
+                draft.ceremony.as_deref(),
+                draft.credential.as_ref(),
+            ) {
+                Ok(row) => row,
+                Err(e) => {
+                    tracing::warn!(ip = %ip, error = %e, "passkey signin failed");
+                    failure_counted(&passkeys::PASSKEY_FAILURES, &ip, ctx)?;
+                    return Err(e);
+                }
+            };
+            let user = identities::users::find_by_id(conn, &row.user_id)?
+                .filter(|u| !u.disabled)
+                .ok_or_else(|| OrcaError::unauthorized("that passkey is not registered"))?;
+            tracing::info!(ip = %ip, username = %user.username, user_id = %user.id, "passkey signin ok");
+            let mut session = start_web_session(
+                conn,
+                ctx,
+                SessionUser {
+                    user_id: &user.id,
+                    username: &user.username,
+                    role: &user.role,
+                },
+                transport.insecure(),
+            )?;
+            session.kind = SessionKind::Passkey;
+            Ok(session)
+        }
+        None => Err(OrcaError::invalid_field(
+            "phase",
+            "give `begin` or `finish`",
+        )),
     }
 }
 
@@ -1062,6 +1162,7 @@ fn code_accepted(user_id: &str, body: &SecondFactorProof) -> anyhow::Result<bool
             crate::second_factor::totp_accepted(&db::open_default()?, user_id, code_of(body)?)
         }
         SecondFactorMethod::RecoveryCode => crate::recovery_codes::redeem(user_id, code_of(body)?),
+        SecondFactorMethod::Passkey => Ok(false),
     }
 }
 
@@ -1098,6 +1199,9 @@ impl SubResource for SessionSecondFactor {
     ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let (sid, caller) = session_for_action(ctx, &key)?;
+            if body.method == SecondFactorMethod::Passkey {
+                return passkey_second_factor(&sid, &caller, &body, ctx);
+            }
             let method = body.method;
             match second_factor_proven(&SECOND_FACTOR_FAILURES, &caller.user_id, ctx, || {
                 code_accepted(&caller.user_id, &body)
@@ -1106,7 +1210,10 @@ impl SubResource for SessionSecondFactor {
                     let fresh_until = mark_fresh(&sid, proven);
                     tracing::info!(target: "audit", user_id = %caller.user_id, method = ?method, "session second factor verified");
                     Ok(Mutation::Applied {
-                        value: Self { fresh_until },
+                        value: Self {
+                            fresh_until: Some(fresh_until),
+                            challenge: None,
+                        },
                     })
                 }
                 Err(e) => {
@@ -1116,6 +1223,52 @@ impl SubResource for SessionSecondFactor {
             }
         })
     }
+}
+
+fn passkey_second_factor(
+    sid: &str,
+    caller: &contract::CallerIdentity,
+    body: &SecondFactorProof,
+    ctx: &ToolCtx,
+) -> anyhow::Result<Mutation<SessionSecondFactor>> {
+    use crate::passkeys::{self, PasskeyPhase, store::CeremonyKind};
+    let value = match body.phase {
+        Some(PasskeyPhase::Begin) => SessionSecondFactor {
+            fresh_until: None,
+            challenge: Some(passkeys::begin_assertion(
+                CeremonyKind::Assert,
+                &caller.user_id,
+                ctx,
+            )?),
+        },
+        Some(PasskeyPhase::Finish) => {
+            passkeys::finish_assertion(
+                CeremonyKind::Assert,
+                &caller.user_id,
+                body.ceremony.as_deref(),
+                body.credential.as_ref(),
+            )?;
+            mark_fresh(
+                sid,
+                Proven::Password {
+                    needs_second_factor: false,
+                },
+            );
+            let fresh_until = mark_fresh(sid, Proven::SecondFactor);
+            tracing::info!(target: "audit", user_id = %caller.user_id, "session passkey verified");
+            SessionSecondFactor {
+                fresh_until: Some(fresh_until),
+                challenge: None,
+            }
+        }
+        None => {
+            return Err(OrcaError::invalid_field(
+                "phase",
+                "give `begin` or `finish`",
+            ));
+        }
+    };
+    Ok(Mutation::Applied { value })
 }
 
 impl SubResource for SessionPassword {

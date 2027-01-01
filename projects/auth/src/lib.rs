@@ -6,6 +6,7 @@ pub mod client_addr;
 pub mod credential_generation;
 pub mod invites;
 pub mod native_signin;
+pub mod passkeys;
 pub mod profiles;
 pub mod recovery_codes;
 pub mod second_factor;

@@ -10,6 +10,7 @@ name = "auth"
 path = "src/lib.rs"
 
 [dependencies]
+subtle = { workspace = true }
 orca = { workspace = true }
 tool-registry = { workspace = true }
 inventory = { workspace = true }
@@ -35,6 +36,11 @@ sha2 = { workspace = true }
 totp-rs = { workspace = true }
 rusqlite = { workspace = true }
 argon2 = { workspace = true }
+p256 = { workspace = true }
+ed25519-dalek = { workspace = true }
+passkey-types = { workspace = true }
+coset = { workspace = true }
+ciborium = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]

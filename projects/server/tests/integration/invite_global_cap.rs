@@ -13,6 +13,7 @@ fn ctx_from(last: u8, home: &std::path::Path) -> ToolCtx {
         tls: true,
         forwarded_for: Vec::new(),
         session_id: None,
+        host: None,
     });
     ctx.register_service(ReplyHeaders::default());
     ctx

@@ -172,6 +172,11 @@ fn request_ctx(
             tls: request.tls.is_some(),
             forwarded_for: forwarded_for(&request.headers),
             session_id,
+            host: request
+                .headers
+                .get(header::HOST)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned),
         });
     }
     let reply = ReplyHeaders::default();
