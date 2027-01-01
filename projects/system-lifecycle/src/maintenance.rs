@@ -89,6 +89,15 @@ pub fn spawn_periodic() {
     ));
     drop(periodic::spawn(
         PeriodicSpec {
+            name: crate::reconcile::SOURCE,
+            initial_delay: Duration::from_mins(2),
+            interval: Duration::from_mins(5),
+            record: Record::FailuresAndChanges,
+        },
+        periodic::boxed(crate::reconcile::tick),
+    ));
+    drop(periodic::spawn(
+        PeriodicSpec {
             name: "system.maintenance.ci_cache_prune",
             initial_delay: Duration::from_mins(2),
             interval: CI_CACHE_PRUNE_INTERVAL,

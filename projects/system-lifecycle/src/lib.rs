@@ -20,6 +20,7 @@ pub mod maintenance;
 pub mod package;
 pub mod plugin_pin;
 pub mod privilege_tools;
+pub mod reconcile;
 pub mod scheduler;
 pub mod sysadmin;
 pub mod system;
