@@ -9,7 +9,6 @@ use std::sync::LazyLock;
 use contract::api::Mutation;
 use contract::paging::{Page, PageParams};
 use contract::resource::{SubList, SubResource};
-use contract::transport::CallerTransport;
 use contract::{OrcaError, ToolCtx};
 use rand::Rng;
 use utils::BoxFuture;
@@ -25,8 +24,19 @@ const CHALLENGE_BYTES: usize = 32;
 const MAX_NAME_CHARS: usize = 64;
 const TIMEOUT_MS: u64 = 300_000;
 
+const CLIENT_BEGIN_CAP: usize = 64;
+const USER_BEGIN_CAP: usize = 32;
+const SIGN_IN_BEGIN_CAP: usize = 16;
+const BEGIN_GLOBAL_CAP: usize = 4096;
+
 pub(crate) static PASSKEY_FAILURES: LazyLock<InviteThrottle> =
     LazyLock::new(InviteThrottle::default);
+static CLIENT_BEGINS: LazyLock<InviteThrottle> =
+    LazyLock::new(|| InviteThrottle::with_limits(CLIENT_BEGIN_CAP, BEGIN_GLOBAL_CAP));
+static USER_BEGINS: LazyLock<InviteThrottle> =
+    LazyLock::new(|| InviteThrottle::with_limits(USER_BEGIN_CAP, BEGIN_GLOBAL_CAP));
+static SIGN_IN_BEGINS: LazyLock<InviteThrottle> =
+    LazyLock::new(|| InviteThrottle::with_limits(SIGN_IN_BEGIN_CAP, BEGIN_GLOBAL_CAP));
 
 #[must_use]
 pub fn origin_host(origin: &str) -> Option<&str> {
@@ -69,43 +79,57 @@ fn host_without_port(host: &str) -> &str {
     )
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ServedHost<'a> {
+    pub host: &'a str,
+    pub tls: bool,
+    pub loopback_client: bool,
+}
+
+fn configured(value: Option<String>) -> Option<String> {
+    value.map(|v| v.trim().to_owned()).filter(|v| !v.is_empty())
+}
+
+fn public_suffix(id: &str) -> bool {
+    !is_loopback_host(id) && psl::suffix_str(id).is_some_and(|suffix| suffix == id)
+}
+
 pub fn resolve(
     rp_id: Option<String>,
     origins: Option<String>,
-    transport: Option<&CallerTransport>,
+    served: Option<ServedHost<'_>>,
 ) -> anyhow::Result<RelyingParty> {
     let unset = || {
         OrcaError::invalid(
-            "passkeys need `settings.webauthnRpId` and `settings.webauthnOrigin`, or an https request",
+            "passkeys need `settings.webauthnRpId` and `settings.webauthnOrigin` outside loopback",
         )
     };
-    let host = transport.and_then(|t| t.host.as_deref());
-    let origins: Vec<String> = if let Some(list) = origins.filter(|o| !o.trim().is_empty()) {
+    let origins = configured(origins).map(|list| {
         list.split(',')
             .map(str::trim)
             .filter(|o| !o.is_empty())
             .map(str::to_owned)
-            .collect()
-    } else {
-        let (host, transport) = host.zip(transport).ok_or_else(unset)?;
-        let scheme = if transport.tls {
-            "https"
-        } else if transport.peer.ip().is_loopback() {
-            "http"
-        } else {
-            return Err(unset().into());
-        };
-        vec![format!("{scheme}://{host}")]
+            .collect::<Vec<_>>()
+    });
+    let (id, origins) = match (configured(rp_id), origins) {
+        (Some(id), Some(origins)) => (id, origins),
+        (id, origins) => {
+            let served = served
+                .filter(|s| s.loopback_client && is_loopback_host(host_without_port(s.host)))
+                .ok_or_else(unset)?;
+            let scheme = if served.tls { "https" } else { "http" };
+            (
+                id.unwrap_or_else(|| host_without_port(served.host).to_owned()),
+                origins.unwrap_or_else(|| vec![format!("{scheme}://{}", served.host)]),
+            )
+        }
     };
-    let id = match rp_id.filter(|id| !id.trim().is_empty()) {
-        Some(id) => id.trim().to_owned(),
-        None => origins
-            .first()
-            .and_then(|o| origin_host(o))
-            .or_else(|| host.map(host_without_port))
-            .ok_or_else(unset)?
-            .to_owned(),
-    };
+    if public_suffix(&id) {
+        return Err(OrcaError::invalid(format!(
+            "the WebAuthn relying party id `{id}` is a public suffix"
+        ))
+        .into());
+    }
     if let Some(bad) = origins.iter().find(|o| !valid_origin(o) || !within(o, &id)) {
         return Err(OrcaError::invalid(format!(
             "the WebAuthn origin `{bad}` is not https (or http on loopback) under `{id}`"
@@ -115,14 +139,41 @@ pub fn resolve(
     Ok(RelyingParty { id, origins })
 }
 
-fn relying_party(ctx: &ToolCtx) -> anyhow::Result<RelyingParty> {
-    let (rp_id, origins) = db::pool::Db::process().read(|c| {
+struct Request {
+    rp: RelyingParty,
+    client: String,
+}
+
+fn request(ctx: &ToolCtx) -> anyhow::Result<Request> {
+    let (rp_id, origins, trusted) = db::pool::Db::process().read(|c| {
         Ok((
             db::settings::get(c, RP_ID_SETTING)?,
             db::settings::get(c, ORIGIN_SETTING)?,
+            crate::client_addr::TrustedProxies::load(c),
         ))
     })?;
-    resolve(rp_id, origins, ctx.transport().as_ref())
+    let client = crate::signin::client_ip(ctx, &trusted).ip;
+    let transport = ctx.transport();
+    let served = transport.as_ref().and_then(|t| {
+        t.host.as_deref().map(|host| ServedHost {
+            host,
+            tls: t.tls,
+            loopback_client: client.is_loopback(),
+        })
+    });
+    Ok(Request {
+        rp: resolve(rp_id, origins, served)?,
+        client: crate::client_addr::throttle_key(client),
+    })
+}
+
+fn begin_counted(user_id: &str, client: &str, ctx: &ToolCtx) -> anyhow::Result<()> {
+    crate::signin::failure_counted(&CLIENT_BEGINS, client, ctx)?;
+    if user_id.is_empty() {
+        crate::signin::failure_counted(&SIGN_IN_BEGINS, client, ctx)
+    } else {
+        crate::signin::failure_counted(&USER_BEGINS, user_id, ctx)
+    }
 }
 
 #[orca::object(
@@ -142,11 +193,12 @@ pub enum PasskeyPhase {
     copy,
     eq,
     rename_all = "snake_case",
-    description = "`register` adds a passkey in two phases; `delete` removes one."
+    description = "`register` adds a passkey in two phases; `delete` removes one; `confirm` clears a `suspect` passkey after a step-up."
 )]
 pub enum PasskeyAction {
     Register,
     Delete,
+    Confirm,
 }
 
 #[orca::object(
@@ -274,6 +326,10 @@ pub struct UserPasskey {
     pub last_used_at: Option<String>,
     #[orca(description = "The authenticator says the passkey is synced.")]
     pub backed_up: bool,
+    #[orca(
+        description = "Its signature counter did not grow, so it may be cloned; refused until `confirm`."
+    )]
+    pub suspect: bool,
 }
 
 impl From<StoredPasskey> for UserPasskey {
@@ -284,6 +340,7 @@ impl From<StoredPasskey> for UserPasskey {
             created_at: row.created_at,
             last_used_at: row.last_used_at,
             backed_up: row.backed_up,
+            suspect: row.suspect,
         }
     }
 }
@@ -315,7 +372,7 @@ pub struct PasskeyBody {
     #[orca(optional, description = "The browser's reply; `finish` only.")]
     pub credential: Option<PasskeyCredential>,
     #[arg(long)]
-    #[orca(optional, description = "The passkey to delete.")]
+    #[orca(optional, description = "The passkey to delete or confirm.")]
     pub passkey_id: Option<String>,
 }
 
@@ -378,6 +435,10 @@ fn refused(e: verify::Refusal) -> anyhow::Error {
     OrcaError::unauthorized(e.to_string()).into()
 }
 
+pub(crate) fn refusal() -> anyhow::Error {
+    OrcaError::unauthorized("the passkey was refused").into()
+}
+
 fn owner(key: &UserKey, ctx: &ToolCtx) -> anyhow::Result<contract::CallerIdentity> {
     ctx.verified_caller()
         .filter(|c| c.user_id == key.id.as_str())
@@ -396,7 +457,8 @@ fn begin_register(
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return Err(OrcaError::invalid_field("name", "give 1-64 characters"));
     }
-    let rp = relying_party(ctx)?;
+    let Request { rp, client } = request(ctx)?;
+    begin_counted(&caller.user_id, &client, ctx)?;
     let challenge = new_challenge();
     let ceremony = store::open(NewCeremony {
         kind: CeremonyKind::Register,
@@ -507,6 +569,8 @@ fn finish_register(
         backup_eligible: registration.authenticated.backup_eligible,
         backed_up: registration.authenticated.backed_up,
         aaguid: utils::encoding::base64url_encode(&registration.credential.aaguid),
+        rp_id: ceremony.rp_id.clone(),
+        suspect: false,
         created_at: now.clone(),
         last_used_at: None,
         updated_at: now,
@@ -521,7 +585,8 @@ pub fn begin_assertion(
     user_id: &str,
     ctx: &ToolCtx,
 ) -> anyhow::Result<PasskeyChallenge> {
-    let rp = relying_party(ctx)?;
+    let Request { rp, client } = request(ctx)?;
+    begin_counted(user_id, &client, ctx)?;
     let allow: Vec<PasskeyDescriptor> = if user_id.is_empty() {
         Vec::new()
     } else {
@@ -552,13 +617,25 @@ pub fn finish_assertion(
     credential: Option<&PasskeyCredential>,
 ) -> anyhow::Result<StoredPasskey> {
     let credential = credential_of(credential)?;
-    let ceremony = store::take(ceremony_of(ceremony)?, kind, user_id)?;
-    let unknown = || OrcaError::unauthorized("that passkey is not registered");
+    let ceremony = ceremony_of(ceremony)?;
+    asserted(kind, user_id, ceremony, credential).map_err(|e| {
+        tracing::warn!(target: "audit", user_id = %user_id, error = %e, "passkey assertion refused");
+        refusal()
+    })
+}
+
+fn asserted(
+    kind: CeremonyKind,
+    user_id: &str,
+    ceremony: &str,
+    credential: &PasskeyCredential,
+) -> anyhow::Result<StoredPasskey> {
+    let ceremony = store::take(ceremony, kind, user_id)?;
     let mut row = store::get(&utils::encoding::base64url_encode(&decoded(
         "credential.rawId",
         Some(&credential.raw_id),
     )?))?
-    .ok_or_else(unknown)?;
+    .ok_or_else(|| OrcaError::unauthorized("that passkey is not registered"))?;
     let handle = decoded(
         "credential.response.userHandle",
         credential.response.user_handle.as_deref(),
@@ -571,7 +648,15 @@ pub fn finish_assertion(
         row.user_id == user_id && handle.is_none_or(|h| h.is_ok_and(|h| h == row.user_id))
     };
     if !bound {
-        return Err(unknown().into());
+        return Err(OrcaError::unauthorized("the passkey is not the user's").into());
+    }
+    if row.rp_id != ceremony.rp_id {
+        return Err(OrcaError::unauthorized("the passkey is for another relying party").into());
+    }
+    if row.suspect {
+        return Err(
+            OrcaError::unauthorized("the passkey is suspect until its owner confirms it").into(),
+        );
     }
     let rp = ceremony.relying_party();
     let challenge = decoded("ceremony", Some(&ceremony.challenge))?;
@@ -589,7 +674,7 @@ pub fn finish_assertion(
     )?;
     let key =
         CredentialKey::decode(&decoded("publicKey", Some(&row.public_key))?).map_err(refused)?;
-    let authenticated = verify::assert(
+    let verified = verify::assert(
         Expected {
             rp: &rp,
             challenge: &challenge,
@@ -601,15 +686,47 @@ pub fn finish_assertion(
             authenticator_data: &authenticator_data,
             signature: &signature,
         },
-    )
-    .map_err(refused)?;
+    );
     let now = utils::time::now_rfc3339();
+    let authenticated = match verified {
+        Err(verify::Refusal::CounterRollback) => {
+            row.suspect = true;
+            row.updated_at = now;
+            store::update(&row)?;
+            tracing::warn!(target: "audit", user_id = %row.user_id, passkey_id = %row.id, "passkey marked suspect: its signature counter did not grow");
+            return Err(refused(verify::Refusal::CounterRollback));
+        }
+        other => other.map_err(refused)?,
+    };
     row.sign_count = i64::from(authenticated.sign_count);
     row.backed_up = authenticated.backed_up;
     row.last_used_at = Some(now.clone());
     row.updated_at = now;
     store::update(&row)?;
     Ok(row)
+}
+
+fn own(passkey_id: Option<&str>, user_id: &str) -> anyhow::Result<StoredPasskey> {
+    let id = passkey_id.ok_or_else(|| OrcaError::invalid_field("passkeyId", "give the passkey"))?;
+    store::get(id)?
+        .filter(|row| row.user_id == user_id)
+        .ok_or_else(|| OrcaError::not_found("no passkey of yours has this id").into())
+}
+
+fn reconfirm(
+    passkey_id: Option<&str>,
+    user_id: &str,
+    stepped_up: bool,
+) -> anyhow::Result<UserPasskey> {
+    if !stepped_up {
+        return Err(OrcaError::forbidden("confirming a passkey needs a fresh step-up").into());
+    }
+    let mut row = own(passkey_id, user_id)?;
+    row.suspect = false;
+    row.updated_at = utils::time::now_rfc3339();
+    store::update(&row)?;
+    tracing::info!(target: "audit", user_id = %user_id, passkey_id = %row.id, "suspect passkey confirmed");
+    Ok(row.into())
 }
 
 fn act(key: &UserKey, body: &PasskeyBody, ctx: &ToolCtx) -> anyhow::Result<PasskeyChange> {
@@ -637,14 +754,16 @@ fn act(key: &UserKey, body: &PasskeyBody, ctx: &ToolCtx) -> anyhow::Result<Passk
             ));
         }
         (PasskeyAction::Delete, _) => {
-            let id = body.passkey_id.as_deref().ok_or_else(|| {
-                OrcaError::invalid_field("passkeyId", "give the passkey to delete")
-            })?;
-            if store::get(id)?.is_none_or(|row| row.user_id != caller.user_id) {
-                return Err(OrcaError::not_found("no passkey of yours has this id").into());
-            }
-            change.deleted = store::delete(id)?;
+            let row = own(body.passkey_id.as_deref(), &caller.user_id)?;
+            change.deleted = store::delete(&row.id)?;
             set_enrolled(&caller.user_id)?;
+        }
+        (PasskeyAction::Confirm, _) => {
+            change.passkey = Some(reconfirm(
+                body.passkey_id.as_deref(),
+                &caller.user_id,
+                ctx.step_up(),
+            )?);
         }
     }
     Ok(change)

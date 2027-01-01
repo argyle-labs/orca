@@ -200,6 +200,28 @@ impl InviteThrottle {
         self.failure_at(key, Instant::now())
     }
 
+    pub(crate) fn check_at(&self, key: &str, now: Instant) -> CheckOutcome {
+        self.with_state(|s| {
+            s.prune_if_due(now);
+            let spent = s.global.count(now) >= self.global_max
+                || s.by_client
+                    .get_mut(key)
+                    .is_some_and(|b| b.count(now) >= self.per_client_max);
+            if spent {
+                CheckOutcome::Throttled {
+                    retry_after_secs: WINDOW.as_secs(),
+                }
+            } else {
+                CheckOutcome::Allowed
+            }
+        })
+    }
+
+    #[must_use]
+    pub fn check(&self, key: &str) -> CheckOutcome {
+        self.check_at(key, Instant::now())
+    }
+
     #[cfg(test)]
     fn sizes(&self) -> (usize, usize) {
         self.with_state(|s| (s.by_client.len(), s.global.failures.len()))

@@ -40,6 +40,7 @@ p256 = { workspace = true }
 ed25519-dalek = { workspace = true }
 passkey-types = { workspace = true }
 coset = { workspace = true }
+psl = { workspace = true }
 ciborium = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 

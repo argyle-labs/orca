@@ -373,19 +373,28 @@ pub fn clear_cookie_value() -> String {
     format!("{SESSION_COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax")
 }
 
-pub(crate) fn client_key(conn: &db::Conn, ctx: &ToolCtx) -> String {
+pub(crate) fn client_ip(
+    ctx: &ToolCtx,
+    trusted: &crate::client_addr::TrustedProxies,
+) -> crate::client_addr::ClientIp {
     let transport = ctx.transport();
     let peer = transport
         .as_ref()
         .map_or(std::net::IpAddr::V4(std::net::Ipv4Addr::LOCALHOST), |t| {
             t.peer.ip()
         });
-    crate::client_addr::client_key(
+    crate::client_addr::client_ip(
         peer,
         transport
             .iter()
             .flat_map(|t| t.forwarded_for.iter().map(String::as_str)),
-        &crate::client_addr::TrustedProxies::load(conn),
+        trusted,
+    )
+}
+
+pub(crate) fn client_key(conn: &db::Conn, ctx: &ToolCtx) -> String {
+    crate::client_addr::throttle_key(
+        client_ip(ctx, &crate::client_addr::TrustedProxies::load(conn)).ip,
     )
 }
 
@@ -405,6 +414,26 @@ pub(crate) fn failure_counted(
         }
         CheckOutcome::Allowed => Ok(()),
     }
+}
+
+pub(crate) fn throttled_first<T>(
+    throttle: &InviteThrottle,
+    keys: &[&str],
+    ctx: &ToolCtx,
+    attempt: impl FnOnce() -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    if let Some(retry_after_secs) = keys.iter().find_map(|key| match throttle.check(key) {
+        CheckOutcome::Throttled { retry_after_secs } => Some(retry_after_secs),
+        CheckOutcome::Allowed => None,
+    }) {
+        return Err(throttled(ctx, "too many signin attempts", retry_after_secs));
+    }
+    attempt().or_else(|e| {
+        keys.iter().fold(Ok(()), |counted, key| {
+            counted.and(failure_counted(throttle, key, ctx))
+        })?;
+        Err(e)
+    })
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -763,22 +792,18 @@ fn passkey_sign_in(
         }
         Some(PasskeyPhase::Finish) => {
             let ip = client_key(conn, ctx);
-            let row = match passkeys::finish_assertion(
-                CeremonyKind::SignIn,
-                "",
-                draft.ceremony.as_deref(),
-                draft.credential.as_ref(),
-            ) {
-                Ok(row) => row,
-                Err(e) => {
-                    tracing::warn!(ip = %ip, error = %e, "passkey signin failed");
-                    failure_counted(&passkeys::PASSKEY_FAILURES, &ip, ctx)?;
-                    return Err(e);
-                }
-            };
-            let user = identities::users::find_by_id(conn, &row.user_id)?
-                .filter(|u| !u.disabled)
-                .ok_or_else(|| OrcaError::unauthorized("that passkey is not registered"))?;
+            let user = throttled_first(&passkeys::PASSKEY_FAILURES, &[&ip], ctx, || {
+                let row = passkeys::finish_assertion(
+                    CeremonyKind::SignIn,
+                    "",
+                    draft.ceremony.as_deref(),
+                    draft.credential.as_ref(),
+                )?;
+                identities::users::find_by_id(conn, &row.user_id)?
+                    .filter(|u| !u.disabled)
+                    .ok_or_else(passkeys::refusal)
+            })
+            .inspect_err(|e| tracing::warn!(ip = %ip, error = %e, "passkey signin failed"))?;
             tracing::info!(ip = %ip, username = %user.username, user_id = %user.id, "passkey signin ok");
             let mut session = start_web_session(
                 conn,
@@ -979,38 +1004,75 @@ impl Resource for OrcaSession {
     }
 }
 
-static FRESH: LazyLock<Mutex<HashMap<String, (Option<Instant>, Option<Instant>)>>> =
-    LazyLock::new(Mutex::default);
+#[derive(Debug, Default, Clone, Copy)]
+struct Freshness {
+    step_up: Option<Instant>,
+    second_factor: Option<Instant>,
+    marked: Option<Instant>,
+}
+
+impl Freshness {
+    fn live(&self, now: Instant) -> bool {
+        self.step_up.is_some_and(|t| t > now) || self.second_factor.is_some_and(|t| t > now)
+    }
+}
+
+#[derive(Debug)]
+struct FreshSessions {
+    sessions: Mutex<HashMap<String, Freshness>>,
+    capacity: usize,
+}
+
+impl FreshSessions {
+    fn new(capacity: usize) -> Self {
+        Self {
+            sessions: Mutex::default(),
+            capacity,
+        }
+    }
+
+    fn mark(&self, session_id: &str, second_factor: bool, now: Instant) {
+        let until = Some(now + FRESH_FACTOR_TTL);
+        let mut sessions = self.sessions.locked();
+        sessions.retain(|_, f| f.live(now));
+        if sessions.len() >= self.capacity
+            && !sessions.contains_key(session_id)
+            && let Some(oldest) = sessions
+                .iter()
+                .min_by_key(|(_, f)| f.marked)
+                .map(|(id, _)| id.clone())
+        {
+            sessions.remove(&oldest);
+        }
+        let entry = sessions.entry(session_id.to_owned()).or_default();
+        entry.marked = Some(now);
+        if second_factor {
+            entry.second_factor = until;
+        } else {
+            entry.step_up = until;
+        }
+    }
+
+    fn factors(&self, session_id: &str, now: Instant) -> FreshFactors {
+        self.sessions
+            .locked()
+            .get(session_id)
+            .map_or_else(FreshFactors::default, |f| FreshFactors {
+                step_up: f.step_up.is_some_and(|t| t > now),
+                second_factor: f.second_factor.is_some_and(|t| t > now),
+            })
+    }
+}
+
+static FRESH: LazyLock<FreshSessions> = LazyLock::new(|| FreshSessions::new(MAX_FRESH_SESSIONS));
 
 fn mark_fresh(session_id: &str, second_factor: bool) -> String {
-    let now = Instant::now();
-    let until = now + FRESH_FACTOR_TTL;
-    let mut fresh = FRESH.locked();
-    fresh.retain(|_, (step_up, second)| {
-        step_up.is_some_and(|t| t > now) || second.is_some_and(|t| t > now)
-    });
-    if fresh.len() >= MAX_FRESH_SESSIONS && !fresh.contains_key(session_id) {
-        fresh.clear();
-    }
-    let entry = fresh.entry(session_id.to_owned()).or_default();
-    if second_factor {
-        entry.1 = Some(until);
-    } else {
-        entry.0 = Some(until);
-    }
-    drop(fresh);
+    FRESH.mark(session_id, second_factor, Instant::now());
     utils::time::now().plus(FRESH_FACTOR_TTL).to_rfc3339()
 }
 
 fn fresh_factors(session_id: &str) -> FreshFactors {
-    let now = Instant::now();
-    FRESH
-        .locked()
-        .get(session_id)
-        .map_or_else(FreshFactors::default, |(step_up, second)| FreshFactors {
-            step_up: step_up.is_some_and(|t| t > now),
-            second_factor: second.is_some_and(|t| t > now),
-        })
+    FRESH.factors(session_id, Instant::now())
 }
 
 inventory::submit! {
@@ -1152,12 +1214,17 @@ fn passkey_second_factor(
             )?),
         },
         Some(PasskeyPhase::Finish) => {
-            passkeys::finish_assertion(
-                CeremonyKind::Assert,
-                &caller.user_id,
-                body.ceremony.as_deref(),
-                body.credential.as_ref(),
-            )?;
+            let conn = db::open_default()?;
+            let ip = client_key(&conn, ctx);
+            let user = format!("user:{}", caller.user_id);
+            throttled_first(&passkeys::PASSKEY_FAILURES, &[&user, &ip], ctx, || {
+                passkeys::finish_assertion(
+                    CeremonyKind::Assert,
+                    &caller.user_id,
+                    body.ceremony.as_deref(),
+                    body.credential.as_ref(),
+                )
+            })?;
             mark_fresh(sid, false);
             let fresh_until = mark_fresh(sid, true);
             tracing::info!(target: "audit", user_id = %caller.user_id, "session passkey verified");
@@ -1254,6 +1321,36 @@ mod tests {
         let fresh = fresh_factors("s-step");
         assert!(fresh.step_up);
         assert!(!fresh.second_factor);
+    }
+
+    #[test]
+    fn fresh_sessions_evict_the_least_recently_marked() {
+        let fresh = FreshSessions::new(2);
+        let now = Instant::now();
+        fresh.mark("a", false, now);
+        fresh.mark("b", false, now + Duration::from_secs(1));
+        fresh.mark("a", true, now + Duration::from_secs(2));
+        fresh.mark("c", false, now + Duration::from_secs(3));
+        let at = now + Duration::from_secs(4);
+        assert!(fresh.factors("a", at).second_factor);
+        assert!(!fresh.factors("b", at).step_up);
+        assert!(fresh.factors("c", at).step_up);
+    }
+
+    #[test]
+    fn a_throttled_key_is_refused_before_the_attempt_runs() {
+        let throttle = InviteThrottle::with_limits(1, 16);
+        let ctx = ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
+            std::path::Path::new("/tmp"),
+        )));
+        let tried = std::cell::Cell::new(0);
+        let attempt = || {
+            tried.set(tried.get() + 1);
+            Err::<(), _>(anyhow::anyhow!("refused"))
+        };
+        assert!(throttled_first(&throttle, &["k"], &ctx, attempt).is_err());
+        assert!(throttled_first(&throttle, &["k"], &ctx, attempt).is_err());
+        assert_eq!(tried.get(), 1);
     }
 
     #[test]
