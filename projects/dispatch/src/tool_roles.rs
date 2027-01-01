@@ -387,7 +387,7 @@ mod tests {
     #[test]
     fn a_missing_factor_is_independent_of_role() {
         let mut ctx = tool_registry::test_ctx();
-        let needs = |step_up, second_factor| tool_registry::Needs {
+        let needs = |step_up, second_factor| Needs {
             step_up,
             second_factor,
         };

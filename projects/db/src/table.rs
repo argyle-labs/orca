@@ -674,6 +674,15 @@ mod tests {
     }
 
     #[test]
+    fn a_where_clause_names_only_the_rows_columns() {
+        assert_eq!(
+            where_clause::<Row>(&[("rank", Value::Integer(1))]).unwrap(),
+            " WHERE rank = ?1"
+        );
+        assert!(where_clause::<Row>(&[("rank; DROP TABLE x", Value::Integer(1))]).is_err());
+    }
+
+    #[test]
     fn a_table_write_is_announced_under_its_table() {
         let dir = tempfile::tempdir().unwrap();
         crate::with_thread_db_path(&dir.path().join("orca.db"), announced_in);

@@ -141,7 +141,7 @@ impl std::fmt::Debug for CallNeeds<'_> {
     }
 }
 
-impl<'a> CallNeeds<'a> {
+impl CallNeeds<'_> {
     #[must_use]
     pub const fn role(role: contract::roles::RoleName, data_mutation: bool) -> Self {
         Self {
