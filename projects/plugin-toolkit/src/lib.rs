@@ -109,6 +109,8 @@ pub use delegated_http::{api_client, progenitor_client, reqwest};
 
 #[cfg(feature = "db-incore")]
 pub use ::orca::ReplicatedRegistration;
+#[cfg(feature = "db-incore")]
+pub use ::orca::{ConsistentTable, DeletePolicy, LocalColumns};
 #[cfg(feature = "endpoints")]
 pub use ::orca::SchemaFragment;
 #[cfg(feature = "endpoints")]

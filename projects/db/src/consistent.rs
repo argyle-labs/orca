@@ -1148,7 +1148,7 @@ fn write(ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>> {
     Ok(consensus()?.write(ops)?)
 }
 
-fn write_one(op: TableOp) -> Result<WriteOutcome> {
+pub(crate) fn write_one(op: TableOp) -> Result<WriteOutcome> {
     write(vec![op])?
         .pop()
         .ok_or_else(|| anyhow::anyhow!("the consistent store returned no outcome"))

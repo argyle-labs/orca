@@ -1,12 +1,14 @@
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use db::consistent::{Consensus as _, ConsistentTables, RowOp, TableOp};
 use fleet_config::doc::{DocName, parse_doc};
 use fleet_config::fleet::{FleetFile, MeshStore, StoreReads};
 use raft_store::{
     ConsistentStore, MemberRole, Members, MeshNode, NodeConfig, RaftClient, RaftTls, RaftTransport,
     ReadPolicy, RemoteStore,
 };
+use utils::sync::LockExt as _;
 
 const FLEET_DOCUMENT: &str = "fleet.toml";
 const RECONCILE_EVERY: Duration = Duration::from_secs(30);
@@ -152,6 +154,43 @@ fn excluded_here(store: &MeshStore, roster: &[(String, MeshNode)]) -> Option<Mes
         .flatten()
 }
 
+fn pre_raft_rows() -> Vec<TableOp> {
+    let tables = ConsistentTables::registered();
+    let imported = db::pool::Db::process().write(|conn| {
+        conn.execute_batch(db::consistent::IMPORTED)?;
+        tables.import(conn)
+    });
+    match imported {
+        Ok(ops) => ops.into_iter().flat_map(one_row_each).collect(),
+        Err(e) => {
+            tracing::warn!("[raft] pre-raft rows not read: {e:#}");
+            Vec::new()
+        }
+    }
+}
+
+fn one_row_each(op: TableOp) -> Vec<TableOp> {
+    let RowOp::Import { rows } = op.op else {
+        return Vec::new();
+    };
+    rows.into_iter()
+        .map(|row| TableOp {
+            table: op.table.clone(),
+            op: RowOp::InsertUnique { row },
+        })
+        .collect()
+}
+
+fn propose_pre_raft(store: &ConsistentStore, pending: &Mutex<Vec<TableOp>>) {
+    let mut pending = pending.locked();
+    while let Some(op) = pending.last().cloned() {
+        if store.write(vec![op]).is_err() {
+            return;
+        }
+        pending.pop();
+    }
+}
+
 async fn start_node(
     pki_dir: &std::path::Path,
     listen: String,
@@ -184,6 +223,7 @@ pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::Orc
         }
         return;
     }
+    let pending = Arc::new(Mutex::new(pre_raft_rows()));
     let store = match start_node(pki_dir, format!("0.0.0.0:{}", raft_port())).await {
         Ok(store) => store,
         Err(e) => {
@@ -202,10 +242,13 @@ pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::Orc
         },
         system::periodic::boxed(move || {
             let store = Arc::clone(&store);
+            let pending = Arc::clone(&pending);
             async move {
                 let policy = mesh_store();
                 store.set_reads(read_policy(&policy));
-                store.reconcile(members_of(&policy, roster()?)).await
+                store.reconcile(members_of(&policy, roster()?)).await?;
+                tokio::task::spawn_blocking(move || propose_pre_raft(&store, &pending)).await?;
+                Ok(())
             }
         }),
     ));
