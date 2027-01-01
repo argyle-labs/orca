@@ -7,7 +7,9 @@ use rsa::traits::PublicKeyParts;
 use sha2::{Digest, Sha256};
 
 use super::store::{self, CeremonyKind, NewCeremony};
-use super::verify::{self, Assertion, CredentialKey, Expected, Refusal, RelyingParty};
+use super::verify::{
+    self, Assertion, CredentialKey, Expected, PasskeyBackup, Refusal, RelyingParty,
+};
 
 const UP: u8 = 0x01;
 const UV: u8 = 0x04;
@@ -213,7 +215,7 @@ fn a_p256_and_an_ed25519_passkey_register_then_assert() {
         )
         .unwrap();
         assert_eq!(asserted.sign_count, 1);
-        assert!(asserted.backup_eligible && asserted.backed_up);
+        assert_eq!(asserted.backup, PasskeyBackup::BackedUp);
     }
 }
 
@@ -565,27 +567,65 @@ fn an_unsupported_key_is_refused() {
     );
 }
 
-const fn served(host: &str, tls: bool, loopback_client: bool) -> Option<super::ServedHost<'_>> {
-    Some(super::ServedHost {
-        host,
-        tls,
-        loopback_client,
-    })
-}
-
 #[test]
 fn the_host_fallback_is_only_for_a_loopback_client_on_a_loopback_host() {
-    let local = super::resolve(None, None, served("localhost:3000", false, true)).unwrap();
+    let local = super::resolve(
+        None,
+        None,
+        Some(super::ServedHost {
+            host: "localhost:3000",
+            tls: false,
+            loopback_client: true,
+        }),
+    )
+    .unwrap();
     assert_eq!(local.id, "localhost");
     assert_eq!(local.origins, ["http://localhost:3000"]);
-    assert!(super::resolve(None, None, served("orca.example:8443", true, false)).is_err());
-    assert!(super::resolve(None, None, served("orca.example", true, true)).is_err());
-    assert!(super::resolve(None, None, served("localhost:3000", false, false)).is_err());
+    assert!(
+        super::resolve(
+            None,
+            None,
+            Some(super::ServedHost {
+                host: "orca.example:8443",
+                tls: true,
+                loopback_client: false
+            })
+        )
+        .is_err()
+    );
+    assert!(
+        super::resolve(
+            None,
+            None,
+            Some(super::ServedHost {
+                host: "orca.example",
+                tls: true,
+                loopback_client: true
+            })
+        )
+        .is_err()
+    );
+    assert!(
+        super::resolve(
+            None,
+            None,
+            Some(super::ServedHost {
+                host: "localhost:3000",
+                tls: false,
+                loopback_client: false
+            })
+        )
+        .is_err()
+    );
     assert!(
         super::resolve(
             Some("orca.example".into()),
             None,
-            served("orca.example", true, false)
+            Some(super::ServedHost {
+                host: "orca.example",
+                tls: true,
+                loopback_client: false
+            })
         )
         .is_err()
     );
@@ -647,7 +687,7 @@ fn a_flood_of_begins_is_throttled() {
     let ctx = contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
         std::path::Path::new("/tmp"),
     )));
-    let sign_in_begins = (0..super::SIGN_IN_BEGIN_CAP + 1)
+    let sign_in_begins = (0..=super::SIGN_IN_BEGIN_CAP)
         .filter(|_| super::begin_counted("", "flood-signin", &ctx).is_ok())
         .count();
     assert_eq!(sign_in_begins, super::SIGN_IN_BEGIN_CAP);
@@ -655,7 +695,7 @@ fn a_flood_of_begins_is_throttled() {
         .filter(|i| super::begin_counted("flood-user", &format!("flood-{i}"), &ctx).is_ok())
         .count();
     assert_eq!(users, super::USER_BEGIN_CAP);
-    let clients = (0..super::CLIENT_BEGIN_CAP + 1)
+    let clients = (0..=super::CLIENT_BEGIN_CAP)
         .filter(|i| super::begin_counted(&format!("u{i}"), "flood-client", &ctx).is_ok())
         .count();
     assert_eq!(clients, super::CLIENT_BEGIN_CAP);
@@ -667,17 +707,20 @@ fn stored(sign_count: i64) -> store::StoredPasskey {
     store::StoredPasskey {
         id: utils::encoding::base64url_encode(CRED_ID),
         user_id: OWNER.into(),
+        user_handle: utils::encoding::base64url_encode(OWNER.as_bytes()),
         name: "laptop".into(),
         public_key: utils::encoding::base64url_encode(&Soft::p256().cose()),
         sign_count,
-        backup_eligible: false,
-        backed_up: false,
+        backup: PasskeyBackup::Ineligible,
         aaguid: String::new(),
         rp_id: "orca.example".into(),
         suspect: false,
         created_at: "t0".into(),
         last_used_at: None,
         updated_at: "t0".into(),
+        sealed_by: String::new(),
+        sealed_at: String::new(),
+        seal: String::new(),
     }
 }
 
@@ -717,7 +760,7 @@ fn finish(raw_id: &[u8], count: u32) -> anyhow::Result<store::StoredPasskey> {
     )
 }
 
-async fn with_db(test: impl std::future::Future<Output = ()>) {
+async fn with_db(test: impl Future<Output = ()>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
@@ -729,7 +772,7 @@ async fn every_assertion_failure_is_the_same_refusal() {
     with_db(async {
         let mut other_rp = stored(0);
         other_rp.rp_id = "other.example".into();
-        store::insert(&other_rp).unwrap();
+        store::insert(other_rp.clone()).unwrap();
         let mismatch = finish(CRED_ID, 1).unwrap_err().to_string();
         let unknown = finish(b"never-registered", 1).unwrap_err().to_string();
         assert_eq!(mismatch, unknown);
@@ -744,7 +787,7 @@ async fn an_rp_id_mismatch_is_refused_before_verifying() {
     with_db(async {
         let mut row = stored(0);
         row.rp_id = "other.example".into();
-        store::insert(&row).unwrap();
+        store::insert(row.clone()).unwrap();
         assert!(finish(CRED_ID, 1).is_err());
         assert!(store::get(&row.id).unwrap().unwrap().last_used_at.is_none());
     })
@@ -754,7 +797,7 @@ async fn an_rp_id_mismatch_is_refused_before_verifying() {
 #[tokio::test]
 async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_until_confirmed() {
     with_db(async {
-        store::insert(&stored(5)).unwrap();
+        store::insert(stored(5)).unwrap();
         assert!(finish(CRED_ID, 5).is_err());
         let id = utils::encoding::base64url_encode(CRED_ID);
         assert!(store::get(&id).unwrap().unwrap().suspect);
@@ -827,8 +870,7 @@ fn passkey(id: &str, user_id: &str) -> store::StoredPasskey {
         name: "laptop".into(),
         public_key: utils::encoding::base64url_encode(&Soft::p256().cose()),
         sign_count: 0,
-        backup_eligible: false,
-        backed_up: false,
+        backup: PasskeyBackup::Ineligible,
         suspect: false,
         aaguid: String::new(),
         created_at: now.clone(),
@@ -1128,7 +1170,7 @@ async fn only_the_registering_member_may_flag_a_passkey_and_a_peer_cannot_clear_
         let row = store::insert(passkey("cred", &user)).unwrap();
         let flagged = store::mark_suspect("cred").unwrap();
         assert!(flagged.suspect);
-        let mut cleared = row.clone();
+        let mut cleared = row;
         cleared.suspect = false;
         cleared.name = "renamed".into();
         cleared.updated_at = at(-1_000);

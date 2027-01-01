@@ -2,7 +2,8 @@ use anyhow::Result;
 use contract::api::Mutation;
 use contract::paging::{Page, PageParams};
 use contract::resource::{
-    ChangeFeed, Listed, Resource, ResourceStore, SubList, SubResource, SubResourceDecl, Watchable,
+    ChangeFeed, Listed, Resource, ResourceDecl, ResourceStore, SubList, SubResource,
+    SubResourceDecl, Watchable,
 };
 use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;

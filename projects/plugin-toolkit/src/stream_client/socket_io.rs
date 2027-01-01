@@ -358,7 +358,7 @@ mod tests {
             password: "pw".into(),
         };
         assert_same_frame(
-            &text(&p.encode(login, Some(0)).unwrap()),
+            text(&p.encode(login, Some(0)).unwrap()),
             r#"420["login",{"password":"pw","username":"admin"}]"#,
         );
         assert_eq!(
@@ -389,7 +389,7 @@ mod tests {
             }
             let login = ws.next().await.unwrap().unwrap();
             assert_same_frame(
-                &text(&login),
+                text(&login),
                 r#"420["login",{"password":"pw","username":"admin"}]"#,
             );
             ws.send(Message::text(r#"430[{"ok":true,"token":"jwt"}]"#))

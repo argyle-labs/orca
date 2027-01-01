@@ -166,6 +166,34 @@ pub(crate) fn is_local(id: &SystemId) -> bool {
     id.as_str() == system::host_identity::machine_id()
 }
 
+async fn patched(
+    key: &SystemKey,
+    args: utils::json::JsonRpcValue,
+    summary: String,
+    ctx: &ToolCtx,
+    change: impl Future<Output = Result<()>>,
+) -> Result<Mutation<MeshInstance>> {
+    let tool = MeshInstance::TOOLS.patch.name;
+    if !is_local(&key.id) {
+        return forward(&key.id, tool, args, ctx).await;
+    }
+    applied(tool, &key.id, summary, ctx, async {
+        change.await?;
+        system(key.id.as_str(), ctx).await
+    })
+    .await
+}
+
+fn store_transport(conn: &rusqlite::Connection, transport: &SystemChanges) -> Result<()> {
+    if let Some(on) = transport.mdns {
+        crate::mdns::set_enabled(conn, on)?;
+    }
+    if let Some(ids) = &transport.mesh_routes {
+        crate::mesh_listener::set_marked_mesh_routes(conn, ids)?;
+    }
+    Ok(())
+}
+
 pub(crate) async fn applied<T>(
     tool: &str,
     id: &SystemId,
@@ -312,13 +340,9 @@ impl Resource for MeshInstance {
         Box::pin(async move {
             if let Some(policy) = changes.remediation {
                 let summary = format!("system `{}` repairs would follow {policy:?}", key.id);
-                if !is_local(&key.id) {
-                    let args = serde_json::json!({ "remediation": policy });
-                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
-                }
-                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
-                    store_remediation(policy)?;
-                    system(key.id.as_str(), ctx).await
+                let args = serde_json::json!({ "remediation": policy });
+                return patched(&key, args, summary, ctx, async {
+                    store_remediation(policy)
                 })
                 .await;
             }
@@ -328,47 +352,28 @@ impl Resource for MeshInstance {
                     mesh_routes: changes.mesh_routes,
                     ..SystemChanges::default()
                 };
-                if !is_local(&key.id) {
-                    let args = serde_json::to_value(&transport)?;
-                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
-                }
                 let summary = format!("system `{}` would change its mesh transport", key.id);
-                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
-                    db::pool::with_pooled_or_open(|conn| {
-                        if let Some(on) = transport.mdns {
-                            crate::mdns::set_enabled(conn, on)?;
-                        }
-                        if let Some(ids) = &transport.mesh_routes {
-                            crate::mesh_listener::set_marked_mesh_routes(conn, ids)?;
-                        }
-                        Ok(())
-                    })?;
+                let args = serde_json::to_value(&transport)?;
+                return patched(&key, args, summary, ctx, async {
+                    db::pool::with_pooled_or_open(|conn| store_transport(conn, &transport))?;
                     crate::mesh_listener::routes_changed();
-                    system(key.id.as_str(), ctx).await
+                    Ok(())
                 })
                 .await;
             }
             if let Some(hours) = changes.leaf_lifetime_hours {
                 let summary = format!("mesh certificates would live {hours} hours");
-                if !is_local(&key.id) {
-                    let args = serde_json::json!({ "leaf_lifetime_hours": hours });
-                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
-                }
-                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
-                    crate::cert_rotation::set_leaf_lifetime(hours)?;
-                    system(key.id.as_str(), ctx).await
+                let args = serde_json::json!({ "leaf_lifetime_hours": hours });
+                return patched(&key, args, summary, ctx, async {
+                    crate::cert_rotation::set_leaf_lifetime(hours)
                 })
                 .await;
             }
             if let Some(days) = changes.max_offline_days {
                 let summary = format!("systems offline over {days} days would need a join token");
-                if !is_local(&key.id) {
-                    let args = serde_json::json!({ "max_offline_days": days });
-                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
-                }
-                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
-                    crate::cert_rotation::set_max_offline(days)?;
-                    system(key.id.as_str(), ctx).await
+                let args = serde_json::json!({ "max_offline_days": days });
+                return patched(&key, args, summary, ctx, async {
+                    crate::cert_rotation::set_max_offline(days)
                 })
                 .await;
             }
@@ -444,7 +449,7 @@ pub struct RotateCaBody {
 
 const DEFAULT_CA_OVERLAP_DAYS: u8 = 30;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RotateCa;
 
 impl SubResource for RotateCa {
@@ -467,10 +472,10 @@ impl SubResource for RotateCa {
             let summary = format!("the mesh CA would be rotated on `{}`", key.id);
             let overlap = i64::from(body.overlap_days.unwrap_or(DEFAULT_CA_OVERLAP_DAYS));
             let id = key.id.clone();
-            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
-                crate::cli::cmd_mesh_ca_rotate(overlap).await?;
+            Box::pin(on_system::<Self, _>(key, &body, summary, ctx, async move {
+                crate::cli::rotate_mesh_ca(overlap).await?;
                 system(id.as_str(), ctx).await
-            })
+            }))
             .await
         })
     }
@@ -487,7 +492,7 @@ pub struct RotateIdentityBody {
     pub reason: String,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct RotateIdentity;
 
 impl SubResource for RotateIdentity {
@@ -509,10 +514,10 @@ impl SubResource for RotateIdentity {
         Box::pin(async move {
             let summary = format!("the identity key of `{}` would be rotated", key.id);
             let id = key.id.clone();
-            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+            Box::pin(on_system::<Self, _>(key, &body, summary, ctx, async move {
                 crate::re_enroll::rotate_identity(ctx).await?;
                 system(id.as_str(), ctx).await
-            })
+            }))
             .await
         })
     }
@@ -532,7 +537,7 @@ pub struct RepinBody {
 
 pub(crate) const REPIN_TOOL: &str = <Repin as SubResourceDecl>::TOOL.name;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Repin;
 
 impl SubResource for Repin {
@@ -550,7 +555,7 @@ impl SubResource for Repin {
             let summary = format!("`{}` would re-pin `{}`", key.id, body.subject);
             let id = key.id.clone();
             let (subject, fp) = (body.subject.clone(), body.identity_fp.clone());
-            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+            on_system::<Self, _>(key, &body, summary, ctx, async move {
                 crate::re_enroll::repin(ctx, subject.as_str(), &fp)?;
                 system(id.as_str(), ctx).await
             })
@@ -571,7 +576,7 @@ pub struct RevokeBody {
 
 pub(crate) const REVOKE_TOOL: &str = <Revoke as SubResourceDecl>::TOOL.name;
 
-#[derive(Debug)]
+#[derive(Debug, Clone, Copy)]
 pub struct Revoke;
 
 impl SubResource for Revoke {
@@ -588,7 +593,7 @@ impl SubResource for Revoke {
         Box::pin(async move {
             let summary = format!("`{}` would be revoked by `{}`", body.subject, key.id);
             let (id, subject) = (key.id.clone(), body.subject.clone());
-            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+            on_system::<Self, _>(key, &body, summary, ctx, async move {
                 crate::cert_rotation::revoke_here(subject.as_str())?;
                 system(id.as_str(), ctx).await
             })

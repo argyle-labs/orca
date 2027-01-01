@@ -68,12 +68,12 @@ pub fn install() {
         plugin_toolkit::tool_registry::federation::FederationSource {
             local_mesh: || crate::discovery::own_mesh().map(|m| m.mesh_id),
             readable: |resource| {
-                scope::Grantable::parse(resource)
+                scope::Grantable::granted(resource)
                     .map(unified::readable_meshes)
                     .unwrap_or_default()
             },
             rows: |resource, mesh| {
-                scope::Grantable::parse(resource)
+                scope::Grantable::granted(resource)
                     .map(|r| unified::remote_values(r, mesh))
                     .unwrap_or_default()
             },

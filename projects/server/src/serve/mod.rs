@@ -685,7 +685,6 @@ async fn mcp_jsonrpc_handler(
     let rpc = crate::mcp::RpcContext {
         tool_ctx: &tool_ctx,
         pool: &pool,
-        config: &cfg,
     };
     crate::mcp::handle_jsonrpc(
         &req,

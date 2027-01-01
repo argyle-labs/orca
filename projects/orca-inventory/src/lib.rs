@@ -1107,6 +1107,7 @@ mod tests {
             reachable_addrs: vec![],
             available_versions: vec![],
             state: mesh::SystemState::default(),
+            cert: None,
             last_seen_at: None,
             route: String::new(),
             disk: None,

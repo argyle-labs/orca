@@ -1,3 +1,4 @@
+use contract::OrcaError;
 use contract::api::Mutation;
 use contract::resource::SubResource;
 use mesh::systems::SystemKey;
@@ -60,11 +61,12 @@ impl CronOp {
     }
 }
 
-#[orca::object(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 pub struct CronOpResult {
     pub success: bool,
     pub text: String,
-    pub error: String,
+    #[orca(optional)]
+    pub error: Option<OrcaError>,
 }
 
 impl CronOpResult {
@@ -72,20 +74,20 @@ impl CronOpResult {
         Self {
             success: true,
             text,
-            error: String::new(),
+            error: None,
         }
     }
 
-    pub fn refused(error: impl Into<String>) -> Self {
+    pub fn refused(error: impl Into<OrcaError>) -> Self {
         Self {
             success: false,
             text: String::new(),
-            error: error.into(),
+            error: Some(error.into()),
         }
     }
 }
 
-pub fn validate_user(user: &str) -> Result<(), String> {
+pub fn validate_user(user: &str) -> Result<(), OrcaError> {
     let mut chars = user.chars();
     let ok_first = chars
         .next()
@@ -97,16 +99,16 @@ pub fn validate_user(user: &str) -> Result<(), String> {
     if ok_first && ok_rest && user.len() <= 32 {
         Ok(())
     } else {
-        Err(format!(
+        Err(OrcaError::invalid(format!(
             "invalid user name '{user}': expected [a-z_][a-z0-9_.-]{{0,31}}"
-        ))
+        )))
     }
 }
 
-pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, String> {
+pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, OrcaError> {
     match uid {
-        None => Err(format!("no such user '{user}'")),
-        Some(0) => Err(contract::refusal::deny(
+        None => Err(OrcaError::invalid(format!("no such user '{user}'"))),
+        Some(0) => Err(contract::refusal::denied(
             "cron",
             &format!("refusing '{user}': uid 0 crontabs are never managed"),
         )),
@@ -115,32 +117,31 @@ pub fn target_uid(user: &str, uid: Option<u32>) -> Result<u32, String> {
 }
 
 #[cfg(unix)]
-fn resolve_target_uid(user: &str) -> Result<u32, String> {
+fn resolve_target_uid(user: &str) -> Result<u32, OrcaError> {
     let uid = system::user::uid_for_name(user).map_err(|e| e.to_string())?;
     target_uid(user, uid)
 }
 
-pub fn direct_path_allowed(euid: u32) -> Result<(), String> {
+pub fn direct_path_allowed(euid: u32) -> Result<(), OrcaError> {
     if euid == 0 {
-        return Err(
+        return Err(OrcaError::invalid(
             "refusing: orca is running as root; crontabs are only managed \
-                    for an unprivileged daemon"
-                .into(),
-        );
+                    for an unprivileged daemon",
+        ));
     }
     Ok(())
 }
 
-pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<(), String> {
+pub fn authorize_target(user: &str, uid: u32, allowlist: &[String]) -> Result<(), OrcaError> {
     if uid == 0 {
-        return Err(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             "cron",
             &format!("refusing '{user}': uid 0 crontabs are never managed"),
         ));
     }
     if !allowlist.iter().any(|u| u == user) {
         let kind = if uid < 1000 { "system account" } else { "user" };
-        return Err(contract::refusal::deny(
+        return Err(contract::refusal::denied(
             "cron",
             &format!("refusing {kind} '{user}' (uid {uid}): not listed in {CRON_USERS_ALLOWLIST}"),
         ));
@@ -272,15 +273,15 @@ async fn apply_op(target: Option<&str>, op: &CronOp) -> CronOpResult {
     }
 }
 
-fn reject_bad_text(text: &str) -> Result<(), String> {
+fn reject_bad_text(text: &str) -> Result<(), OrcaError> {
     if text.len() > CRONTAB_MAX_BYTES {
-        return Err(format!(
+        return Err(OrcaError::invalid(format!(
             "crontab is {} bytes; cap is {CRONTAB_MAX_BYTES}",
             text.len()
-        ));
+        )));
     }
     if text.contains('\0') {
-        return Err("crontab text contains a NUL byte".into());
+        return Err(OrcaError::invalid("crontab text contains a NUL byte"));
     }
     Ok(())
 }
@@ -414,7 +415,7 @@ pub async fn read_crontab(user: &str) -> anyhow::Result<String> {
     })
     .await;
     if !r.success {
-        anyhow::bail!("read crontab for '{user}': {}", r.error);
+        return Err(OrcaError::reported(r.error, format!("read crontab for '{user}'")).into());
     }
     Ok(r.text)
 }
@@ -895,7 +896,9 @@ async fn cron_update(
     })
     .await;
     if !w.success {
-        anyhow::bail!("install crontab for '{}': {}", args.user, w.error);
+        return Err(
+            OrcaError::reported(w.error, format!("install crontab for '{}'", args.user)).into(),
+        );
     }
     out.applied = true;
     Ok(out)
@@ -973,6 +976,10 @@ impl SubResource for SystemCron {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn why(error: Option<&OrcaError>) -> &str {
+        error.map_or("", |e| e.message.as_str())
+    }
 
     const SAMPLE: &str = "\
 # m h  dom mon dow   command
@@ -1125,7 +1132,7 @@ MAILTO=\"\"
         })
         .await;
         assert!(!r.success);
-        assert!(r.error.contains("invalid user"));
+        assert!(why(r.error.as_ref()).contains("invalid user"));
     }
 
     #[test]
@@ -1133,10 +1140,10 @@ MAILTO=\"\"
         assert!(target_uid("ghost", None).is_err());
         let err = target_uid("toor", Some(0)).unwrap_err();
         assert!(
-            err.contains("permission denied (ref ") && !err.contains("uid 0"),
+            err.message.contains("permission denied (ref ") && !err.message.contains("uid 0"),
             "{err}"
         );
-        assert_eq!(target_uid("orca", Some(999)), Ok(999));
+        assert_eq!(target_uid("orca", Some(999)).unwrap(), 999);
     }
 
     #[cfg(unix)]
@@ -1160,8 +1167,16 @@ MAILTO=\"\"
         })
         .await;
         assert!(!r.success);
-        assert!(r.error.contains("permission denied (ref "), "{}", r.error);
-        assert!(!r.error.contains("uid 0"), "{}", r.error);
+        assert!(
+            why(r.error.as_ref()).contains("permission denied (ref "),
+            "{}",
+            why(r.error.as_ref())
+        );
+        assert!(
+            !why(r.error.as_ref()).contains("uid 0"),
+            "{}",
+            why(r.error.as_ref())
+        );
     }
 
     #[test]
@@ -1192,7 +1207,8 @@ MAILTO=\"\"
         assert!(authorize_target("www", 1001, &list).is_ok());
         let err = authorize_target("daemon", 1, &list).unwrap_err();
         assert!(
-            err.contains("permission denied (ref ") && !err.contains("system account"),
+            err.message.contains("permission denied (ref ")
+                && !err.message.contains("system account"),
             "{err}"
         );
         assert!(authorize_target("alice", 1000, &list).is_err());

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result};
 use contract::BoxFuture;
 use contract::guest_exec::{
     ExecOutput, ExecRequest, GuestExec, GuestRef, WriteFileRequest, register_provider,
@@ -63,9 +63,11 @@ impl GuestExec for ProxmoxGuestExec {
             let op = op_from(&guest, &req)?;
             let timeout = std::time::Duration::from_millis(req.timeout_ms());
             match tokio::time::timeout(timeout, run_privileged_lxc(&op)).await {
-                Ok(res) => {
-                    if !res.error.is_empty() && res.exit_code.is_none() {
-                        bail!("{}", res.error);
+                Ok(mut res) => {
+                    if res.exit_code.is_none()
+                        && let Some(error) = res.error.take()
+                    {
+                        return Err(error.into());
                     }
                     Ok(output_from(res))
                 }
@@ -82,7 +84,7 @@ impl GuestExec for ProxmoxGuestExec {
             let op = push_op_from(&guest, req)?;
             let res = run_privileged_lxc_push(&op).await;
             if !res.ok {
-                bail!("{}", res.error);
+                return Err(contract::OrcaError::reported(res.error, "lxc file push").into());
             }
             Ok(())
         })

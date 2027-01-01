@@ -165,7 +165,7 @@ pub fn is_heartbeat_frame(codec: Codec, bytes: &[u8]) -> bool {
 
 fn validate_subscribe(request: &Request, own_peer_id: &str) -> Result<String> {
     check_subscribe(request, own_peer_id)
-        .map_err(|e| anyhow::Error::new(PeerRefusal(format!("{e:#}"))))
+        .map_err(|e| anyhow::Error::new(PeerRefusal::from(format!("{e:#}"))))
 }
 
 fn check_subscribe(request: &Request, own_peer_id: &str) -> Result<String> {

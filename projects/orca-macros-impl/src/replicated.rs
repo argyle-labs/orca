@@ -15,12 +15,6 @@ pub fn expand_replicated_list(input: &DeriveInput, list: &syn::MetaList) -> Toke
     }
 }
 
-#[derive(Default, Clone, Copy)]
-struct Sealing {
-    signed: bool,
-    ca_signed: bool,
-}
-
 struct ReplicateAttr {
     table: String,
     lww: String,
@@ -33,7 +27,7 @@ struct ReplicateAttr {
     immutable: bool,
     fixed: Vec<String>,
     owner_sealed: Vec<String>,
-    sealing: Sealing,
+    signature: RowSignature,
     max: Vec<String>,
     crate_path: syn::Path,
 }
@@ -51,9 +45,17 @@ struct ReplicateAttrBuilder {
     immutable: bool,
     fixed: Vec<String>,
     owner_sealed: Vec<String>,
-    sealing: Sealing,
+    signature: RowSignature,
     max: Vec<String>,
     crate_path: Option<syn::Path>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum RowSignature {
+    #[default]
+    Unsigned,
+    Sealed,
+    CaSigned,
 }
 
 const SEAL_FIELDS: [&str; 3] = ["sealed_by", "sealed_at", "seal"];
@@ -103,8 +105,21 @@ impl ReplicateAttrBuilder {
             "pk" => self.pk = Some(val),
             "unique" => self.unique = Some(val),
             "immutable" => self.immutable = val == "true",
-            "signed" => self.sealing.signed = val == "true",
-            "ca_signed" => self.sealing.ca_signed = val == "true",
+            "signed" | "ca_signed" if val == "true" => {
+                let wanted = if key == "signed" {
+                    RowSignature::Sealed
+                } else {
+                    RowSignature::CaSigned
+                };
+                if self.signature != RowSignature::Unsigned && self.signature != wanted {
+                    return Err(syn::Error::new_spanned(
+                        &nv.path,
+                        "replicate(...) `signed` and `ca_signed` are exclusive",
+                    ));
+                }
+                self.signature = wanted;
+            }
+            "signed" | "ca_signed" => {}
             "immutable_fields" => self.fixed = field_list(&val),
             "sealed_fields" => self.owner_sealed = field_list(&val),
             "max" => self.max = field_list(&val),
@@ -136,7 +151,7 @@ impl ReplicateAttrBuilder {
             immutable: self.immutable,
             fixed: self.fixed,
             owner_sealed: self.owner_sealed,
-            sealing: self.sealing,
+            signature: self.signature,
             max: self.max,
             crate_path: self.crate_path.unwrap_or_else(crate::default_crate_path),
         })
@@ -199,7 +214,7 @@ fn validate_replicate_fields(
     for f in &cfg.owner_sealed {
         require_field(field_names, ty, "sealed_fields", f)?;
     }
-    if !cfg.owner_sealed.is_empty() && !cfg.sealing.signed {
+    if !cfg.owner_sealed.is_empty() && !cfg.is_sealed() {
         return Err(syn::Error::new_spanned(
             ty,
             "replicate(...) `sealed_fields` needs `signed`",
@@ -208,7 +223,7 @@ fn validate_replicate_fields(
     for f in &cfg.max {
         require_field(field_names, ty, "max", f)?;
     }
-    if cfg.sealing.signed {
+    if cfg.is_sealed() {
         if cfg.fixed.is_empty() {
             return Err(syn::Error::new_spanned(
                 ty,
@@ -219,7 +234,7 @@ fn validate_replicate_fields(
             require_field(field_names, ty, "seal field", f)?;
         }
     }
-    if cfg.sealing.ca_signed {
+    if cfg.is_ca_signed() {
         for f in CA_SIGNATURE_FIELDS {
             require_field(field_names, ty, "CA signature field", f)?;
         }
@@ -244,6 +259,14 @@ fn locally_owned_fields(cfg: &ReplicateAttr, field_names: &[String]) -> Vec<Stri
 }
 
 impl ReplicateAttr {
+    fn is_sealed(&self) -> bool {
+        self.signature == RowSignature::Sealed
+    }
+
+    fn is_ca_signed(&self) -> bool {
+        self.signature == RowSignature::CaSigned
+    }
+
     fn fixed_columns(&self) -> impl Iterator<Item = &str> {
         self.fixed
             .iter()
@@ -255,7 +278,7 @@ impl ReplicateAttr {
         self.owner_sealed
             .iter()
             .map(String::as_str)
-            .chain(SEAL_FIELDS.into_iter().filter(|_| self.sealing.signed))
+            .chain(SEAL_FIELDS.into_iter().filter(|_| self.is_sealed()))
     }
 }
 
@@ -527,7 +550,7 @@ impl<'a> ReplicationAttr<'a> {
 
     fn seal_method(&self) -> TokenStream2 {
         let cfg = &self.cfg;
-        if !cfg.sealing.signed {
+        if !cfg.is_sealed() {
             return quote! {};
         }
         let crate_path = &cfg.crate_path;
@@ -556,7 +579,7 @@ impl<'a> ReplicationAttr<'a> {
 
     fn seal_guard(&self) -> TokenStream2 {
         let cfg = &self.cfg;
-        if !cfg.sealing.signed {
+        if !cfg.is_sealed() {
             return quote! {};
         }
         let crate_path = &cfg.crate_path;
@@ -574,7 +597,7 @@ impl<'a> ReplicationAttr<'a> {
 
     fn ca_signature_guard(&self) -> TokenStream2 {
         let cfg = &self.cfg;
-        if !cfg.sealing.ca_signed {
+        if !cfg.is_ca_signed() {
             return quote! {};
         }
         let crate_path = &cfg.crate_path;
@@ -650,7 +673,7 @@ impl<'a> ReplicationAttr<'a> {
         let crate_path = &cfg.crate_path;
         let table = &cfg.table;
         let pk_ident = &self.pk_ident;
-        if cfg.sealing.signed {
+        if cfg.is_sealed() {
             (
                 quote! {
                     if row.sealed_by == __local_sealed_by
@@ -844,7 +867,7 @@ fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<T
     let seal_method = replication.seal_method();
     let merge_fn = replication.merge_fn()?;
     let peer_delete = replication.peer_delete();
-    let signed_entity = if replication.cfg.sealing.signed {
+    let signed_entity = if replication.cfg.is_sealed() {
         quote! {
             #crate_path::inventory::submit! {
                 #crate_path::SignedEntity { name: #table }

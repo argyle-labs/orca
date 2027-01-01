@@ -360,7 +360,7 @@ impl From<StoredPasskey> for UserPasskey {
             name: row.name,
             created_at: row.created_at,
             last_used_at: row.last_used_at,
-            backed_up: row.backed_up,
+            backed_up: row.backup == verify::PasskeyBackup::BackedUp,
             suspect: row.suspect,
         }
     }
@@ -589,8 +589,7 @@ fn finish_register(
         name: ceremony.name,
         public_key: utils::encoding::base64url_encode(&registration.credential.cose),
         sign_count: i64::from(registration.authenticated.sign_count),
-        backup_eligible: registration.authenticated.backup_eligible,
-        backed_up: registration.authenticated.backed_up,
+        backup: registration.authenticated.backup,
         suspect: false,
         aaguid: utils::encoding::base64url_encode(&registration.credential.aaguid),
         created_at: now.clone(),
@@ -673,7 +672,7 @@ fn asserted(
         row.user_id == user_id && handle.is_none_or(|h| h == row.user_handle)
     };
     if !bound || row.rp_id != ceremony.rp_id {
-        return Err(OrcaError::unauthorized("that passkey is not registered").into());
+        return Err(refusal());
     }
     if row.suspect {
         return Err(
@@ -721,7 +720,7 @@ fn asserted(
         other => other.map_err(refused)?,
     };
     row.sign_count = i64::from(authenticated.sign_count);
-    row.backed_up = authenticated.backed_up;
+    row.backup = authenticated.backup;
     row.last_used_at = Some(now.clone());
     row.updated_at = now;
     store::update(&row)?;

@@ -450,7 +450,7 @@ pub(crate) fn throttled_first<T>(
         return Err(throttled(ctx, "too many signin attempts", retry_after_secs));
     }
     attempt().or_else(|e| {
-        let counted: Vec<anyhow::Result<()>> = keys
+        let counted: Vec<_> = keys
             .iter()
             .map(|key| failure_counted(throttle, key, ctx))
             .collect();

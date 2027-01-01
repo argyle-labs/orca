@@ -8,8 +8,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tracing::{info, warn};
 use utils::sync::LockExt as _;
-use wire::framing::{read_frame, write_frame};
-use wire::jsonrpc::{Message, Request};
+use wire::jsonrpc::Request;
 
 use super::pki_dir;
 use db::mesh as pdb;
@@ -34,6 +33,7 @@ const NOTIFY_SOURCE: &str = "mesh.cert_rotation";
 const NOTIFY_FIX_ACTION: &str = "systems.patch";
 const SINGLE_HOLDER_KEY: &str = "mesh.single_ca_holder";
 
+#[must_use]
 pub fn spawn() -> tokio::task::JoinHandle<()> {
     periodic::spawn(
         periodic::PeriodicSpec {
@@ -176,7 +176,13 @@ pub(crate) async fn revoke_system(peer_id: &str, ctx: &contract::ToolCtx) -> Res
         .into_iter()
         .filter(|h| h.peer_id != peer_id)
     {
-        let id = system::system_id::SystemId::from(utils::id::Id::from(holder.peer_id.clone()));
+        let id = match holder.peer_id.parse::<system::system_id::SystemId>() {
+            Ok(id) => id,
+            Err(e) => {
+                last = e.into();
+                continue;
+            }
+        };
         let args = serde_json::json!({ "subject": peer_id });
         match crate::systems::forward::<contract::api::Mutation<crate::MeshInstance>>(
             &id,
@@ -276,7 +282,7 @@ async fn auto_rotate_ca(pki_d: &std::path::Path) {
     if !due || !is_rotation_leader(pki_d) {
         return;
     }
-    match crate::cli::cmd_mesh_ca_rotate(CA_AUTO_ROTATE_OVERLAP_DAYS).await {
+    match crate::cli::rotate_mesh_ca(CA_AUTO_ROTATE_OVERLAP_DAYS).await {
         Ok(()) => info!("[cert-rotation] rotated the mesh CA on its automatic period"),
         Err(e) => warn!("[cert-rotation] automatic mesh CA rotation failed: {e:#}"),
     }
@@ -302,7 +308,7 @@ fn read_leaf(path: &std::path::Path) -> String {
     })
 }
 
-fn renewal_severity(secs_left: i64, lifetime_secs: i64) -> Severity {
+const fn renewal_severity(secs_left: i64, lifetime_secs: i64) -> Severity {
     if secs_left <= lifetime_secs / 8 {
         Severity::Error
     } else {
@@ -673,7 +679,7 @@ impl RefreshLeaves {
         .await?;
         let enrolled: crate::re_enroll::ReEnrolled =
             serde_json::from_value(reply).context("re-enrol reply carries no certificates")?;
-        Ok((enrolled.client_cert_pem, enrolled.server_cert_pem))
+        Ok((enrolled.client, enrolled.server))
     }
 
     fn install(&self, host: &str, client: &str, server: &str) -> Result<()> {
@@ -1200,7 +1206,7 @@ mod tests {
     }
 
     fn test_ctx() -> contract::ToolCtx {
-        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()))
+        contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()))
     }
 
     #[test]

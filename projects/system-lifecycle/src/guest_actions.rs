@@ -413,7 +413,9 @@ impl SubResource for WorkloadDevices {
             };
             let res = crate::lxc_dev::run_privileged_dev_passthrough(&op).await;
             if !res.ok {
-                bail!("{}", res.error);
+                return Err(
+                    contract::OrcaError::reported(res.error, "lxc device passthrough").into(),
+                );
             }
             Ok(Mutation::Applied {
                 value: contract::api::Singleton {},

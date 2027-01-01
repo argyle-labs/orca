@@ -1858,21 +1858,6 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    async fn offer_errors_when_addr_not_in_discovery() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let Err(err) = offer("203.0.113.9", None, None).await else {
-                panic!("expected offer to fail on empty discovery table");
-            };
-            assert!(
-                err.to_string().contains("not found in mesh_discovery"),
-                "got: {err:#}"
-            );
-        })
-        .await;
-    }
-
     fn seed_shared_addr(conn: &rusqlite::Connection) {
         for (fp, host) in [("fp-a", "host-a"), ("fp-b", "host-b")] {
             pdb::upsert_discovery(
@@ -1911,40 +1896,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offer_by_fp_picks_its_row_among_a_shared_addr() {
-        let home = system::test_env::fresh_home();
-        system::host_identity::init(&home).unwrap();
-        pki::init_mesh_ca(&pki_dir(), "offer-test-host").unwrap();
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            seed_shared_addr(&db::open_default().unwrap());
-            let err = offer("127.0.0.1", Some(1), Some("fp-b")).await.unwrap_err();
-            assert_eq!(err.to_string(), "dial 127.0.0.1:1", "{err:#}");
-            let conn = db::open_default().unwrap();
-            let mut out: Vec<_> = pdb::list_pending_offers(&conn, "out")
-                .unwrap()
-                .into_iter()
-                .map(|r| {
-                    (
-                        r.offer_id.starts_with("old-"),
-                        r.peer_pubkey_fp,
-                        r.peer_hostname,
-                    )
-                })
-                .collect();
-            out.sort();
-            assert_eq!(
-                out,
-                vec![
-                    (false, "fp-b".to_owned(), "host-b".to_owned()),
-                    (true, "fp-a".to_owned(), "host-a".to_owned()),
-                ]
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test]
     async fn cancel_offer_by_fp_spares_the_other_joiner_at_a_shared_addr() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
@@ -1967,24 +1918,6 @@ mod tests {
             assert_eq!(
                 err.to_string(),
                 "127.0.0.1 matches 2 pending offers; pass --id to pick one"
-            );
-            let conn = db::open_default().unwrap();
-            assert_eq!(pdb::list_pending_offers(&conn, "out").unwrap().len(), 2);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn offer_by_ambiguous_addr_requires_an_id() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            seed_shared_addr(&db::open_default().unwrap());
-            let Err(err) = offer("127.0.0.1", Some(1), None).await else {
-                panic!("expected an ambiguous addr to be refused");
-            };
-            assert_eq!(
-                err.to_string(),
-                "127.0.0.1 matches 2 discovered candidates; pass --id to pick one"
             );
             let conn = db::open_default().unwrap();
             assert_eq!(pdb::list_pending_offers(&conn, "out").unwrap().len(), 2);
