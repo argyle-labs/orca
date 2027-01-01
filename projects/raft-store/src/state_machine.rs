@@ -1,7 +1,8 @@
 use crate::types::{
-    Applied, LogId, Membership, RaftSnapshot, SnapshotFile, SnapshotMeta, StoreCommand, StoreOp,
-    TypeConfig, Written, io_error,
+    Applied, LogId, Membership, RaftSnapshot, SnapshotFile, SnapshotMeta, StoreCommand, TypeConfig,
+    Written, io_error,
 };
+use db::consistent::{Cell, ConsistentRow, ConsistentTables, Outcome, RowKey};
 use futures_util::{Stream, TryStreamExt};
 use openraft::storage::{EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
 use openraft::{EntryPayload, OptionalSend};
@@ -16,7 +17,6 @@ use tokio::sync::Mutex;
 const SCHEMA: &str = "
 PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
-CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS applied (
     id INTEGER PRIMARY KEY CHECK (id = 1),
     log_id BLOB NOT NULL,
@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS applied (
 CREATE TABLE IF NOT EXISTS sessions (
     client BLOB PRIMARY KEY,
     serial INTEGER NOT NULL,
+    outcome TEXT NOT NULL,
     touched INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS sessions_touched ON sessions (touched);
@@ -38,6 +39,7 @@ const APPLY_CHUNK: usize = 256;
 pub(crate) struct StateMachine {
     writer: Arc<Mutex<Writer>>,
     reader: Arc<Mutex<Connection>>,
+    tables: Arc<ConsistentTables>,
 }
 
 #[derive(Debug)]
@@ -48,6 +50,7 @@ struct Writer {
     membership: Membership,
     current: Option<CurrentSnapshot>,
     max_sessions: i64,
+    tables: Arc<ConsistentTables>,
 }
 
 #[orca_macros::object(no_schema, verbatim)]
@@ -103,49 +106,49 @@ fn read_applied(conn: &Connection) -> anyhow::Result<(Option<LogId>, Membership)
     })
 }
 
-fn apply_op(tx: &Transaction<'_>, op: &StoreOp) -> rusqlite::Result<usize> {
-    match op {
-        StoreOp::Put { key, value } => tx
-            .prepare_cached(
-                "INSERT INTO kv (key, value) VALUES (?1, ?2)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            )?
-            .execute(params![key, value]),
-        StoreOp::Delete { key } => tx
-            .prepare_cached("DELETE FROM kv WHERE key = ?1")?
-            .execute([key]),
-    }
-}
-
 fn sql_integer(n: u64) -> rusqlite::Result<i64> {
     i64::try_from(n).map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
 }
 
-fn last_serial(tx: &Transaction<'_>, client: &[u8]) -> rusqlite::Result<Option<i64>> {
-    tx.prepare_cached("SELECT serial FROM sessions WHERE client = ?1")?
-        .query_row([client], |row| row.get(0))
-        .optional()
+fn last_serial(tx: &Transaction<'_>, client: &[u8]) -> anyhow::Result<Option<(i64, Outcome)>> {
+    let row = tx
+        .prepare_cached("SELECT serial, outcome FROM sessions WHERE client = ?1")?
+        .query_row([client], |row| Ok((row.get(0)?, row.get::<_, String>(1)?)))
+        .optional()?;
+    Ok(match row {
+        Some((serial, outcome)) => Some((serial, serde_json::from_str(&outcome)?)),
+        None => None,
+    })
 }
 
 fn apply_command(
     tx: &Transaction<'_>,
+    tables: &ConsistentTables,
     command: &StoreCommand,
     index: u64,
-) -> rusqlite::Result<Applied> {
+) -> anyhow::Result<Applied> {
     let client = command.request.client.to_be_bytes();
     let serial = sql_integer(command.request.serial)?;
     match last_serial(tx, &client)? {
-        Some(last) if serial <= last => return Ok(Applied::Written(Written::Duplicate { index })),
+        Some((last, outcome)) if serial <= last => {
+            return Ok(Applied::Written(Written::Duplicate { index, outcome }));
+        }
         None if serial > 1 => return Ok(Applied::UnknownSession),
         _ => {}
     }
-    apply_op(tx, &command.op)?;
+    let outcome = tables.apply(tx, &command.op)?;
     tx.prepare_cached(
-        "INSERT INTO sessions (client, serial, touched) VALUES (?1, ?2, ?3)
-         ON CONFLICT(client) DO UPDATE SET serial = excluded.serial, touched = excluded.touched",
+        "INSERT INTO sessions (client, serial, outcome, touched) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(client) DO UPDATE SET serial = excluded.serial,
+             outcome = excluded.outcome, touched = excluded.touched",
     )?
-    .execute(params![&client[..], serial, sql_integer(index)?])?;
-    Ok(Applied::Written(Written::Applied { index }))
+    .execute(params![
+        &client[..],
+        serial,
+        serde_json::to_string(&outcome)?,
+        sql_integer(index)?
+    ])?;
+    Ok(Applied::Written(Written::Applied { index, outcome }))
 }
 
 fn evict_stale_sessions(tx: &Transaction<'_>, max_sessions: i64) -> rusqlite::Result<usize> {
@@ -157,10 +160,16 @@ fn evict_stale_sessions(tx: &Transaction<'_>, max_sessions: i64) -> rusqlite::Re
 }
 
 impl StateMachine {
-    pub(crate) fn open(dir: &Path, max_sessions: u32) -> anyhow::Result<Self> {
+    pub(crate) fn open(
+        dir: &Path,
+        max_sessions: u32,
+        tables: ConsistentTables,
+    ) -> anyhow::Result<Self> {
         let path = dir.join(DATABASE);
         let conn = Connection::open(&path)?;
         conn.execute_batch(SCHEMA)?;
+        tables.create(&conn)?;
+        let tables = Arc::new(tables);
         let reader = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -175,19 +184,19 @@ impl StateMachine {
                 membership,
                 current,
                 max_sessions: i64::from(max_sessions),
+                tables: Arc::clone(&tables),
             })),
             reader: Arc::new(Mutex::new(reader)),
+            tables,
         })
     }
 
-    pub(crate) async fn read(&self, key: &str) -> anyhow::Result<Option<String>> {
-        let reader = self.reader.lock().await;
-        let value = reader
-            .prepare_cached("SELECT value FROM kv WHERE key = ?1")?
-            .query_row([key], |row| row.get(0))
-            .optional()?;
-        drop(reader);
-        Ok(value)
+    pub(crate) async fn read(&self, key: &RowKey) -> anyhow::Result<Option<Vec<Cell>>> {
+        self.tables.read(&*self.reader.lock().await, key)
+    }
+
+    pub(crate) async fn get<R: ConsistentRow>(&self, key: &RowKey) -> anyhow::Result<Option<R>> {
+        ConsistentTables::get(&*self.reader.lock().await, key)
     }
 }
 
@@ -201,13 +210,19 @@ impl Writer {
         for (entry, _) in chunk.iter() {
             let index = entry.log_id.index();
             outcomes.push(match &entry.payload {
-                EntryPayload::Blank => Applied::Written(Written::Applied { index }),
+                EntryPayload::Blank => Applied::Written(Written::Applied {
+                    index,
+                    outcome: Outcome::Applied,
+                }),
                 EntryPayload::Normal(command) => {
-                    apply_command(&tx, command, index).map_err(io_error)?
+                    apply_command(&tx, &self.tables, command, index).map_err(io_error)?
                 }
                 EntryPayload::Membership(membership) => {
                     self.membership = Membership::new(Some(entry.log_id), membership.clone());
-                    Applied::Written(Written::Applied { index })
+                    Applied::Written(Written::Applied {
+                        index,
+                        outcome: Outcome::Applied,
+                    })
                 }
             });
             self.last_applied = Some(entry.log_id);
@@ -332,48 +347,52 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::probe::ProbeEntry;
     use crate::types::RequestId;
     use anyhow::Context;
+    use db::consistent::TableOp;
 
-    fn command(client: u64, serial: u64) -> StoreCommand {
-        StoreCommand {
+    fn command(client: u64, serial: u64) -> anyhow::Result<StoreCommand> {
+        Ok(StoreCommand {
             request: RequestId { client, serial },
-            op: StoreOp::Put {
-                key: format!("{client}"),
-                value: format!("{serial}"),
-            },
-        }
+            op: TableOp::insert_unique(&ProbeEntry::new(format!("{client}"), format!("{serial}")))?,
+        })
+    }
+
+    fn written(index: u64, outcome: Outcome) -> Applied {
+        Applied::Written(Written::Applied { index, outcome })
     }
 
     #[test]
-    fn retried_serial_is_reported_as_duplicate_and_unknown_session_is_refused() -> anyhow::Result<()>
-    {
+    fn retried_serial_replays_its_outcome_and_unknown_session_is_refused() -> anyhow::Result<()> {
         let dir = tempfile::tempdir()?;
-        let mut writer = StateMachine::open(dir.path(), 16)?;
+        let tables = ConsistentTables::default().with::<ProbeEntry>();
+        let mut writer = StateMachine::open(dir.path(), 16, tables.clone())?;
         let state = Arc::get_mut(&mut writer.writer)
             .context("state machine shared")?
             .get_mut();
         let tx = state.conn.transaction()?;
         assert_eq!(
-            apply_command(&tx, &command(1, 1), 10)?,
-            Applied::Written(Written::Applied { index: 10 })
+            apply_command(&tx, &tables, &command(1, 1)?, 10)?,
+            written(10, Outcome::Applied)
         );
         assert_eq!(
-            apply_command(&tx, &command(1, 1), 11)?,
-            Applied::Written(Written::Duplicate { index: 11 })
+            apply_command(&tx, &tables, &command(1, 1)?, 11)?,
+            Applied::Written(Written::Duplicate {
+                index: 11,
+                outcome: Outcome::Applied
+            })
         );
         assert_eq!(
-            apply_command(&tx, &command(1, 2), 12)?,
-            Applied::Written(Written::Applied { index: 12 })
+            apply_command(&tx, &tables, &command(1, 2)?, 12)?,
+            written(12, Outcome::Conflict)
         );
         assert_eq!(
-            apply_command(&tx, &command(2, 5), 13)?,
+            apply_command(&tx, &tables, &command(2, 5)?, 13)?,
             Applied::UnknownSession
         );
-        let unknown: Option<String> = tx
-            .query_row("SELECT value FROM kv WHERE key = '2'", [], |row| row.get(0))
-            .optional()?;
-        assert_eq!(unknown, None);
+        let key = RowKey::of::<ProbeEntry, _>(&"2")?;
+        assert_eq!(tables.read(&tx, &key)?, None);
         Ok(())
     }
 }

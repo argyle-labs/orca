@@ -6,6 +6,7 @@ use crate::protocol::NodeStatus;
 use crate::state_machine::StateMachine;
 use crate::transport::{RaftTransport, Serving};
 use crate::types::{NodeId, Raft};
+use db::consistent::{ConsistentRow, ConsistentTables, RowKey};
 use openraft::{Config, SnapshotPolicy};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -22,11 +23,12 @@ pub struct NodeConfig {
     pub max_sessions: u32,
     pub max_snapshot_bytes: u64,
     pub expected_members: BTreeMap<NodeId, String>,
+    pub tables: ConsistentTables,
 }
 
 impl NodeConfig {
     #[must_use]
-    pub const fn new(id: NodeId, addr: String, dir: PathBuf) -> Self {
+    pub fn new(id: NodeId, addr: String, dir: PathBuf) -> Self {
         Self {
             id,
             addr,
@@ -36,7 +38,14 @@ impl NodeConfig {
             max_sessions: 4_096,
             max_snapshot_bytes: 1 << 30,
             expected_members: BTreeMap::new(),
+            tables: ConsistentTables::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_tables(mut self, tables: ConsistentTables) -> Self {
+        self.tables = tables;
+        self
     }
 
     #[must_use]
@@ -87,7 +96,7 @@ impl RaftNode {
     pub async fn start(config: NodeConfig, transport: RaftTransport) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&config.dir)?;
         let log = LogStore::open(&config.dir.join("log.db"))?;
-        let state = StateMachine::open(&config.dir, config.max_sessions)?;
+        let state = StateMachine::open(&config.dir, config.max_sessions, config.tables.clone())?;
         let network = Network::new(transport.clone(), config.id);
         let raft = Raft::new(
             config.id,
@@ -119,6 +128,10 @@ impl RaftNode {
     #[must_use]
     pub fn status(&self) -> NodeStatus {
         self.handler.status()
+    }
+
+    pub async fn get<R: ConsistentRow>(&self, key: &RowKey) -> anyhow::Result<Option<R>> {
+        self.handler.state.get(key).await
     }
 
     pub async fn snapshot(&self) -> anyhow::Result<()> {

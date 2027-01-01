@@ -4541,6 +4541,7 @@ dependencies = [
  "futures-util",
  "openraft",
  "orca-contract",
+ "orca-db",
  "orca-macros",
  "orca-pki",
  "orca-utils",

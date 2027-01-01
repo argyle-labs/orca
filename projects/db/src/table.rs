@@ -104,7 +104,36 @@ macro_rules! json_column {
 pub struct Table<R>(PhantomData<R>);
 
 fn select<R: TableRow>() -> String {
-    format!("SELECT {} FROM {}", R::COLUMNS.join(", "), R::TABLE)
+    select_sql(R::TABLE, R::COLUMNS)
+}
+
+pub(crate) fn select_sql(table: &str, columns: &[&str]) -> String {
+    format!("SELECT {} FROM {table}", columns.join(", "))
+}
+
+pub(crate) fn insert_sql(table: &str, written: &[&str]) -> String {
+    format!(
+        "INSERT INTO {table} ({}) VALUES ({})",
+        written.join(", "),
+        placeholders(written.len())
+    )
+}
+
+pub(crate) fn upsert_sql(table: &str, key: &str, written: &[&str]) -> String {
+    let sets = written
+        .iter()
+        .filter(|c| **c != key)
+        .map(|c| format!("{c} = excluded.{c}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{} ON CONFLICT({key}) DO UPDATE SET {sets}",
+        insert_sql(table, written)
+    )
+}
+
+pub(crate) fn delete_sql(table: &str, key: &str) -> String {
+    format!("DELETE FROM {table} WHERE {key} = ?1")
 }
 
 impl<R: TableRow> Table<R> {
@@ -138,12 +167,7 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn insert(row: &R) -> Result<()> {
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({})",
-            R::TABLE,
-            R::WRITTEN.join(", "),
-            placeholders(R::WRITTEN.len())
-        );
+        let sql = insert_sql(R::TABLE, R::WRITTEN);
         let values = row.written()?;
         Db::process().write(|conn| {
             conn.execute(&sql, params_from_iter(values))?;
@@ -152,19 +176,7 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn upsert(row: &R) -> Result<()> {
-        let sets = R::WRITTEN
-            .iter()
-            .filter(|c| **c != R::KEY)
-            .map(|c| format!("{c} = excluded.{c}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let sql = format!(
-            "INSERT INTO {} ({}) VALUES ({}) ON CONFLICT({}) DO UPDATE SET {sets}",
-            R::TABLE,
-            R::WRITTEN.join(", "),
-            placeholders(R::WRITTEN.len()),
-            R::KEY
-        );
+        let sql = upsert_sql(R::TABLE, R::KEY, R::WRITTEN);
         let values = row.written()?;
         Db::process().write(|conn| {
             conn.execute(&sql, params_from_iter(values))?;
@@ -215,7 +227,7 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
-        let sql = format!("DELETE FROM {} WHERE {} = ?1", R::TABLE, R::KEY);
+        let sql = delete_sql(R::TABLE, R::KEY);
         let key = value(key)?;
         Db::process().write(|conn| Ok(conn.execute(&sql, [key])? > 0))
     }

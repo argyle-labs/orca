@@ -16,6 +16,8 @@ path = "src/raft_node.rs"
 [dependencies]
 openraft = { version = "0.10", default-features = false, features = ["serde", "tokio-rt"] }
 anyhow = { workspace = true }
+contract = { workspace = true }
+db = { workspace = true, default-features = false }
 orca-macros = { workspace = true }
 futures-util = { workspace = true }
 pki = { workspace = true }

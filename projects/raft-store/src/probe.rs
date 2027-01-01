@@ -1,0 +1,46 @@
+use db::consistent::ConsistentRow;
+use db::table::{SqlRow, SqlValue, TableRow, value};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeEntry {
+    pub key: String,
+    pub value: String,
+}
+
+impl ProbeEntry {
+    #[must_use]
+    pub fn new(key: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            key: key.into(),
+            value: value.into(),
+        }
+    }
+}
+
+impl TableRow for ProbeEntry {
+    const TABLE: &'static str = "probe_entries";
+    const KEY: &'static str = "key";
+    const COLUMNS: &'static [&'static str] = &["key", "value"];
+    const WRITTEN: &'static [&'static str] = &["key", "value"];
+
+    fn key(&self) -> db::table::sqlite::Result<SqlValue> {
+        value(&self.key)
+    }
+
+    fn written(&self) -> db::table::sqlite::Result<Vec<SqlValue>> {
+        Ok(vec![value(&self.key)?, value(&self.value)?])
+    }
+
+    fn read(row: &SqlRow<'_>) -> db::table::sqlite::Result<Self> {
+        Ok(Self {
+            key: row.get("key")?,
+            value: row.get("value")?,
+        })
+    }
+}
+
+impl ConsistentRow for ProbeEntry {
+    const SCHEMA: &'static str =
+        "CREATE TABLE IF NOT EXISTS probe_entries (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
+    const MUTABLE: &'static [&'static str] = &["value"];
+}

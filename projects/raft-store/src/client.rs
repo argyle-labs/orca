@@ -3,7 +3,8 @@ use crate::protocol::{
     LeaderOp, NodeStatus, RaftRequest, RaftResponse, done, status, value, written,
 };
 use crate::transport::{Conn, RaftTransport};
-use crate::types::{Applied, MeshNode, NodeId, RequestId, StoreCommand, StoreOp, Written};
+use crate::types::{Applied, MeshNode, NodeId, RequestId, StoreCommand, Written};
+use db::consistent::{Cell, RowKey, TableOp};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
@@ -29,7 +30,7 @@ impl WriteSession {
         }
     }
 
-    fn next(&mut self, op: StoreOp) -> StoreCommand {
+    fn next(&mut self, op: TableOp) -> StoreCommand {
         self.serial += 1;
         let command = StoreCommand {
             request: RequestId {
@@ -46,12 +47,12 @@ impl WriteSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvicted {
     OutcomeUnknown {
-        op: StoreOp,
+        op: TableOp,
         session: u64,
     },
     EarlierWriteLost {
-        lost: StoreOp,
-        unsent: StoreOp,
+        lost: TableOp,
+        unsent: TableOp,
         session: u64,
     },
 }
@@ -108,7 +109,7 @@ impl RaftClient {
         }
     }
 
-    pub async fn write(&self, op: StoreOp) -> anyhow::Result<Written> {
+    pub async fn write(&self, op: TableOp) -> anyhow::Result<Written> {
         let mut session = self.session.lock().await;
         if let Some(unresolved) = session.unresolved.clone() {
             let resolved = self.submit(unresolved.clone()).await?;
@@ -156,14 +157,14 @@ impl RaftClient {
             .expect(written)
     }
 
-    pub async fn read(&self, key: &str) -> anyhow::Result<Option<String>> {
-        self.call(RaftRequest::Read(key.to_owned()))
+    pub async fn read(&self, key: &RowKey) -> anyhow::Result<Option<Vec<Cell>>> {
+        self.call(RaftRequest::Read(key.clone()))
             .await?
             .expect(value)
     }
 
-    pub async fn read_linearizable(&self, key: &str) -> anyhow::Result<Option<String>> {
-        self.call(RaftRequest::Lead(LeaderOp::Read(key.to_owned())))
+    pub async fn read_linearizable(&self, key: &RowKey) -> anyhow::Result<Option<Vec<Cell>>> {
+        self.call(RaftRequest::Lead(LeaderOp::Read(key.clone())))
             .await?
             .expect(value)
     }
