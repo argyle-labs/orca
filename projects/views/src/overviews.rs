@@ -14,11 +14,12 @@ use utils::time::Timestamp;
 
 use crate::args::PluginNameArgs;
 use crate::build::{
-    Concern, RowParts, attention, automatic, breakdown, count, fact, facts, grouped, manual, page,
-    row, rows, slice, status, target, txt,
+    Concern, RowParts, at, attention, automatic, breakdown, count, fact, facts, grouped, manual,
+    page, row, rows, slice, status, target, txt, word,
 };
 use crate::model::{
-    Attention, DestinationKind, HealthLevel, ItemKey, LinkTarget, Progress, SeamPage, Status, Tone,
+    Attention, DestinationKind, HealthLevel, ItemKey, LinkTarget, Progress, SeamPage, Segment,
+    Status, Tone,
 };
 use crate::source::{NoFilter, fetch, fetch_all, fetch_pages, not_built};
 
@@ -40,8 +41,8 @@ fn bytes(n: u64) -> String {
     }
 }
 
-fn when(ms: i64) -> String {
-    Timestamp::from_unix_millis(ms).map_or_else(String::new, |t| t.to_rfc3339())
+fn when(ms: i64) -> Option<Segment> {
+    Timestamp::from_unix_millis(ms).map(at)
 }
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim)]
@@ -143,12 +144,14 @@ pub(crate) fn backups(list: &[BackupRecord], system_errors: &[String], ctx: &Too
                     row(
                         ItemKey::of(&[&r.id]),
                         txt(&format!("{} · {}", r.kind, r.instance)),
-                        txt(&format!(
-                            "{} · {} · on {}",
-                            when(r.created_ms),
-                            bytes(r.size_bytes),
-                            r.system
-                        )),
+                        when(r.created_ms)
+                            .into_iter()
+                            .chain([word(&format!(
+                                " · {} · on {}",
+                                bytes(r.size_bytes),
+                                r.system
+                            ))])
+                            .collect(),
                         RowParts {
                             status: Some(if r.checksum.is_some() {
                                 status("checksum recorded", Tone::Success)
@@ -338,7 +341,9 @@ pub(crate) fn notifications(list: &[NotificationView], ctx: &ToolCtx) -> SeamPag
                     row(
                         ItemKey::of(&[&x.key]),
                         txt(&x.title),
-                        txt(&format!("{} · {}", x.source, when(x.created_at))),
+                        std::iter::once(word(&format!("{} · ", x.source)))
+                            .chain(when(x.created_at))
+                            .collect(),
                         RowParts {
                             status: Some(status(
                                 state_label(x.state),
@@ -383,14 +388,8 @@ pub(crate) fn secrets(list: &[auth::secrets::OrcaSecret]) -> SeamPage {
                     row(
                         ItemKey::of(&["secret", x.id.as_str()]),
                         txt(&x.name),
-                        txt(&x.source),
-                        RowParts {
-                            status: Some(status(
-                                &format!("updated {}", x.updated_at.to_rfc3339()),
-                                Tone::Neutral,
-                            )),
-                            ..RowParts::default()
-                        },
+                        vec![word(&format!("{} · updated ", x.source)), at(x.updated_at)],
+                        RowParts::default(),
                     )
                 })
                 .collect(),

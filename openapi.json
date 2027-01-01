@@ -16005,6 +16005,9 @@
           },
           {
             "$ref": "#/components/schemas/SegmentAddr"
+          },
+          {
+            "$ref": "#/components/schemas/SegmentTime"
           }
         ]
       },
@@ -16041,6 +16044,18 @@
         },
         "required": [
           "text"
+        ],
+        "type": "object"
+      },
+      "SegmentTime": {
+        "additionalProperties": false,
+        "properties": {
+          "time": {
+            "$ref": "#/components/schemas/Timestamp"
+          }
+        },
+        "required": [
+          "time"
         ],
         "type": "object"
       },
