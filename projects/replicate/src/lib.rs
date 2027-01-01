@@ -52,4 +52,15 @@ pub fn run_apply_hooks(conn: &::rusqlite::Connection, table: &str) {
     }
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct ConsistentTable {
+    pub table: &'static str,
+    pub key: &'static str,
+    pub columns: &'static [&'static str],
+    pub mutable: &'static [&'static str],
+    pub on_apply: Option<ApplyFn>,
+}
+
+::inventory::collect!(ConsistentTable);
+
 pub mod replicate_table;

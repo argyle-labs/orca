@@ -35,6 +35,7 @@ pub(crate) enum RaftRequest {
 pub(crate) enum LeaderOp {
     Write(StoreCommand),
     Read(RowKey),
+    Barrier,
     AddLearner { id: NodeId, node: MeshNode },
     ChangeMembership(BTreeSet<NodeId>),
 }
@@ -46,6 +47,7 @@ pub(crate) enum RaftResponse {
     Installed(SnapshotResponse<TypeConfig>),
     Written(Applied),
     Value(Option<Vec<Cell>>),
+    Index(u64),
     Status(NodeStatus),
     Done,
     Unavailable(Unavailable),
@@ -74,6 +76,7 @@ impl RaftResponse {
             | Self::Installed(_)
             | Self::Written(_)
             | Self::Value(_)
+            | Self::Index(_)
             | Self::Status(_)
             | Self::Done) => anyhow::anyhow!("unexpected response {other:?}"),
         })
@@ -117,6 +120,14 @@ pub(crate) fn written(response: RaftResponse) -> Picked<Applied> {
 pub(crate) fn value(response: RaftResponse) -> Picked<Option<Vec<Cell>>> {
     if let RaftResponse::Value(value) = response {
         Ok(value)
+    } else {
+        Err(Box::new(response))
+    }
+}
+
+pub(crate) fn index(response: RaftResponse) -> Picked<u64> {
+    if let RaftResponse::Index(index) = response {
+        Ok(index)
     } else {
         Err(Box::new(response))
     }

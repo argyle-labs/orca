@@ -761,6 +761,7 @@ fn finish(raw_id: &[u8], count: u32) -> anyhow::Result<store::StoredPasskey> {
 }
 
 async fn with_db(test: impl Future<Output = ()>) {
+    db::consistent::testing::solo();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
@@ -824,6 +825,7 @@ fn member_pki() -> std::path::PathBuf {
 
 async fn in_db<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
     member_pki();
+    db::consistent::testing::solo();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
@@ -880,19 +882,6 @@ fn passkey(id: &str, user_id: &str) -> store::StoredPasskey {
         sealed_at: String::new(),
         seal: String::new(),
     }
-}
-
-fn sealed(row: store::StoredPasskey, ago_ms: i64) -> store::StoredPasskey {
-    store::sealed_in(&member_pki(), row, at(ago_ms)).unwrap()
-}
-
-fn replicate(rows: &[store::StoredPasskey]) {
-    let bundle = std::iter::once((
-        "user_passkeys".to_owned(),
-        serde_json::to_value(rows).unwrap(),
-    ))
-    .collect();
-    db::replicate_engine::merge_into_local("member-b", bundle).unwrap();
 }
 
 #[tokio::test]
@@ -1010,175 +999,14 @@ async fn deleting_a_user_cascades_to_their_credentials() {
 }
 
 #[tokio::test]
-async fn a_sealed_passkey_replicates() {
-    in_db(|| async {
-        let user = new_user("alice");
-        let row = sealed(passkey("cred", &user), 0);
-        replicate(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap(), Some(row));
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn forged_unsigned_and_foreign_passkeys_are_refused() {
-    in_db(|| async {
-        let user = new_user("alice");
-        let mut forged = sealed(passkey("forged", &user), 0);
-        forged.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
-        let unsigned = passkey("unsigned", &user);
-        let foreign_pki = tempfile::tempdir().unwrap();
-        pki::init_mesh_ca(foreign_pki.path(), "member-z").unwrap();
-        let foreign =
-            store::sealed_in(foreign_pki.path(), passkey("foreign", &user), at(0)).unwrap();
-        let stranger = sealed(passkey("stranger", "no-such-user"), 0);
-        replicate(&[forged, unsigned, foreign, stranger]);
-        for id in ["forged", "unsigned", "foreign", "stranger"] {
-            assert!(store::get(id).unwrap().is_none(), "{id} was accepted");
-        }
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn an_immutable_field_change_is_refused() {
-    in_db(|| async {
-        let user = new_user("alice");
-        let original = sealed(passkey("cred", &user), 1_000);
-        replicate(std::slice::from_ref(&original));
-        let mut rewritten = original.clone();
-        rewritten.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
-        rewritten.updated_at = at(0);
-        let mut rehandled = original.clone();
-        rehandled.user_handle = utils::encoding::base64url_encode(b"another");
-        rehandled.updated_at = at(0);
-        replicate(&[sealed(rewritten, 0), sealed(rehandled, 0)]);
-        assert_eq!(store::get("cred").unwrap(), Some(original));
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_duplicate_credential_id_across_members_keeps_the_earlier_seal() {
-    in_db(|| async {
-        let alice = new_user("alice");
-        let bob = new_user("bob");
-        let earlier = sealed(passkey("cred", &alice), 2_000);
-        let later = sealed(passkey("cred", &bob), 1_000);
-        replicate(std::slice::from_ref(&later));
-        replicate(std::slice::from_ref(&earlier));
-        assert_eq!(store::get("cred").unwrap(), Some(earlier.clone()));
-        replicate(std::slice::from_ref(&later));
-        assert_eq!(store::get("cred").unwrap(), Some(earlier));
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn the_sign_count_merges_as_max() {
-    in_db(|| async {
-        let user = new_user("alice");
-        let mut row = sealed(passkey("cred", &user), 0);
-        row.sign_count = 5;
-        row.updated_at = at(2_000);
-        replicate(std::slice::from_ref(&row));
-        row.sign_count = 3;
-        row.updated_at = at(1_000);
-        replicate(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5);
-        row.sign_count = 9;
-        row.updated_at = at(3_000);
-        replicate(std::slice::from_ref(&row));
-        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 9);
-    })
-    .await;
-}
-
-async fn in_fresh_db<T, F: Future<Output = T>>(test: impl FnOnce() -> F) -> T {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("orca.db");
-    db::open_unencrypted(&path).unwrap();
-    db::with_db_path(path, test()).await
-}
-
-fn delete_op(
-    sealed_by: &str,
-    seal: &str,
-) -> std::collections::BTreeMap<String, utils::json::JsonRpcValue> {
-    std::iter::once((
-        "replication_ops".to_owned(),
-        serde_json::json!([{
-            "op_id": utils::id::new(),
-            "entity": "user_passkeys",
-            "key_col": "id",
-            "key_val": "cred",
-            "op": "delete",
-            "origin": "b",
-            "stamp_ms": utils::time::now_millis_since_epoch(),
-            "sealed_by": sealed_by,
-            "seal": seal,
-        }]),
-    ))
-    .collect()
-}
-
-fn apply_deletes() {
-    db::pool::Db::process()
-        .write(db::replication_ops::apply_pending_deletes)
-        .unwrap();
-}
-
-#[tokio::test]
-async fn only_a_sealed_delete_removes_a_replicated_passkey() {
-    member_pki();
-    let user = utils::id::new();
-    let row = sealed(passkey("cred", &user), 0);
-    let sealed_ops = in_fresh_db(|| async {
-        add_user(&user, "alice");
-        replicate(std::slice::from_ref(&row));
-        assert!(store::delete("cred").unwrap());
-        db::pool::Db::process()
-            .read(db::replicate::export_all)
-            .unwrap()
-            .into_iter()
-            .filter(|(name, _)| name == "replication_ops")
-            .collect::<std::collections::BTreeMap<_, _>>()
-    })
-    .await;
-    in_fresh_db(|| async {
-        add_user(&user, "alice");
-        replicate(std::slice::from_ref(&row));
-        for (by, seal) in [("", ""), ("member-a", "{}")] {
-            db::replicate_engine::merge_into_local("member-b", delete_op(by, seal)).unwrap();
-            apply_deletes();
-            assert!(
-                store::get("cred").unwrap().is_some(),
-                "an unsealed delete by {by:?} landed"
-            );
-        }
-        db::replicate_engine::merge_into_local("member-b", sealed_ops).unwrap();
-        apply_deletes();
-        assert!(store::get("cred").unwrap().is_none());
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn only_the_registering_member_may_flag_a_passkey_and_a_peer_cannot_clear_it() {
+async fn only_the_registering_member_may_flag_a_passkey() {
     in_db(|| async {
         let user = new_user("alice");
         let row = store::insert(passkey("cred", &user)).unwrap();
         let flagged = store::mark_suspect("cred").unwrap();
         assert!(flagged.suspect);
-        let mut cleared = row;
-        cleared.suspect = false;
-        cleared.name = "renamed".into();
-        cleared.updated_at = at(-1_000);
-        replicate(&[cleared]);
-        let got = store::get("cred").unwrap().unwrap();
-        assert!(got.suspect);
-        assert_eq!(got.seal, flagged.seal);
-        assert_eq!(got.name, "renamed");
+        assert_ne!(flagged.seal, row.seal);
+        assert_eq!(store::get("cred").unwrap(), Some(flagged));
 
         let foreign_pki = tempfile::tempdir().unwrap();
         pki::init_mesh_ca(foreign_pki.path(), "member-z").unwrap();

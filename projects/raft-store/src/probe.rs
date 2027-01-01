@@ -1,5 +1,16 @@
-use db::consistent::ConsistentRow;
+use db::consistent::ConsistentTable;
 use db::table::{SqlRow, SqlValue, TableRow, value};
+
+pub const SCHEMA: &str =
+    "CREATE TABLE IF NOT EXISTS probe_entries (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
+
+pub const PROBE: ConsistentTable = ConsistentTable {
+    table: "probe_entries",
+    key: "key",
+    columns: &["key", "value"],
+    mutable: &["value"],
+    on_apply: None,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeEntry {
@@ -37,10 +48,4 @@ impl TableRow for ProbeEntry {
             value: row.get("value")?,
         })
     }
-}
-
-impl ConsistentRow for ProbeEntry {
-    const SCHEMA: &'static str =
-        "CREATE TABLE IF NOT EXISTS probe_entries (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
-    const MUTABLE: &'static [&'static str] = &["value"];
 }

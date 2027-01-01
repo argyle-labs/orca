@@ -38,15 +38,12 @@ A single plugin overrides its source with `[plugin] source` or with `repo` ([plu
 
 ## `[mesh.store]`
 
-The replicated store, the source of truth for mesh state, is openraft over SQLite. Each domain crate owns its tables, and those tables register for replication. `[mesh.store]` declares:
+The consistent store ([`../raft-store.md`](../raft-store.md)) is openraft over SQLite. Each domain crate owns its tables and declares their tier. `[mesh.store]` declares:
 
-- `voters`: members that vote in the raft quorum.
-- `learners`: members that replicate and serve local reads but never vote.
-- `excluded`: members that sleep when idle and reach the store over the mesh.
-- `reads`: `local` (the default) or `linearizable`. A caller can still ask for a linearizable read on a single call.
-- `max_lag`: a local read older than this falls back to the leader.
+- `voters`: members that vote in the raft quorum. Every other roster member is a learner.
+- `learners`, `excluded`, `reads` and `max_lag` are linted but not applied: reads are local unless a caller asks for a linearizable read.
 
-orca applies a change to `voters` one membership change at a time: add as learner, catch up, promote. Removal is demote, then remove. orca never makes two membership changes at once. No `/v1` operation reports the store's leader, term or per-peer lag yet.
+orca applies a change to `voters` after adding every new member as a learner that has caught up. No `/v1` operation reports the store's leader, term or per-peer lag yet.
 
 ## `[rollout]`
 

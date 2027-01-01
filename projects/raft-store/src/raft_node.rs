@@ -1,6 +1,4 @@
 use anyhow::Context;
-use db::consistent::ConsistentTables;
-use raft_store::probe::ProbeEntry;
 use raft_store::{MeshNode, NodeConfig, RaftNode, RaftTls, RaftTransport};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -46,7 +44,7 @@ async fn main() -> anyhow::Result<()> {
     let config = NodeConfig::new(id, addr, dir)
         .with_compaction(every, keep)
         .with_expected_members(expected)
-        .with_tables(ConsistentTables::default().with::<ProbeEntry>());
+        .with_probe();
     let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(&pki_dir)?);
     let node = RaftNode::start(config, transport).await?;
     let mut stdout = tokio::io::stdout();

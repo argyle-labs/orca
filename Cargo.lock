@@ -4530,6 +4530,7 @@ dependencies = [
  "orca-plugin-loader",
  "orca-plugin-proto",
  "orca-plugin-toolkit",
+ "orca-raft-store",
  "orca-replicate",
  "orca-rollout",
  "orca-scrub",

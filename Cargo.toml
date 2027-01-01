@@ -193,6 +193,7 @@ plugin-toolkit = { path = "projects/plugin-toolkit", package = "orca-plugin-tool
 plugin-toolkit-build = { path = "projects/plugin-toolkit-build", package = "orca-plugin-toolkit-build" }
 rollout = { path = "projects/rollout", package = "orca-rollout" }
 replicate = { path = "projects/replicate", package = "orca-replicate" }
+raft-store = { path = "projects/raft-store", package = "orca-raft-store" }
 plugins = { path = "projects/runtime", package = "orca-plugins" }
 secrets = { path = "projects/secrets", package = "orca-secrets" }
 orca-server = { path = "projects/server", package = "orca-server" }

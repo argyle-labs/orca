@@ -1,7 +1,8 @@
 use anyhow::Result;
 use contract::OrcaError;
+use db::consistent::{Consistent, Outcome};
 use db::table::Table;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{OptionalExtension, params};
 use std::path::Path;
 
 const PASSKEYS: &str = "user_passkeys";
@@ -12,7 +13,7 @@ const MAX_OPEN_CEREMONIES: usize = 1024;
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at", sealed_fields = "suspect", max = "sign_count", peer_writable = "name,sign_count,backup,last_used_at", verify = owner_is_a_local_user)
+    replicate(crate = ::orca, tier = "consistent", table = "user_passkeys", mutable = "name,sign_count,backup,suspect,last_used_at,updated_at,sealed_by,sealed_at,seal")
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "user_passkeys", key = "id")]
@@ -35,17 +36,7 @@ pub struct StoredPasskey {
     pub seal: String,
 }
 
-type Passkeys = Table<StoredPasskey>;
-
-fn owner_is_a_local_user(conn: &Connection, row: &StoredPasskey) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM users WHERE id = ?1",
-        params![row.user_id],
-        |_| Ok(()),
-    )
-    .optional()
-    .is_ok_and(|found| found.is_some())
-}
+type Passkeys = Consistent<StoredPasskey>;
 
 #[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum CeremonyKind {
@@ -83,8 +74,28 @@ pub fn get(id: &str) -> Result<Option<StoredPasskey>> {
 pub fn sealed_in(pki: &Path, mut row: StoredPasskey, at: String) -> Result<StoredPasskey> {
     row.sealed_by = db::mesh::row_seal::member_in(pki)?;
     row.sealed_at = at;
-    row.seal = db::mesh::row_seal::seal_in(pki, &row.replicate_seal_message()?)?;
+    row.seal = db::mesh::row_seal::seal_in(pki, &row.seal_message()?)?;
     Ok(row)
+}
+
+impl StoredPasskey {
+    fn seal_message(&self) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&(
+            PASSKEYS,
+            [
+                ("id", serde_json::to_value(&self.id)?),
+                ("user_id", serde_json::to_value(&self.user_id)?),
+                ("user_handle", serde_json::to_value(&self.user_handle)?),
+                ("rp_id", serde_json::to_value(&self.rp_id)?),
+                ("public_key", serde_json::to_value(&self.public_key)?),
+                ("aaguid", serde_json::to_value(&self.aaguid)?),
+                ("created_at", serde_json::to_value(&self.created_at)?),
+                ("suspect", serde_json::to_value(self.suspect)?),
+            ],
+            &self.sealed_by,
+            &self.sealed_at,
+        ))?)
+    }
 }
 
 pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
@@ -96,14 +107,15 @@ pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
         row,
         utils::time::now_rfc3339(),
     )?;
-    Passkeys::insert(&row)?;
-    db::replicate::notify_write(PASSKEYS);
-    Ok(row)
+    if Passkeys::insert(&row)? == Outcome::Applied {
+        Ok(row)
+    } else {
+        Err(OrcaError::conflict("this passkey is already registered").into())
+    }
 }
 
 pub fn update(row: &StoredPasskey) -> Result<()> {
-    Passkeys::overwrite(row)?;
-    db::replicate::notify_write(PASSKEYS);
+    Passkeys::update(row)?;
     Ok(())
 }
 
@@ -126,21 +138,7 @@ pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
 }
 
 pub fn delete(id: &str) -> Result<bool> {
-    let deleted = Passkeys::delete(&id)?;
-    if deleted {
-        let id = id.to_owned();
-        db::pool::Db::process().write(move |conn| {
-            db::replication_ops::note_delete(
-                conn,
-                PASSKEYS,
-                "id",
-                &id,
-                utils::time::now_millis_since_epoch(),
-            )
-        })?;
-        db::replicate::notify_write(PASSKEYS);
-    }
-    Ok(deleted)
+    Ok(Passkeys::delete(&id)? == Outcome::Applied)
 }
 
 pub fn user_handle(user_id: &str) -> Result<Vec<u8>> {

@@ -1,3 +1,5 @@
+extern crate self as db;
+
 pub mod action_items;
 pub mod approvals;
 pub mod bulk_plans;

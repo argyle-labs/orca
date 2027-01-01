@@ -1426,7 +1426,7 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
     anyhow::ensure!(updated, "user row vanished mid-operation");
 
     let revoked = if revoke_sessions {
-        auth::sessions::revoke_all_for_user(&conn, &row.id, &now).context("revoke sessions")?
+        auth::sessions::revoke_all_for_user(&row.id, &now).context("revoke sessions")?
     } else {
         0
     };

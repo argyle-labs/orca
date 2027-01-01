@@ -45,8 +45,10 @@ impl PeerAccess {
         match request {
             RaftRequest::Status => Self::Anyone,
             RaftRequest::Read(_)
-            | RaftRequest::Lead(LeaderOp::Write(_) | LeaderOp::Read(_))
-            | RaftRequest::AtLeader(LeaderOp::Write(_) | LeaderOp::Read(_)) => Self::Participant,
+            | RaftRequest::Lead(LeaderOp::Write(_) | LeaderOp::Read(_) | LeaderOp::Barrier)
+            | RaftRequest::AtLeader(LeaderOp::Write(_) | LeaderOp::Read(_) | LeaderOp::Barrier) => {
+                Self::Participant
+            }
             RaftRequest::Append(AppendEntriesRequest { vote, .. })
             | RaftRequest::Vote(VoteRequest { vote, .. })
             | RaftRequest::PreVote(VoteRequest { vote, .. }) => {
@@ -258,6 +260,12 @@ impl RaftHandler {
                 self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
                 RaftResponse::Value(self.state.read(&key).await?)
             }
+            LeaderOp::Barrier => RaftResponse::Index(
+                self.raft
+                    .ensure_linearizable(ReadPolicy::ReadIndex)
+                    .await?
+                    .index(),
+            ),
             LeaderOp::AddLearner { id, node } => {
                 self.raft.add_learner(id, node, true).await?;
                 RaftResponse::Done
@@ -337,6 +345,10 @@ impl RaftHandler {
             snapshot: SnapshotFile(self.incoming_path.clone()),
         };
         Ok(self.raft.install_full_snapshot(vote, snapshot).await?)
+    }
+
+    pub(crate) fn raft_id(&self) -> NodeId {
+        self.raft.metrics().borrow_watched().id
     }
 
     pub(crate) fn status(&self) -> NodeStatus {

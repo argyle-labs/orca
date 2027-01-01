@@ -9,7 +9,12 @@ use crate::parse_path;
 
 #[must_use]
 pub fn expand_replicated_list(input: &DeriveInput, list: &syn::MetaList) -> TokenStream2 {
-    match expand_replicated(input, list) {
+    let expanded = match parse_tier(list) {
+        Ok(Some(consistent)) => expand_consistent(input, &consistent),
+        Ok(None) => expand_replicated(input, list),
+        Err(e) => Err(e),
+    };
+    match expanded {
         Ok(ts) => ts,
         Err(e) => e.to_compile_error(),
     }
@@ -156,6 +161,99 @@ impl ReplicateAttrBuilder {
             crate_path: self.crate_path.unwrap_or_else(crate::default_crate_path),
         })
     }
+}
+
+struct ConsistentAttr {
+    table: String,
+    pk: String,
+    mutable: Vec<String>,
+    on_apply: Option<syn::Path>,
+    crate_path: syn::Path,
+}
+
+fn parse_tier(list: &syn::MetaList) -> syn::Result<Option<ConsistentAttr>> {
+    let items = list.parse_args_with(Punctuated::<MetaNameValue, Token![,]>::parse_terminated)?;
+    let tier = items
+        .iter()
+        .find(|nv| nv.path.is_ident("tier"))
+        .map(|nv| replicate_string(&nv.value))
+        .transpose()?;
+    match tier.as_deref() {
+        None => Ok(None),
+        Some("consistent") => parse_consistent(&items).map(Some),
+        Some(other) => Err(syn::Error::new_spanned(
+            list,
+            format!("unknown replicate(...) tier '{other}'"),
+        )),
+    }
+}
+
+fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result<ConsistentAttr> {
+    let mut table = None;
+    let mut pk = None;
+    let mut mutable = Vec::new();
+    let mut on_apply = None;
+    let mut crate_path = None;
+    for nv in items {
+        let key = nv
+            .path
+            .get_ident()
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        match key.as_str() {
+            "tier" => {}
+            "crate" => crate_path = Some(parse_path(&nv.value)?),
+            "on_apply" => on_apply = Some(parse_path(&nv.value)?),
+            "table" => table = Some(replicate_string(&nv.value)?),
+            "pk" => pk = Some(replicate_string(&nv.value)?),
+            "mutable" => mutable = field_list(&replicate_string(&nv.value)?),
+            other => {
+                return Err(syn::Error::new_spanned(
+                    &nv.path,
+                    format!("replicate(...) key '{other}' does not apply to tier = \"consistent\""),
+                ));
+            }
+        }
+    }
+    Ok(ConsistentAttr {
+        table: table
+            .ok_or_else(|| syn::Error::new(Span::call_site(), "replicate(...) requires `table`"))?,
+        pk: pk.unwrap_or_else(|| "id".to_owned()),
+        mutable,
+        on_apply,
+        crate_path: crate_path.unwrap_or_else(crate::default_crate_path),
+    })
+}
+
+fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<TokenStream2> {
+    let ty = &input.ident;
+    let field_names: Vec<String> = named_fields(input)?
+        .iter()
+        .filter_map(|f| f.ident.as_ref().map(ToString::to_string))
+        .collect();
+    require_field(&field_names, ty, "pk", &cfg.pk)?;
+    for f in &cfg.mutable {
+        require_field(&field_names, ty, "mutable", f)?;
+    }
+    let crate_path = &cfg.crate_path;
+    let table = &cfg.table;
+    let pk = &cfg.pk;
+    let mutable = &cfg.mutable;
+    let on_apply = cfg.on_apply.as_ref().map_or_else(
+        || quote! { ::std::option::Option::None },
+        |apply| quote! { ::std::option::Option::Some(#apply) },
+    );
+    Ok(quote! {
+        #crate_path::inventory::submit! {
+            #crate_path::ConsistentTable {
+                table: #table,
+                key: #pk,
+                columns: &[ #( #field_names ),* ],
+                mutable: &[ #( #mutable ),* ],
+                on_apply: #on_apply,
+            }
+        }
+    })
 }
 
 fn parse_replicate_list(list: &syn::MetaList) -> syn::Result<ReplicateAttr> {

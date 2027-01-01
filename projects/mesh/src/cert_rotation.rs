@@ -150,6 +150,9 @@ async fn tick(backoff: &Backoff) -> Result<()> {
 fn sync_revocations(pki_d: &std::path::Path) -> Result<()> {
     db::pool::with_pooled_or_open(|conn| {
         pki::leaf::set_current(crate::trust_registry::leaf_lifetime(conn, pki_d));
+        if let Err(e) = pdb::prune_revocations(conn, now_secs()) {
+            tracing::debug!("[mesh] expired revocations not pruned: {e:#}");
+        }
         pdb::apply_revocations(conn, pki_d, now_secs())
     })
 }
@@ -1309,7 +1312,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn merged_revocations_apply_at_once_through_the_replicate_hook() {
+    fn a_recorded_revocation_applies_at_once_on_commit() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -1329,8 +1332,6 @@ mod tests {
                 &pki::revocation::Revocation::of_serial(&window),
             )
             .unwrap();
-            assert!(!pki::revocation::is_revoked(&der));
-            orca::run_apply_hooks(&conn, "mesh_revocations");
             assert!(pki::revocation::is_revoked(&der));
             assert_eq!(pki::revocation::read_revocations(&pki).len(), 1);
             pki::revocation::install(Vec::new());

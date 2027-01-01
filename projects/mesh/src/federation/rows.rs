@@ -1,7 +1,8 @@
 use std::path::Path;
 
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use db::consistent::Consistent;
+use rusqlite::Connection;
 
 use super::link::{Link, SignedGrant, TrustAnchor};
 
@@ -14,15 +15,14 @@ pub const GRANTS: &str = "federation_grants";
     verbatim,
     replicate(
     crate = ::orca,
+    tier = "consistent",
     table = "federation_links",
-    pk = "id",
-    lww = "updated_at",
-    signed = "true",
-    immutable = "true",
-    immutable_fields = "local_mesh,anchor,created_at",
-    peer_writable = "revoked_at",
+    mutable = "revoked_at,updated_at",
+    on_apply = links_applied,
 ),
 )]
+#[derive(orca::SqlRow)]
+#[sql(table = "federation_links", key = "id")]
 pub struct LinkRow {
     pub id: String,
     pub local_mesh: String,
@@ -41,16 +41,14 @@ pub struct LinkRow {
     verbatim,
     replicate(
     crate = ::orca,
+    tier = "consistent",
     table = "federation_grants",
-    pk = "id",
-    lww = "updated_at",
-    signed = "true",
-    immutable = "true",
-    immutable_fields = "link_id,inbound,signed_grant",
-    peer_writable = "revoked_at",
-    verify = verify_grant_row
+    mutable = "revoked_at,updated_at",
+    on_apply = grants_applied,
 ),
 )]
+#[derive(orca::SqlRow)]
+#[sql(table = "federation_grants", key = "id")]
 pub struct GrantRow {
     pub id: String,
     pub link_id: String,
@@ -63,25 +61,75 @@ pub struct GrantRow {
     pub seal: String,
 }
 
-fn verify_grant_row(_: &Connection, row: &GrantRow) -> bool {
-    serde_json::from_str::<SignedGrant>(&row.signed_grant).is_ok_and(|g| {
-        pki::verify_envelope::<super::link::GrantBody>(&g.envelope)
-            .is_ok_and(|(body, _)| body == g.body)
-    })
+fn links_applied(_: &Connection) {
+    db::replicate::notify_write(LINKS);
+}
+
+fn grants_applied(_: &Connection) {
+    db::replicate::notify_write(GRANTS);
 }
 
 fn now() -> String {
     utils::time::now().to_rfc3339()
 }
 
-pub fn insert_link(conn: &Connection, link: &Link) -> Result<()> {
-    insert_link_in(conn, &contract::config::paths::pki_dir()?, link)
+fn seal_message(
+    table: &str,
+    fields: &[(&str, utils::json::ReplicaJson)],
+    sealed_by: &str,
+    sealed_at: &str,
+) -> Result<Vec<u8>> {
+    Ok(serde_json::to_vec(&(table, fields, sealed_by, sealed_at))?)
 }
 
-pub(crate) fn insert_link_in(conn: &Connection, pki: &Path, link: &Link) -> Result<()> {
+fn sealed_link(pki: &Path, mut row: LinkRow) -> Result<LinkRow> {
+    row.sealed_by = db::mesh::row_seal::member_in(pki)?;
+    let message = seal_message(
+        LINKS,
+        &[
+            ("id", serde_json::to_value(&row.id)?),
+            ("local_mesh", serde_json::to_value(&row.local_mesh)?),
+            ("anchor", serde_json::to_value(&row.anchor)?),
+            ("created_at", serde_json::to_value(&row.created_at)?),
+        ],
+        &row.sealed_by,
+        &row.sealed_at,
+    )?;
+    row.seal = db::mesh::row_seal::seal_in(pki, &message)?;
+    Ok(row)
+}
+
+fn sealed_grant(pki: &Path, mut row: GrantRow) -> Result<GrantRow> {
+    row.sealed_by = db::mesh::row_seal::member_in(pki)?;
+    let message = seal_message(
+        GRANTS,
+        &[
+            ("id", serde_json::to_value(&row.id)?),
+            ("link_id", serde_json::to_value(&row.link_id)?),
+            ("inbound", serde_json::to_value(row.inbound)?),
+            ("signed_grant", serde_json::to_value(&row.signed_grant)?),
+        ],
+        &row.sealed_by,
+        &row.sealed_at,
+    )?;
+    row.seal = db::mesh::row_seal::seal_in(pki, &message)?;
+    Ok(row)
+}
+
+fn grants_of(link_id: &str) -> Result<Vec<GrantRow>> {
+    Consistent::<GrantRow>::matching(&[("link_id", db::table::value(link_id)?)])
+}
+
+fn revoked(mut grant: GrantRow, stamp: &str) -> GrantRow {
+    grant.revoked_at = Some(stamp.to_owned());
+    stamp.clone_into(&mut grant.updated_at);
+    grant
+}
+
+pub fn insert_link(link: &Link) -> Result<()> {
     let stamp = now();
     let row = sealed_link(
-        pki,
+        &contract::config::paths::pki_dir()?,
         LinkRow {
             id: link.id.clone(),
             local_mesh: link.local_mesh.clone(),
@@ -94,61 +142,17 @@ pub(crate) fn insert_link_in(conn: &Connection, pki: &Path, link: &Link) -> Resu
             seal: String::new(),
         },
     )?;
-    conn.execute(
-        "INSERT INTO federation_links (id, local_mesh, anchor, created_at, revoked_at, updated_at, sealed_by, sealed_at, seal)
-         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8)",
-        params![
-            row.id,
-            row.local_mesh,
-            row.anchor,
-            row.created_at,
-            row.updated_at,
-            row.sealed_by,
-            row.sealed_at,
-            row.seal
-        ],
-    )?;
-    db::replicate::notify_write(LINKS);
+    Consistent::<LinkRow>::insert(&row)?;
     Ok(())
 }
 
-pub(crate) fn sealed_link(pki: &Path, mut row: LinkRow) -> Result<LinkRow> {
-    row.sealed_by = db::mesh::row_seal::member_in(pki)?;
-    row.seal = db::mesh::row_seal::seal_in(pki, &row.replicate_seal_message()?)?;
-    Ok(row)
-}
-
-pub(crate) fn sealed_grant(pki: &Path, mut row: GrantRow) -> Result<GrantRow> {
-    row.sealed_by = db::mesh::row_seal::member_in(pki)?;
-    row.seal = db::mesh::row_seal::seal_in(pki, &row.replicate_seal_message()?)?;
-    Ok(row)
-}
-
-pub fn insert_grant(
-    conn: &Connection,
-    link_id: &str,
-    inbound: bool,
-    grant: &SignedGrant,
-) -> Result<()> {
-    insert_grant_in(
-        conn,
-        &contract::config::paths::pki_dir()?,
-        link_id,
-        inbound,
-        grant,
-    )
-}
-
-pub(crate) fn insert_grant_in(
-    conn: &Connection,
-    pki: &Path,
-    link_id: &str,
-    inbound: bool,
-    grant: &SignedGrant,
-) -> Result<()> {
+pub fn insert_grant(link_id: &str, inbound: bool, grant: &SignedGrant) -> Result<()> {
     let stamp = now();
+    let superseded = grants_of(link_id)?
+        .into_iter()
+        .filter(|g| g.inbound == inbound && g.revoked_at.is_none());
     let row = sealed_grant(
-        pki,
+        &contract::config::paths::pki_dir()?,
         GrantRow {
             id: utils::id::new(),
             link_id: link_id.to_owned(),
@@ -161,79 +165,57 @@ pub(crate) fn insert_grant_in(
             seal: String::new(),
         },
     )?;
-    conn.execute(
-        "UPDATE federation_grants SET revoked_at = ?3, updated_at = ?3
-         WHERE link_id = ?1 AND inbound = ?2 AND revoked_at IS NULL",
-        params![link_id, inbound, stamp],
-    )?;
-    conn.execute(
-        "INSERT INTO federation_grants (id, link_id, inbound, signed_grant, revoked_at, updated_at, sealed_by, sealed_at, seal)
-         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, ?7, ?8)",
-        params![
-            row.id,
-            row.link_id,
-            row.inbound,
-            row.signed_grant,
-            row.updated_at,
-            row.sealed_by,
-            row.sealed_at,
-            row.seal
-        ],
-    )?;
-    db::replicate::notify_write(GRANTS);
+    db::consistent::transaction(|batch| {
+        for old in superseded {
+            batch.update(&revoked(old, &stamp))?;
+        }
+        batch.insert(&row)
+    })?;
     Ok(())
 }
 
-pub fn revoke(conn: &Connection, link_id: &str) -> Result<()> {
+pub fn revoke(link_id: &str) -> Result<()> {
     let stamp = now();
-    conn.execute(
-        "UPDATE federation_links SET revoked_at = ?2, updated_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
-        params![link_id, stamp],
-    )?;
-    conn.execute(
-        "UPDATE federation_grants SET revoked_at = ?2, updated_at = ?2 WHERE link_id = ?1 AND revoked_at IS NULL",
-        params![link_id, stamp],
-    )?;
-    db::replicate::notify_write(LINKS);
-    db::replicate::notify_write(GRANTS);
+    let link = Consistent::<LinkRow>::get(&link_id)?.filter(|l| l.revoked_at.is_none());
+    let live = grants_of(link_id)?
+        .into_iter()
+        .filter(|g| g.revoked_at.is_none());
+    db::consistent::transaction(|batch| {
+        if let Some(mut link) = link {
+            link.revoked_at = Some(stamp.clone());
+            link.updated_at.clone_from(&stamp);
+            batch.update(&link)?;
+        }
+        for grant in live {
+            batch.update(&revoked(grant, &stamp))?;
+        }
+        Ok(())
+    })?;
     Ok(())
 }
 
-fn live_grant(conn: &Connection, link_id: &str, inbound: bool) -> Result<Option<SignedGrant>> {
-    let mut stmt = conn.prepare(
-        "SELECT signed_grant FROM federation_grants
-         WHERE link_id = ?1 AND inbound = ?2 AND revoked_at IS NULL
-         ORDER BY updated_at DESC LIMIT 1",
-    )?;
-    let mut rows = stmt.query(params![link_id, inbound])?;
-    rows.next()?
-        .map(|r| Ok(serde_json::from_str(&r.get::<_, String>(0)?)?))
+fn live_grant(grants: &[GrantRow], inbound: bool) -> Result<Option<SignedGrant>> {
+    grants
+        .iter()
+        .filter(|g| g.inbound == inbound && g.revoked_at.is_none())
+        .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
+        .map(|g| Ok(serde_json::from_str(&g.signed_grant)?))
         .transpose()
 }
 
-pub fn links(conn: &Connection) -> Result<Vec<Link>> {
-    let heads = conn
-        .prepare("SELECT id, local_mesh, anchor, revoked_at FROM federation_links")?
-        .query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, Option<String>>(3)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    heads
+pub fn links() -> Result<Vec<Link>> {
+    Consistent::<LinkRow>::all()?
         .into_iter()
-        .map(|(id, local_mesh, anchor, revoked_at)| {
-            let remote: TrustAnchor = serde_json::from_str(&anchor)?;
-            let inbound = live_grant(conn, &id, true)?.filter(|g| g.verify(&remote).is_ok());
+        .map(|row| {
+            let remote: TrustAnchor = serde_json::from_str(&row.anchor)?;
+            let grants = grants_of(&row.id)?;
+            let inbound = live_grant(&grants, true)?.filter(|g| g.verify(&remote).is_ok());
             Ok(Link {
-                outbound: live_grant(conn, &id, false)?,
+                outbound: live_grant(&grants, false)?,
                 inbound,
-                revoked: revoked_at.is_some(),
-                id,
-                local_mesh,
+                revoked: row.revoked_at.is_some(),
+                id: row.id,
+                local_mesh: row.local_mesh,
                 remote,
             })
         })

@@ -37,6 +37,7 @@ impl IsolatedEnv {
     }
 
     pub(crate) fn scoped_router(&self, dev: bool) -> anyhow::Result<Router> {
+        db::consistent::testing::solo();
         let db_path = self.db_path.clone();
         let router = db::with_thread_db_path(&self.db_path, || {
             orca_server::serve::build_router_with(

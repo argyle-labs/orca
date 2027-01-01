@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use db::consistent::{Cell, ConsistentTables, Outcome, RowKey, RowOp, TableOp};
+use db::consistent::{Cell, Outcome, RowKey, RowOp, TableOp};
 use db::table::TableRow;
 use raft_store::probe::ProbeEntry;
 use raft_store::{
@@ -174,7 +174,7 @@ impl Cluster {
             let mut config = NodeConfig::new(id, addr, dir)
                 .with_compaction(every, keep)
                 .with_expected_members(expected_members())
-                .with_tables(ConsistentTables::default().with::<ProbeEntry>());
+                .with_probe();
             if let Some(max_sessions) = self.max_sessions {
                 config.max_sessions = max_sessions;
             }
@@ -381,7 +381,7 @@ async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
     );
     let config = NodeConfig::new(1, "127.0.0.1:0".to_owned(), root.path().join(system(1)))
         .with_expected_members(expected_members())
-        .with_tables(ConsistentTables::default().with::<ProbeEntry>());
+        .with_probe();
     let node = RaftNode::start(config, RaftTransport::Tls(tls)).await?;
     let addr: SocketAddr = node.addr().parse()?;
     node.client()
@@ -846,7 +846,7 @@ async fn evicted_session_reports_outcome_unknown_then_rotates() -> Result<()> {
         .context("untyped eviction error")?;
     assert!(matches!(
         evicted_error,
-        SessionEvicted::OutcomeUnknown { op, .. } if *op == put_value("lost", "x")
+        SessionEvicted::OutcomeUnknown { ops, .. } if *ops == [put_value("lost", "x")]
     ));
     assert!(matches!(
         evicted.write(put("rotated")).await?,
@@ -928,7 +928,7 @@ async fn unresolved_write_on_an_evicted_session_reports_outcome_unknown() -> Res
     assert!(matches!(
         evicted_error,
         SessionEvicted::EarlierWriteLost { lost, unsent, .. }
-            if *lost == put_value("pending", "x") && *unsent == put("next")
+            if *lost == [put_value("pending", "x")] && *unsent == [put("next")]
     ));
     assert_eq!(stored(evicted.read_linearizable(&key("next")).await?), None);
     assert!(matches!(

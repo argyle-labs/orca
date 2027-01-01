@@ -31,6 +31,7 @@ use ::pki as _;
 use ::plugin_abi as _;
 use ::plugin_proto as _;
 use ::plugin_toolkit as _;
+use ::raft_store as _;
 use ::replicate as _;
 use ::rollout as _;
 use ::secrets as _;

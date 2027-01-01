@@ -1,3 +1,4 @@
+pub use db::consistent::Unavailable;
 use db::consistent::{Outcome, TableOp};
 use std::fmt;
 
@@ -10,76 +11,45 @@ pub(crate) struct RequestId {
 #[orca_macros::object(no_schema, verbatim, eq)]
 pub(crate) struct StoreCommand {
     pub(crate) request: RequestId,
-    pub(crate) op: TableOp,
+    pub(crate) ops: Vec<TableOp>,
 }
 
 impl fmt::Display for StoreCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let RequestId { client, serial } = self.request;
-        write!(f, "{} ({client}/{serial})", self.op.table)
-    }
-}
-
-#[orca_macros::object(no_schema, verbatim, copy, eq)]
-pub enum Written {
-    Applied { index: u64, outcome: Outcome },
-    Duplicate { index: u64, outcome: Outcome },
-}
-
-impl Written {
-    #[must_use]
-    pub const fn index(self) -> u64 {
-        match self {
-            Self::Applied { index, .. } | Self::Duplicate { index, .. } => index,
-        }
-    }
-
-    #[must_use]
-    pub const fn outcome(self) -> Outcome {
-        match self {
-            Self::Applied { outcome, .. } | Self::Duplicate { outcome, .. } => outcome,
-        }
+        let tables: Vec<&str> = self.ops.iter().map(|op| op.table.as_str()).collect();
+        write!(f, "{} ({client}/{serial})", tables.join(","))
     }
 }
 
 #[orca_macros::object(no_schema, verbatim, eq)]
-pub struct Unavailable {
-    pub reason: String,
+pub enum Written {
+    Applied { index: u64, outcomes: Vec<Outcome> },
+    Duplicate { index: u64, outcomes: Vec<Outcome> },
 }
 
-impl Unavailable {
-    pub(crate) fn new(reason: impl Into<String>) -> Self {
-        Self {
-            reason: reason.into(),
+impl Written {
+    #[must_use]
+    pub const fn index(&self) -> u64 {
+        match self {
+            Self::Applied { index, .. } | Self::Duplicate { index, .. } => *index,
         }
     }
-}
 
-impl fmt::Display for Unavailable {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "consistent store unavailable: {}", self.reason)
+    #[must_use]
+    pub fn outcomes(&self) -> &[Outcome] {
+        match self {
+            Self::Applied { outcomes, .. } | Self::Duplicate { outcomes, .. } => outcomes,
+        }
+    }
+
+    #[must_use]
+    pub fn outcome(&self) -> Outcome {
+        self.outcomes().first().copied().unwrap_or(Outcome::Missing)
     }
 }
 
-impl std::error::Error for Unavailable {}
-
-impl From<Unavailable> for contract::OrcaError {
-    fn from(unavailable: Unavailable) -> Self {
-        Self::unavailable(unavailable.to_string()).with_remediation(
-            contract::ManualSteps::new("a write needs a quorum of raft voters")
-                .step(
-                    "Bring voters back online",
-                    "start orca on enough voter systems to form a majority",
-                )
-                .step(
-                    "Retry the write",
-                    "the write was not applied; the store never falls back to last-writer-wins",
-                ),
-        )
-    }
-}
-
-#[orca_macros::object(no_schema, verbatim, copy, eq)]
+#[orca_macros::object(no_schema, verbatim, eq)]
 pub(crate) enum Applied {
     Written(Written),
     UnknownSession,

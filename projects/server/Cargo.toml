@@ -50,6 +50,7 @@ containers = { workspace = true }
 system-lifecycle = { workspace = true }
 notifications = { workspace = true, default-features = true }
 config-source = { workspace = true }
+raft-store = { workspace = true }
 rollout = { workspace = true }
 dev = { workspace = true }
 namespace = { workspace = true }
@@ -122,6 +123,7 @@ environment = { workspace = true }
 link-all = { workspace = true }
 
 [dev-dependencies]
+db = { workspace = true, features = ["test-util"] }
 scrub = { workspace = true, features = ["sink"] }
 tempfile = { workspace = true }
 notify = { workspace = true }

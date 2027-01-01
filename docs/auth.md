@@ -129,8 +129,11 @@ is `none` or `packed` self-attestation; `x5c` is refused.
 * Ceremonies are replicated rows (`webauthn_ceremonies`), so any member can
   finish one. Each lives 5 minutes, is taken once, is bound to the user who
   began it, and at most 1024 are open.
-* Passkeys are replicated rows in `user_passkeys`, keyed by credential id,
-  unique across users. The user handle is the user id.
+* Passkeys live on the consistent tier in `user_passkeys`, keyed by credential
+  id, unique across users. The user handle is the user id. Sessions live on
+  the same tier in `sessions`, so a revocation reaches every system in one
+  commit. Without a quorum, sign-in and revocation fail closed; existing
+  sessions and passkey sign-in still verify from the local copy.
 * `users/{id}/passkeys` is only for its own user, after a step-up. A passkey
   second factor also counts as a step-up.
 * The relying party is `settings.webauthnRpId` and `settings.webauthnOrigin`

@@ -6,18 +6,27 @@ use crate::protocol::NodeStatus;
 use crate::state_machine::StateMachine;
 use crate::transport::{RaftTransport, Serving};
 use crate::types::{NodeId, Raft};
-use db::consistent::{ConsistentRow, ConsistentTables, RowKey};
+use db::consistent::{ConsistentTables, RowKey};
+use db::table::TableRow;
 use openraft::{Config, SnapshotPolicy};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-#[derive(Debug, Clone)]
+pub type Opener = Arc<dyn Fn() -> anyhow::Result<rusqlite::Connection> + Send + Sync>;
+
+fn plain(path: PathBuf) -> Opener {
+    Arc::new(move || Ok(rusqlite::Connection::open(&path)?))
+}
+
+#[derive(Clone)]
 pub struct NodeConfig {
     pub id: NodeId,
     pub addr: String,
     pub dir: PathBuf,
+    pub db: Opener,
+    pub schema: &'static str,
     pub snapshot_every: u64,
     pub keep_logs: u64,
     pub max_sessions: u32,
@@ -26,13 +35,25 @@ pub struct NodeConfig {
     pub tables: ConsistentTables,
 }
 
+impl std::fmt::Debug for NodeConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NodeConfig")
+            .field("id", &self.id)
+            .field("addr", &self.addr)
+            .field("dir", &self.dir)
+            .finish_non_exhaustive()
+    }
+}
+
 impl NodeConfig {
     #[must_use]
     pub fn new(id: NodeId, addr: String, dir: PathBuf) -> Self {
         Self {
             id,
             addr,
+            db: plain(dir.join("state.db")),
             dir,
+            schema: "",
             snapshot_every: 10_000,
             keep_logs: 1_000,
             max_sessions: 4_096,
@@ -45,6 +66,19 @@ impl NodeConfig {
     #[must_use]
     pub fn with_tables(mut self, tables: ConsistentTables) -> Self {
         self.tables = tables;
+        self
+    }
+
+    #[must_use]
+    pub fn with_db(mut self, db: Opener) -> Self {
+        self.db = db;
+        self
+    }
+
+    #[must_use]
+    pub fn with_probe(mut self) -> Self {
+        self.tables = ConsistentTables::default().with(&crate::probe::PROBE);
+        self.schema = crate::probe::SCHEMA;
         self
     }
 
@@ -96,7 +130,13 @@ impl RaftNode {
     pub async fn start(config: NodeConfig, transport: RaftTransport) -> anyhow::Result<Self> {
         std::fs::create_dir_all(&config.dir)?;
         let log = LogStore::open(&config.dir.join("log.db"))?;
-        let state = StateMachine::open(&config.dir, config.max_sessions, config.tables.clone())?;
+        (config.db)()?.execute_batch(config.schema)?;
+        let state = StateMachine::open(
+            &config.db,
+            &config.dir,
+            config.max_sessions,
+            config.tables.clone(),
+        )?;
         let network = Network::new(transport.clone(), config.id);
         let raft = Raft::new(
             config.id,
@@ -130,8 +170,57 @@ impl RaftNode {
         self.handler.status()
     }
 
-    pub async fn get<R: ConsistentRow>(&self, key: &RowKey) -> anyhow::Result<Option<R>> {
+    pub async fn get<R: TableRow>(&self, key: &RowKey) -> anyhow::Result<Option<R>> {
         self.handler.state.get(key).await
+    }
+
+    pub(crate) async fn import(&self) -> anyhow::Result<Vec<db::consistent::TableOp>> {
+        self.handler.state.import().await
+    }
+
+    pub(crate) async fn reconcile(
+        &self,
+        client: &RaftClient,
+        members: &crate::store::Members,
+    ) -> anyhow::Result<bool> {
+        let status = self.status();
+        if status.voters.is_empty() && status.learners.is_empty() {
+            if members.voters.first_key_value().map(|(id, _)| *id) == Some(self.handler.raft_id()) {
+                client.initialize(members.voters.clone()).await?;
+            }
+            return Ok(false);
+        }
+        if status.leader != Some(status.id) {
+            return Ok(false);
+        }
+        let known: std::collections::BTreeSet<NodeId> = status
+            .voters
+            .iter()
+            .chain(&status.learners)
+            .copied()
+            .collect();
+        for (id, node) in members.voters.iter().chain(&members.learners) {
+            if !known.contains(id) {
+                client.add_learner(*id, node.clone()).await?;
+            }
+        }
+        let voters: std::collections::BTreeSet<NodeId> = members.voters.keys().copied().collect();
+        if voters != status.voters.iter().copied().collect() {
+            client.change_membership(voters).await?;
+        }
+        let departed: std::collections::BTreeSet<NodeId> = status
+            .learners
+            .iter()
+            .filter(|id| !members.learners.contains_key(id) && !members.voters.contains_key(id))
+            .copied()
+            .collect();
+        if !departed.is_empty() {
+            self.handler
+                .raft
+                .change_membership(openraft::ChangeMembers::RemoveNodes(departed), false)
+                .await?;
+        }
+        Ok(true)
     }
 
     pub async fn snapshot(&self) -> anyhow::Result<()> {
@@ -206,7 +295,8 @@ mod tests {
         id: NodeId,
     ) -> anyhow::Result<RaftNode> {
         let config = NodeConfig::new(id, system(id), root.join(system(id)))
-            .with_expected_members((1..=2).map(|id| (id, system(id))));
+            .with_expected_members((1..=2).map(|id| (id, system(id))))
+            .with_probe();
         RaftNode::start(config, RaftTransport::InProcess(router.clone())).await
     }
 

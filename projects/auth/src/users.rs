@@ -778,7 +778,7 @@ async fn signup(draft: UserDraft, ctx: &ToolCtx) -> anyhow::Result<Mutation<Orca
         username: Some(username),
         ..draft
     })?;
-    crate::signin::start_web_session(&conn, ctx, session_user(&value), insecure_signup(ctx))?;
+    crate::signin::start_web_session(ctx, session_user(&value), insecure_signup(ctx))?;
     tracing::info!(target: "audit", user_id = %value.id.as_str(), role = %value.role.as_str(), first_user, "user signed up");
     Ok(Mutation::Applied { value })
 }
@@ -817,7 +817,7 @@ async fn redeem_invite(
         })
         .await;
     let mut value = load(&redeemed.user.id.parse()?)?;
-    crate::signin::start_web_session(&conn, ctx, session_user(&value), insecure_signup(ctx))?;
+    crate::signin::start_web_session(ctx, session_user(&value), insecure_signup(ctx))?;
     let (identity, passkey_setup_url) = match identity {
         contract::identity_provision::ProvisionOutcome::NotAvailable => ("not_available", None),
         contract::identity_provision::ProvisionOutcome::Provisioned { setup_url } => {

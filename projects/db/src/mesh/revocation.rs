@@ -1,5 +1,5 @@
 use anyhow::Result;
-use rusqlite::{Connection, params};
+use rusqlite::Connection;
 use std::path::Path;
 
 use super::{MeshCa, is_registered_secure, known_cas, verified_rank};
@@ -29,15 +29,13 @@ inventory::submit! {
     verbatim,
     replicate(
     crate = ::orca,
+    tier = "consistent",
     table = "mesh_revocations",
-    pk = "id",
-    lww = "revoked_at",
-    immutable = "true",
-    ca_signed = "true",
-    immutable_fields = "serial,subject,identity_fp,issued_before,expires_at,signer_id,ca_fp",
     on_apply = revocations_merged
 ),
 )]
+#[derive(orca::SqlRow)]
+#[sql(table = "mesh_revocations", key = "id")]
 pub struct RevocationEntry {
     pub id: String,
     pub serial: Option<String>,
@@ -89,25 +87,9 @@ impl RevocationEntry {
     }
 }
 
-pub fn insert_revocation(conn: &Connection, e: &RevocationEntry) -> Result<()> {
-    conn.execute(
-        "INSERT INTO mesh_revocations
-            (id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-        params![
-            e.id,
-            e.serial,
-            e.subject,
-            e.identity_fp,
-            e.issued_before,
-            e.expires_at,
-            e.signer_id,
-            e.ca_fp,
-            e.revoked_at,
-            e.signature
-        ],
-    )?;
-    Ok(())
+pub fn insert_revocation(e: &RevocationEntry) -> Result<()> {
+    crate::consistent::Consistent::<RevocationEntry>::insert(e)?
+        .require(format_args!("revocation {}", e.id))
 }
 
 pub fn revocation_entries(conn: &Connection) -> Result<Vec<RevocationEntry>> {
@@ -135,10 +117,20 @@ pub fn revocation_entries(conn: &Connection) -> Result<Vec<RevocationEntry>> {
 }
 
 pub fn prune_revocations(conn: &Connection, now: i64) -> Result<usize> {
-    Ok(conn.execute(
-        "DELETE FROM mesh_revocations WHERE expires_at <= ?1",
-        params![now],
-    )?)
+    let expired: Vec<String> = revocation_entries(conn)?
+        .into_iter()
+        .filter(|e| e.expires_at <= now)
+        .map(|e| e.id)
+        .collect();
+    let outcomes = crate::consistent::transaction(|batch| {
+        expired
+            .iter()
+            .try_for_each(|id| batch.delete::<RevocationEntry, _>(id))
+    })?;
+    Ok(outcomes
+        .iter()
+        .filter(|o| **o == crate::consistent::Outcome::Applied)
+        .count())
 }
 
 pub fn verified_revocations(
@@ -154,7 +146,6 @@ pub fn verified_revocations(
 }
 
 pub fn apply_revocations(conn: &Connection, pki: &Path, now: i64) -> Result<()> {
-    prune_revocations(conn, now)?;
     let set = pki::revocation::unexpired(verified_revocations(conn, pki)?, now);
     if set != pki::revocation::read_revocations(pki) {
         pki::revocation::write_revocations(pki, &set)?;
@@ -190,22 +181,29 @@ mod tests {
         }
     }
 
+    fn in_db(test: impl FnOnce(&Connection)) {
+        crate::consistent::testing::solo();
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        let conn = crate::open_unencrypted(&path).unwrap();
+        crate::with_thread_db_path(&path, || test(&conn));
+    }
+
     #[test]
     fn revocations_are_pruned_after_the_leaf_would_have_expired() {
-        let dir = tempfile::tempdir().unwrap();
-        let conn = crate::open_unencrypted(&dir.path().join("orca.db")).unwrap();
-        insert_revocation(&conn, &entry("old", 100)).unwrap();
-        insert_revocation(&conn, &entry("live", 300)).unwrap();
-        assert_eq!(prune_revocations(&conn, 200).unwrap(), 1);
-        let left = revocation_entries(&conn).unwrap();
-        assert_eq!(left, vec![entry("live", 300)]);
+        in_db(|conn| {
+            insert_revocation(&entry("old", 100)).unwrap();
+            insert_revocation(&entry("live", 300)).unwrap();
+            assert_eq!(prune_revocations(conn, 200).unwrap(), 1);
+            assert_eq!(revocation_entries(conn).unwrap(), vec![entry("live", 300)]);
+        });
     }
 
     #[test]
     fn revocation_rows_are_immutable() {
-        let dir = tempfile::tempdir().unwrap();
-        let conn = crate::open_unencrypted(&dir.path().join("orca.db")).unwrap();
-        insert_revocation(&conn, &entry("r", 100)).unwrap();
-        assert!(insert_revocation(&conn, &entry("r", 900)).is_err());
+        in_db(|_| {
+            insert_revocation(&entry("r", 100)).unwrap();
+            assert!(insert_revocation(&entry("r", 900)).is_err());
+        });
     }
 }

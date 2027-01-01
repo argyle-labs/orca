@@ -1,4 +1,5 @@
 pub mod auth_routes;
+mod consistent;
 pub mod discovery_routes;
 pub mod middleware;
 pub mod openapi;
@@ -1127,6 +1128,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
     }
 
     let endpoints = spawn_discovery_refresher(pki_dir, env);
+    consistent::start(pki_dir, env).await;
     match mesh::mdns::build_advertisement(pki_dir, db::ports::mesh_port(), endpoints) {
         Ok(ad) => {
             match db::open_default() {

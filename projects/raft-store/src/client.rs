@@ -1,6 +1,6 @@
 use crate::handler::{Caller, RaftHandler};
 use crate::protocol::{
-    LeaderOp, NodeStatus, RaftRequest, RaftResponse, done, status, value, written,
+    LeaderOp, NodeStatus, RaftRequest, RaftResponse, done, index, status, value, written,
 };
 use crate::transport::{Conn, RaftTransport};
 use crate::types::{Applied, MeshNode, NodeId, RequestId, StoreCommand, Written};
@@ -30,14 +30,14 @@ impl WriteSession {
         }
     }
 
-    fn next(&mut self, op: TableOp) -> StoreCommand {
+    fn next(&mut self, ops: Vec<TableOp>) -> StoreCommand {
         self.serial += 1;
         let command = StoreCommand {
             request: RequestId {
                 client: self.id,
                 serial: self.serial,
             },
-            op,
+            ops,
         };
         self.unresolved = Some(command.clone());
         command
@@ -47,12 +47,12 @@ impl WriteSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvicted {
     OutcomeUnknown {
-        op: TableOp,
+        ops: Vec<TableOp>,
         session: u64,
     },
     EarlierWriteLost {
-        lost: TableOp,
-        unsent: TableOp,
+        lost: Vec<TableOp>,
+        unsent: Vec<TableOp>,
         session: u64,
     },
 }
@@ -110,6 +110,10 @@ impl RaftClient {
     }
 
     pub async fn write(&self, op: TableOp) -> anyhow::Result<Written> {
+        self.transact(vec![op]).await
+    }
+
+    pub async fn transact(&self, ops: Vec<TableOp>) -> anyhow::Result<Written> {
         let mut session = self.session.lock().await;
         if let Some(unresolved) = session.unresolved.clone() {
             let resolved = self.submit(unresolved.clone()).await?;
@@ -117,15 +121,15 @@ impl RaftClient {
             if resolved == Applied::UnknownSession {
                 return Err(
                     Self::evict(session, |session| SessionEvicted::EarlierWriteLost {
-                        lost: unresolved.op,
-                        unsent: op,
+                        lost: unresolved.ops,
+                        unsent: ops,
                         session,
                     })
                     .into(),
                 );
             }
         }
-        let command = session.next(op);
+        let command = session.next(ops);
         let applied = self.submit(command.clone()).await?;
         session.unresolved = None;
         match applied {
@@ -133,7 +137,7 @@ impl RaftClient {
             Applied::UnknownSession => {
                 Err(
                     Self::evict(session, |session| SessionEvicted::OutcomeUnknown {
-                        op: command.op,
+                        ops: command.ops,
                         session,
                     })
                     .into(),
@@ -167,6 +171,12 @@ impl RaftClient {
         self.call(RaftRequest::Lead(LeaderOp::Read(key.clone())))
             .await?
             .expect(value)
+    }
+
+    pub async fn barrier(&self) -> anyhow::Result<u64> {
+        self.call(RaftRequest::Lead(LeaderOp::Barrier))
+            .await?
+            .expect(index)
     }
 
     pub async fn initialize(&self, members: BTreeMap<NodeId, MeshNode>) -> anyhow::Result<()> {

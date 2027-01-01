@@ -1,8 +1,33 @@
 # raft-store
 
-`orca-raft-store` replicates a SQLite key/value state machine with openraft over the mesh mTLS transport.
+`orca-raft-store` is the consistent tier: openraft over the mesh mTLS transport, applying committed writes to the tables that declare `tier = "consistent"` ([`orca-macros.md`](orca-macros.md)). Other shared tables sync through [table replication](replication.md).
 
-It is the consistent tier, step 1 of 6 toward openraft + SQLite as the authoritative store. No other crate uses it yet; shared tables still sync through [table replication](replication.md).
+Consistent tables: `sessions`, `user_passkeys`, `federation_links`, `federation_grants`, `mesh_revocations`.
+
+## The daemon
+
+Every system runs one node on the mesh port + 1, on its own two-thread runtime, with its raft log in `<state dir>/raft`. The state machine applies commits to the consistent tables in the local orca database, so local reads, joins and triggers see them.
+
+Membership follows the roster every 30 seconds. Voters are the roster systems named in `[mesh.store].voters` of `fleet.toml` ([`fleet-config/fleet.md`](fleet-config/fleet.md)), read through `contract::set_raft_voters`; every other system is a learner. With no voter named, the lowest node id votes alone. The lowest-id voter initializes an empty cluster. The leader adds new systems as learners, then changes the voter set, then removes learners that left the roster. A node id is the FNV-1a hash of the system id.
+
+## The `consistent` API
+
+`db::consistent::Consistent<R>` has the shape of `db::table::Table<R>`:
+
+- `get`, `all` and `matching` read the local applied state.
+- `get_linearizable` first waits until the local state has applied the leader's read index.
+- `insert`, `upsert`, `update` (mutable columns only), `delete` and `compare_delete` return an `Outcome`: `Applied`, `Conflict`, `Missing` or `Rejected`.
+- `db::consistent::transaction(|batch| ...)` commits several ops as one entry. A `Conflict` or `Rejected` op rolls back the whole entry.
+
+Writes go to the leader. Without a quorum, or in a process that runs no node, a write fails closed with `Unavailable`, which maps to an `unavailable` error with remediation. Reads keep answering from the local state, so existing sessions and passkey sign-in verify offline.
+
+## Migration
+
+The first time a node leads, it proposes one `Import` op per consistent table not yet recorded in `raft_imported`. The op records the table and inserts the leader's local rows keyed by primary key, skipping keys that exist, so it applies once. After that, the table is read and written only through `consistent`.
+
+## Snapshots
+
+A snapshot is a plaintext SQLite file holding the consistent tables and the raft bookkeeping tables (`raft_applied`, `raft_sessions`, `raft_imported`). Installing one replaces those tables in one transaction and runs every table's `on_apply` hook.
 
 ## Client sessions and retried writes
 

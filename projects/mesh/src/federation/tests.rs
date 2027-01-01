@@ -377,97 +377,24 @@ fn member_pki() -> std::path::PathBuf {
     pki
 }
 
-async fn in_db<F: Future<Output = ()>>(test: impl FnOnce() -> F) {
+#[tokio::test]
+async fn links_and_grants_persist_and_revoke_together() {
+    db::consistent::testing::solo();
     member_pki();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
-    db::with_db_path(path, test()).await;
-}
-
-fn link_row(id: &str) -> super::rows::LinkRow {
-    super::rows::sealed_link(
-        &member_pki(),
-        super::rows::LinkRow {
-            id: id.to_owned(),
-            local_mesh: "a".to_owned(),
-            anchor: serde_json::to_string(&anchor("b", 2)).unwrap(),
-            created_at: "2026-12-31T00:00:00Z".to_owned(),
-            revoked_at: None,
-            updated_at: "2026-12-31T00:00:00Z".to_owned(),
-            sealed_by: String::new(),
-            sealed_at: "2026-12-31T00:00:00Z".to_owned(),
-            seal: String::new(),
-        },
-    )
-    .unwrap()
-}
-
-fn grant_row(id: &str) -> super::rows::GrantRow {
-    let grant = linked().inbound.unwrap();
-    super::rows::sealed_grant(
-        &member_pki(),
-        super::rows::GrantRow {
-            id: id.to_owned(),
-            link_id: "link-1".to_owned(),
-            inbound: true,
-            signed_grant: serde_json::to_string(&grant).unwrap(),
-            revoked_at: None,
-            updated_at: "2026-12-31T00:00:00Z".to_owned(),
-            sealed_by: String::new(),
-            sealed_at: "2026-12-31T00:00:00Z".to_owned(),
-            seal: String::new(),
-        },
-    )
-    .unwrap()
-}
-
-fn replicate<T: serde::Serialize>(table: &str, rows: &[T]) {
-    let bundle = std::iter::once((table.to_owned(), serde_json::to_value(rows).unwrap())).collect();
-    db::replicate_engine::merge_into_local("member-b", bundle).unwrap();
-}
-
-fn ids_in(table: &str) -> Vec<String> {
-    let conn = db::open_default().unwrap();
-    let mut ids = conn
-        .prepare(&format!("SELECT id FROM {table}"))
-        .unwrap()
-        .query_map([], |r| r.get::<_, String>(0))
-        .unwrap()
-        .collect::<rusqlite::Result<Vec<_>>>()
-        .unwrap();
-    ids.sort();
-    ids
-}
-
-#[tokio::test]
-async fn a_tampered_link_row_is_refused() {
-    in_db(|| async {
-        let mut tampered = link_row("tampered");
-        tampered.anchor = serde_json::to_string(&anchor("evil", 9)).unwrap();
-        let mut unsealed = link_row("unsealed");
-        unsealed.seal = String::new();
-        replicate(
-            super::rows::LINKS,
-            &[link_row("sealed"), tampered, unsealed],
-        );
-        assert_eq!(ids_in(super::rows::LINKS), ["sealed"]);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn a_tampered_grant_row_is_refused() {
-    in_db(|| async {
-        let mut tampered = grant_row("tampered");
-        tampered.link_id = "link-2".to_owned();
-        let mut flipped = grant_row("flipped");
-        flipped.inbound = false;
-        replicate(
-            super::rows::GRANTS,
-            &[grant_row("sealed"), tampered, flipped],
-        );
-        assert_eq!(ids_in(super::rows::GRANTS), ["sealed"]);
+    db::with_db_path(path, async {
+        let link = linked();
+        super::rows::insert_link(&link).unwrap();
+        super::registry::record_grant(&link, true).unwrap();
+        super::registry::record_grant(&link, true).unwrap();
+        let stored = super::rows::links().unwrap();
+        assert_eq!(stored.len(), 1);
+        assert!(stored[0].inbound.is_some() && !stored[0].revoked);
+        super::rows::revoke(&link.id).unwrap();
+        let stored = super::rows::links().unwrap();
+        assert!(stored[0].revoked && stored[0].inbound.is_none());
     })
     .await;
 }

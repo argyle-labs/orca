@@ -209,7 +209,6 @@ fn planned<T>(tool: &str, id: &str, summary: String) -> Mutation<T> {
 
 fn sign_and_send(
     reg: &mut registry::Registry,
-    conn: &rusqlite::Connection,
     mesh_id: &str,
     scopes: Vec<Scope>,
 ) -> Result<(super::link::TrustAnchor, Frame)> {
@@ -217,7 +216,7 @@ fn sign_and_send(
     let key = super::signing_key()?;
     let link = reg.get_mut(&link_of(reg, mesh_id)?)?;
     link.approve(scopes, &key)?;
-    registry::record_grant(conn, link, false)?;
+    registry::record_grant(link, false)?;
     let grant = link
         .outbound
         .clone()
@@ -267,7 +266,7 @@ impl Resource for MeshView {
                 nonce: invite.nonce,
                 anchor: own,
             };
-            registry::write(|conn, reg| {
+            registry::write(|reg| {
                 if reg.by_mesh(&mesh_id).is_some() {
                     return Err(
                         OrcaError::conflict(format!("mesh `{mesh_id}` is already linked"))
@@ -275,7 +274,7 @@ impl Resource for MeshView {
                             .into(),
                     );
                 }
-                rows::insert_link(conn, &link)?;
+                rows::insert_link(&link)?;
                 reg.insert(link.clone());
                 Ok(())
             })?;
@@ -302,7 +301,7 @@ impl Resource for MeshView {
                 let summary = format!("mesh `{}` would be granted {:?}", key.id, changes.granted);
                 return Ok(planned(Self::TOOLS.patch.name, &key.id, summary));
             }
-            let (to, frame) = registry::write(|conn, reg| {
+            let (to, frame) = registry::write(|reg| {
                 let link = reg.get(&link_of(reg, &key.id)?)?;
                 if link.outbound.is_none() && !approving {
                     return Err(OrcaError::invalid_field(
@@ -314,7 +313,7 @@ impl Resource for MeshView {
                     .granted
                     .clone()
                     .unwrap_or_else(|| approved_or_default(link));
-                sign_and_send(reg, conn, &key.id, scopes)
+                sign_and_send(reg, &key.id, scopes)
             })?;
             wire::send(&to, frame).await?;
             Ok(Mutation::Applied {
@@ -330,10 +329,10 @@ impl Resource for MeshView {
                 let summary = format!("the link to mesh `{}` would be revoked", key.id);
                 return Ok(planned(Self::TOOLS.delete.name, &key.id, summary));
             }
-            let (to, link_id) = registry::write(|conn, reg| {
+            let (to, link_id) = registry::write(|reg| {
                 let link = reg.get_mut(&link_of(reg, &key.id)?)?;
                 link.revoke();
-                rows::revoke(conn, &link.id)?;
+                rows::revoke(&link.id)?;
                 Ok((link.remote.clone(), link.id.clone()))
             })?;
             super::fill::forget(&key.id);

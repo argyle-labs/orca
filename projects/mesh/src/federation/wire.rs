@@ -188,7 +188,7 @@ pub fn receive(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Re
 }
 
 fn receive_link(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Result<()> {
-    registry::write(|conn, reg| match frame {
+    registry::write(|reg| match frame {
         Frame::Handshake(h) => {
             anyhow::ensure!(
                 h.anchor.ca_fp == from_ca_fp,
@@ -206,7 +206,7 @@ fn receive_link(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> R
                 link_id, anchor, ..
             } = *h;
             let link = Link::new(link_id, local_mesh.to_owned(), anchor);
-            rows::insert_link(conn, &link)?;
+            rows::insert_link(&link)?;
             reg.insert(link);
             Ok(())
         }
@@ -214,14 +214,14 @@ fn receive_link(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> R
             let link = reg.get_mut(&grant.body.link_id)?;
             sender_is(link, from_ca_fp)?;
             link.accept_inbound(*grant)?;
-            registry::record_grant(conn, link, true)
+            registry::record_grant(link, true)
         }
         Frame::Revoke { link_id } => {
             let link = reg.get_mut(&link_id)?;
             sender_is(link, from_ca_fp)?;
             link.revoke();
             fill::forget(&link.remote.mesh_id);
-            rows::revoke(conn, &link_id)
+            rows::revoke(&link_id)
         }
         Frame::Watch { .. } | Frame::Change { .. } | Frame::Call { .. } => Ok(()),
     })

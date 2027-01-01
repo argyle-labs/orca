@@ -68,8 +68,7 @@ fn host_operator_under(orca_home: &std::path::Path) -> Option<contract::CallerId
     if sid.is_empty() {
         return None;
     }
-    let conn = db::open_default().ok()?;
-    let row = auth::sessions::find_active(&conn, sid).ok().flatten()?;
+    let row = auth::sessions::find_active(sid).ok().flatten()?;
     let now = utils::time::now();
     let exp_parsed = utils::time::Timestamp::parse_rfc3339(&row.expires_at).ok()?;
     if exp_parsed <= now {
@@ -78,7 +77,7 @@ fn host_operator_under(orca_home: &std::path::Path) -> Option<contract::CallerId
     let new_exp = now.plus(std::time::Duration::from_secs(
         ::auth::auth::CLI_SESSION_TTL_SECS,
     ));
-    auth::sessions::touch(&conn, sid, &now.to_rfc3339(), &new_exp.to_rfc3339()).ok();
+    auth::sessions::touch(sid, &now.to_rfc3339(), &new_exp.to_rfc3339()).ok();
     Some(contract::CallerIdentity {
         user_id: row.user_id,
         username: row.username,
@@ -971,8 +970,11 @@ mod tests {
         let future = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        auth::sessions::insert(&conn, "sess-abc", "user-7", &created, &future)
-            .expect("seed session");
+        db::consistent::testing::solo();
+        in_isolated_db(&dir, || {
+            auth::sessions::insert("sess-abc", "user-7", &created, &future)
+        })
+        .expect("seed session");
         std::fs::write(dir.join("session"), "sess-abc\n").expect("write session file");
 
         let id = in_isolated_db(&dir, || host_operator_under(&dir))
@@ -981,7 +983,7 @@ mod tests {
         assert_eq!(id.username, "carol");
         assert_eq!(id.role, "admin");
 
-        let row = auth::sessions::find_active(&conn, "sess-abc")
+        let row = in_isolated_db(&dir, || auth::sessions::find_active("sess-abc"))
             .unwrap()
             .expect("session still active");
         assert_ne!(row.expires_at, future, "touch must slide the expiry");
@@ -1005,13 +1007,10 @@ mod tests {
             },
         )
         .expect("seed user");
-        auth::sessions::insert(
-            &conn,
-            "sess-old",
-            "user-9",
-            &created,
-            "2000-01-01T00:00:00Z",
-        )
+        db::consistent::testing::solo();
+        in_isolated_db(&dir, || {
+            auth::sessions::insert("sess-old", "user-9", &created, "2000-01-01T00:00:00Z")
+        })
         .expect("seed expired session");
         std::fs::write(dir.join("session"), "sess-old").expect("write session file");
 
