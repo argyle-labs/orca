@@ -111,10 +111,18 @@ inventory::collect!(PeerVersionGate);
 
 static PEER_VERSIONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
-pub fn note_peer_version(peer_id: &str, version: &str) {
-    PEER_VERSIONS
-        .locked()
-        .insert(peer_id.to_owned(), version.to_owned());
+pub fn note_peer_version(conn: &Connection, peer_id: &str, version: &str) -> Result<()> {
+    let roster: std::collections::BTreeSet<String> = conn
+        .prepare("SELECT peer_id FROM mesh_peers")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut versions = PEER_VERSIONS.locked();
+    versions.retain(|peer, _| roster.contains(peer));
+    if roster.contains(peer_id) {
+        versions.insert(peer_id.to_owned(), version.to_owned());
+    }
+    drop(versions);
+    Ok(())
 }
 
 #[must_use]
@@ -295,6 +303,31 @@ mod tests {
     fn notify_test_lock() -> &'static tokio::sync::Mutex<()> {
         static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
         L.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    #[test]
+    fn a_peer_removed_from_the_roster_loses_its_recorded_version() {
+        let conn = test_conn().unwrap();
+        let join = |peer: &str| {
+            conn.execute(
+                "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
+                 VALUES (?1, ?1, '', 0, 0)",
+                rusqlite::params![peer],
+            )
+            .unwrap();
+        };
+        join("gone");
+        join("kept");
+        note_peer_version(&conn, "gone", "0.2.28").unwrap();
+        assert!(PEER_VERSIONS.locked().contains_key("gone"));
+        conn.execute("DELETE FROM mesh_peers WHERE peer_id = 'gone'", [])
+            .unwrap();
+        note_peer_version(&conn, "kept", "0.2.28").unwrap();
+        note_peer_version(&conn, "stranger", "0.2.28").unwrap();
+        let versions = PEER_VERSIONS.locked().clone();
+        assert!(!versions.contains_key("gone"));
+        assert!(!versions.contains_key("stranger"));
+        assert!(versions.contains_key("kept"));
     }
 
     #[test]

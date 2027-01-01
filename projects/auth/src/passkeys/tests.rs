@@ -941,7 +941,16 @@ fn sealed(row: store::StoredPasskey, ago_ms: i64) -> store::StoredPasskey {
 }
 
 fn peer_runs(version: &str) {
-    db::replicate::note_peer_version("member-b", version);
+    db::pool::Db::process()
+        .write(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
+                 VALUES ('member-b', 'member-b', '', 0, 0)",
+                [],
+            )?;
+            db::replicate::note_peer_version(c, "member-b", version)
+        })
+        .unwrap();
 }
 
 fn replicate(rows: &[store::StoredPasskey]) {
