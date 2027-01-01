@@ -37,9 +37,7 @@ profile is active. Native Apple builds keep the profile's own value.
 
 ## Build scripts and proc-macros share the dev profile
 
-The workspace sets no `[profile.dev.build-override]`.
-[`scripts/check-dup-crates.sh`](../scripts/check-dup-crates.sh) fails if one
-appears. An override gives host-side units (build scripts, proc-macros and
+The workspace sets no `[profile.dev.build-override]`. An override gives host-side units (build scripts, proc-macros and
 their dependencies) a different profile from target-side units, so every crate
 used on both sides compiles twice.
 
@@ -61,12 +59,8 @@ profile keeps one set of host and target units.
 
 `clippy::cargo` is on at `warn`, so `clippy::multiple_crate_versions` reports
 through the lint ratchet like any other lint, with its sites in
-[`.config/lint-baseline.json`](../.config/lint-baseline.json).
-[`scripts/check-dup-crates.sh`](../scripts/check-dup-crates.sh) is a second
-gate: it compares the exact list of duplicated `crate vX.Y.Z` entries from
-`cargo tree -d` against [`dup-baseline.txt`](dup-baseline.txt). A new duplicate
-fails; a resolved one fails until `scripts/check-dup-crates.sh update` shrinks
-the list. `update` refuses to add entries.
+[`.config/lint-baseline.json`](../.config/lint-baseline.json). `cargo deny check`
+is the gate: `multiple-versions = "deny"` fails every duplicate crate version.
 
 ### Versions held back to keep one `syn`
 
@@ -146,7 +140,7 @@ fixed-size. Holding 5.13 is safe only while no proxy sends or receives a
 fixed-size struct or dictionary entry.
 
 A blanket `cargo update` moves these forward again, and
-`scripts/check-dup-crates.sh` then fails.
+`cargo deny check` then fails.
 
 ## Linux clippy from macOS
 

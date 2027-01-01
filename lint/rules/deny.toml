@@ -32,12 +32,14 @@ allow = [
     "MIT",
     "MIT-0",
     "MPL-2.0",
-    "LicenseRef-PolyForm-Strict-1.0.0",
     "Unicode-3.0",
     "Unlicense",
     "Zlib",
 ]
 exceptions = [{ crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] }]
+
+[licenses.private]
+ignore = true
 
 [bans]
 multiple-versions = "deny"

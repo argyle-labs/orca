@@ -525,7 +525,6 @@ jobs:
           set -euo pipefail
           ./scripts/check-no-real-ips.sh
           ./scripts/check-no-test-scope.sh
-          ./scripts/check-dup-crates.sh
           git fetch -q origin main
           ./scripts/check-migration-order.sh FETCH_HEAD
           ./scripts/test-codesign-orca.sh
