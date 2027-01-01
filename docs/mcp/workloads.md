@@ -134,7 +134,7 @@ REST: `GET /v1/workloads` (`workloads_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_WorkloadSortKey or null` | no |  |
 
-### Output (`Page22`)
+### Output (`Page_for_Tagged_for_Workload`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -157,7 +157,7 @@ REST: `GET /v1/workloads/{id}/logs` (`workloads_logs_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page31`)
+### Output (`Page_for_WorkloadLog`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

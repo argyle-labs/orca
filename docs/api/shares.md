@@ -24,7 +24,7 @@ List shares: paged, searchable, filterable and sortable.
 | `mesh` | query | `string or null` | no | Only rows whose home is this mesh. |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page14`)
+#### Response 200 (`Page_for_Tagged_for_ShareItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -124,7 +124,7 @@ REST: `GET /v1/shares` (`shares_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_ShareSortKey or null` | no |  |
 
-### Output (`Page14`)
+### Output (`Page_for_Tagged_for_ShareItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

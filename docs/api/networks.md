@@ -22,7 +22,7 @@ List networks: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which networks a list returns. |
 | `sort` | query | `Sort_for_NetworkSortKey or null` | no |  |
 
-#### Response 200 (`Page16`)
+#### Response 200 (`Page_for_NetworkItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

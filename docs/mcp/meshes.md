@@ -105,7 +105,7 @@ REST: `GET /v1/meshes/{id}/grants` (`meshes_grants_list`)
 | `id` | `string` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page9`)
+### Output (`Page_for_GrantView`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -154,7 +154,7 @@ REST: `GET /v1/meshes` (`meshes_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_MeshSortKey or null` | no |  |
 
-### Output (`Page10`)
+### Output (`Page_for_MeshView`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -24,7 +24,7 @@ List workloads: paged, searchable, filterable and sortable.
 | `mesh` | query | `string or null` | no | Only rows whose home is this mesh. |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page22`)
+#### Response 200 (`Page_for_Tagged_for_Workload`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -229,7 +229,7 @@ List the logs of one of workloads by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page31`)
+#### Response 200 (`Page_for_WorkloadLog`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

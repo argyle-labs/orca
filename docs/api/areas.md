@@ -22,7 +22,7 @@ List areas: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which areas a list returns. |
 | `sort` | query | `Sort_for_AreaSortKey or null` | no |  |
 
-#### Response 200 (`Page17`)
+#### Response 200 (`Page_for_AreaItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

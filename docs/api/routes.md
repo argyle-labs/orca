@@ -37,7 +37,7 @@ List routes: paged, searchable, filterable and sortable.
 | `sort` | query | `Sort_for_RouteSortKey or null` | no |  |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page19`)
+#### Response 200 (`Page_for_WorkloadRoute`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

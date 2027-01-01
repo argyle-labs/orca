@@ -109,7 +109,7 @@ REST: `GET /v1/scenes` (`scenes_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_SceneSortKey or null` | no |  |
 
-### Output (`Page27`)
+### Output (`Page_for_Scene`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

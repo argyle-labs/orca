@@ -23,7 +23,7 @@ List scenes: paged, searchable, filterable and sortable.
 | `sort` | query | `Sort_for_SceneSortKey or null` | no |  |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page27`)
+#### Response 200 (`Page_for_Scene`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

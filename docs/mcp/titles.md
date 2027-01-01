@@ -120,7 +120,7 @@ REST: `GET /v1/titles` (`titles_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_TitleSortKey or null` | no |  |
 
-### Output (`Page30`)
+### Output (`Page_for_Tagged_for_TitleItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -112,7 +112,7 @@ REST: `GET /v1/routes` (`routes_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_RouteSortKey or null` | no |  |
 
-### Output (`Page19`)
+### Output (`Page_for_WorkloadRoute`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

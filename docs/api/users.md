@@ -22,7 +22,7 @@ List users: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which users a list returns. |
 | `sort` | query | `Sort_for_UserSortKey or null` | no |  |
 
-#### Response 200 (`Page7`)
+#### Response 200 (`Page_for_OrcaUser`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -283,7 +283,7 @@ List the passkeys of one of users by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page8`)
+#### Response 200 (`Page_for_UserPasskey`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -22,7 +22,7 @@ List alerts: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which alerts a list returns. |
 | `sort` | query | `Sort_for_AlertSortKey or null` | no |  |
 
-#### Response 200 (`Page28`)
+#### Response 200 (`Page_for_Notification`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -22,7 +22,7 @@ List secrets: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Filter secrets. |
 | `sort` | query | `Sort_for_SecretSortKey or null` | no |  |
 
-#### Response 200 (`Page6`)
+#### Response 200 (`Page_for_OrcaSecret`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -22,7 +22,7 @@ List models: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which models a list returns. |
 | `sort` | query | `Sort_for_ModelSortKey or null` | no |  |
 
-#### Response 200 (`Page20`)
+#### Response 200 (`Page_for_OrcaModel`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

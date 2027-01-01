@@ -114,7 +114,7 @@ REST: `GET /v1/models` (`models_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_ModelSortKey or null` | no |  |
 
-### Output (`Page20`)
+### Output (`Page_for_OrcaModel`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

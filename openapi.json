@@ -20815,336 +20815,7 @@
         ],
         "type": "object"
       },
-      "Page": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/OrcaCert"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page10": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/MeshView"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page11": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/RosterEntry"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page12": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/PowerReport"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page13": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/Tagged_for_MeshInstance"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page14": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/Tagged_for_ShareItem"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page15": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/AutomationItem"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page16": {
+      "Page_for_Account": {
         "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
         "properties": {
           "findings": {
@@ -21159,7 +20830,7 @@
           "items": {
             "description": "Rows for this page (already limited to the effective page size).",
             "items": {
-              "$ref": "#/components/schemas/NetworkItem"
+              "$ref": "#/components/schemas/Account"
             },
             "type": "array",
             "x-orca-sensitive": false,
@@ -21191,7 +20862,7 @@
         ],
         "type": "object"
       },
-      "Page17": {
+      "Page_for_AccountHolder": {
         "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
         "properties": {
           "findings": {
@@ -21206,7 +20877,7 @@
           "items": {
             "description": "Rows for this page (already limited to the effective page size).",
             "items": {
-              "$ref": "#/components/schemas/AreaItem"
+              "$ref": "#/components/schemas/AccountHolder"
             },
             "type": "array",
             "x-orca-sensitive": false,
@@ -21238,571 +20909,7 @@
         ],
         "type": "object"
       },
-      "Page18": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/RuleItem"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page19": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/WorkloadRoute"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page2": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/OrcaProfile"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page20": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/OrcaModel"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page21": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/OrcaDevice"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page22": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/Tagged_for_Workload"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page23": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/PluginDatum"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page24": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/Plugin"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page25": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/SystemSchedule"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page26": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/SystemDetailOutput"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page27": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/Scene"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page28": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/Notification"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.28"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page29": {
+      "Page_for_ActivityItem": {
         "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
         "properties": {
           "findings": {
@@ -21849,7 +20956,7 @@
         ],
         "type": "object"
       },
-      "Page3": {
+      "Page_for_AreaItem": {
         "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
         "properties": {
           "findings": {
@@ -21859,16 +20966,16 @@
             },
             "type": "array",
             "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
+            "x-orca-since": "0.2.28"
           },
           "items": {
             "description": "Rows for this page (already limited to the effective page size).",
             "items": {
-              "$ref": "#/components/schemas/AccountHolder"
+              "$ref": "#/components/schemas/AreaItem"
             },
             "type": "array",
             "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
+            "x-orca-since": "0.2.28"
           },
           "nextCursor": {
             "description": "Opaque cursor for the next page, or `None` if this is the last page.",
@@ -21877,7 +20984,7 @@
               "null"
             ],
             "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
+            "x-orca-since": "0.2.28"
           },
           "total": {
             "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
@@ -21888,7 +20995,7 @@
               "null"
             ],
             "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
+            "x-orca-since": "0.2.28"
           }
         },
         "required": [
@@ -21896,7 +21003,1041 @@
         ],
         "type": "object"
       },
-      "Page30": {
+      "Page_for_AutomationItem": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/AutomationItem"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_GrantView": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/GrantView"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_MeshView": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/MeshView"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_NetworkItem": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/NetworkItem"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_Notification": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/Notification"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_OrcaCert": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/OrcaCert"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_OrcaDevice": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/OrcaDevice"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_OrcaModel": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/OrcaModel"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_OrcaProfile": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/OrcaProfile"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_OrcaSecret": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/OrcaSecret"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_OrcaUser": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/OrcaUser"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_Plugin": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/Plugin"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_PluginDatum": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/PluginDatum"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_PowerReport": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/PowerReport"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_RosterEntry": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/RosterEntry"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_Rotation": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/Rotation"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_RuleItem": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/RuleItem"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_Scene": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/Scene"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_SystemDetailOutput": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/SystemDetailOutput"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_SystemSchedule": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/SystemSchedule"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_Tagged_for_MeshInstance": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/Tagged_for_MeshInstance"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_Tagged_for_ShareItem": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/Tagged_for_ShareItem"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_Tagged_for_TitleItem": {
         "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
         "properties": {
           "findings": {
@@ -21943,7 +22084,101 @@
         ],
         "type": "object"
       },
-      "Page31": {
+      "Page_for_Tagged_for_Workload": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/Tagged_for_Workload"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_UserPasskey": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/UserPasskey"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "Page_for_WorkloadLog": {
         "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
         "properties": {
           "findings": {
@@ -21990,7 +22225,7 @@
         ],
         "type": "object"
       },
-      "Page4": {
+      "Page_for_WorkloadRoute": {
         "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
         "properties": {
           "findings": {
@@ -22000,16 +22235,16 @@
             },
             "type": "array",
             "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
+            "x-orca-since": "0.2.28"
           },
           "items": {
             "description": "Rows for this page (already limited to the effective page size).",
             "items": {
-              "$ref": "#/components/schemas/Rotation"
+              "$ref": "#/components/schemas/WorkloadRoute"
             },
             "type": "array",
             "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
+            "x-orca-since": "0.2.28"
           },
           "nextCursor": {
             "description": "Opaque cursor for the next page, or `None` if this is the last page.",
@@ -22018,7 +22253,7 @@
               "null"
             ],
             "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
+            "x-orca-since": "0.2.28"
           },
           "total": {
             "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
@@ -22029,242 +22264,7 @@
               "null"
             ],
             "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page5": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/Account"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.25"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page6": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/OrcaSecret"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page7": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/OrcaUser"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page8": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/UserPasskey"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "type": "object"
-      },
-      "Page9": {
-        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
-        "properties": {
-          "findings": {
-            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
-            "items": {
-              "$ref": "#/components/schemas/Finding"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "items": {
-            "description": "Rows for this page (already limited to the effective page size).",
-            "items": {
-              "$ref": "#/components/schemas/GrantView"
-            },
-            "type": "array",
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "nextCursor": {
-            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
-            "type": [
-              "string",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
-          },
-          "total": {
-            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
-            ],
-            "x-orca-sensitive": false,
-            "x-orca-since": "0.2.27"
+            "x-orca-since": "0.2.28"
           }
         },
         "required": [
@@ -36399,7 +36399,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page5"
+                  "$ref": "#/components/schemas/Page_for_Account"
                 }
               }
             },
@@ -36862,7 +36862,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page3"
+                  "$ref": "#/components/schemas/Page_for_AccountHolder"
                 }
               }
             },
@@ -37197,7 +37197,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page4"
+                  "$ref": "#/components/schemas/Page_for_Rotation"
                 }
               }
             },
@@ -37526,7 +37526,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page29"
+                  "$ref": "#/components/schemas/Page_for_ActivityItem"
                 }
               }
             },
@@ -37939,7 +37939,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page28"
+                  "$ref": "#/components/schemas/Page_for_Notification"
                 }
               }
             },
@@ -38393,7 +38393,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page17"
+                  "$ref": "#/components/schemas/Page_for_AreaItem"
                 }
               }
             },
@@ -38911,7 +38911,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page15"
+                  "$ref": "#/components/schemas/Page_for_AutomationItem"
                 }
               }
             },
@@ -39412,7 +39412,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page"
+                  "$ref": "#/components/schemas/Page_for_OrcaCert"
                 }
               }
             },
@@ -39731,7 +39731,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page21"
+                  "$ref": "#/components/schemas/Page_for_OrcaDevice"
                 }
               }
             },
@@ -40095,7 +40095,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page10"
+                  "$ref": "#/components/schemas/Page_for_MeshView"
                 }
               }
             },
@@ -40560,7 +40560,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page9"
+                  "$ref": "#/components/schemas/Page_for_GrantView"
                 }
               }
             },
@@ -40816,7 +40816,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page20"
+                  "$ref": "#/components/schemas/Page_for_OrcaModel"
                 }
               }
             },
@@ -41346,7 +41346,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page16"
+                  "$ref": "#/components/schemas/Page_for_NetworkItem"
                 }
               }
             },
@@ -41923,7 +41923,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page24"
+                  "$ref": "#/components/schemas/Page_for_Plugin"
                 }
               }
             },
@@ -42387,7 +42387,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page23"
+                  "$ref": "#/components/schemas/Page_for_PluginDatum"
                 }
               }
             },
@@ -42678,7 +42678,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page2"
+                  "$ref": "#/components/schemas/Page_for_OrcaProfile"
                 }
               }
             },
@@ -43215,7 +43215,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page19"
+                  "$ref": "#/components/schemas/Page_for_WorkloadRoute"
                 }
               }
             },
@@ -43746,7 +43746,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page18"
+                  "$ref": "#/components/schemas/Page_for_RuleItem"
                 }
               }
             },
@@ -44268,7 +44268,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page27"
+                  "$ref": "#/components/schemas/Page_for_Scene"
                 }
               }
             },
@@ -44775,7 +44775,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page6"
+                  "$ref": "#/components/schemas/Page_for_OrcaSecret"
                 }
               }
             },
@@ -46142,7 +46142,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page14"
+                  "$ref": "#/components/schemas/Page_for_Tagged_for_ShareItem"
                 }
               }
             },
@@ -46756,7 +46756,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page13"
+                  "$ref": "#/components/schemas/Page_for_Tagged_for_MeshInstance"
                 }
               }
             },
@@ -48018,7 +48018,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page12"
+                  "$ref": "#/components/schemas/Page_for_PowerReport"
                 }
               }
             },
@@ -48825,7 +48825,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page11"
+                  "$ref": "#/components/schemas/Page_for_RosterEntry"
                 }
               }
             },
@@ -49169,7 +49169,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page25"
+                  "$ref": "#/components/schemas/Page_for_SystemSchedule"
                 }
               }
             },
@@ -49351,7 +49351,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page26"
+                  "$ref": "#/components/schemas/Page_for_SystemDetailOutput"
                 }
               }
             },
@@ -49851,7 +49851,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page30"
+                  "$ref": "#/components/schemas/Page_for_Tagged_for_TitleItem"
                 }
               }
             },
@@ -50388,7 +50388,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page7"
+                  "$ref": "#/components/schemas/Page_for_OrcaUser"
                 }
               }
             },
@@ -50931,7 +50931,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page8"
+                  "$ref": "#/components/schemas/Page_for_UserPasskey"
                 }
               }
             },
@@ -51467,7 +51467,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page22"
+                  "$ref": "#/components/schemas/Page_for_Tagged_for_Workload"
                 }
               }
             },
@@ -51882,7 +51882,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page31"
+                  "$ref": "#/components/schemas/Page_for_WorkloadLog"
                 }
               }
             },

@@ -141,7 +141,7 @@ REST: `GET /v1/users` (`users_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_UserSortKey or null` | no |  |
 
-### Output (`Page7`)
+### Output (`Page_for_OrcaUser`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -191,7 +191,7 @@ REST: `GET /v1/users/{id}/passkeys` (`users_passkeys_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page8`)
+### Output (`Page_for_UserPasskey`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

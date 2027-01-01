@@ -22,7 +22,7 @@ List devices: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which devices a list returns. |
 | `sort` | query | `Sort_for_DeviceSortKey or null` | no |  |
 
-#### Response 200 (`Page21`)
+#### Response 200 (`Page_for_OrcaDevice`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

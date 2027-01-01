@@ -23,7 +23,7 @@ List plugins: paged, searchable, filterable and sortable.
 | `sort` | query | `Sort_for_PluginSortKey or null` | no |  |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page24`)
+#### Response 200 (`Page_for_Plugin`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -236,7 +236,7 @@ List the data of one of plugins by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page23`)
+#### Response 200 (`Page_for_PluginDatum`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

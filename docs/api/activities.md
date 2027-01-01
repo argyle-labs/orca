@@ -22,7 +22,7 @@ List activities: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which activities a list returns. |
 | `sort` | query | `Sort_for_ActivitySortKey or null` | no |  |
 
-#### Response 200 (`Page29`)
+#### Response 200 (`Page_for_ActivityItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

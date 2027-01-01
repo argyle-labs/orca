@@ -340,7 +340,7 @@ REST: `GET /v1/systems` (`systems_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_SystemSortKey or null` | no |  |
 
-### Output (`Page13`)
+### Output (`Page_for_Tagged_for_MeshInstance`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -414,7 +414,7 @@ REST: `GET /v1/systems/{id}/power` (`systems_power_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page12`)
+### Output (`Page_for_PowerReport`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -676,7 +676,7 @@ REST: `GET /v1/systems/{id}/roster` (`systems_roster_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page11`)
+### Output (`Page_for_RosterEntry`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -766,7 +766,7 @@ REST: `GET /v1/systems/{id}/schedules` (`systems_schedules_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page25`)
+### Output (`Page_for_SystemSchedule`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -811,7 +811,7 @@ REST: `GET /v1/systems/{id}/status` (`systems_status_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page26`)
+### Output (`Page_for_SystemDetailOutput`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

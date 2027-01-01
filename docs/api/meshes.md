@@ -23,7 +23,7 @@ List meshes: paged, searchable, filterable and sortable.
 | `sort` | query | `Sort_for_MeshSortKey or null` | no |  |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page10`)
+#### Response 200 (`Page_for_MeshView`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -232,7 +232,7 @@ List the grants of one of meshes by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page9`)
+#### Response 200 (`Page_for_GrantView`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -22,7 +22,7 @@ List profiles: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which profiles a list returns. |
 | `sort` | query | `Sort_for_ProfileSortKey or null` | no |  |
 
-#### Response 200 (`Page2`)
+#### Response 200 (`Page_for_OrcaProfile`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

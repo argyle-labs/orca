@@ -40,6 +40,7 @@ impl PageParams {
 #[orca_macros::object(
     description = "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page."
 )]
+#[schemars(rename = "Page_for_{T}")]
 pub struct Page<T> {
     #[orca(description = "Rows for this page (already limited to the effective page size).")]
     pub items: Vec<T>,

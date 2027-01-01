@@ -22,7 +22,7 @@ List rules: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which rules a list returns. |
 | `sort` | query | `Sort_for_RuleSortKey or null` | no |  |
 
-#### Response 200 (`Page18`)
+#### Response 200 (`Page_for_RuleItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

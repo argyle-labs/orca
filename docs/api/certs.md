@@ -22,7 +22,7 @@ List certs: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which certificates a list returns. |
 | `sort` | query | `Sort_for_CertSortKey or null` | no |  |
 
-#### Response 200 (`Page`)
+#### Response 200 (`Page_for_OrcaCert`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -22,7 +22,7 @@ List automations: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which automations a list returns. |
 | `sort` | query | `Sort_for_AutomationSortKey or null` | no |  |
 
-#### Response 200 (`Page15`)
+#### Response 200 (`Page_for_AutomationItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

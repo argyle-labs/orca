@@ -24,7 +24,7 @@ List systems: paged, searchable, filterable and sortable.
 | `mesh` | query | `string or null` | no | Only rows whose home is this mesh. |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page13`)
+#### Response 200 (`Page_for_Tagged_for_MeshInstance`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -643,7 +643,7 @@ List the power of one of systems by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page12`)
+#### Response 200 (`Page_for_PowerReport`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1050,7 +1050,7 @@ List the roster of one of systems by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page11`)
+#### Response 200 (`Page_for_RosterEntry`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1195,7 +1195,7 @@ List the schedules of one of systems by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page25`)
+#### Response 200 (`Page_for_SystemSchedule`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1265,7 +1265,7 @@ List the status of one of systems by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page26`)
+#### Response 200 (`Page_for_SystemDetailOutput`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
