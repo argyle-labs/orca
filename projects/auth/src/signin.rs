@@ -129,7 +129,7 @@ pub struct SessionKey {
     args,
     no_debug,
     no_default,
-    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`; `passkey` takes `phase`, and on `finish` `ceremony` and `credential`."
+    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `host` without them asks for approval in a signed-in browser and waits for it; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`; `passkey` takes `phase`, and on `finish` `ceremony` and `credential`."
 )]
 pub struct SessionDraft {
     #[arg(long, value_enum)]
@@ -466,7 +466,7 @@ pub(crate) struct SessionUser<'a> {
     pub role: &'a str,
 }
 
-fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Result<OrcaSession> {
+pub(crate) fn signed_in(kind: SessionKind, user: SessionUser<'_>) -> anyhow::Result<OrcaSession> {
     Ok(OrcaSession {
         kind,
         user_id: user.user_id.to_owned(),
@@ -617,7 +617,7 @@ fn stored_session(ctx: &ToolCtx) -> Option<String> {
         .filter(|sid| !sid.is_empty())
 }
 
-fn write_host_session(conn: &db::Conn, ctx: &ToolCtx, sid: &str) -> anyhow::Result<()> {
+pub(crate) fn write_host_session(conn: &db::Conn, ctx: &ToolCtx, sid: &str) -> anyhow::Result<()> {
     if let Some(prev) = stored_session(ctx).filter(|prev| prev != sid) {
         crate::sessions::revoke(conn, &prev, &utils::time::now_rfc3339()).ok();
     }
@@ -637,17 +637,22 @@ fn write_host_session(conn: &db::Conn, ctx: &ToolCtx, sid: &str) -> anyhow::Resu
     Ok(())
 }
 
-fn start_host_session(
-    conn: &db::Conn,
-    ctx: &ToolCtx,
-    user: SessionUser<'_>,
-) -> anyhow::Result<OrcaSession> {
+pub(crate) fn host_sign_in_allowed(conn: &db::Conn, ctx: &ToolCtx) -> anyhow::Result<()> {
     if LoginTransport::of(ctx.transport().as_ref()) != LoginTransport::Loopback {
         return Err(OrcaError::forbidden("a `host` session is signed in on this host only").into());
     }
     if db::settings::get(conn, LOCAL_LOGIN_SETTING)?.is_some_and(|v| v == "false") {
         return Err(OrcaError::forbidden("local sign-in is turned off on this host").into());
     }
+    Ok(())
+}
+
+fn start_host_session(
+    conn: &db::Conn,
+    ctx: &ToolCtx,
+    user: SessionUser<'_>,
+) -> anyhow::Result<OrcaSession> {
+    host_sign_in_allowed(conn, ctx)?;
     let sid = new_session_id();
     let now = utils::time::now();
     let expires_at = now
@@ -984,9 +989,12 @@ impl Resource for OrcaSession {
                     "create",
                 ));
             }
-            Ok(Mutation::Applied {
-                value: sign_in(&draft, ctx)?,
-            })
+            let value = if crate::login_approval::asks_for_approval(&draft) {
+                crate::login_approval::sign_in(ctx).await?
+            } else {
+                sign_in(&draft, ctx)?
+            };
+            Ok(Mutation::Applied { value })
         })
     }
 

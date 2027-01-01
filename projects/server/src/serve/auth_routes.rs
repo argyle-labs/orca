@@ -278,6 +278,142 @@ pub async fn native_signin_decide(req: Request) -> Response {
     }
 }
 
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
+pub struct LoginApprovalQuery {
+    pub code: String,
+}
+
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
+pub struct LoginApprovalDecision {
+    pub code: String,
+    pub csrf: String,
+    pub decision: String,
+}
+
+fn approval_csrf(session_id: &str, code: &str) -> String {
+    utils::hash::sha256_hex(
+        format!(
+            "login-approval:{session_id}:{}",
+            auth::login_approval::code_hash(code)
+        )
+        .as_bytes(),
+    )
+}
+
+fn html_page(title: &str, body: &str) -> Response {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        format!(
+            r#"<!doctype html><html><head><meta charset="utf-8"><title>{title}</title></head><body><h1>{title}</h1>{body}</body></html>"#
+        ),
+    )
+        .into_response()
+}
+
+fn well_formed_code(code: &str) -> bool {
+    !code.is_empty()
+        && code.len() <= 16
+        && code.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+}
+
+pub fn login_approval_page(req: &Request) -> Response {
+    let Ok(axum::extract::Query(query)) =
+        axum::extract::Query::<LoginApprovalQuery>::try_from_uri(req.uri())
+    else {
+        return err(StatusCode::BAD_REQUEST, "the approval link has no code");
+    };
+    if !well_formed_code(&query.code) {
+        return err(StatusCode::BAD_REQUEST, "the approval code is malformed");
+    }
+    let Some((session_id, _, username)) = session_of(req) else {
+        return redirect_to(format!(
+            "{}?next=%2Fsignin%2Fapprove%3Fcode%3D{}",
+            mesh::discovery::SIGNIN_PATH,
+            query.code
+        ));
+    };
+    let approval = match auth::login_approval::pending(&query.code) {
+        Ok(Some(approval)) => approval,
+        Ok(None) => {
+            return html_page(
+                "Sign-in request not found",
+                "<p>It expired or was already answered. Start the sign-in again.</p>",
+            );
+        }
+        Err(e) => return internal("auth.login_approval_page", e),
+    };
+    let fields = [
+        hidden("code", &query.code),
+        hidden("csrf", &approval_csrf(&session_id, &query.code)),
+    ]
+    .concat();
+    html_page(
+        "Approve sign-in?",
+        &format!(
+            r#"<p>{client} asks to sign in as {user}. Approve only if it shows the code <strong>{code}</strong>.</p><form method="post" action="{APPROVE}">{fields}<button type="submit" name="decision" value="{ALLOW}">Approve</button> <button type="submit" name="decision" value="{DENY}">Deny</button></form>"#,
+            client = approval.client.label(),
+            user = html_escape(&username),
+            code = html_escape(&query.code),
+            APPROVE = auth::login_approval::APPROVE_PATH,
+        ),
+    )
+}
+
+pub async fn login_approval_decide(req: Request) -> Response {
+    use axum::extract::FromRequest as _;
+    if !same_origin_post(req.headers()) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "the approval must come from this server's own page",
+        );
+    }
+    let Some((session_id, user_id, _)) = session_of(&req) else {
+        return err(StatusCode::FORBIDDEN, "sign in before approving a sign-in");
+    };
+    let req =
+        req.map(|b| axum::body::Body::new(http_body_util::Limited::new(b, MAX_DECISION_BYTES)));
+    let Ok(axum::Form(form)) = axum::Form::<LoginApprovalDecision>::from_request(req, &()).await
+    else {
+        return err(StatusCode::BAD_REQUEST, "the approval is malformed");
+    };
+    let expected = approval_csrf(&session_id, &form.code);
+    if !bool::from(subtle::ConstantTimeEq::ct_eq(
+        expected.as_bytes(),
+        form.csrf.as_bytes(),
+    )) {
+        return err(
+            StatusCode::FORBIDDEN,
+            "the approval belongs to another session; open the link again",
+        );
+    }
+    let decided = match form.decision.as_str() {
+        ALLOW => auth::login_approval::approve(&form.code, &session_id, &user_id).map(|()| {
+            (
+                "Sign-in approved",
+                "<p>Return to where you started the sign-in.</p>",
+            )
+        }),
+        DENY => auth::login_approval::deny(&form.code)
+            .map(|()| ("Sign-in denied", "<p>No session was created.</p>")),
+        _ => {
+            return err(
+                StatusCode::BAD_REQUEST,
+                "decision must be `allow` or `deny`",
+            );
+        }
+    };
+    match decided {
+        Ok((title, body)) => html_page(title, body),
+        Err(e) => match e.downcast_ref::<contract::OrcaError>() {
+            Some(orca) => err(StatusCode::FORBIDDEN, &orca.to_string()),
+            None => internal("auth.login_approval_decide", e),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -18,6 +18,7 @@ pub mod signin;
 pub mod users;
 
 pub mod login;
+pub mod login_approval;
 pub mod loopback_token;
 pub mod password;
 pub mod throttle;
