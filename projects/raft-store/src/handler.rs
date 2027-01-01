@@ -137,6 +137,7 @@ impl PeerAccess {
 struct SnapshotUpload {
     sender: Caller,
     transfer: u64,
+    vote: Vote,
     written: u64,
     touched: Instant,
 }
@@ -413,35 +414,56 @@ impl RaftHandler {
             *slot = Some(SnapshotUpload {
                 sender: sender.clone(),
                 transfer,
+                vote: self.raft.metrics().borrow_watched().vote,
                 written: 0,
                 touched: Instant::now(),
             });
         }
+        let in_order = slot.as_ref().is_some_and(|incoming| {
+            incoming.sender == *sender
+                && incoming.transfer == transfer
+                && incoming.written == offset
+        });
+        anyhow::ensure!(in_order, "snapshot chunk out of order");
+        let staged = self.stage(offset, bytes).await;
+        match (staged, slot.as_mut()) {
+            (Ok(()), Some(incoming)) => {
+                incoming.written += u64::try_from(bytes.len())?;
+                incoming.touched = Instant::now();
+                drop(slot);
+                Ok(())
+            }
+            (staged, _) => {
+                *slot = None;
+                drop(slot);
+                self.discard_incoming()?;
+                staged
+            }
+        }
+    }
+
+    async fn stage(&self, offset: u64, bytes: &[u8]) -> anyhow::Result<()> {
         let batches: Vec<SnapshotTable> =
             serde_json::from_slice(bytes).context("snapshot chunk is not a row batch")?;
-        let incoming = slot
-            .as_mut()
-            .filter(|incoming| {
-                incoming.sender == *sender
-                    && incoming.transfer == transfer
-                    && incoming.written == offset
-            })
-            .context("snapshot chunk out of order")?;
         if offset == 0 {
             self.state.stage_begin(&self.incoming_path).await?;
         }
         for batch in &batches {
             self.state.stage_rows(&self.incoming_path, batch).await?;
         }
-        if std::fs::metadata(&self.incoming_path)?.len() > self.max_snapshot_bytes {
-            *slot = None;
-            std::fs::remove_file(&self.incoming_path)?;
-            anyhow::bail!("snapshot exceeds {} bytes", self.max_snapshot_bytes);
-        }
-        incoming.written += u64::try_from(bytes.len())?;
-        incoming.touched = Instant::now();
-        drop(slot);
+        anyhow::ensure!(
+            std::fs::metadata(&self.incoming_path)?.len() <= self.max_snapshot_bytes,
+            "snapshot exceeds {} bytes",
+            self.max_snapshot_bytes
+        );
         Ok(())
+    }
+
+    fn discard_incoming(&self) -> anyhow::Result<()> {
+        match std::fs::remove_file(&self.incoming_path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.into()),
+            Ok(()) | Err(_) => Ok(()),
+        }
     }
 
     async fn install(
@@ -454,13 +476,19 @@ impl RaftHandler {
         self.incoming
             .lock()
             .await
-            .take_if(|incoming| incoming.sender == *sender && incoming.transfer == transfer)
+            .take_if(|incoming| {
+                incoming.sender == *sender && incoming.transfer == transfer && incoming.vote == vote
+            })
             .context("unknown snapshot transfer")?;
         let snapshot = RaftSnapshot {
             meta,
             snapshot: SnapshotFile(self.incoming_path.clone()),
         };
-        Ok(self.raft.install_full_snapshot(vote, snapshot).await?)
+        let installed = self.raft.install_full_snapshot(vote, snapshot).await;
+        if installed.is_err() {
+            self.discard_incoming()?;
+        }
+        Ok(installed?)
     }
 
     pub(crate) async fn verify_member(&self, id: NodeId, node: &MeshNode) -> anyhow::Result<()> {

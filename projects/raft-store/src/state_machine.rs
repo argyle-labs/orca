@@ -32,11 +32,12 @@ CREATE TABLE IF NOT EXISTS raft_sessions (
 CREATE INDEX IF NOT EXISTS raft_sessions_touched ON raft_sessions (touched);
 ";
 
-const INTERNAL: [(&str, &[&str]); 3] = [
-    ("raft_applied", &["id", "log_id", "membership"]),
-    ("raft_sessions", &["client", "serial", "outcome", "touched"]),
+const SESSIONS: &str = "raft_sessions";
+const INTERNAL: [(&str, &[&str]); 2] = [
+    (SESSIONS, &["client", "serial", "outcome", "touched"]),
     ("raft_imported", &["name"]),
 ];
+const SESSION_KEY_BYTES: usize = 24;
 const CURRENT_SNAPSHOT: &str = "current-snapshot.json";
 const APPLY_CHUNK: usize = 256;
 const SNAPSHOT_BATCH: i64 = 512;
@@ -89,6 +90,38 @@ fn rename_durable(from: &Path, to: &Path) -> io::Result<()> {
         .parent()
         .ok_or_else(|| io_error("snapshot path has no parent"))?;
     utils::atomic::fsync_dir(dir).map_err(io_error)
+}
+
+fn write_applied(
+    conn: &Connection,
+    last_applied: Option<&LogId>,
+    membership: &Membership,
+) -> anyhow::Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO raft_applied (id, log_id, membership) VALUES (1, ?1, ?2)
+         ON CONFLICT(id) DO UPDATE SET log_id = excluded.log_id, membership = excluded.membership",
+    )?
+    .execute(params![
+        serde_json::to_vec(&last_applied)?,
+        serde_json::to_vec(membership)?
+    ])?;
+    Ok(())
+}
+
+fn a_session(cells: &[Cell]) -> bool {
+    match cells {
+        [
+            Cell::Blob(client),
+            Cell::Integer(serial),
+            Cell::Text(outcome),
+            Cell::Integer(_),
+        ] => {
+            client.len() == SESSION_KEY_BYTES
+                && *serial >= 0
+                && serde_json::from_str::<Vec<WriteOutcome>>(outcome).is_ok()
+        }
+        _ => false,
+    }
 }
 
 fn read_applied(conn: &Connection) -> anyhow::Result<(Option<LogId>, Membership)> {
@@ -186,7 +219,7 @@ fn is_fatal(error: &anyhow::Error) -> bool {
     })
 }
 
-fn evict_stale_sessions(tx: &Transaction<'_>, max_sessions: i64) -> rusqlite::Result<usize> {
+fn evict_stale_sessions(tx: &Connection, max_sessions: i64) -> rusqlite::Result<usize> {
     tx.prepare_cached(
         "DELETE FROM raft_sessions WHERE client IN
          (SELECT client FROM raft_sessions ORDER BY touched DESC LIMIT -1 OFFSET ?1)",
@@ -297,15 +330,7 @@ impl Writer {
             self.last_applied = Some(entry.log_id);
         }
         evict_stale_sessions(&tx, self.max_sessions).map_err(io_error)?;
-        tx.execute(
-            "INSERT INTO raft_applied (id, log_id, membership) VALUES (1, ?1, ?2)
-             ON CONFLICT(id) DO UPDATE SET log_id = excluded.log_id, membership = excluded.membership",
-            params![
-                serde_json::to_vec(&self.last_applied).map_err(io_error)?,
-                serde_json::to_vec(&self.membership).map_err(io_error)?
-            ],
-        )
-        .map_err(io_error)?;
+        write_applied(&tx, self.last_applied.as_ref(), &self.membership).map_err(io_error)?;
         tx.commit().map_err(io_error)?;
         self.tables
             .applied(&self.conn, touched.iter().map(String::as_str));
@@ -374,7 +399,8 @@ impl Writer {
         done
     }
 
-    fn replace_from_snap(&self, conn: &Connection) -> anyhow::Result<()> {
+    fn replace_from_snap(&self, conn: &Connection, meta: &SnapshotMeta) -> anyhow::Result<()> {
+        let mut rejected = 0_usize;
         for (table, columns) in self.tables() {
             let list = columns.join(", ");
             conn.execute_batch(&format!("DELETE FROM main.{table}"))?;
@@ -391,21 +417,30 @@ impl Writer {
                 let cells = (0..columns.len())
                     .map(|i| row.get::<_, rusqlite::types::Value>(i).map(Cell::from))
                     .collect::<rusqlite::Result<Vec<_>>>()?;
-                if self.tables.admits(conn, table, &cells) {
+                let admitted = if table == SESSIONS {
+                    a_session(&cells)
+                } else {
+                    self.tables.admits(conn, table, &cells)
+                };
+                if admitted {
                     conn.prepare_cached(&insert)?
                         .execute(rusqlite::params_from_iter(
                             cells.into_iter().map(rusqlite::types::Value::from),
                         ))?;
+                } else {
+                    rejected += 1;
                 }
             }
         }
-        Ok(())
+        anyhow::ensure!(rejected == 0, "the snapshot holds {rejected} rejected rows");
+        evict_stale_sessions(conn, self.max_sessions)?;
+        write_applied(conn, meta.last_log_id.as_ref(), &meta.last_membership)
     }
 
-    fn restore(&self, file: &Path) -> anyhow::Result<()> {
+    fn restore(&self, file: &Path, meta: &SnapshotMeta) -> anyhow::Result<()> {
         Self::attached(&self.conn, file, |conn| {
             conn.execute_batch("BEGIN IMMEDIATE")?;
-            match self.replace_from_snap(conn) {
+            match self.replace_from_snap(conn, meta) {
                 Ok(()) => Ok(conn.execute_batch("COMMIT")?),
                 Err(e) => {
                     conn.execute_batch("ROLLBACK")?;
@@ -416,7 +451,7 @@ impl Writer {
     }
 
     fn install_snapshot(&mut self, meta: &SnapshotMeta, incoming: &Path) -> io::Result<()> {
-        self.restore(incoming).map_err(io_error)?;
+        self.restore(incoming, meta).map_err(io_error)?;
         self.tables.applied(&self.conn, self.tables.names());
         self.last_applied = meta.last_log_id;
         self.membership.clone_from(&meta.last_membership);
@@ -456,7 +491,14 @@ impl Writer {
                 .join(", ")
         );
         Self::attached(&self.conn, file, |conn| {
-            for row in batch.rows.iter().filter(|row| row.len() == columns.len()) {
+            for row in &batch.rows {
+                anyhow::ensure!(
+                    row.len() == columns.len(),
+                    "a {} snapshot row holds {} cells, not {}",
+                    batch.name,
+                    row.len(),
+                    columns.len()
+                );
                 conn.prepare_cached(&insert)?
                     .execute(rusqlite::params_from_iter(
                         row.iter().cloned().map(rusqlite::types::Value::from),
@@ -716,6 +758,74 @@ mod tests {
         }
         assert!(unreadable(&staged).is_err());
         assert!(state.batch(&staged, 0, 0).await?.is_some());
+        Ok(())
+    }
+
+    async fn stage_all(
+        target: &StateMachine,
+        staged: &Path,
+        rows: &[SnapshotTable],
+    ) -> anyhow::Result<()> {
+        target.stage_begin(staged).await?;
+        for batch in rows {
+            target.stage_rows(staged, batch).await?;
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_installed_snapshot_owns_its_applied_state_and_refuses_bad_rows()
+    -> anyhow::Result<()> {
+        let tables = ConsistentTables::default().with(&crate::probe::PROBE);
+        let open_in = |dir: &Path| -> anyhow::Result<StateMachine> {
+            let db = dir.join("state.db");
+            Connection::open(&db)?.execute_batch(crate::probe::SCHEMA)?;
+            let open: crate::node::Opener = Arc::new(move || Ok(Connection::open(&db)?));
+            StateMachine::open(&open, dir, 16, tables.clone())
+        };
+        let (from, to) = (tempfile::tempdir()?, tempfile::tempdir()?);
+        let source = open_in(from.path())?;
+        let mut writer = source.writer.lock().await;
+        let tx = writer.conn.transaction()?;
+        apply_command(&tx, &tables, &command(1, 1)?, 1)?;
+        tx.commit()?;
+        writer.last_applied = Some(openraft::testing::log_id::<TypeConfig>(1, 1, 1));
+        let snapshot = writer.build_snapshot()?;
+        drop(writer);
+        let mut sent = Vec::new();
+        let (mut table, mut after) = (0, 0);
+        while let Some((batch, at, last)) = source.batch(&snapshot.snapshot.0, table, after).await?
+        {
+            (table, after) = (at, last);
+            sent.push(batch);
+        }
+        let target = open_in(to.path())?;
+        let staged = to.path().join("incoming.db");
+        let short = SnapshotTable {
+            name: "probe_entries".to_owned(),
+            rows: vec![vec![Cell::Text("k".to_owned())]],
+        };
+        assert!(stage_all(&target, &staged, &[short]).await.is_err());
+        let forged = SnapshotTable {
+            name: SESSIONS.to_owned(),
+            rows: vec![vec![
+                Cell::Blob(vec![1]),
+                Cell::Integer(1),
+                Cell::Text("[]".to_owned()),
+                Cell::Integer(1),
+            ]],
+        };
+        stage_all(&target, &staged, &[sent.clone(), vec![forged]].concat()).await?;
+        let mut writer = target.writer.lock().await;
+        assert!(writer.install_snapshot(&snapshot.meta, &staged).is_err());
+        drop(writer);
+        stage_all(&target, &staged, &sent).await?;
+        let mut writer = target.writer.lock().await;
+        writer.install_snapshot(&snapshot.meta, &staged)?;
+        assert_eq!(read_applied(&writer.conn)?.0, snapshot.meta.last_log_id);
+        drop(writer);
+        let key = RowKey::of::<ProbeEntry, _>(&"1")?;
+        assert!(target.read(&key).await?.is_some());
         Ok(())
     }
 }

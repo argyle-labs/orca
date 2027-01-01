@@ -739,4 +739,13 @@ mod tests {
         );
         node.shutdown().await
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_snapshot_chunk_clears_its_upload() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let node = sole_leader(root.path()).await?;
+        assert!(!refusal_as(&node, &Caller::Node, chunk()).await.is_empty());
+        assert!(!root.path().join(system(1)).join("incoming.db").exists());
+        node.shutdown().await
+    }
 }
