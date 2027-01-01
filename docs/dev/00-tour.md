@@ -168,7 +168,7 @@ the peacock plugin (see below):
 
 3. **Web UI** — served by the out-of-process `peacock` plugin (SvelteKit
    project at `peacock/ui/`), which owns the root route `/`. orca core proxies
-   unmatched `/` requests to peacock's `peacock.render` tool in prod, or to
+   unmatched `/` requests to peacock's `WebProvider` `render` op in prod, or to
    peacock's Vite dev server in dev. The UI ships and runs as that separate
    plugin process.
 

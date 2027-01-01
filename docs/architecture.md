@@ -107,7 +107,7 @@ The SvelteKit web UI ships as an out-of-process plugin, **peacock** (repo
 [argyle-labs/peacock](https://github.com/argyle-labs/peacock)), whose SvelteKit
 project lives at `peacock/ui/`. peacock registers `contract::web` and owns the
 root route `/`; orca core serves the UI by proxying unmatched `/` requests to
-peacock's `peacock.render` tool in prod, or to peacock's Vite dev server (the
+peacock's `WebProvider` `render` op in prod, or to peacock's Vite dev server (the
 web provider's declared `dev_upstream`) in dev. The `ui.enabled` DB setting
 gates the `/` owner at runtime. See [`OUT-OF-PROCESS-PLUGINS.md`](OUT-OF-PROCESS-PLUGINS.md).
 
@@ -127,7 +127,7 @@ orca-system (base)
 
 Leaves depend on the base and on lower leaves only. Where the base must reach
 code that lives in a leaf, the leaf registers an `inventory` hook the base
-iterates: `host::LocalSummaryWarmer` (mesh warms the `systems.get` summary
+iterates: `host::LocalSummaryWarmer` (mesh warms the `GET /v1/systems/{id}` summary
 owned by lifecycle), `update::PostApplyHook` (lifecycle refreshes the
 privileged copy after a self-update) and `policy_scope::MemberClassProbe`
 (storage reports `ci-runner`, mesh reports `workstation`). The fleet fan-out
@@ -145,7 +145,7 @@ driver that lists the local container inventory, compares it to desired state,
 and acts under a `RemediationPolicy` — `Notify` (default: raise a dismissable
 proposal, change nothing), `AutoFix` / `AutoFixNotify` (apply and optionally
 notify), or `Disabled`. The policy is the `remediation` field of
-`systems.get` / `systems.patch`. Under the default
+`GET /v1/systems/{id}` / `PATCH /v1/systems/{id}`. Under the default
 `Notify` policy the pass is dry-run: it proposes, and the operator opts a host
 into an acting policy to let it remediate.
 

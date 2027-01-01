@@ -179,7 +179,7 @@ Three roles, and nothing crosses them:
    - `Target`: where it can go (a system, a cluster, or a cloud account and
      region) with a UUID. It is opaque to the artifact.
    - `Deployment = Artifact + Target + overrides`, planned (`deploy.plan`
-     returns a Plan) and applied (`activities.patch`).
+     returns a Plan) and applied (`PATCH /v1/activities/{id}`).
    - `DeployProvider`: the seam a deployment plugin implements.
 2. **Deployment-provider plugins implement the generics.** Each one declares
    the artifact kinds it accepts and the target kinds it can place them on, as
@@ -688,7 +688,7 @@ This merges `Requester` and `SeriesManager`.
   - `Content::{List, Delete}`;
   - `Share::*` and `Export::*` (exist);
   - `Mount::{List, Detail, Update, OrderBefore, Probe { Writable | Live }}`
-    (core `shares.patch` placements exist);
+    (core `PATCH /v1/shares/{id}` placements exist);
   - `Replication::{List, Upsert, Run, Status}`;
   - `Bucket::{List, Detail, Create, Update, Delete, SetLifecycle, AbortUploads}`;
   - `Cluster::{Status, Layout, SetLayout}`.

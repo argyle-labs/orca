@@ -12,7 +12,7 @@ live there. This repo documents the orca side of the boundary only.
 
 peacock is an out-of-process plugin that registers `contract::web` and owns
 orca's root route `/`. `orca serve` proxies unmatched `/` requests to peacock's
-`peacock.render` tool in production, or to peacock's Vite dev server in
+`WebProvider` `render` op in production, or to peacock's Vite dev server in
 development (`make dev`). The two release as separate artifacts: an orca release
 and a peacock release.
 

@@ -13,7 +13,6 @@ pub struct Plugin {
     defs: Vec<BackendDef>,
     dispatchers: Vec<Dispatcher>,
     schema_json: String,
-    api_surfaces: Vec<(String, &'static [u8])>,
     tool_calls: Vec<String>,
     invalid: Vec<String>,
 }
@@ -71,7 +70,6 @@ impl Plugin {
             defs: Vec::new(),
             dispatchers: Vec::new(),
             schema_json: crate::backend_def::EMPTY_SCHEMAS.to_owned(),
-            api_surfaces: Vec::new(),
             tool_calls: Vec::new(),
             invalid: Vec::new(),
         }
@@ -105,12 +103,6 @@ impl Plugin {
     #[must_use]
     pub fn schema_json(mut self, schema_json: impl Into<String>) -> Self {
         self.schema_json = schema_json.into();
-        self
-    }
-
-    #[must_use]
-    pub fn api_surface(mut self, name: impl Into<String>, body: &'static [u8]) -> Self {
-        self.api_surfaces.push((name.into(), body));
         self
     }
 
@@ -949,7 +941,6 @@ impl Plugin {
             )),
             schema_json: self.schema_json,
             backend_dispatch,
-            api_surfaces: self.api_surfaces,
             dispatcher,
         })
     }

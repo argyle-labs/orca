@@ -2320,7 +2320,6 @@ mod tests {
                     deploy_target_ids: crate::DeployTargetIds::new(),
                     surfaces: Vec::new(),
                     tool_policies: Vec::new(),
-                    surface_tools: Vec::new(),
                 },
             );
         }

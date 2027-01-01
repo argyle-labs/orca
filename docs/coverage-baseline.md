@@ -36,11 +36,6 @@ never trust a number quoted in prose (including here).
 
 ### Floor history
 
-History used to live in a comment above the `coverage-rust` job in `ci.yml`.
-That job is gone — coverage, linting and testing now share one build in
-`test-rust` — so the history lives here instead, where it cannot be deleted
-along with a job.
-
 | date | floor | note |
 |------|-------|------|
 | 2026-05-19 | 44.98% | initial baseline |
@@ -48,9 +43,8 @@ along with a job.
 | 2026-05-21 | 51.24% | |
 | 2026-09-25 | 72 | floor as of the move to a single shared build |
 
-Measured workspace line coverage on 2026-09-25 was **84.98%**, i.e. ~13 points
-of headroom above the floor. Ratcheting is a deliberate policy decision, not
-something to do automatically because the number drifted up.
+The current floor is **72%** of workspace lines. Raising it is a deliberate
+policy decision, not automatic when coverage drifts up.
 
 ## Running coverage locally
 

@@ -40,7 +40,7 @@ The `auth` domain already provides primitives the subsystem builds on:
 - `projects/contract/src/secrets_backend.rs` — backend registry pattern (cloned
   for `AccountBackend`).
 
-`super-admin` tools (the secret writes `secrets.create` / `patch` / `delete`)
+`super-admin` tools (the secret writes `POST` / `PATCH` / `DELETE /v1/secrets`)
 are refused unless the caller has a verified second factor, and they are not
 remote-callable, so `mesh/exec` never reaches them. The one exemption is the
 in-process owner path with no caller identity: a CLI run with no session

@@ -1,79 +1,26 @@
 # Plugin → Core Generics Punchlist
 
-> **Purpose:** cross-plugin survey (2026-07-27) of logic reimplemented per-plugin that should be
-> abstracted UP into orca core (`contract` / `utils` / `plugin-toolkit` / the `#[orca::object(table(...))]`
-> derive / the shared backend traits). A todo backlog for other sessions — findings only, nothing
-> here is implemented yet.
->
-> **How this was produced:** read-only survey of every substantive plugin
-> (proxmox, unraid, dockge, docker, nfs, smb, s3, walrus, plex, jellyfin, arr, raccoon, mcp, nut,
-> ntfy, homeassistant, agents, gitea) against a baseline inventory of what `plugin-toolkit`/core
-> *already* provide, so nothing already-generic is re-proposed.
->
-<!-- WS2 dependency-graph finding (2026-07-27, verified on rc.47): the plan's stated home
-`projects/utils` is CYCLE-BROKEN as-is — `utils` optionally depends on `contract` (single call
-site: `utils/src/state/mod.rs:44` → `contract::config::orca_home()`, gated by the `state` feature).
-`contract` is the true dependency-free base. To make `utils` the shared leaf the plan wants (so
-`contract`/`db`/`system` AND light/storage-only plugins can all share ONE `Route`), first SEVER that
-edge: inline `orca_home()` (trivially `$ORCA_HOME || $HOME/.orca`) into `utils::state` and drop the
-optional `contract` dep from `utils`. Then `Route` lives in `utils` (ungated, like `utils::{hash,id,url}`
-which plugin-toolkit already re-exports), and `contract` gains a `utils` dep to host `ClaimAddress` as
-`Route`. Alternative rejected: hosting in `contract` would exclude light plugins (contract is an
-optional, `tools`-gated dep of plugin-toolkit). -->
+Logic reimplemented per plugin that moves up into orca core (`contract`, `utils`,
+`plugin-toolkit`, the `#[orca::object(table(...))]` derive, the shared backend
+traits). Nothing here is implemented unless marked done.
 
-> **Related:** `~/.claude/plans/noble-rolling-seal.md` (WS2 = the `Route`/`routes[]` migration),
-> and the architecture rules in memory: `orca-core-generic-plugins-expose-functionality`,
-> `no-top-level-urls-use-addresses-array`, `on-demand-not-poll-and-cache`,
-> `plugins-test-all-functionality-incl-backups`, `apis-small-scoped-lean-no-kitchen-sink`.
+Current state:
+- `#[orca::object]` and `#[orca::object(error)]` are the derives; N22 is done.
+- `plugin_toolkit::process::Command::run_checked()` exists (N6); plex still uses raw
+  `tokio::process`.
+- The toolkit route resolver is `route::resolve_reachable`
+  ([`projects/plugin-toolkit/src/route.rs`](../../projects/plugin-toolkit/src/route.rs)).
+  The arr plugins use `routes[]`; unraid, dockge, plex, jellyfin, ntfy, homeassistant
+  and gitea still use scalar `base_url` (N3).
+- No reusable TTL / `CachedProbe<T>` primitive exists (N9); telemetry is on demand.
+- NFS/SMB option grammar lives in the nfs and smb plugins; core is fstype-agnostic.
+- Cited line numbers are approximate.
+
+Next: NEW-I1 (`#[service_backend]` macro, Section 3) has the highest plugin count.
+N2 (`for_each_enabled_endpoint`) is the cheapest: 3 plugins share byte-identical code,
+with a clean reference in proxmox `tools.rs`.
 
 Effort key: **S** ≈ ½–1 day · **M** ≈ 2–4 days · **L** ≈ multi-day / RFC + phased rollout.
-
----
-
-## Validation update (2026-07-31, rc.48)
-
-Re-validated against `main` at **rc.48 (`bdb2cec9`, the release being rolled to the fleet)** — the
-orca-core "already built" claims below were re-confirmed on that exact tree, not a stale checkout —
-plus two follow-up surveys extending coverage to the media/content and infra/network plugins the
-original pass skipped.
-
-**#199 (sync-storm kill) sharpens N9.** rc.48 removed the poll-based probes
-(`system/src/mesh/{subscribe_client,system_detail_probe,update_state_probe}.rs`) and committed the codebase
-to on-demand telemetry — but added **no** reusable TTL / `CachedProbe<T>` primitive. So N9 is not
-just still-valid, it is now the missing backbone under the direction the code already took: build it
-next, per the `on-demand-not-poll-and-cache` north star.
-
-**Landed since the 2026-07-27 survey:**
-- `#[orca::object]` / `#[orca::object(error)]` derives exist (`derive/src/lib.rs`). `#[plugin_struct]` and its
-  `#[plugin(...)]` field attribute are removed. `#[plugin_error]` and its `#[plugin(...)]` variant attributes are removed; error enums use `#[orca::object(error)]` with `#[orca(...)]` variant attributes.
-  **N22 is done.**
-- `plugin_toolkit::process::Command::run_checked()` exists (N6 primitive is **built**; adoption is
-  partial — plex still uses raw `tokio::process`, jellyfin already migrated).
-- **arr plugins (sonarr/radarr/prowlarr/lidarr) migrated to `routes[]` +
-  `route::resolve_reachable`** — the N3 pattern is proven in production.
-
-> **Update (post-snapshot): the `address`→`route` rename has LANDED.** The
-> toolkit module is [`projects/plugin-toolkit/src/route.rs`](../../projects/plugin-toolkit/src/route.rs)
-> and the resolver is `route::resolve_reachable`.
-> Wherever the tables below still say "renames to `route::…` in WS2" or cite
-> `plugin-toolkit/src/address.rs` / `address::resolve_reachable`, read it as the
-> already-shipped `route` name. The remaining N3 work is the per-plugin
-> `routes[]` *adoption* sweep, not the core rename.
-
-**Corrections to the tables below:**
-- A2/N3: the "gitea already does it right" note is **wrong** — gitea still uses scalar `base_url`
-  (`lib.rs:47,87`). Plugins still on scalar `base_url`: unraid, dockge, plex, jellyfin, ntfy,
-  homeassistant, gitea (7). `feat/routes-ws2` branch exists but is **not merged**.
-- Line numbers drifted ±1–5 across most plugins; treat the cited lines as approximate.
-
-**Extended-survey result:** the media/content plugins surfaced **no net-new abstractions** — they
-only reinforce A1/N1/N4/N5/N6/N7/N8/N20/N21 (plex+jellyfin). audiobookshelf/navidrome/immich/
-syncthing/qbittorrent/sabnzbd/uptime-kuma are correctly thin ServiceBackend stubs. The infra/network
-survey surfaced **one genuinely new item — NEW-I1 (`#[service_backend]` macro), see Section 3** — the
-single highest-plugin-count opportunity in this doc.
-
-**Cheapest immediate win:** N2 (`for_each_enabled_endpoint`) — 3 plugins with byte-identical code and
-a clean reference already sitting in proxmox `tools.rs`.
 
 ---
 
@@ -182,10 +129,9 @@ The derive crate already names most macros `orca_*` / `endpoint_*` (`orca::seam`
 > probably keep. Confirm whether the crate rename is in scope before doing N22's cross-repo sweep so both
 > land in one release.
 
-### Storage-backend specifics — NFS/SMB core→plugin extraction **LANDED (rc.47, #187)**
+### Storage-backend specifics
 
-> The core is now fstype-agnostic; NFS/SMB grammar lives in the plugins. The items below are
-> unblocked and can be reconciled directly against the shipped plugin layout (no worktree to coordinate).
+> NFS/SMB grammar lives in the plugins; these items reconcile against that layout.
 
 | # | Item | Duplicated in | Proposal | Effort |
 |---|------|---------------|----------|--------|
@@ -203,12 +149,11 @@ The derive crate already names most macros `orca_*` / `endpoint_*` (`orca::seam`
 
 ---
 
-## Section 3 — thin ServiceBackend plugins (2026-07-31 survey)
+## Section 3 — thin ServiceBackend plugins
 
-The original survey stopped at the "substantive" plugins. A follow-up pass over the thin
-ServiceBackend stubs — the plugins that declare *what* a service is and delegate *how* to the generic
-`service.*` tools — found the same ~100-line struct+trait template copy-pasted verbatim, differing
-only in name/port/runtimes. This is the highest-plugin-count duplication in the whole doc.
+The thin ServiceBackend plugins declare *what* a service is and delegate *how* to the generic
+service seams. Each repeats the same ~100-line struct+trait template, differing only in
+name/port/runtimes. This is the highest-plugin-count duplication in the doc.
 
 | # | Item | Duplicated in | Proposal | Effort | Depends on |
 |---|------|---------------|----------|--------|-----------|
@@ -220,7 +165,7 @@ only in name/port/runtimes. This is the highest-plugin-count duplication in the 
 
 ---
 
-## Recommended sequencing (updated rc.48)
+## Recommended sequencing
 
 **Quick wins first — no new core API, or one small macro, each lands independently:**
 
@@ -229,25 +174,23 @@ only in name/port/runtimes. This is the highest-plugin-count duplication in the 
 1. **N2 `for_each_enabled_endpoint`** (S) — cheapest of all: lift proxmox's existing clean impl into
    `plugin_toolkit::prelude`; unraid + dockge import it. Byte-identical code, zero risk.
 2. **Adoption gaps A1–A3 + finish N22** (S each) — the `#[orca::object(error)]`/`#[orca::object]` derives and
-   `process::run_checked` **already exist on rc.48**; these are now pure *adoption* sweeps (switch the
-   5 hand-rolled error enums, wire plex's notify TODO). Not "build the derive" tasks anymore.
+   `process::run_checked` exist; these are *adoption* sweeps (switch the
+   5 hand-rolled error enums, wire plex's notify TODO).
 
-**Then the endpoint/HTTP cluster (proven pattern — arr already migrated):**
+**Then the endpoint/HTTP cluster (arr is the reference):**
 
 3. **N1 `make_client` generation** + **N4/N5 client+auth** — ~10 HTTP plugins; the arr plugins'
-   `route::resolve_reachable` migration is the working reference to codegen against.
-4. **N3 routes[]** (WS2, `feat/routes-ws2` unmerged) — 7 plugins still on scalar `base_url`
-   (unraid, dockge, plex, jellyfin, ntfy, homeassistant, **gitea** — the old "gitea is fine" note was
-   wrong). arr proves the pattern; finish the sweep.
+   `route::resolve_reachable` use is the reference to codegen against.
+4. **N3 routes[]** — 7 plugins on scalar `base_url`
+   (unraid, dockge, plex, jellyfin, ntfy, homeassistant, gitea). arr is the pattern.
 
-**Then the on-demand primitives (#199 made these load-bearing):**
+**Then the on-demand primitives:**
 
-5. **N9 TTL / `CachedProbe<T>`** — now the missing backbone under rc.48's on-demand telemetry
-   direction; build it, then **N8 health probe** + **N10 batch probe** + refactor proxmox's 18s poll.
-6. **N6 already built** → just adopt (plex off `tokio::process`); **N7 backup tar** enables the
+5. **N9 TTL / `CachedProbe<T>`** — the backbone for on-demand telemetry; build it, then **N8 health probe** + **N10 batch probe** + refactor proxmox's 18s poll.
+6. **N6 exists** → adopt (plex off `tokio::process`); **N7 backup tar** enables the
    "test-all-incl-backups" rule.
 7. **N11–N15** registration/retry boilerplate — S-heavy, low-risk.
-8. **N16–N19** storage-backend specifics — reconcile against the shipped nfs/smb plugin layout.
+8. **N16–N19** storage-backend specifics — reconcile against the nfs/smb plugin layout.
 9. **N20/N21** media contract — larger design, ties to the media-mesh directive.
 
 **Rollout note:** all core-crate work (macros, toolkit helpers) can be authored on a branch now and
@@ -257,9 +200,9 @@ crate-rename scope question before that release so both land together.
 
 ## Cross-cutting notes
 
-- **NFS/SMB core→plugin extraction has landed** (rc.47, #187) — core is fstype-agnostic; grammar
-  lives in the plugins. Anything touching nfs/smb/s3 option grammar, safety floors, or backend
-  traits (N3 sources, N16–N19) now reconciles against the shipped plugin layout, not a worktree.
+- Core is fstype-agnostic; NFS/SMB grammar lives in the plugins. Anything touching nfs/smb/s3
+  option grammar, safety floors or backend traits (N3 sources, N16–N19) reconciles against the
+  plugin layout.
 - Every new generic must respect `apis-small-scoped-lean-no-kitchen-sink` (don't fold fat/optional
   data into these helpers) and `orca-core-generic-plugins-expose-functionality` (core stays generic;
-  no domain grammar leaks back into core — the very rule WS1 is enforcing for NFS).
+  no domain grammar leaks into core).

@@ -91,7 +91,7 @@ orca systems get --id <this-id>                        # current tier
   secrets — names of the form `<plugin>.<...>` where `<plugin>` is installed
   on this member (e.g. `opnsense.main.api_key` on the member running the
   opnsense plugin). Any other name is refused, and it never serves secret
-  values (`secrets.reveals.create`) to mesh peers.
+  values (`POST /v1/secrets/{id}/reveals`) to mesh peers.
 * **secure**: may additionally hold other members' secrets and act as a
   secret source for peers.
 
@@ -160,7 +160,7 @@ are accepted until a CA holder runs
 `orca systems require_bound create --id <this-id>`. That switch is refused
 while any active member has not yet advertised support. Once on, it is a
 CA-signed, replicated, one-way policy, and every unbound envelope is refused.
-Until then, `systems.list` still emits `local_secure`/`peer_secure` = true on
+Until then, `GET /v1/systems` still emits `local_secure`/`peer_secure` = true on
 joined rows for daemons that predate membership-as-trust; once the switch is
 on, it stops.
 
@@ -179,7 +179,7 @@ replicated copy can never change or delete an existing row.
   holder) records a revocation. The member does not need to take part. As
   soon as a merge brings in its own revocation, it demotes itself and purges
   its CA key, with no restart needed.
-- `systems.rotate_ca` and the CA key push after a promotion go only to
+- `POST /v1/systems/{id}/rotate_ca` and the CA key push after a promotion go only to
   members that hold a grant with no revocation under the same or a newer CA,
   and that also prove the claim right then. For a rotation, the member must
   sign a fresh nonce with the outgoing CA key. For a key push, it must have
@@ -204,7 +204,7 @@ binding change shut it out):
 membership, and joins again through the holder. Joining clears the forget
 tombstone.
 
-`systems.patch` with `tier` is super-admin,
+`PATCH /v1/systems/{id}` with `tier` is super-admin,
 sensitive and local-only: it needs a verified second factor (the owner's local
 CLI is exempt), an admin is refused, and a remote peer can never drive it over
 `mesh/exec`. The target of a `promote` receives its grant through
@@ -348,8 +348,8 @@ are different.
 
 ### Leaf certs
 
-Leaves live 12 hours by default; `systems.patch` `leaf_lifetime_hours` sets the
-mesh-wide lifetime (1–48), a CA-signed `mesh_policy` row. `systems.get`
+Leaves live 12 hours by default; `PATCH /v1/systems/{id}` `leaf_lifetime_hours` sets the
+mesh-wide lifetime (1–48), a CA-signed `mesh_policy` row. `GET /v1/systems/{id}`
 reports the answering system's `cert` (`serial`, `notAfter`, `nextRenewalAt`). Every node checks its
 leaves each minute and renews at half its lifetime, minus up to 10% jitter,
 over mTLS with the still-valid leaf (`mesh/refresh-cert`) to another CA holder.
@@ -374,12 +374,12 @@ holder, then sends CSRs in an envelope signed by its pinned identity key (the
 bootstrap key the roster pins as `pubkey_fp`) and bound to that nonce. The
 holder issues a fresh leaf only when the key matches the pin, the system is
 active and not revoked since its current join, and it was last seen within the
-max-offline window (`systems.patch` `max_offline_days`, default 90, 1–365).
-Past that, the node needs a fresh join token and `systems.rejoin`; a token
+max-offline window (`PATCH /v1/systems/{id}` `max_offline_days`, default 90, 1–365).
+Past that, the node needs a fresh join token and `POST /v1/systems/{id}/rejoin`; a token
 rejoin clears an earlier kick. Six re-enrolments for one key within an hour
 raise `mesh.re_enroll_spike:<id>`.
 
-`systems.rotate_identity` (`orca systems rotate_identity create --id <this-id>
+`POST /v1/systems/{id}/rotate_identity` (`orca systems rotate_identity create --id <this-id>
 --reason <why>`; super-admin, step-up, second factor, audited)
 replaces the identity key; members re-pin it and the old key is dropped once a
 CA holder has re-pinned.
@@ -390,7 +390,7 @@ CA holder has re-pinned.
 orca systems rotate_ca create --id <secure-id> --reason <why> [--overlap-days 30]
 ```
 
-`systems.rotate_ca` is super-admin only, `step_up` and `second_factor`, and
+`POST /v1/systems/{id}/rotate_ca` is super-admin only, `step_up` and `second_factor`, and
 audited with its `reason`. It:
 
 1. Slides the current CA into the **previous** slot
@@ -404,8 +404,9 @@ During the overlap both CAs are trusted, so leaves from either verify; leaves
 move to the new CA at their next renewal. When the deadline passes, the daemon
 drops the previous slot (`mesh_self.ca_previous_expires_at`).
 
-The mesh CA also rotates itself 65 days before it expires, with a 30-day
-overlap.
+The mesh CA also rotates itself once it has 65 days or less left, with a 30-day
+overlap. One CA-key holder does it: the one whose machine id sorts lowest among
+the holders. It is skipped while a previous CA is still in its overlap.
 
 ## Internals
 
@@ -451,7 +452,7 @@ limit. It lives in `wire::mesh_frame::json` and is deleted in N+2.
 ### Binding and admission
 
 - The mesh port binds only to the routes marked mesh-facing by route id
-  (`systems.patch` `mesh_routes`, ids such as `lan_v4:10.0.20.5` from
+  (`PATCH /v1/systems/{id}` `mesh_routes`, ids such as `lan_v4:10.0.20.5` from
   `transport.dialable_routes`), and rebinds when routes change. Unmarked, it
   binds every dialable LAN and tailnet route and raises the
   `mesh-transport/mesh-routes-unnarrowed` finding suggesting the mesh VLAN or
@@ -470,7 +471,7 @@ limit. It lives in `wire::mesh_frame::json` and is deleted in N+2.
   `orca admin mesh-firewall-apply`, which takes a `MeshFirewallIntent`. The
   router rules rely on providers applying the allow before the deny; the
   OPNsense order is verified during its plugin cutover.
-- `systems.get` on the answering system carries `transport`: listener state,
+- `GET /v1/systems/{id}` on the answering system carries `transport`: listener state,
   bound routes, whether the join listener is open, the admitted-peer count,
   firewall sync state, the mDNS setting and the mesh route kinds.
 
@@ -488,7 +489,7 @@ the peer's known addresses. Callers try the returned list in order:
 
 ### mDNS
 
-mDNS is off by default; turn it on per system with `systems.patch` `mdns`
+mDNS is off by default; turn it on per system with `PATCH /v1/systems/{id}` `mdns`
 (applies on restart). Service type `_orca._tcp.local.`, instance and host
 name `orca-<first 8 of pubkey_fp>`. The TXT carries only:
 
@@ -551,7 +552,7 @@ public_fqdn = "orca.example.net"
 
 `name` becomes `mesh_name` (it wins over the local `mesh.name` setting).
 `public_fqdn` is recorded as this host's `public_fqdn` route (source
-`fleet_config`), so `systems.list` shows it, and it leads
+`fleet_config`), so `GET /v1/systems` shows it, and it leads
 the endpoint list. Unknown keys are refused.
 
 ### `GET /api/discovery`
@@ -656,7 +657,7 @@ work ends; concurrent work for one member shares one wake.
 **`systems create --token` cannot reach the inviter.**
 The inviter's join exchange is open only while a token is outstanding, on its
 mesh-facing routes at the mesh port + 1. Check the inviter's `transport` on
-`systems.get` for `join_open` and `bound_routes`, and issue a fresh token if the
+`GET /v1/systems/{id}` for `join_open` and `bound_routes`, and issue a fresh token if the
 old one expired (default TTL 10 minutes).
 
 **Pairing succeeds but `systems get --id <id>` fails.**

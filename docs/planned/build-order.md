@@ -196,7 +196,7 @@ Design of record: [`../design/unified-media-acquisition.md`](../design/unified-m
   (deferred). Delivery is a transport plug-in behind the one dispatcher; the
   media `needs-human` / self-heal / drift events are all consumers.
 - **Peacock web UI** — the SvelteKit web-UI plugin (external repo
-  `argyle-labs/peacock`) orca proxies `/` to via `peacock.render`. It serves **two
+  `argyle-labs/peacock`) orca proxies `/` to via the `WebProvider` `render` op. It serves **two
   surfaces** over the same OpenAPI tool spec: the **application UI** and the
   **Scalar API-docs viewer**. The orca-side seam is built: the `contract::web`
   provider registry, the `/` proxy handler, persisted-owner replay, and the

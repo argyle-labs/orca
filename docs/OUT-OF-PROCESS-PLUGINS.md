@@ -243,7 +243,7 @@ re-installs it at boot from a marked block in `/boot/config/go`.
 
 The web UI is an out-of-process plugin under this model: **peacock**
 (repo [argyle-labs/peacock](https://github.com/argyle-labs/peacock)) registers
-`contract::web`, owns the root route `/`, and renders via its `peacock.render`
+`contract::web`, owns the root route `/`, and renders via its `WebProvider` `render`
 tool (or a Vite `dev_upstream` in dev); orca core proxies `/` to the peacock
 process.
 
@@ -311,12 +311,9 @@ hand-written thin plugin's needs — and none exist in-tree yet (docker/dockge
 are unported, peacock lives in its own repo, `agents` is in-process). Revisit D
 when the first hand-written thin plugin is ported.
 
-Phase C (#45) was wider than this row implies: `tokio` reached the thin profile
-transitively through the domain crates' `dispatch_op` seams
-(`spawn_blocking` / `tokio::process::Command`), not just `serve.rs`. Gating it
-out spanned six crates — `plugin-toolkit` plus `contract`, `dispatch`,
-`service`, `deploy-target`, `storage` — each `dispatch_op` now driving the
-backend future on `futures::executor::block_on` on the thin profile.
+The thin profile excludes `tokio`. The domain crates' `dispatch_op` seams
+(`plugin-toolkit`, `contract`, `dispatch`, `service`, `deploy-target`,
+`storage`) drive their backend futures on `futures::executor::block_on` there.
 
 ## API surfaces (`orca.api-surface/v1`)
 
