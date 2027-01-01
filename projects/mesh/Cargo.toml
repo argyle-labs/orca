@@ -43,7 +43,7 @@ tokio-rustls = { workspace = true }
 tokio-util = { workspace = true, features = ["rt"] }
 mdns-sd = { workspace = true }
 rand = { workspace = true }
-rustls-pemfile = { workspace = true }
+rustls-pki-types = { workspace = true }
 rusqlite = { workspace = true }
 uuid = { workspace = true }
 utoipa = { workspace = true }
