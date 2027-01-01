@@ -1003,11 +1003,6 @@ pub fn hours_to_full(avail: u64, rate_per_hour: u64) -> Option<u64> {
     (rate_per_hour > 0).then(|| avail / rate_per_hour)
 }
 
-#[must_use]
-pub fn is_measured_filesystem(fs: &str, read_only: bool) -> bool {
-    !read_only && !matches!(fs, "composefs" | "squashfs" | "erofs" | "iso9660")
-}
-
 pub const LOGS_AUDIT: &str = contract::diagnostics::audits::DISK_LOGS;
 
 fn log_findings() -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>>
@@ -1220,13 +1215,6 @@ mod tests {
         assert_eq!(hours_to_full(80 * GIB, rate), Some(8));
         assert_eq!(hours_to_full(80 * GIB, 0), None);
         assert_eq!(fill_rate_per_hour(10, 20, 60, 0), 0);
-    }
-
-    #[test]
-    fn read_only_and_image_roots_are_not_measured() {
-        assert!(!is_measured_filesystem("composefs", false));
-        assert!(!is_measured_filesystem("overlay", true));
-        assert!(is_measured_filesystem("btrfs", false));
     }
 
     #[test]

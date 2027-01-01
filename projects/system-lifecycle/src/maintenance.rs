@@ -708,12 +708,6 @@ struct FilesystemUsage {
     total_gb: u64,
 }
 
-struct LocalVolume {
-    mount: String,
-    total: u64,
-    avail: u64,
-}
-
 struct DiskTransition {
     sample: VolumeSample,
     event: Option<Event>,
@@ -900,21 +894,21 @@ async fn auto_cleanup(cfg: system_storage::disk_guard::DiskGuardConfig) {
     }
 }
 
-fn sample(v: &LocalVolume, t: &Thresholds) -> VolumeSample {
+fn sample(v: &contract::MountUsage, t: &Thresholds) -> VolumeSample {
     let free_pct = if v.total == 0 {
         0
     } else {
-        100 - used_percent(v.total, v.avail).min(100)
+        100 - used_percent(v.total, v.free).min(100)
     };
     VolumeSample {
         mount: v.mount.clone(),
         total: v.total,
-        avail: v.avail,
-        level: DiskLevel::of(t.tone(v.total, v.avail)),
+        avail: v.free,
+        level: DiskLevel::of(t.tone(v.total, v.free)),
         cause: format!(
             "{} has {} GB free of {} GB ({free_pct}% free); {}",
             v.mount,
-            v.avail / GIB,
+            v.free / GIB,
             v.total / GIB,
             t.describe()
         ),
@@ -929,7 +923,8 @@ fn disk_pass() -> (
     let host = system::host_identity::display_hostname();
     let cfg = system_storage::disk_guard::load();
     let thresholds = cfg.thresholds();
-    let mut samples: Vec<VolumeSample> = probe_local_disks()
+    let mut samples: Vec<VolumeSample> = system::system_info::current_or_collect()
+        .disks
         .iter()
         .map(|v| sample(v, &thresholds))
         .collect();
@@ -986,50 +981,6 @@ fn disk_event(host: &str, s: &VolumeSample) -> Event {
     Event::new(EventClass::Alert, severity, title, LOW_DISK_SOURCE)
         .with_host(host.to_owned())
         .with_body(body)
-}
-
-fn is_data_volume(mount: &str) -> bool {
-    if cfg!(target_os = "macos") {
-        mount == "/System/Volumes/Data" || mount.starts_with("/Volumes/")
-    } else {
-        true
-    }
-}
-
-fn posix_avail(mount: &std::path::Path) -> Option<u64> {
-    let st = rustix::fs::statvfs(mount).ok()?;
-    Some(st.f_bavail.saturating_mul(st.f_frsize))
-}
-
-fn probe_local_disks() -> Vec<LocalVolume> {
-    let disks = sysinfo::Disks::new_with_refreshed_list();
-    let mut seen = std::collections::HashSet::new();
-    let mut out = Vec::new();
-    for d in disks.list() {
-        if d.is_removable()
-            || !system_storage::log_guard::is_measured_filesystem(
-                &d.file_system().to_string_lossy(),
-                d.is_read_only(),
-            )
-        {
-            continue;
-        }
-        let total = d.total_space();
-        if total == 0 {
-            continue;
-        }
-        let mount = d.mount_point().display().to_string();
-        if !is_data_volume(&mount) || !seen.insert(mount.clone()) {
-            continue;
-        }
-        let avail = posix_avail(d.mount_point()).unwrap_or_else(|| d.available_space());
-        out.push(LocalVolume {
-            mount,
-            total,
-            avail,
-        });
-    }
-    out
 }
 
 fn parse_df_root(stdout: &str) -> Option<FilesystemUsage> {
@@ -1543,11 +1494,12 @@ mod tests {
         conn
     }
 
-    fn volume(mount: &str, total_gb: u64, avail_gb: u64) -> LocalVolume {
-        LocalVolume {
+    fn volume(mount: &str, total_gb: u64, avail_gb: u64) -> contract::MountUsage {
+        contract::MountUsage {
             mount: mount.into(),
             total: total_gb * GIB,
-            avail: avail_gb * GIB,
+            used: (total_gb - avail_gb) * GIB,
+            free: avail_gb * GIB,
         }
     }
 
@@ -1618,12 +1570,6 @@ mod tests {
     }
 
     #[test]
-    fn posix_free_space_is_what_the_volume_can_write_now() {
-        let avail = posix_avail(std::path::Path::new("/")).unwrap();
-        assert!(avail > 0);
-    }
-
-    #[test]
     fn a_low_disk_remedy_offers_the_cleanup_plan_first() {
         let t = system_storage::disk_guard::DiskGuardConfig::default().thresholds();
         let r = low_disk_remedy("mint", &sample(&volume("/data", 1000, 34), &t));
@@ -1633,18 +1579,6 @@ mod tests {
             r.actions.first(),
             Some(contract::Remediation::Automatic { tool, .. }) if tool == "systems.repair.create"
         ));
-    }
-
-    #[test]
-    fn only_data_volumes_are_sampled_on_macos() {
-        if cfg!(target_os = "macos") {
-            assert!(is_data_volume("/System/Volumes/Data"));
-            assert!(is_data_volume("/Volumes/ext"));
-            assert!(!is_data_volume("/"));
-            assert!(!is_data_volume("/System/Volumes/VM"));
-        } else {
-            assert!(is_data_volume("/"));
-        }
     }
 
     #[test]
