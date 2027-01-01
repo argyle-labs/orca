@@ -25,14 +25,5 @@ What dev mode changes:
 
 | Surface | Off | On |
 |---|---|---|
-| Tools declared `dev_only` | not registered | registered |
 | [`systems/{id}/update`](../api/systems.md) with no version | may pull a release | skipped; a local build is never replaced |
 | `mesh/dev-sync` from a peer | `skipped` | pulls and rebuilds |
-
-## The dev-only tool gate
-
-`orca` installs the resolved mode into the tool registry
-(`tool_registry::install_dev_mode`) before anything builds a surface. A tool
-declared with `#[orca::tool(..., dev_only = true)]` is left out of the tool set,
-the CLI tree and the OpenAPI document when the mode is `Off`, so the MCP, CLI and
-REST surfaces agree and a call answers `unknown tool`.

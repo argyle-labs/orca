@@ -20,7 +20,6 @@ pub trait OrcaToolDef: Send + Sync + 'static {
     const WAS: &'static [&'static str] = &[];
     const TOOL_CALLABLE: bool = false;
     const REMOTE_ADMIN: bool = false;
-    const DEV_ONLY: bool = false;
     const LOCAL_ONLY: bool = false;
 
     type Args: DeserializeOwned + Serialize + JsonSchema + Send;

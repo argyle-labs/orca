@@ -520,7 +520,6 @@ async fn run() -> Result<()> {
     } else {
         DevMode::Off
     };
-    dispatch::install_dev_mode(dev_mode);
     utils::privileged::ensure_shippable()?;
     let tee = log_tee_path();
     plugin_toolkit::logging::init(&plugin_toolkit::logging::LogInit {

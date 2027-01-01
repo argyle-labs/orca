@@ -19,7 +19,6 @@ pub use erased::{
 #[cfg(any(test, feature = "testing"))]
 pub use erased::{invalid_message, test_ctx};
 
-use contract::config::DevMode;
 use contract::roles::satisfies;
 
 #[orca_macros::object(args, copy, eq, default, verbatim)]
@@ -28,7 +27,6 @@ pub struct NoArgs {}
 #[derive(Debug, Clone, Copy)]
 pub struct ToolRegistration {
     pub name: &'static str,
-    pub dev_only: bool,
     pub make_erased: fn() -> Box<dyn ErasedTool>,
 }
 
@@ -37,14 +35,8 @@ impl ToolRegistration {
     pub const fn of<T: contract::OrcaTool>() -> Self {
         Self {
             name: T::NAME,
-            dev_only: T::DEV_ONLY,
             make_erased: make_erased::<T>,
         }
-    }
-
-    #[must_use]
-    pub const fn admitted_in(&self, mode: DevMode) -> bool {
-        !self.dev_only || mode.is_on()
     }
 }
 
@@ -137,55 +129,20 @@ pub static INVENTORY_DISPATCHER: ToolDispatcher = ToolDispatcher {
     tool_manifest_json: registered_manifest_json,
 };
 
-static SURFACE_DEV_MODE: std::sync::OnceLock<DevMode> = std::sync::OnceLock::new();
 static TOOLS: std::sync::OnceLock<Vec<Box<dyn ErasedTool>>> = std::sync::OnceLock::new();
 
-pub fn install_dev_mode(mode: DevMode) {
-    if TOOLS.get().is_some() && surface_dev_mode() != mode {
-        tracing::warn!(?mode, "tool set already built; dev mode install ignored");
-    }
-    if SURFACE_DEV_MODE.set(mode).is_err() && surface_dev_mode() != mode {
-        tracing::warn!(
-            ?mode,
-            "dev mode already installed; ignoring a different value"
-        );
-    }
-}
-
 #[must_use]
-pub fn surface_dev_mode() -> DevMode {
-    SURFACE_DEV_MODE.get().copied().unwrap_or_default()
-}
-
-#[must_use]
-pub fn tool_set(mode: DevMode) -> Vec<&'static ToolRegistration> {
+pub fn tool_set() -> Vec<&'static ToolRegistration> {
     let mut seen = std::collections::HashSet::new();
     inventory::iter::<ToolRegistration>
         .into_iter()
-        .filter(|entry| entry.admitted_in(mode) && seen.insert(entry.name))
+        .filter(|entry| seen.insert(entry.name))
         .collect()
-}
-
-fn dev_only_names() -> &'static std::collections::HashSet<&'static str> {
-    static NAMES: std::sync::OnceLock<std::collections::HashSet<&'static str>> =
-        std::sync::OnceLock::new();
-    NAMES.get_or_init(|| {
-        inventory::iter::<ToolRegistration>
-            .into_iter()
-            .filter(|entry| entry.dev_only)
-            .map(|entry| entry.name)
-            .collect()
-    })
-}
-
-#[must_use]
-pub fn withheld(name: &str) -> bool {
-    !surface_dev_mode().is_on() && dev_only_names().contains(name)
 }
 
 pub fn registered_tools() -> &'static [Box<dyn ErasedTool>] {
     TOOLS.get_or_init(|| {
-        tool_set(surface_dev_mode())
+        tool_set()
             .into_iter()
             .map(|entry| (entry.make_erased)())
             .collect()

@@ -14,7 +14,6 @@ pub use tool_registry::cli::{
 
 pub fn ops() -> impl Iterator<Item = &'static CliOp> {
     inventory::iter::<CliOp>()
-        .filter(|op| !tool_registry::withheld(&format!("{}.{}", op.domain, op.verb)))
 }
 
 #[must_use]
