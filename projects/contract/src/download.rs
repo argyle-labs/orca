@@ -82,9 +82,9 @@ pub struct CategoryRef {
     description = "Where the client writes in-progress and finished downloads."
 )]
 pub struct DownloadPaths {
-    pub complete: String,
+    pub complete: std::path::PathBuf,
     #[orca(default)]
-    pub incomplete: Option<String>,
+    pub incomplete: Option<std::path::PathBuf>,
 }
 
 #[orca_macros::seam(
@@ -244,7 +244,7 @@ mod tests {
         fn paths(&self) -> BoxFuture<'_, Result<DownloadPaths>> {
             Box::pin(async {
                 Ok(DownloadPaths {
-                    complete: "/downloads".to_owned(),
+                    complete: "/downloads".into(),
                     incomplete: None,
                 })
             })
@@ -270,6 +270,6 @@ mod tests {
             .await
             .unwrap();
         let paths: DownloadPaths = serde_json::from_value(paths).unwrap();
-        assert_eq!(paths.complete, "/downloads");
+        assert_eq!(paths.complete, std::path::Path::new("/downloads"));
     }
 }

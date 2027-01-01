@@ -89,7 +89,7 @@ fn open_with_schema(
     path: &Path,
     connect: impl FnOnce() -> Result<Connection>,
 ) -> Result<Connection> {
-    refuse_live_db(path, live_db_allowed())?;
+    refuse_live_path(path)?;
     ::replicate::replicate_table::install_seal_check(mesh::row_seal::holds);
     let guard = schema_guard(path);
     let mut migrated = guard.locked();
@@ -419,11 +419,11 @@ pub fn open_default_from(env_db_path: Option<String>) -> Result<Connection> {
 
 pub(crate) fn default_target(env_db_path: Option<String>) -> Result<pool::DbTarget> {
     if let Some(path) = unencrypted_override(env_db_path) {
-        refuse_live_db(&path, live_db_allowed())?;
+        refuse_live_path(&path)?;
         return Ok(pool::DbTarget::Plain(path));
     }
     let path = contract::config::state_dir()?.join(APP_DB_FILE);
-    refuse_live_db(&path, live_db_allowed())?;
+    refuse_live_path(&path)?;
     Ok(pool::DbTarget::Encrypted(path))
 }
 
@@ -453,6 +453,10 @@ pub fn allow_live_db() {
 
 fn live_db_allowed() -> bool {
     LIVE_DB_ALLOWED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+pub fn refuse_live_path(path: &Path) -> Result<()> {
+    refuse_live_db(path, live_db_allowed())
 }
 
 fn refuse_live_db(path: &Path, live_allowed: bool) -> Result<()> {
@@ -1456,6 +1460,12 @@ mod registry_tests {
         let canonical = std::fs::canonicalize(dir.path()).unwrap();
         refuse_live_db(&canonical.join(APP_DB_FILE), false).unwrap();
         refuse_live_db(&dir.path().join("not/yet/created").join(APP_DB_FILE), false).unwrap();
+    }
+
+    #[test]
+    fn the_public_guard_refuses_a_live_path_in_a_test_process() {
+        let live = Path::new("/Users/someone/.orca").join("metrics.db");
+        assert!(refuse_live_path(&live).is_err());
     }
 
     #[test]

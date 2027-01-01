@@ -17,7 +17,10 @@ use std::time::Duration;
 pub type Opener = Arc<dyn Fn() -> anyhow::Result<rusqlite::Connection> + Send + Sync>;
 
 fn plain(path: PathBuf) -> Opener {
-    Arc::new(move || Ok(rusqlite::Connection::open(&path)?))
+    Arc::new(move || {
+        db::refuse_live_path(&path)?;
+        Ok(rusqlite::Connection::open(&path)?)
+    })
 }
 
 #[derive(Clone)]
@@ -354,6 +357,11 @@ mod tests {
     use db::consistent::{Cell, RowOp, TableOp};
     use openraft::StoredMembership;
     use openraft::raft::{AppendEntriesRequest, VoteRequest};
+
+    #[test]
+    fn a_state_db_outside_the_temp_dir_is_refused() {
+        assert!(plain(PathBuf::from("/var/orca-live/raft/state.db"))().is_err());
+    }
 
     fn system(id: NodeId) -> String {
         format!("node-{id}")

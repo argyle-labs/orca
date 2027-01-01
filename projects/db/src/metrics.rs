@@ -55,7 +55,9 @@ pub fn init_schema(conn: &Connection) -> Result<()> {
 }
 
 fn open_metrics() -> Result<Connection> {
-    let conn = crate::open_encrypted(&metrics_path()?)?;
+    let path = metrics_path()?;
+    crate::refuse_live_path(&path)?;
+    let conn = crate::open_encrypted(&path)?;
     init_schema(&conn)?;
     Ok(conn)
 }

@@ -232,13 +232,6 @@ pub fn update(row: &StoredPasskey) -> Result<()> {
 
 pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
     let mut row = Passkeys::get(&id)?.ok_or_else(|| OrcaError::not_found("no such passkey"))?;
-    if row.sealed_by != sealer().member()? {
-        return Err(OrcaError::conflict(format!(
-            "only system {}, which registered this passkey, may flag it",
-            row.sealed_by
-        ))
-        .into());
-    }
     let now = utils::time::now_rfc3339();
     row.suspect = true;
     row.updated_at.clone_from(&now);

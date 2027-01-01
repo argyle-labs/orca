@@ -1,5 +1,3 @@
--- Old security alerts are keyed `security:<unit uuid>:<scanner>:<id>:<package>`
--- with source `security:<scanner>`; rekey them as diagnostics findings.
 UPDATE OR IGNORE dismissable_notifications
    SET key = 'diagnostics:security.' || substr(source, 10) || ':'
              || substr(substr(key, 48 + length(substr(source, 10))), 1,

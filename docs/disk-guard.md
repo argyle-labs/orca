@@ -194,5 +194,5 @@ the most specific row applies whole. Every field is optional:
 Cleanup and log repair are [`POST /v1/systems/{id}/repair`](api/systems.md#systems_repair_create) with `kind` `disk_cleanup` or
 `log_repair`. Editing the `disk.guard` config and a disk usage report have no
 `/v1` operation yet:
-[disk.guard.config.upsert](dev/api-cutover-gaps/slices/storage.md#diskguardconfigupsert),
-[system.disk_usage](dev/api-cutover-gaps/slices/storage.md#systemdisk_usage).
+disk.guard.config.upsert,
+system.disk_usage.

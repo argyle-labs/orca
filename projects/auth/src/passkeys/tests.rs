@@ -1020,7 +1020,7 @@ async fn deleting_a_user_cascades_to_their_credentials() {
 }
 
 #[tokio::test]
-async fn only_the_registering_member_may_flag_a_passkey() {
+async fn any_member_may_flag_a_passkey_locally() {
     in_db(|| async {
         let user = new_user("alice");
         let row = store::insert(passkey("cred", &user)).unwrap();
@@ -1029,21 +1029,16 @@ async fn only_the_registering_member_may_flag_a_passkey() {
         assert_ne!(flagged.seal, row.seal);
         assert_eq!(store::get("cred").unwrap(), Some(flagged));
 
-        let foreign_pki = tempfile::tempdir().unwrap();
-        pki::init_mesh_ca(foreign_pki.path(), "member-z").unwrap();
-        let mut theirs = passkey("theirs", &user);
-        theirs.sealed_by = "member-z".into();
-        db::pool::Db::process()
-            .write(|c| {
-                c.execute(
-                    "INSERT INTO user_passkeys (id, user_id, user_handle, rp_id, name, public_key, aaguid, created_at, updated_at, sealed_by, sealed_at, seal)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?8, '')",
-                    rusqlite::params![theirs.id, theirs.user_id, theirs.user_handle, theirs.rp_id, theirs.name, theirs.public_key, theirs.aaguid, theirs.created_at, theirs.sealed_by],
-                )?;
-                Ok(())
-            })
-            .unwrap();
-        assert!(store::mark_suspect("theirs").is_err());
+        let theirs = store::sealed_by(
+            &store::PkiSealer(Some(other_member_pki("member-z").path().to_owned())),
+            passkey("theirs", &user),
+            at(0),
+        )
+        .unwrap();
+        assert_eq!(upsert(&theirs), db::consistent::WriteOutcome::Applied);
+        let flagged = store::mark_suspect("theirs").unwrap();
+        assert!(flagged.suspect);
+        assert_eq!(store::get("theirs").unwrap(), Some(flagged));
     })
     .await;
 }

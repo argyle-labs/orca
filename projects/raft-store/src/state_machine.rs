@@ -405,10 +405,21 @@ impl Writer {
         done
     }
 
-    fn replace_from_snap(&self, conn: &Connection, meta: &SnapshotMeta) -> anyhow::Result<()> {
+    fn replace_from_snap(
+        &self,
+        conn: &Connection,
+        meta: &SnapshotMeta,
+        keep_local: bool,
+    ) -> anyhow::Result<()> {
         let mut rejected = 0_usize;
         for (table, columns) in self.tables() {
             let list = columns.join(", ");
+            let kept = keep_local && table != SESSIONS;
+            if kept {
+                conn.execute_batch(&format!(
+                    "CREATE TEMP TABLE local_{table} AS SELECT {list} FROM main.{table}"
+                ))?;
+            }
             conn.execute_batch(&format!("DELETE FROM main.{table}"))?;
             let insert = format!(
                 "INSERT INTO main.{table} ({list}) VALUES ({})",
@@ -437,16 +448,22 @@ impl Writer {
                     rejected += 1;
                 }
             }
+            if kept {
+                conn.execute_batch(&format!(
+                    "INSERT OR IGNORE INTO main.{table} ({list}) SELECT {list} FROM temp.local_{table};
+                     DROP TABLE temp.local_{table}"
+                ))?;
+            }
         }
         anyhow::ensure!(rejected == 0, "the snapshot holds {rejected} rejected rows");
         evict_stale_sessions(conn, self.max_sessions)?;
         write_applied(conn, meta.last_log_id.as_ref(), &meta.last_membership)
     }
 
-    fn restore(&self, file: &Path, meta: &SnapshotMeta) -> anyhow::Result<()> {
+    fn restore(&self, file: &Path, meta: &SnapshotMeta, keep_local: bool) -> anyhow::Result<()> {
         Self::attached(&self.conn, file, |conn| {
             conn.execute_batch("BEGIN IMMEDIATE")?;
-            match self.replace_from_snap(conn, meta) {
+            match self.replace_from_snap(conn, meta, keep_local) {
                 Ok(()) => Ok(conn.execute_batch("COMMIT")?),
                 Err(e) => {
                     conn.execute_batch("ROLLBACK")?;
@@ -457,7 +474,8 @@ impl Writer {
     }
 
     fn install_snapshot(&mut self, meta: &SnapshotMeta, incoming: &Path) -> io::Result<()> {
-        self.restore(incoming, meta).map_err(io_error)?;
+        self.restore(incoming, meta, self.last_applied.is_none())
+            .map_err(io_error)?;
         self.tables.applied(&self.conn, self.tables.names());
         self.last_applied = meta.last_log_id;
         self.membership.clone_from(&meta.last_membership);
@@ -780,7 +798,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_installed_snapshot_owns_its_applied_state_and_refuses_bad_rows()
+    async fn an_installed_snapshot_owns_its_applied_state_keeps_pre_raft_rows_and_refuses_bad_rows()
     -> anyhow::Result<()> {
         let tables = ConsistentTables::default().with(&crate::probe::PROBE);
         let open_in = |dir: &Path| -> anyhow::Result<StateMachine> {
@@ -823,12 +841,22 @@ mod tests {
         };
         stage_all(&target, &staged, &[sent.clone(), vec![forged]].concat()).await?;
         let mut writer = target.writer.lock().await;
+        writer.conn.execute(
+            "INSERT INTO probe_entries (key, value) VALUES ('local-only', 'kept')",
+            [],
+        )?;
         assert!(writer.install_snapshot(&snapshot.meta, &staged).is_err());
         drop(writer);
         stage_all(&target, &staged, &sent).await?;
         let mut writer = target.writer.lock().await;
         writer.install_snapshot(&snapshot.meta, &staged)?;
         assert_eq!(read_applied(&writer.conn)?.0, snapshot.meta.last_log_id);
+        let kept: String = writer.conn.query_row(
+            "SELECT value FROM probe_entries WHERE key = 'local-only'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(kept, "kept");
         drop(writer);
         let key = RowKey::of::<ProbeEntry, _>(&"1")?;
         assert!(target.read(&key).await?.is_some());

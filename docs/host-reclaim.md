@@ -11,13 +11,13 @@ The v1 API has no host reclaim operations yet. Each is a gap, linked below.
 
 | Operation | Role | What it does |
 | --- | --- | --- |
-| [inventory](dev/api-cutover-gaps/slices/storage.md#hostinventory) | any | Every resource on the host's engines: kind, state (`running`, `stopped`, `never_started`, `dangling`, `tagged`, `present`), age, unique and shared bytes, owner, users, labels, and any protection the provider reports. |
-| [usage](dev/api-cutover-gaps/slices/storage.md#hostusage) | any | Filesystem capacity and per-kind engine totals. |
-| [plan](dev/api-cutover-gaps/slices/storage.md#reclaimplan) | any | Classifies every resource against the policy: what would go under which rule, what stays and why, and the bytes expected. |
-| [apply](dev/api-cutover-gaps/slices/storage.md#reclaimapply) | admin | Applies the policy. A dry run returns the plan and removes nothing. |
-| [monitor](dev/api-cutover-gaps/slices/storage.md#reclaimmonitor) | any | Free-space and reclaimable-space findings with the reclaim that fixes them, and the schedule. |
-| [policy show](dev/api-cutover-gaps/slices/storage.md#reclaimpolicyshow) | any | The policy in effect on this host. |
-| [policy upsert](dev/api-cutover-gaps/slices/storage.md#reclaimpolicyupsert) | admin | Stores the policy at `fleet`, `class:<name>` or `member:<id>`; the most specific scope applies whole. |
+| inventory | any | Every resource on the host's engines: kind, state (`running`, `stopped`, `never_started`, `dangling`, `tagged`, `present`), age, unique and shared bytes, owner, users, labels, and any protection the provider reports. |
+| usage | any | Filesystem capacity and per-kind engine totals. |
+| plan | any | Classifies every resource against the policy: what would go under which rule, what stays and why, and the bytes expected. |
+| apply | admin | Applies the policy. A dry run returns the plan and removes nothing. |
+| monitor | any | Free-space and reclaimable-space findings with the reclaim that fixes them, and the schedule. |
+| policy show | any | The policy in effect on this host. |
+| policy upsert | admin | Stores the policy at `fleet`, `class:<name>` or `member:<id>`; the most specific scope applies whole. |
 
 ## Policy
 

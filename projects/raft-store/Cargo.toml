@@ -39,6 +39,7 @@ db = { workspace = true, default-features = false, features = ["test-util"] }
 pki = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = ["process"] }
+utils = { workspace = true, features = ["test-scope"] }
 
 [lints]
 workspace = true

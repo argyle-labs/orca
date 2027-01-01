@@ -23,7 +23,7 @@ the `local` file-path target. **Everything else is plugin-exposed**
 
 The v1 API has no backup operations yet. List, detail, run, check, restore,
 sync and verify are gaps the `activities` resource will absorb; see
-[api-cutover-gaps/slices/storage.md](dev/api-cutover-gaps/slices/storage.md#backuprun).
+api-cutover-gaps/README.md.
 
 | Part | What it does |
 |---|---|
@@ -133,7 +133,7 @@ Detection is fleet-wide:
 - Each node self-reports its resolved destinations
   (`{kind, instance, backing_key, subpath}`) into a `backup/destinations` config
   row, which **replicates across the mesh**.
-- The collision check ([gap](dev/api-cutover-gaps/slices/storage.md#backupcheck)) unions every node's
+- The collision check (gap) unions every node's
   destinations and flags any two that share a `backing_key` with **same-or-
   overlapping** sub-paths.
 - Collisions are keyed on **(backing identity, sub-path)**, not the local

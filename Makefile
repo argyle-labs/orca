@@ -37,14 +37,6 @@ build:
 build-headless:
 	bash scripts/build-host.sh --headless
 
-sync:
-	cargo build --manifest-path projects/server/Cargo.toml
-	$(CARGO_TARGET)/debug/orca spec sync --all
-
-specs:
-	cargo build --manifest-path projects/server/Cargo.toml
-	$(CARGO_TARGET)/debug/orca spec sync --all
-
 kill-dev:
 	@echo "→ killing dev processes..."
 	@pkill -f 'cargo-watch.*projects/server' 2>/dev/null || true

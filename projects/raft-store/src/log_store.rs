@@ -29,6 +29,7 @@ pub(crate) struct LogStore {
 
 impl LogStore {
     pub(crate) fn open(path: &Path) -> anyhow::Result<Self> {
+        db::refuse_live_path(path)?;
         let conn = Connection::open(path)?;
         conn.execute_batch(SCHEMA)?;
         Ok(Self {
@@ -197,5 +198,15 @@ impl RaftLogStorage<TypeConfig> for LogStore {
 
     async fn purge(&mut self, log_id: LogId) -> io::Result<()> {
         purge_through(&mut *self.conn.lock().await, &log_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_log_outside_the_temp_dir_is_refused() {
+        assert!(LogStore::open(Path::new("/var/orca-live/raft/log.db")).is_err());
     }
 }

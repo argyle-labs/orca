@@ -313,11 +313,22 @@ mod tests {
         }
     }
 
-    static CONSUMED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+    struct Approvals {
+        consumed: std::sync::Mutex<Vec<String>>,
+    }
+
+    static APPROVALS_DOUBLE: Approvals = Approvals {
+        consumed: std::sync::Mutex::new(Vec::new()),
+    };
 
     fn approvals(id: &str) -> Result<Option<ApprovalRequest>> {
         let later = i64::MAX;
-        let consumed = CONSUMED.lock().unwrap().iter().any(|c| c == id);
+        let consumed = APPROVALS_DOUBLE
+            .consumed
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|c| c == id);
         Ok(match id {
             "granted" if consumed => Some(approval(
                 id,
@@ -372,7 +383,11 @@ mod tests {
             &crate::approval::ApprovalEvent::Execute { args_hash },
             0,
         )?;
-        CONSUMED.lock().unwrap().push(id.to_owned());
+        APPROVALS_DOUBLE
+            .consumed
+            .lock()
+            .unwrap()
+            .push(id.to_owned());
         Ok(ApprovalRequest { state, ..granted })
     }
 
