@@ -1023,7 +1023,7 @@ pub(crate) fn issue_promotion_grant(
 }
 
 pub(crate) fn promotion_refused(detail: &str) -> anyhow::Error {
-    contract::OrcaError::forbidden(contract::refusal::deny("mesh.promote", detail)).into()
+    contract::refusal::denied("mesh.promote", detail).into()
 }
 
 pub(crate) fn verify_promotion_grant<'a>(

@@ -10,7 +10,20 @@ use crate::storage_quota::{
 };
 
 pub const CONFIG_NOUN: &str = "disk.guard";
-pub const CLEANUP_TOOL: &str = "disk.cleanup";
+pub const REPAIR_ACTION: &str = "systems.repair.create";
+
+#[must_use]
+pub fn repair(kind: &str, reason: &str, mut args: serde_json::Value) -> contract::Remediation {
+    if let Some(map) = args.as_object_mut() {
+        map.insert("id".into(), system::host_identity::machine_id().into());
+        map.insert("kind".into(), kind.into());
+        map.insert("reason".into(), reason.into());
+    }
+    contract::Remediation::Automatic {
+        tool: REPAIR_ACTION.into(),
+        args: args.into(),
+    }
+}
 
 const GIB: u64 = 1024 * utils::bytes::MIB;
 const DAY_SECS: u64 = 86_400;
@@ -1094,12 +1107,12 @@ fn change(item: &PinnedItem) -> PlannedChange {
     ))
 }
 
-fn plan(args: &DiskCleanupArgs) -> anyhow::Result<ExecutionPlan> {
+pub fn cleanup_plan(args: &DiskCleanupArgs) -> anyhow::Result<ExecutionPlan> {
     let host = system::host_identity::display_hostname();
     let freed: u64 = args.items.iter().map(|i| i.bytes).sum();
     let inputs: contract::JsonAny = serde_json::to_value(args)?.into();
     let changes = args.items.iter().map(change).collect();
-    let plan = ExecutionPlan::generic(CLEANUP_TOOL, inputs.clone());
+    let plan = ExecutionPlan::generic(REPAIR_ACTION, inputs.clone());
     Ok(if args.items.is_empty() {
         plan.detailed(format!("Nothing to clean up on {host}"), changes)
             .refuse(host, "nothing is removable right now")
@@ -1754,15 +1767,15 @@ mod tests {
                 detail: "rebuildable".into(),
             }],
         };
-        let p = plan(&args).unwrap();
+        let p = cleanup_plan(&args).unwrap();
         assert!(p.summary.starts_with("Frees up to 3.0 GB"), "{}", p.summary);
         assert_eq!(p.changes.len(), 1);
         assert_eq!(p.changes[0].action, "delete");
         assert_eq!(p.refusals.len(), 0);
         let replay: DiskCleanupArgs = serde_json::from_value(p.replay.clone().unwrap().0).unwrap();
         assert_eq!(replay.items, args.items);
-        assert_eq!(plan(&args).unwrap().changes, p.changes);
-        let empty = plan(&DiskCleanupArgs::default()).unwrap();
+        assert_eq!(cleanup_plan(&args).unwrap().changes, p.changes);
+        let empty = cleanup_plan(&DiskCleanupArgs::default()).unwrap();
         assert_eq!(empty.refusals.len(), 1);
     }
 

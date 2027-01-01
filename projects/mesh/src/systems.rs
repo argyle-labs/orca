@@ -9,6 +9,7 @@ use contract::resource::{
 use contract::{OrcaError, ToolCtx};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
+use system::remediation::{POLICY_KEY, RemediationPolicy};
 use system::system_id::SystemId;
 use utils::BoxFuture;
 
@@ -51,6 +52,12 @@ pub struct SystemChanges {
         description = "`secure` promotes the system with a mesh-CA-signed grant; `insecure` demotes it. Runs on a secure member."
     )]
     pub tier: Option<SystemTier>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Whether this system's repairs ask first (`notify`, the default) or run on their own (`auto_fix`, `auto_fix_notify`)."
+    )]
+    pub remediation: Option<RemediationPolicy>,
 }
 
 #[orca::object(
@@ -126,11 +133,11 @@ pub struct GrantBody {
     pub grant: Option<PromotionGrant>,
 }
 
-fn is_local(id: &SystemId) -> bool {
+pub(crate) fn is_local(id: &SystemId) -> bool {
     id.as_str() == system::host_identity::machine_id()
 }
 
-async fn applied<T>(
+pub(crate) async fn applied<T>(
     tool: &str,
     id: &SystemId,
     summary: String,
@@ -149,7 +156,7 @@ async fn applied<T>(
     Ok(Mutation::Applied { value: run.await? })
 }
 
-async fn on_system<T: DeserializeOwned>(
+pub(crate) async fn on_system<T: DeserializeOwned>(
     tool: &str,
     key: SystemKey,
     body: impl Serialize,
@@ -163,7 +170,7 @@ async fn on_system<T: DeserializeOwned>(
     forward(&key.id, tool, serde_json::to_value(body)?, ctx).await
 }
 
-async fn forward<T: DeserializeOwned>(
+pub(crate) async fn forward<T: DeserializeOwned>(
     id: &SystemId,
     tool: &str,
     mut args: serde_json::Value,
@@ -249,6 +256,20 @@ impl Resource for MeshInstance {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
+            if let Some(policy) = changes.remediation {
+                let summary = format!("system `{}` repairs would follow {policy:?}", key.id);
+                if !is_local(&key.id) {
+                    let args = serde_json::json!({ "remediation": policy });
+                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
+                }
+                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
+                    db::pool::with_pooled_or_open(|conn| {
+                        db::settings::set(conn, POLICY_KEY, policy.as_str())
+                    })?;
+                    system(key.id.as_str(), ctx).await
+                })
+                .await;
+            }
             let Some(tier) = changes.tier else {
                 return Ok(Mutation::Applied {
                     value: system(key.id.as_str(), ctx).await?,

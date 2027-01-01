@@ -690,7 +690,7 @@ pub enum SystemState {
     sort(name = SystemSortKey, description = "What a system list is ordered by."),
     resource = "systems",
     verbs(list, get, create, patch, watch),
-    sublist(roster = systems::RosterEntry),
+    sublist(roster = systems::RosterEntry, power = power::actions::PowerReport),
     sub(
         offer = systems::Offer,
         accept = systems::Accept,
@@ -702,6 +702,10 @@ pub enum SystemState {
         sync = systems::Sync,
         grant = systems::Grant,
         require_bound = systems::RequireBound,
+        wake = power::actions::Wake,
+        forget_asleep = power::actions::ForgetAsleep,
+        arm = power::actions::Arm,
+        sleep = power::actions::Sleep,
     ),
 )]
 pub struct MeshInstance {
@@ -790,6 +794,18 @@ pub struct MeshInstance {
     pub running: Option<bool>,
     #[orca(optional)]
     pub uptime_secs: Option<u64>,
+    #[orca(
+        optional,
+        description = "Unix seconds this system announced sleep; `null` while awake."
+    )]
+    pub asleep_since: Option<i64>,
+    #[orca(default, description = "The MACs a magic packet wakes this system on.")]
+    pub wake_macs: Vec<String>,
+    #[orca(
+        optional,
+        description = "How this system's repairs run; set on the answering system's own row."
+    )]
+    pub remediation: Option<system::remediation::RemediationPolicy>,
 }
 
 #[orca::object(aliases = camel, verbatim, no_clone)]
@@ -877,6 +893,19 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         alerts: None,
         running: None,
         uptime_secs: None,
+        asleep_since: if p.asleep {
+            power_state::asleep_since(&p.peer_id).ok().flatten()
+        } else {
+            None
+        },
+        wake_macs: power_state::wake_target(&p.peer_id)
+            .ok()
+            .flatten()
+            .map(|t| t.macs)
+            .unwrap_or_default(),
+        remediation: is_local
+            .then(|| ::db::pool::with_read_pooled_or_open(system::remediation::policy).ok())
+            .flatten(),
     }
 }
 
@@ -1550,10 +1579,10 @@ impl CallOrigin {
 
     pub(crate) fn signed_caller(&self, tool: &str) -> Result<Option<contract::CallerIdentity>> {
         if self.relayed && self.caller.is_some() {
-            return Err(contract::OrcaError::forbidden(contract::refusal::deny(
+            return Err(contract::refusal::denied(
                 tool,
                 "a relayed caller cannot be signed onward",
-            ))
+            )
             .into());
         }
         Ok(self.caller.clone())

@@ -414,19 +414,47 @@ pub fn register_audit() {
 
 #[orca::object(
     args,
+    copy,
+    eq,
+    default,
+    rename_all = "snake_case",
+    description = "What a repair fixes."
+)]
+pub enum RepairKind {
+    #[default]
+    #[orca(description = "The sudoers drop-in and, on a workstation, the power grants.")]
+    Privilege,
+    #[orca(description = "Remove rebuildable data: caches, build output, idle worktrees.")]
+    DiskCleanup,
+    #[orca(description = "Cap and rotate runaway logs.")]
+    LogRepair,
+}
+
+#[orca::object(
+    args,
+    no_clone,
     no_default,
-    description = "Repair this system's privilege grants."
+    description = "Repair one thing on a system; `dryRun` returns the plan."
 )]
 pub struct RepairBody {
     #[arg(long)]
-    #[orca(description = "Why the grants are being rewritten; kept in the audit log.")]
+    #[orca(description = "Why the repair runs; kept in the audit log.")]
     pub reason: String,
+    #[arg(long, value_enum, default_value = "privilege")]
+    #[orca(default)]
+    pub kind: RepairKind,
     #[arg(long)]
     #[orca(
         optional,
-        description = "The service user; defaults to the one the sudoers drop-in names."
+        description = "`privilege`: the service user; defaults to the one the sudoers drop-in names."
     )]
     pub service_user: Option<String>,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub cleanup: system_storage::disk_guard::DiskCleanupArgs,
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub logs: system_storage::log_guard::DiskLogsRepairArgs,
 }
 
 #[orca::object(
@@ -439,6 +467,14 @@ pub struct PrivilegeRepair {
     pub granted: Vec<String>,
     #[orca(default)]
     pub not_granted: Vec<String>,
+}
+
+#[orca::object(verbatim, no_clone, description = "What a repair did, by kind.")]
+#[orca(untagged)]
+pub enum RepairOutput {
+    Privilege(PrivilegeRepair),
+    DiskCleanup(system_storage::disk_guard::DiskCleanupReport),
+    LogRepair(system_storage::log_guard::LogRepairReport),
 }
 
 #[orca::object(plain, sub_of = "systems/repair")]
@@ -456,8 +492,8 @@ fn power_grants(_user: &str) -> anyhow::Result<(Vec<String>, Vec<String>)> {
     Ok((Vec::new(), Vec::new()))
 }
 
-fn repair_here(body: RepairBody, execute: bool) -> anyhow::Result<PrivilegeRepair> {
-    let sudoers = crate::sysadmin::sudoers_repair(body.service_user, execute)?;
+fn repair_privilege(user: Option<String>, execute: bool) -> anyhow::Result<PrivilegeRepair> {
+    let sudoers = crate::sysadmin::sudoers_repair(user, execute)?;
     let (granted, not_granted) = if execute {
         power_grants(&sudoers.user)?
     } else {
@@ -470,10 +506,56 @@ fn repair_here(body: RepairBody, execute: bool) -> anyhow::Result<PrivilegeRepai
     })
 }
 
+const fn applied(value: RepairOutput) -> contract::api::Mutation<RepairOutput> {
+    contract::api::Mutation::Applied { value }
+}
+
+fn planned(plan: contract::plan::ExecutionPlan) -> contract::api::Mutation<RepairOutput> {
+    contract::api::Mutation::Plan {
+        plan: Box::new(plan),
+    }
+}
+
+async fn repair_here(
+    body: RepairBody,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<contract::api::Mutation<RepairOutput>> {
+    use system_storage::{disk_guard, log_guard};
+    let execute = !ctx.dry_run();
+    Ok(match body.kind {
+        RepairKind::Privilege => applied(RepairOutput::Privilege(repair_privilege(
+            body.service_user,
+            execute,
+        )?)),
+        RepairKind::DiskCleanup if !execute => planned(disk_guard::cleanup_plan(&body.cleanup)?),
+        RepairKind::DiskCleanup => {
+            let cfg = tokio::task::spawn_blocking(disk_guard::load).await?;
+            let env = disk_guard::CleanupEnv::from_ctx(ctx)
+                .ok_or_else(|| anyhow::anyhow!("this system has no home directory to clean"))?;
+            let report = if body.cleanup.items.is_empty() {
+                disk_guard::clean(body.cleanup.classes, cfg, env).await?
+            } else {
+                disk_guard::execute(body.cleanup.items, cfg, env).await?
+            };
+            applied(RepairOutput::DiskCleanup(report))
+        }
+        RepairKind::LogRepair if !execute => planned(log_guard::repair_plan(&body.logs)?),
+        RepairKind::LogRepair => {
+            let actions = if body.logs.actions.is_empty() {
+                let cfg = tokio::task::spawn_blocking(disk_guard::load).await?;
+                log_guard::auto_actions(&log_guard::audit(&cfg).await.findings)
+            } else {
+                body.logs.actions
+            };
+            applied(RepairOutput::LogRepair(log_guard::repair(actions).await))
+        }
+    })
+}
+
 impl contract::resource::SubResource for SystemsRepair {
     type Of = mesh::MeshInstance;
     type Body = RepairBody;
-    type Output = PrivilegeRepair;
+    type Output = RepairOutput;
     const SENSITIVE: bool = true;
 
     fn reason(body: &RepairBody) -> Option<&str> {
@@ -484,7 +566,7 @@ impl contract::resource::SubResource for SystemsRepair {
         key: mesh::systems::SystemKey,
         body: RepairBody,
         ctx: &contract::ToolCtx,
-    ) -> utils::BoxFuture<'_, anyhow::Result<contract::api::Mutation<PrivilegeRepair>>> {
+    ) -> utils::BoxFuture<'_, anyhow::Result<contract::api::Mutation<RepairOutput>>> {
         Box::pin(async move {
             if key.id.as_str() != system::host_identity::machine_id() {
                 let id = key.id.to_string();
@@ -494,9 +576,7 @@ impl contract::resource::SubResource for SystemsRepair {
                 >(&id, args, ctx)
                 .await;
             }
-            Ok(contract::api::Mutation::Applied {
-                value: repair_here(body, !ctx.dry_run())?,
-            })
+            repair_here(body, ctx).await
         })
     }
 }

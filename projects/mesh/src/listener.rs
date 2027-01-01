@@ -581,7 +581,18 @@ fn remote_ok_gate(tool: &str, remote_ok: bool, required_role: &str) -> Result<bo
     Ok(required_role != "any")
 }
 
-const MESH_ANY_ROLE_DENY: &[&str] = &["sessions.create", "sessions.delete"];
+const MESH_ANY_ROLE_DENY: &[&str] = SIGN_IN_TOOLS;
+
+const SIGN_IN_TOOLS: &[&str] = &[
+    "sessions.create",
+    "sessions.patch",
+    "sessions.delete",
+    "sessions.step_up.create",
+    "sessions.second_factor.create",
+    "sessions.password.create",
+    "users.credentials.create",
+    "users.credentials.list",
+];
 
 fn inbound_is_work(method: &str, params: Option<&Value>) -> bool {
     method == crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD
@@ -618,6 +629,7 @@ fn remote_role_gate(
 fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
     let action = args.get("action").and_then(|v| v.as_str());
     let forbidden = matches!(tool, "systems.recover.create" | "systems.rejoin.create")
+        || SIGN_IN_TOOLS.contains(&tool)
         || (tool == "systems.patch" && args.get("tier").is_some());
     deny_unless!(
         !forbidden,
@@ -1391,6 +1403,22 @@ mod tests {
         assert!(reject_remote_local_only_action("systems.grant.create", &args).is_ok());
     }
 
+    #[tokio::test]
+    async fn a_mesh_caller_never_reaches_sign_in() {
+        let legacy = [
+            "namespace.use",
+            "account.credential.reveal",
+            "account.credential.rotate",
+        ];
+        for tool in SIGN_IN_TOOLS.iter().chain(legacy.iter()) {
+            let params = serde_json::json!({ "tool": tool, "args": { "id": "u" } });
+            let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(DENIED), "{tool}: {err}");
+        }
+    }
+
     #[test]
     fn reject_remote_local_only_action_allows_other_actions() {
         let args = serde_json::json!({ "id": "peer-b" });
@@ -1477,7 +1505,7 @@ mod tests {
         let exec = |tool: &str| serde_json::json!({ "tool": tool, "args": {} });
         assert!(inbound_is_work(
             MESH_EXEC_METHOD,
-            Some(&exec("system.remediation.set"))
+            Some(&exec("systems.patch"))
         ));
         assert!(!inbound_is_work(
             MESH_EXEC_METHOD,

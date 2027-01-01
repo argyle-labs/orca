@@ -826,7 +826,7 @@ fn refuse_a_pinned_system(id: &str, args: &SystemUpdateArgs) -> Result<()> {
     }
     crate::update_pin::pin_for(id)?.map_or(Ok(()), |pinned| {
         Err(invalid_args(format!(
-            "{id} is pinned to {pinned}; clear the pin with `orca system update pin clear \
+            "{id} is pinned to {pinned}; clear the pin with `orca systems pin create \
              --id {id}`, or pass `--version` explicitly"
         )))
     })
@@ -1600,7 +1600,7 @@ fn release_fetch_error(status: u16, v_tag: &str, api: &str, is_github: bool) -> 
     if is_github {
         msg.push_str(
             ". The GitHub mirror syncs git tags but not release assets — point orca \
-             at the Gitea release source: `orca system update --release-source \
+             at the Gitea release source: `orca settings patch --release-source \
              <gitea-api-base>` (e.g. http://<gitea-host>:3000/api/v1/repos/argyle-labs/orca)",
         );
     }
@@ -1823,7 +1823,7 @@ pub async fn startup_update_check(env: contract::config::OrcaEnv) {
     let channel = read_channel_marker().unwrap_or(Channel::Stable);
     if let Ok(Some(info)) = check_for_update(channel, &token).await {
         crate::console::say!(
-            "[orca] update available: v{} on '{}' — run `orca system update` to upgrade",
+            "[orca] update available: v{} on '{}' — run `orca systems update create --id <this-id>` to upgrade",
             info.version,
             channel.as_str()
         );

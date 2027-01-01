@@ -10,7 +10,6 @@ use container_runtime::{
 use crate::autofs::PrivilegedOp;
 use crate::disk_guard::DiskGuardConfig;
 
-pub const REPAIR_TOOL: &str = "disk.logs.repair";
 pub const RUNNER_TASK_PREFIX: &str = "GITEA-ACTIONS-TASK-";
 
 const MIB: u64 = utils::bytes::MIB;
@@ -329,10 +328,11 @@ impl LogFinding {
         let remedy = if self.actions.is_empty() {
             remedy
         } else {
-            remedy.action(contract::Remediation::Automatic {
-                tool: REPAIR_TOOL.into(),
-                args: serde_json::json!({ "actions": self.actions }).into(),
-            })
+            remedy.action(crate::disk_guard::repair(
+                "log_repair",
+                &self.cause,
+                serde_json::json!({ "actions": self.actions }),
+            ))
         };
         remedy.action(
             contract::ManualSteps::new(
@@ -342,7 +342,7 @@ impl LogFinding {
                 format!("Review {}", self.subject),
                 "Run the dry run, check each pinned repair, then apply the plan.",
             )
-            .command("orca disk logs repair --dry-run")
+            .command("orca systems repair create --id <this-id> --kind log-repair --dry-run")
             .verify("orca disk logs audit"),
         )
     }
@@ -1052,11 +1052,11 @@ pub enum DiskLogsRepairOutput {
     Report(LogRepairReport),
 }
 
-fn plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
+pub fn repair_plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
     let host = system::host_identity::display_hostname();
     let inputs: contract::JsonAny = serde_json::to_value(args)?.into();
     let changes = args.actions.iter().map(LogAction::change).collect();
-    let plan = ExecutionPlan::generic(REPAIR_TOOL, inputs.clone());
+    let plan = ExecutionPlan::generic(crate::disk_guard::REPAIR_ACTION, inputs.clone());
     Ok(if args.actions.is_empty() {
         plan.detailed(format!("No log repairs needed on {host}"), changes)
             .refuse(host, "no runaway logs right now")
@@ -1231,12 +1231,15 @@ mod tests {
         let args = DiskLogsRepairArgs {
             actions: vec![LogAction::VacuumJournal { max_use_mb: 1024 }],
         };
-        let p = plan(&args).unwrap();
+        let p = repair_plan(&args).unwrap();
         assert_eq!(p.changes.len(), 1);
         let replay: DiskLogsRepairArgs = serde_json::from_value(p.replay.unwrap().0).unwrap();
         assert_eq!(replay.actions, args.actions);
         assert_eq!(
-            plan(&DiskLogsRepairArgs::default()).unwrap().refusals.len(),
+            repair_plan(&DiskLogsRepairArgs::default())
+                .unwrap()
+                .refusals
+                .len(),
             1
         );
     }
