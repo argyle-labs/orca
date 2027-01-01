@@ -535,6 +535,7 @@ jobs:
           ./scripts/test-format-staged.sh
           ./scripts/test-orca-lint-lib.sh
           ./scripts/test-prepush-scope.sh
+          ./scripts/test-prepush-gate-lib.sh
           ./scripts/test-release-version.sh
       - name: Format (cargo fmt)
         id: fmt-run
