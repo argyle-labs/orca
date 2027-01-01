@@ -4,7 +4,9 @@ use std::time::{Duration, Instant};
 
 use contract::api::{Mutation, NoFilter, NoSortKey};
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::resource::{Carry, FollowUp, NoStore, Resource, ResourceDecl, StdinField, SubResource};
+use contract::resource::{
+    Carry, FollowUp, NoStore, Resource, ResourceDecl, StdinField, SubResource,
+};
 use contract::roles::RoleName;
 use contract::transport::{CallerTransport, FreshFactors};
 use contract::{OrcaError, ToolCtx};
@@ -134,7 +136,7 @@ pub struct SessionKey {
     args,
     no_debug,
     no_default,
-    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `host` without them starts an approval in a signed-in browser (naming `approvalClient`) and returns `approval`, and `host` with that `code` waits for the answer; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`; `passkey` takes `phase`, and on `finish` `ceremony` and `credential`."
+    description = "A sign-in. `web`, `client`, `native` and `host` take `username` and `password`; `host` without them starts an approval in a signed-in browser (naming `approvalClient`) and returns `approval`, and `host` with that `code` and `pollSecret` waits for the answer; `client` adds `client`; `native` adds the PKCE request; `code` takes `code`, `codeVerifier` and `redirectUri`; `passkey` takes `phase`, and on `finish` `ceremony` and `credential`."
 )]
 pub struct SessionDraft {
     #[arg(long, value_enum)]
@@ -202,6 +204,13 @@ pub struct SessionDraft {
         description = "The client starting a `host` sign-in by approval, shown on the approval page."
     )]
     pub approval_client: Option<crate::login_approval::LoginClient>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The `pollSecret` an approval start returned; waiting on its `code` needs it."
+    )]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub poll_secret: Option<String>,
 }
 
 impl std::fmt::Debug for SessionDraft {
@@ -213,6 +222,7 @@ impl std::fmt::Debug for SessionDraft {
             .field("client", &self.client)
             .field("redirect_uri", &self.redirect_uri)
             .field("code", &"<redacted>")
+            .field("poll_secret", &"<redacted>")
             .field("code_verifier", &"<redacted>")
             .field("insecure_ok", &self.insecure_ok)
             .finish_non_exhaustive()
@@ -968,10 +978,16 @@ impl Resource for OrcaSession {
     }];
     const CREATE_FOLLOW_UP: Option<FollowUp> = Some(FollowUp {
         prompt: "/value/approval",
-        carry: &[Carry {
-            from: "/value/approval/code",
-            into: "code",
-        }],
+        carry: &[
+            Carry {
+                from: "/value/approval/code",
+                into: "code",
+            },
+            Carry {
+                from: "/value/approval/pollSecret",
+                into: "pollSecret",
+            },
+        ],
     });
 
     fn get(key: SessionKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {

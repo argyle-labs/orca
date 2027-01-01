@@ -5,8 +5,8 @@ use container_runtime::RuntimeKind;
 use contract::ToolCtx;
 use contract::api::Mutation;
 use contract::guest_exec::{ExecOutput, ExecRequest, GuestRef, WriteFileRequest};
-use contract::resource::{SubResource, SubResourceDecl};
-use orca::tool_registry::resource::{PostArgs, SubPostTool};
+use contract::resource::{SubResource, SubResourceAudit, SubResourceDecl};
+use orca::tool_registry::resource::{PostArgs, SubPostTool, SubResourceAuditStore};
 use orca_inventory::workload::{ExecTarget, Workload, WorkloadKey, WorkloadKind};
 use utils::BoxFuture;
 
@@ -48,13 +48,74 @@ fn is_local(host: &str, local: &str) -> bool {
     host.is_empty() || short_host(host).eq_ignore_ascii_case(short_host(local))
 }
 
-async fn target_of(id: &str, node: Option<&str>) -> Result<ExecTarget> {
-    let mut target = orca_inventory::workload::exec_target(id).await?;
-    if let Some(node) = node.filter(|n| !n.is_empty()) {
-        node.clone_into(&mut target.host);
+fn pinned_to(target: ExecTarget, node: Option<&str>) -> Result<ExecTarget> {
+    if let Some(node) = node.filter(|n| !n.is_empty())
+        && !short_host(node).eq_ignore_ascii_case(short_host(&target.host))
+    {
+        return Err(contract::OrcaError::forbidden(format!(
+            "node `{node}` is not where this workload runs (`{}`)",
+            target.host
+        ))
+        .into());
     }
     Ok(target)
 }
+
+async fn target_of(id: &str, node: Option<&str>) -> Result<ExecTarget> {
+    pinned_to(orca_inventory::workload::exec_target(id).await?, node)
+}
+
+fn audit_exec(audit: SubResourceAudit) -> BoxFuture<'static, Result<()>> {
+    Box::pin(async move {
+        let target = orca_inventory::workload::exec_target(&audit.id).await.ok();
+        tracing::info!(
+            target: "audit",
+            tool = %audit.tool,
+            workload = %audit.id,
+            host = target.as_ref().map_or("", |t| t.host.as_str()),
+            native_id = target.as_ref().map_or("", |t| t.native_id.as_str()),
+            actor = %audit.actor,
+            reason = %audit.reason,
+            outcome = audit.outcome.as_str(),
+            at_ms = audit.at_ms,
+            "workload action"
+        );
+        Ok(())
+    })
+}
+
+inventory::submit! {
+    SubResourceAuditStore { tool: WorkloadExec::TOOL.name, record: audit_exec }
+}
+
+inventory::submit! {
+    SubResourceAuditStore { tool: WorkloadPackages::TOOL.name, record: audit_exec }
+}
+
+inventory::submit! {
+    SubResourceAuditStore { tool: WorkloadFiles::TOOL.name, record: audit_exec }
+}
+
+inventory::submit! {
+    SubResourceAuditStore { tool: WorkloadDevices::TOOL.name, record: audit_exec }
+}
+
+const IN_GUEST_KILL_GRACE_MS: u64 = 5_000;
+
+fn killed_at_deadline(command: Vec<String>, timeout_ms: u64) -> Vec<String> {
+    let secs = timeout_ms.div_ceil(1000).max(1);
+    [
+        "timeout".to_owned(),
+        "-s".to_owned(),
+        "KILL".to_owned(),
+        secs.to_string(),
+    ]
+    .into_iter()
+    .chain(command)
+    .collect()
+}
+
+const KILLED_BY_TIMEOUT: [i64; 2] = [124, 137];
 
 fn remote_host(target: &ExecTarget) -> Option<String> {
     (!is_local(&target.host, system::host_identity::hostname())).then(|| target.host.clone())
@@ -79,10 +140,23 @@ async fn container_exec(runtime: RuntimeKind, id: &str, req: ExecRequest) -> Res
                 runtime.as_str()
             ))
         })?;
-    let timeout = std::time::Duration::from_millis(req.timeout_ms());
-    match tokio::time::timeout(timeout, adapter.exec(id, &req.command, None)).await {
+    let timeout_ms = req.timeout_ms();
+    let command = killed_at_deadline(req.command, timeout_ms);
+    let timeout = std::time::Duration::from_millis(timeout_ms + IN_GUEST_KILL_GRACE_MS);
+    match tokio::time::timeout(timeout, adapter.exec(id, &command, None)).await {
         Ok(out) => {
             let out = out?;
+            if out
+                .exit_code
+                .is_some_and(|c| KILLED_BY_TIMEOUT.contains(&c))
+            {
+                return Ok(ExecOutput {
+                    timed_out: true,
+                    stdout: out.stdout,
+                    stderr: out.stderr,
+                    ..Default::default()
+                });
+            }
             Ok(ExecOutput {
                 exit_code: out.exit_code,
                 stdout: out.stdout,
@@ -545,6 +619,51 @@ mod tests {
         );
         assert!(backend_of(WorkloadKind::Machine).is_err());
         assert!(backend_of(WorkloadKind::Unknown).is_err());
+    }
+
+    #[test]
+    fn a_node_other_than_the_inventory_host_is_refused() {
+        assert!(pinned_to(target(WorkloadKind::Lxc, "thor"), Some("freyr")).is_err());
+        let pinned = pinned_to(target(WorkloadKind::Lxc, "thor.lan"), Some("THOR")).unwrap();
+        assert_eq!(pinned.host, "thor.lan");
+        assert_eq!(
+            pinned_to(target(WorkloadKind::Lxc, "thor"), None)
+                .unwrap()
+                .host,
+            "thor"
+        );
+        assert_eq!(
+            pinned_to(target(WorkloadKind::Lxc, "thor"), Some(""))
+                .unwrap()
+                .host,
+            "thor"
+        );
+    }
+
+    #[test]
+    fn a_container_command_is_killed_in_place_at_its_deadline() {
+        assert_eq!(
+            killed_at_deadline(vec!["sleep".into(), "99".into()], 1_500),
+            ["timeout", "-s", "KILL", "2", "sleep", "99"]
+        );
+        assert_eq!(killed_at_deadline(vec!["true".into()], 0)[3], "1");
+    }
+
+    #[test]
+    fn every_sensitive_workload_action_has_an_audit_store() {
+        for tool in [
+            WorkloadExec::TOOL.name,
+            WorkloadPackages::TOOL.name,
+            WorkloadFiles::TOOL.name,
+            WorkloadDevices::TOOL.name,
+        ] {
+            assert!(
+                inventory::iter::<SubResourceAuditStore>
+                    .into_iter()
+                    .any(|s| s.tool == tool),
+                "{tool}"
+            );
+        }
     }
 
     #[test]

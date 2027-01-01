@@ -70,6 +70,7 @@ pub struct LoginApproval {
     pub session_id: Option<String>,
     pub created_at: String,
     pub expires_at: String,
+    pub poll_secret_hash: String,
 }
 
 type LoginApprovals = Table<LoginApproval>;
@@ -87,6 +88,10 @@ pub struct LoginApprovalPrompt {
     pub url: String,
     #[orca(description = "Pass it back as `code` to wait for the answer.")]
     pub code: String,
+    #[orca(
+        description = "Pass it back as `pollSecret` with `code`; only its holder receives the session."
+    )]
+    pub poll_secret: String,
     pub client: LoginClient,
     pub expires_at: String,
 }
@@ -158,6 +163,84 @@ fn new_code() -> String {
     )
 }
 
+static CSRF_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+    let mut key = [0u8; 32];
+    rand::rng().fill_bytes(&mut key);
+    key
+});
+
+fn csrf_message(session_id: &str, code: &str) -> String {
+    format!("login-approval\0{session_id}\0{}", code_hash(code))
+}
+
+#[must_use]
+pub fn csrf_token(session_id: &str, code: &str) -> String {
+    utils::hash::hex_encode(&utils::hash::hmac_sha256(
+        &*CSRF_KEY,
+        csrf_message(session_id, code).as_bytes(),
+    ))
+}
+
+#[must_use]
+pub fn csrf_matches(session_id: &str, code: &str, token: &str) -> bool {
+    utils::hash::hmac_sha256_hex_matches(
+        &*CSRF_KEY,
+        csrf_message(session_id, code).as_bytes(),
+        token,
+    )
+}
+
+fn new_poll_secret() -> String {
+    let mut raw = [0u8; 32];
+    rand::rng().fill_bytes(&mut raw);
+    utils::hash::hex_encode(&raw)
+}
+
+fn poll_secret_matches(row: &LoginApproval, secret: &str) -> bool {
+    let presented = utils::hash::sha256_hex(secret.as_bytes());
+    !row.poll_secret_hash.is_empty()
+        && presented.len() == row.poll_secret_hash.len()
+        && bool::from(subtle::ConstantTimeEq::ct_eq(
+            presented.as_bytes(),
+            row.poll_secret_hash.as_bytes(),
+        ))
+}
+
+fn keystream(code: &str, len: usize) -> Vec<u8> {
+    let key = utils::hash::sha256(format!("login-approval-seal:{}", normalized(code)).as_bytes());
+    (0u32..)
+        .flat_map(|block| utils::hash::hmac_sha256(&key, &block.to_be_bytes()))
+        .take(len)
+        .collect()
+}
+
+fn sealed(code: &str, session_id: &str) -> String {
+    let bytes = session_id.as_bytes();
+    let mixed: Vec<u8> = bytes
+        .iter()
+        .zip(keystream(code, bytes.len()))
+        .map(|(b, k)| b ^ k)
+        .collect();
+    utils::hash::hex_encode(&mixed)
+}
+
+fn unsealed(code: &str, sealed: &str) -> Option<String> {
+    let raw: Vec<u8> = (0..sealed.len())
+        .step_by(2)
+        .map(|i| {
+            sealed
+                .get(i..i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        })
+        .collect::<Option<_>>()?;
+    let plain: Vec<u8> = raw
+        .iter()
+        .zip(keystream(code, raw.len()))
+        .map(|(b, k)| b ^ k)
+        .collect();
+    String::from_utf8(plain).ok()
+}
+
 fn in_state(state: LoginApprovalState) -> Result<[(&'static str, db::table::SqlValue); 1]> {
     Ok([("state", db::table::value(&state)?)])
 }
@@ -170,12 +253,13 @@ pub fn prune() -> Result<()> {
     Ok(())
 }
 
-pub fn open(client: LoginClient, ttl: Duration) -> Result<(String, LoginApproval)> {
+pub fn open(client: LoginClient, ttl: Duration) -> Result<(String, String, LoginApproval)> {
     prune()?;
     if LoginApprovals::all()?.len() >= MAX_PENDING {
         return Err(OrcaError::rate_limited("too many sign-in approvals are waiting").into());
     }
     let code = new_code();
+    let poll_secret = new_poll_secret();
     let now = utils::time::now();
     let row = LoginApproval {
         id: code_hash(&code),
@@ -185,9 +269,10 @@ pub fn open(client: LoginClient, ttl: Duration) -> Result<(String, LoginApproval
         session_id: None,
         created_at: now.to_rfc3339(),
         expires_at: now.plus(ttl).to_rfc3339(),
+        poll_secret_hash: utils::hash::sha256_hex(poll_secret.as_bytes()),
     };
     LoginApprovals::insert(&row)?;
-    Ok((code, row))
+    Ok((code, poll_secret, row))
 }
 
 pub fn pending(code: &str) -> Result<Option<LoginApproval>> {
@@ -260,7 +345,7 @@ pub fn approve(code: &str, approver_session: &str, user_id: &str) -> Result<()> 
     if !decided(
         &row.id,
         LoginApprovalState::Approved,
-        Some((&user.id, &sid)),
+        Some((&user.id, &sealed(code, &sid))),
     )? {
         crate::sessions::revoke(&sid, &now.to_rfc3339())?;
         return Err(settled());
@@ -286,9 +371,11 @@ fn consumed(id: &str) -> Result<Option<LoginApproval>> {
         if row.state != LoginApprovalState::Approved {
             return Ok(None);
         }
+        let delivered = row.clone();
         row.state = LoginApprovalState::Consumed;
+        row.session_id = None;
         tx.overwrite(&row)?;
-        Ok(Some(row))
+        Ok(Some(delivered))
     })
 }
 
@@ -305,7 +392,11 @@ fn approve_url(ctx: &ToolCtx, code: &str) -> String {
     format!("http://localhost:{port}{APPROVE_PATH}?code={code}")
 }
 
-async fn approved_session(id: &str) -> Result<LoginApproval> {
+async fn approved_session(id: &str, poll_secret: &str) -> Result<LoginApproval> {
+    let row = LoginApprovals::get(&id)?.ok_or_else(unknown)?;
+    if !poll_secret_matches(&row, poll_secret) {
+        return Err(OrcaError::forbidden("this sign-in request needs its poll secret").into());
+    }
     loop {
         let row = LoginApprovals::get(&id)?.ok_or_else(unknown)?;
         match row.state {
@@ -331,10 +422,11 @@ pub(crate) fn start_within(
 ) -> Result<OrcaSession> {
     Db::process().read(|conn| crate::signin::host_sign_in_allowed(conn, ctx))?;
     let client = declared.unwrap_or_else(|| LoginClient::of(ctx));
-    let (code, row) = open(client, ttl)?;
+    let (code, poll_secret, row) = open(client, ttl)?;
     let prompt = LoginApprovalPrompt {
         url: approve_url(ctx, &code),
         code,
+        poll_secret,
         client,
         expires_at: row.expires_at,
     };
@@ -358,10 +450,13 @@ pub(crate) fn start_within(
     Ok(session)
 }
 
-pub(crate) async fn wait(ctx: &ToolCtx, code: &str) -> Result<OrcaSession> {
+pub(crate) async fn wait(ctx: &ToolCtx, code: &str, poll_secret: &str) -> Result<OrcaSession> {
     Db::process().read(|conn| crate::signin::host_sign_in_allowed(conn, ctx))?;
-    let approved = approved_session(&code_hash(code)).await?;
-    let (Some(user_id), Some(sid)) = (approved.user_id, approved.session_id) else {
+    let approved = approved_session(&code_hash(code), poll_secret).await?;
+    let (Some(user_id), Some(sid)) = (
+        approved.user_id,
+        approved.session_id.and_then(|s| unsealed(code, &s)),
+    ) else {
         return Err(OrcaError::internal("an approved sign-in lost its session").into());
     };
     crate::signin::write_host_session(ctx, &sid)?;
@@ -382,7 +477,7 @@ pub(crate) async fn wait(ctx: &ToolCtx, code: &str) -> Result<OrcaSession> {
 
 pub async fn sign_in(draft: &SessionDraft, ctx: &ToolCtx) -> Result<OrcaSession> {
     match draft.code.as_deref() {
-        Some(code) => wait(ctx, code).await,
+        Some(code) => wait(ctx, code, draft.poll_secret.as_deref().unwrap_or_default()).await,
         None => start_within(ctx, draft.approval_client, APPROVAL_TTL),
     }
 }
@@ -479,7 +574,7 @@ mod tests {
             started.expires_at.as_deref(),
             Some(prompt.expires_at.as_str())
         );
-        wait(ctx, &prompt.code).await
+        wait(ctx, &prompt.code, &prompt.poll_secret).await
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -500,11 +595,7 @@ mod tests {
         assert_eq!(session.user_id, user);
         let stored = std::fs::read_to_string(h.dir.path().join("session")).unwrap();
         assert_ne!(stored, browser);
-        assert!(
-            crate::sessions::find_active(&browser)
-                .unwrap()
-                .is_some()
-        );
+        assert!(crate::sessions::find_active(&browser).unwrap().is_some());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -557,7 +648,7 @@ mod tests {
         let _h = fixture();
         let user = seed_user();
         let browser = browser_session(&user);
-        let (code, row) = open(LoginClient::Mcp, APPROVAL_TTL).unwrap();
+        let (code, _, row) = open(LoginClient::Mcp, APPROVAL_TTL).unwrap();
         assert_eq!(row.id, code_hash(&code));
         assert_ne!(row.id, code);
         assert!(
@@ -571,9 +662,71 @@ mod tests {
         approve(&code, &browser, &user).unwrap();
         assert!(approve(&code, &browser, &user).is_err());
         assert!(deny(&code).is_err());
-        assert!(consumed(&row.id).unwrap().is_some());
+        let stored = LoginApprovals::get(&row.id).unwrap().unwrap();
+        let at_rest = stored.session_id.clone().unwrap();
+        let sid = unsealed(&code, &at_rest).unwrap();
+        assert_ne!(at_rest, sid);
+        assert!(!at_rest.contains(&sid));
+        assert!(crate::sessions::find_active(&at_rest).unwrap().is_none());
+        let delivered = consumed(&row.id).unwrap().unwrap();
+        assert_eq!(delivered.session_id, Some(at_rest));
+        assert_eq!(
+            LoginApprovals::get(&row.id).unwrap().unwrap().session_id,
+            None
+        );
         assert!(consumed(&row.id).unwrap().is_none());
         prune().unwrap();
         assert!(LoginApprovals::all().unwrap().is_empty());
+    }
+
+    async fn approved_code(user: &str) -> (String, String) {
+        let browser = browser_session(user);
+        let (code, secret, _) = open(LoginClient::Cli, APPROVAL_TTL).unwrap();
+        approve(&code, &browser, user).unwrap();
+        (code, secret)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn waiting_without_the_poll_secret_is_refused() {
+        let h = fixture();
+        let user = seed_user();
+        let (ctx, _) = ctx_with(&h, Box::new(|_| {}));
+        let (code, secret) = approved_code(&user).await;
+        assert!(wait(&ctx, &code, "").await.is_err());
+        assert!(wait(&ctx, &code, "wrong").await.is_err());
+        assert!(!h.dir.path().join("session").exists());
+        let session = wait(&ctx, &code, &secret).await.unwrap();
+        assert_eq!(session.user_id, user);
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn an_approved_session_is_delivered_once() {
+        let h = fixture();
+        let user = seed_user();
+        let (ctx, _) = ctx_with(&h, Box::new(|_| {}));
+        let (code, secret) = approved_code(&user).await;
+        wait(&ctx, &code, &secret).await.unwrap();
+        assert!(wait(&ctx, &code, &secret).await.is_err());
+    }
+
+    #[test]
+    fn the_poll_secret_is_stored_hashed() {
+        let _h = fixture();
+        let (_, secret, row) = open(LoginClient::Cli, APPROVAL_TTL).unwrap();
+        assert_ne!(row.poll_secret_hash, secret);
+        assert!(poll_secret_matches(&row, &secret));
+        assert!(!poll_secret_matches(&row, "nope"));
+    }
+
+    #[test]
+    fn the_csrf_token_is_keyed_and_bound_to_session_and_code() {
+        let token = csrf_token("s1", "ABCD-EFGH");
+        assert!(csrf_matches("s1", "abcd-efgh", &token));
+        assert!(!csrf_matches("s2", "ABCD-EFGH", &token));
+        assert!(!csrf_matches("s1", "ABCD-EFGX", &token));
+        assert_ne!(
+            token,
+            utils::hash::sha256_hex(csrf_message("s1", "ABCD-EFGH").as_bytes())
+        );
     }
 }

@@ -144,6 +144,12 @@ async fn pending_on(host: &dyn ReleaseHost, repo_url: &str) -> Result<Vec<Releas
 }
 
 fn open_approval(host: &str, release: &ForgeRelease, ctx: &ToolCtx) -> Result<ApprovalRequest> {
+    let Some(caller) = ctx.verified_caller() else {
+        return Err(OrcaError::unauthorized(
+            "publishing a release as stable needs a signed-in caller to request approval",
+        )
+        .into());
+    };
     let now = utils::time::now_millis_since_epoch();
     let request = ApprovalRequest::open(
         NewApproval {
@@ -152,18 +158,14 @@ fn open_approval(host: &str, release: &ForgeRelease, ctx: &ToolCtx) -> Result<Ap
             action: Some("stable".to_owned()),
             args_hash: promotion_args_hash(host, release),
             risk: contract::risk::Risk::High,
-            requester_user_id: ctx
-                .verified_caller()
-                .map(|c| c.user_id.clone())
-                .unwrap_or_default(),
+            requester_user_id: caller.user_id.clone(),
             target_summary: format!("{} {} on {host}", release.repo_url, release.tag),
             plan_summary: format!("publish {} as stable", release.tag),
         },
         now,
         APPROVAL_TTL_MS,
     );
-    db::pool::Db::process().write(|conn| db::approvals::insert(conn, &request))?;
-    Ok(request)
+    db::pool::Db::process().write(|conn| db::approvals::open_or_reuse(conn, &request))
 }
 
 impl Resource for Release {
@@ -310,10 +312,21 @@ mod tests {
         db::pool::Db::process().write(|conn| db::approvals::mark_executed(conn, id, args_hash, now))
     }
 
-    fn ctx() -> ToolCtx {
+    fn anonymous() -> ToolCtx {
         ToolCtx::new(Arc::new(contract::config::Config::under(
             std::path::Path::new("/tmp"),
         )))
+    }
+
+    fn ctx() -> ToolCtx {
+        let mut ctx = anonymous();
+        ctx.set_verified_caller(Some(contract::CallerIdentity {
+            user_id: "requester".to_owned(),
+            username: "requester".to_owned(),
+            role: "admin".to_owned(),
+            can_mutate: true,
+        }));
+        ctx
     }
 
     fn key(tag: &str) -> ReleaseKey {
@@ -361,6 +374,21 @@ mod tests {
                 .unwrap()
                 .block_on(async {
                     assert!(to_stable("v1.0.0", None).await.is_err());
+                    let anon = Release::patch(
+                        key("v9.0.0"),
+                        ReleaseChanges {
+                            state: Some(Promotion::Stable),
+                            approval_id: None,
+                        },
+                        &anonymous(),
+                    )
+                    .await;
+                    assert!(anon.is_err());
+                    let pending = db::pool::Db::process()
+                        .read(|conn| db::approvals::list(conn, Some(ApprovalState::Pending)))
+                        .unwrap();
+                    assert_eq!(pending.len(), 1, "an anonymous caller opens no approval");
+                    assert!(pending.iter().all(|a| a.requester_user_id == "requester"));
                     let other_tag = grant_pending();
                     assert!(to_stable("v2.0.0", None).await.is_err());
                     let granted = grant_pending();

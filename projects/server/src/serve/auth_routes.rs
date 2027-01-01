@@ -291,13 +291,7 @@ pub struct LoginApprovalDecision {
 }
 
 fn approval_csrf(session_id: &str, code: &str) -> String {
-    utils::hash::sha256_hex(
-        format!(
-            "login-approval:{session_id}:{}",
-            auth::login_approval::code_hash(code)
-        )
-        .as_bytes(),
-    )
+    auth::login_approval::csrf_token(session_id, code)
 }
 
 fn html_page(title: &str, body: &str) -> Response {
@@ -379,11 +373,7 @@ pub async fn login_approval_decide(req: Request) -> Response {
     else {
         return err(StatusCode::BAD_REQUEST, "the approval is malformed");
     };
-    let expected = approval_csrf(&session_id, &form.code);
-    if !bool::from(subtle::ConstantTimeEq::ct_eq(
-        expected.as_bytes(),
-        form.csrf.as_bytes(),
-    )) {
+    if !auth::login_approval::csrf_matches(&session_id, &form.code, &form.csrf) {
         return err(
             StatusCode::FORBIDDEN,
             "the approval belongs to another session; open the link again",

@@ -1,3 +1,4 @@
+pub mod approvals;
 pub mod install_guard;
 pub mod install_record;
 pub mod instances;

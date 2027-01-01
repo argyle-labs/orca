@@ -80,6 +80,53 @@ pub fn insert(conn: &Connection, req: &ApprovalRequest) -> Result<()> {
     Ok(())
 }
 
+pub const MAX_PENDING_PER_REQUESTER: usize = 5;
+
+pub fn open_or_reuse(conn: &Connection, req: &ApprovalRequest) -> Result<ApprovalRequest> {
+    if req.requester_user_id.is_empty() {
+        return Err(anyhow!("an approval needs a verified requester"));
+    }
+    let pending: Vec<ApprovalRequest> = list(conn, Some(ApprovalState::Pending))?
+        .into_iter()
+        .filter(|p| {
+            p.requester_user_id == req.requester_user_id && !p.is_expired_at(req.created_at)
+        })
+        .collect();
+    if let Some(same) = pending
+        .iter()
+        .find(|p| p.tool == req.tool && p.args_hash == req.args_hash)
+    {
+        return Ok(same.clone());
+    }
+    if pending.len() >= MAX_PENDING_PER_REQUESTER {
+        return Err(anyhow!(
+            "{} approvals are already pending for this requester; decide or let them expire first",
+            pending.len()
+        ));
+    }
+    insert(conn, req)?;
+    Ok(req.clone())
+}
+
+fn check_decider(req: &ApprovalRequest, d: &ApprovalDecision) -> Result<()> {
+    if req.risk < Risk::High {
+        return Ok(());
+    }
+    if d.decided_by == req.requester_user_id {
+        return Err(anyhow!(
+            "the requester may not decide their own {} approval",
+            req.risk.as_str()
+        ));
+    }
+    if d.factor == Factor::None {
+        return Err(anyhow!(
+            "deciding a {} approval needs a fresh step-up factor",
+            req.risk.as_str()
+        ));
+    }
+    Ok(())
+}
+
 pub fn get(conn: &Connection, id: &str) -> Result<Option<ApprovalRequest>> {
     Ok(conn
         .query_row(
@@ -130,6 +177,7 @@ fn apply(
 
 pub fn decide(conn: &Connection, d: &ApprovalDecision, now_ms: i64) -> Result<ApprovalRequest> {
     let req = load(conn, &d.request_id)?;
+    check_decider(&req, d)?;
     let event = match d.verdict {
         ApprovalVerdict::Approve => ApprovalEvent::Approve,
         ApprovalVerdict::Deny => ApprovalEvent::Deny,
@@ -195,7 +243,7 @@ mod tests {
             request_id: id.into(),
             verdict,
             decided_by: utils::id::new(),
-            factor: Factor::None,
+            factor: Factor::Totp,
         }
     }
 
@@ -264,7 +312,7 @@ mod tests {
         assert_eq!(got.decided_by.as_deref(), Some(d.decided_by.as_str()));
         assert_eq!(
             (got.decided_at, got.decided_factor),
-            (Some(20), Some(Factor::None))
+            (Some(20), Some(Factor::Totp))
         );
     }
 
@@ -341,5 +389,74 @@ mod tests {
         assert_eq!(state(&late.id), ApprovalState::Expired);
         assert_eq!(state(&fresh.id), ApprovalState::Pending);
         assert_eq!(state(&approved.id), ApprovalState::Approved);
+    }
+
+    #[test]
+    fn the_requester_cannot_decide_their_own_high_risk_approval() {
+        let conn = test_conn().unwrap();
+        let req = open(&conn, 10);
+        let mut d = decision(&req.id, ApprovalVerdict::Approve);
+        d.decided_by.clone_from(&req.requester_user_id);
+        assert!(decide(&conn, &d, 20).is_err());
+        assert_eq!(
+            get(&conn, &req.id).unwrap().unwrap().state,
+            ApprovalState::Pending
+        );
+    }
+
+    #[test]
+    fn a_high_risk_decision_needs_a_step_up_factor() {
+        let conn = test_conn().unwrap();
+        let req = open(&conn, 10);
+        let mut d = decision(&req.id, ApprovalVerdict::Approve);
+        d.factor = Factor::None;
+        assert!(decide(&conn, &d, 20).is_err());
+        assert_eq!(
+            get(&conn, &req.id).unwrap().unwrap().state,
+            ApprovalState::Pending
+        );
+    }
+
+    fn fresh(requester: &str, args_hash: &str) -> ApprovalRequest {
+        ApprovalRequest::open(
+            NewApproval {
+                correlation_id: utils::id::new(),
+                tool: "releases.promote".into(),
+                action: None,
+                args_hash: args_hash.into(),
+                risk: Risk::High,
+                requester_user_id: requester.into(),
+                target_summary: "t".into(),
+                plan_summary: "p".into(),
+            },
+            10,
+            100,
+        )
+    }
+
+    #[test]
+    fn the_same_args_reuse_the_pending_row() {
+        let conn = test_conn().unwrap();
+        let first = open_or_reuse(&conn, &fresh("u1", "h")).unwrap();
+        let again = open_or_reuse(&conn, &fresh("u1", "h")).unwrap();
+        assert_eq!(first.id, again.id);
+        assert_eq!(list(&conn, None).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_requester_has_a_bounded_number_of_pending_approvals() {
+        let conn = test_conn().unwrap();
+        for i in 0..MAX_PENDING_PER_REQUESTER {
+            open_or_reuse(&conn, &fresh("u1", &format!("h{i}"))).unwrap();
+        }
+        assert!(open_or_reuse(&conn, &fresh("u1", "over")).is_err());
+        assert!(open_or_reuse(&conn, &fresh("u2", "over")).is_ok());
+    }
+
+    #[test]
+    fn an_approval_without_a_requester_is_refused() {
+        let conn = test_conn().unwrap();
+        assert!(open_or_reuse(&conn, &fresh("", "h")).is_err());
+        assert!(list(&conn, None).unwrap().is_empty());
     }
 }
