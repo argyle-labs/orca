@@ -47,7 +47,6 @@ struct AuthPolicy {
 struct ToolAttr {
     domain: LitStr,
     verb: LitStr,
-    cli_mode: Option<Ident>,
     remote: RemotePolicy,
     refresh_runtime: bool,
     data_mutation: Option<bool>,
@@ -70,7 +69,6 @@ struct ToolAttr {
 struct ToolAttrBuilder {
     domain: Option<LitStr>,
     verb: Option<LitStr>,
-    cli_mode: Option<Ident>,
     remote: RemotePolicy,
     refresh_runtime: bool,
     data_mutation: Option<bool>,
@@ -135,7 +133,6 @@ impl ToolAttrBuilder {
                 self.description = Some(parse_description(value)?);
             }
             "crate" => self.crate_path = Some(parse_path(value)?),
-            "cli" => self.cli_mode = Some(parse_cli_mode(value)?),
             other => {
                 return Err(syn::Error::new_spanned(
                     &nv.path,
@@ -172,7 +169,6 @@ impl ToolAttrBuilder {
         Ok(ToolAttr {
             domain,
             verb,
-            cli_mode: self.cli_mode,
             remote: self.remote,
             refresh_runtime: self.refresh_runtime,
             data_mutation: self.data_mutation,
@@ -226,10 +222,8 @@ fn parse_domain(value: &Expr) -> syn::Result<LitStr> {
         return Err(syn::Error::new_spanned(
             &d,
             "`domain` must not be empty — every tool belongs to a \
-             domain. For a top-level CLI verb, add a \
-             `dispatch::cli::CLI_ALIASES` entry instead; an empty \
-             domain would mint a phantom top-level endpoint and \
-             OpenAPI tag.",
+             domain; an empty domain would mint a phantom top-level \
+             endpoint and OpenAPI tag.",
         ));
     }
     Ok(d)
@@ -334,23 +328,6 @@ fn parse_description(value: &Expr) -> syn::Result<LitStr> {
         ));
     }
     Ok(d)
-}
-
-fn parse_cli_mode(value: &Expr) -> syn::Result<Ident> {
-    if let Expr::Path(p) = value {
-        return p
-            .path
-            .get_ident()
-            .cloned()
-            .ok_or_else(|| syn::Error::new_spanned(value, "expected ident"));
-    }
-    if let Expr::Lit(ExprLit {
-        lit: Lit::Str(s), ..
-    }) = value
-    {
-        return Ok(Ident::new(&s.value(), s.span()));
-    }
-    Err(syn::Error::new_spanned(value, "expected ident"))
 }
 
 #[must_use]
@@ -499,7 +476,6 @@ fn expand(attr: &ToolAttr, item: &ItemFn) -> syn::Result<TokenStream2> {
     let tool_def = tool_def_impl(attr, &tool, &facts);
     let local_only_reject = local_only_reject_stanza(attr, &facts);
     let peer_dispatch = peer_dispatch_stanza(attr, &tool, &facts, forward);
-    let cli_block = cli_block(attr, zst_ident);
     let domain = &attr.domain;
     let verb = &attr.verb;
     let title_tokens = optional_lit(attr.title.as_ref());
@@ -531,8 +507,6 @@ fn expand(attr: &ToolAttr, item: &ItemFn) -> syn::Result<TokenStream2> {
         #crate_path::inventory::submit! {
             #crate_path::tool_registry::ToolRegistration::of::<#zst_ident>()
         }
-
-        #cli_block
 
         #crate_path::inventory::submit! {
             #crate_path::tool_registry::OpenApiToolRegistration::of::<#zst_ident>(#title_tokens, #domain)
@@ -757,26 +731,6 @@ fn peer_dispatch_stanza(
     }
 }
 
-fn cli_block(attr: &ToolAttr, zst_ident: &Ident) -> TokenStream2 {
-    if let Some("manual" | "skip") = attr.cli_mode.as_ref().map(ToString::to_string).as_deref() {
-        return quote! {};
-    }
-    let crate_path = &attr.crate_path;
-    let domain = &attr.domain;
-    let verb = &attr.verb;
-    quote! {
-        const _: () = {
-            #crate_path::tool_registry::register_op! {
-                crate_path: #crate_path,
-                tool: #zst_ident,
-                domain: #domain,
-                verb: #verb,
-                summary: <#zst_ident as #crate_path::contract::OrcaToolDef>::DESCRIPTION,
-            }
-        };
-    }
-}
-
 fn extract_ok_ty(ret: &ReturnType) -> Option<Type> {
     let ReturnType::Type(_, ty) = ret else {
         return None;
@@ -941,7 +895,6 @@ mod tests {
         assert_eq!(attr.domain.value(), "host");
         assert_eq!(attr.verb.value(), "info");
         assert!(attr.remote.ok);
-        assert!(attr.cli_mode.is_none());
         assert!(attr.auth.role.is_none());
     }
 
@@ -976,25 +929,11 @@ mod tests {
             domain = "x",
             verb = "y",
             remote_ok = true,
-            cli = manual,
             role = "admin"
         ))
         .unwrap();
         assert!(attr.remote.ok);
-        assert_eq!(attr.cli_mode.unwrap().to_string(), "manual");
         assert_eq!(attr.auth.role.unwrap().value(), "admin");
-    }
-
-    #[test]
-    fn tool_attr_accepts_cli_as_string_literal() {
-        let attr = parse_attr(quote!(
-            description = "d",
-            domain = "x",
-            verb = "y",
-            cli = "skip"
-        ))
-        .unwrap();
-        assert_eq!(attr.cli_mode.unwrap().to_string(), "skip");
     }
 
     #[test]
@@ -1085,10 +1024,6 @@ mod tests {
                 msg.contains("`domain` must not be empty"),
                 "unexpected error for {empty:?}: {msg}"
             );
-            assert!(
-                msg.contains("CLI_ALIASES"),
-                "error should point at the supported alternative: {msg}"
-            );
         }
     }
 
@@ -1118,19 +1053,6 @@ mod tests {
             rendered.contains("macro_runtime"),
             "expected crate_path to be ::macro_runtime, got: {rendered}"
         );
-    }
-
-    #[test]
-    fn tool_attr_rejects_non_ident_cli_mode_expr() {
-        let err = parse_attr(quote!(
-            description = "d",
-            domain = "x",
-            verb = "y",
-            cli = 42
-        ))
-        .err()
-        .expect("expected parse error");
-        assert!(err.to_string().contains("expected ident"));
     }
 
     fn ok_fn() -> ItemFn {
@@ -1510,38 +1432,6 @@ mod tests {
                 "verb={verb} got: {out}"
             );
         }
-    }
-
-    #[test]
-    fn expand_cli_manual_skips_register_op_block() {
-        let attr = parse_attr(quote!(
-            description = "d",
-            domain = "h",
-            verb = "v",
-            cli = manual
-        ))
-        .unwrap();
-        let out = expand(&attr, &ok_fn()).unwrap().to_string();
-        assert!(!out.contains("register_op"), "got: {out}");
-    }
-
-    #[test]
-    fn expand_cli_skip_also_skips_register_op_block() {
-        let attr = parse_attr(quote!(
-            description = "d",
-            domain = "h",
-            verb = "v",
-            cli = skip
-        ))
-        .unwrap();
-        let out = expand(&attr, &ok_fn()).unwrap().to_string();
-        assert!(!out.contains("register_op"), "got: {out}");
-    }
-
-    #[test]
-    fn expand_default_cli_emits_register_op_block() {
-        let out = expand(&attr_ok(), &ok_fn()).unwrap().to_string();
-        assert!(out.contains("register_op"), "got: {out}");
     }
 
     #[test]

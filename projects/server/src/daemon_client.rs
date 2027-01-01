@@ -1,7 +1,9 @@
 use anyhow::Result;
-use dispatch::cli::{DaemonClient, DaemonEndpoint};
+use contract::resource::Method;
+use dispatch::cli::{DaemonClient, DaemonEndpoint, FrameFn};
 use std::future::Future;
 use std::pin::Pin;
+use tool_registry::resource::V1Call;
 use utils::json::JsonRpcValue;
 
 #[derive(Debug, Clone, Copy)]
@@ -33,70 +35,104 @@ fn read_loopback_token(dir: &std::path::Path) -> Option<String> {
     }
 }
 
+fn credential(daemon: &DaemonEndpoint) -> Option<(&'static str, String)> {
+    let dir = daemon.state_dir()?;
+    read_session_id(dir)
+        .map(|sid| ("cookie", format!("orca_session={sid}")))
+        .or_else(|| read_loopback_token(dir).map(|tok| ("authorization", format!("Bearer {tok}"))))
+}
+
+fn authorized(
+    daemon: &DaemonEndpoint,
+    req: net::http::RequestBuilder,
+) -> net::http::RequestBuilder {
+    match credential(daemon) {
+        Some((name, value)) => req.header(name, value),
+        None => req,
+    }
+}
+
+fn api_error(status: u16, text: &str) -> anyhow::Error {
+    serde_json::from_str::<contract::api::ApiError>(text).map_or_else(
+        |_| anyhow::anyhow!("local daemon returned {status}: {}", text.trim()),
+        |api| contract::OrcaError::new(api.code, api.message).into(),
+    )
+}
+
 impl DaemonClient for HttpDaemonClient {
-    fn post_tool<'a>(
+    fn call<'a>(
         &'a self,
         daemon: &'a DaemonEndpoint,
-        name: &'a str,
-        args: JsonRpcValue,
+        call: V1Call,
         correlation_id: Option<String>,
     ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
         Box::pin(async move {
-            let url = format!("{}/api/v1/{}", daemon.url(), name);
-            let mut req = local_request(net::http::shared().post(&url)).json(&args);
-            if let Some(sid) = daemon.state_dir().and_then(read_session_id) {
-                req = req.header("cookie", format!("orca_session={sid}"));
-            } else if let Some(tok) = daemon.state_dir().and_then(read_loopback_token) {
-                req = req.header("authorization", format!("Bearer {tok}"));
+            let url = format!("{}{}", daemon.url(), call.path);
+            let http = net::http::shared();
+            let mut req = match call.method {
+                Method::List | Method::Get => http.get(&url),
+                Method::Create => http.post(&url),
+                Method::Patch | Method::BulkPatch => http.patch(&url),
+                Method::Delete => http.delete(&url),
+            };
+            for (key, value) in call.query {
+                req = req.query(key, value);
+            }
+            if let Some(body) = call.body {
+                req = req.json(body);
             }
             if let Some(cid) = correlation_id {
                 req = req.header("x-correlation-id", cid);
             }
-            let resp = req
+            let resp = authorized(daemon, local_request(req))
                 .send_raw()
                 .await
-                .map_err(|e| anyhow::anyhow!("POST {url}: {e}"))?;
-            let status = resp.status;
+                .map_err(|e| anyhow::anyhow!("{url}: {e}"))?;
             let text = String::from_utf8_lossy(&resp.body).into_owned();
-            if !(200..300).contains(&status) {
-                if let Ok(oe) = serde_json::from_str::<contract::OrcaError>(&text)
-                    && oe.remediation.is_some()
-                {
-                    return Err(oe.into());
-                }
-                anyhow::bail!("local daemon returned {status} for {name}: {}", text.trim());
+            if !(200..300).contains(&resp.status) {
+                return Err(api_error(resp.status, &text));
             }
             serde_json::from_str(&text)
-                .map_err(|e| anyhow::anyhow!("decode {name} output: {e} (body: {text})"))
+                .map_err(|e| anyhow::anyhow!("decode {} reply: {e} (body: {text})", call.path))
         })
     }
 
-    fn get_json<'a>(
+    fn watch<'a>(
         &'a self,
         daemon: &'a DaemonEndpoint,
-        path: &'a str,
-    ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
+        call: V1Call,
+        frames: &'a mut FrameFn<'a>,
+    ) -> Pin<Box<dyn Future<Output = Result<()>> + Send + 'a>> {
         Box::pin(async move {
-            let url = format!("{}{}", daemon.url(), path);
-            let mut req = local_request(net::http::shared().get(&url));
-            if let Some(sid) = daemon.state_dir().and_then(read_session_id) {
-                req = req.header("cookie", format!("orca_session={sid}"));
-            } else if let Some(tok) = daemon.state_dir().and_then(read_loopback_token) {
-                req = req.header("authorization", format!("Bearer {tok}"));
+            use futures_util::StreamExt;
+            use tokio_tungstenite::tungstenite::Message;
+            use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+
+            let query: Vec<String> = call
+                .query
+                .iter()
+                .map(|(key, value)| {
+                    format!("{}={}", utils::url::encode(key), utils::url::encode(value))
+                })
+                .collect();
+            let base = daemon.url().replacen("http", "ws", 1);
+            let url = format!("{base}{}?{}", call.path, query.join("&"));
+            let mut request = url.as_str().into_client_request()?;
+            if let Some((name, value)) = credential(daemon) {
+                request.headers_mut().insert(name, value.parse()?);
             }
-            let resp = req
-                .send_raw()
+            let (mut socket, _) = tokio_tungstenite::connect_async(request)
                 .await
-                .map_err(|e| anyhow::anyhow!("GET {url}: {e}"))?;
-            let status = resp.status;
-            let text = String::from_utf8_lossy(&resp.body).into_owned();
-            if !(200..300).contains(&status) {
-                anyhow::bail!(
-                    "local daemon returned {status} for GET {path}: {}",
-                    text.trim()
-                );
+                .map_err(|e| anyhow::anyhow!("watch {url}: {e}"))?;
+            while let Some(message) = socket.next().await {
+                match message? {
+                    Message::Text(text) => frames(text.as_bytes().to_vec())?,
+                    Message::Binary(bytes) => frames(bytes.to_vec())?,
+                    Message::Close(_) => break,
+                    Message::Ping(_) | Message::Pong(_) | Message::Frame(_) => {}
+                }
             }
-            serde_json::from_str(&text).map_err(|e| anyhow::anyhow!("decode GET {path} body: {e}"))
+            Ok(())
         })
     }
 }

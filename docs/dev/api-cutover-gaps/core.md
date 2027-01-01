@@ -25,7 +25,7 @@ self-update).
 - did: `POST /api/v1/<tool>` for every core and plugin tool, documented in OpenAPI.
 - now: serves core tools only and is left out of OpenAPI (`RouteMount::Tools` is undocumented).
 - callers: `projects/server/src/daemon_client.rs` (`post_tool`, every CLI call to the daemon including `system.update` and `system.join`), `projects/server/src/mcp/mod.rs` (`call_core_tool_via_daemon`, MCP stdio bridge).
-- status: BLOCKER: the CLI reaches the daemon only through it, so self-update and mesh join break without it. Replace the CLI transport with `/v1` verbs, then delete.
+- status: deleted; the CLI and MCP stdio bridge call `/v1` (see [cli.md](cli.md)). Self-update and mesh join are `systems` actions.
 
 ## `/api/subscribe/fleet-update`
 
@@ -199,7 +199,7 @@ listed are false; none had a second factor.
 - output: `plugins`: array<object>
 - does: Lists rows of the `plugins` table, optionally filtered by tier, each with its stored credential keys (never values) and data keys. Reads orca.db only.
 - callers: CLI `orca plugin data list`; MCP; tests in the same file
-- status: gap -> `plugins` resource list
+- status: replaced-by `plugins.list`
 
 ## `plugin.data.detail`
 
@@ -211,7 +211,7 @@ listed are false; none had a second factor.
 - output: `dataValue`: json, `plugin`: object
 - does: Shows one plugin row and, with `data_key`, the JSON value stored at that key in `plugin_data`. Reads orca.db only.
 - callers: CLI; MCP; tests in the same file
-- status: gap -> `plugins` resource get, with a `data` sub-resource
+- status: replaced-by `plugins.get`, `plugins.data.list`
 
 ## `plugin.data.create`
 
@@ -223,7 +223,7 @@ listed are false; none had a second factor.
 - output: `id`: string, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string, `tool`: string
 - does: Installs a plugin from a manifest URL or file via `runtime::install::install_plugin`, refusing an existing `instance_id`. Writes the `plugins` and deps tables.
 - callers: CLI; MCP; tests in the same file
-- status: gap -> `plugins` resource create
+- status: replaced-by `plugins.create --source manifest --from <path or TOML>`
 
 ## `plugin.data.update`
 
@@ -240,7 +240,7 @@ listed are false; none had a second factor.
 - output: `applied`: array<string>, `id`: string, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string, `tool`: string
 - does: Toggles `enabled`, stores a credential (`cred_key`+`cred_value`), syncs credentials into the plugin runtime (`db::plugin_creds::sync`), or sets a `plugin_data` JSON entry. Returns the list of applied changes.
 - callers: CLI; MCP; tests in the same file
-- status: gap -> `plugins` resource patch; credentials via `secrets`
+- status: replaced-by `plugins.patch` (enabled), `plugins.data.create` (data); credentials are secrets named `<plugin>.<key>` (`secrets` resource), resolved through `contract::secret_resolver` (every backend); migration `20261231000000__plugin_credentials_to_secrets` copies the old rows
 
 ## `plugin.data.delete`
 
@@ -253,7 +253,7 @@ listed are false; none had a second factor.
 - output: `applied`: array<string>, `id`: string, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string, `tool`: string
 - does: Removes one credential or data entry, or with neither key removes the whole plugin via `runtime::install::remove_plugin` (rows and deps).
 - callers: CLI; MCP; tests in the same file
-- status: gap -> `plugins` resource delete, `data` sub-resource delete
+- status: replaced-by `plugins.data.create` without `value` (data), `plugins.delete` (the plugin)
 
 ## `plugin.detail`
 
@@ -264,7 +264,7 @@ listed are false; none had a second factor.
 - output: `catalog`: object or null, `installedVersion`: string|null, `loadError`: object or null, `name`: string, `orcaCompat`: string|null, `remedy`: object or null, `sideloaded`: boolean, `status`: json, `targetCompat`: string|null, `tools`: array<object>
 - does: Full record for one plugin: catalog entry joined with installed and loaded state, full tool list, compat ranges and load error. Reads the cached catalog and the install dir.
 - callers: CLI `orca plugin detail`; MCP; remediation text in plugin_manager.rs and install_guard.rs (now point at `plugin.list`); tests in plugin_manager.rs
-- status: gap -> `plugins` resource get
+- status: replaced-by `plugins.get`
 
 ## `plugin.create`
 
@@ -283,7 +283,7 @@ listed are false; none had a second factor.
 - output: `installedPath`: string, `loadedLive`: boolean, `signed`: boolean, `software`: string, `tools`: array<string>, `version`: string, `result`: json, `tool`: string, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string
 - does: `action=install` sideloads an executable (`file`+`name`, handshake via plugin-loader, copies into the install dir, pins tool_calls) or installs from the catalog (`install_from_catalog`, GitHub/Gitea release fetch with signature check). `action=invoke` runs a loaded plugin verb by name through `plugin_loader::dispatch`, the mesh seam for peer plugin verbs. Dry run returns a generic ExecutionPlan.
 - callers: CLI; MCP; mesh listener special-cases `plugin.create`+`invoke` (mesh/src/listener.rs, other slice); inventory-tests peer_forward_execute.rs and inventory.rs; wire_compat test
-- status: gap -> `plugins` resource create (install); invoke has no replacement: plugin verbs are internal to seams
+- status: replaced-by `plugins.create` (catalog install); sideload and invoke have no replacement: plugin verbs are internal to seams
 
 ## `plugin.delete`
 
@@ -295,7 +295,7 @@ listed are false; none had a second factor.
 - output: `droppedTables`: array<string>, `removedFromDisk`: boolean, `revokedGrants`: array<string>, `software`: string, `unloaded`: boolean, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string, `tool`: string
 - does: Deletes the plugin executable from the install dir, unregisters its tools, and with `action=purge` deletes its stored data rows in one transaction. Idempotent.
 - callers: CLI; MCP; inventory-tests inventory.rs; tests in plugin_manager.rs
-- status: gap -> `plugins` resource delete
+- status: replaced-by `plugins.delete`
 
 ## `plugin.file_fetch`
 
@@ -523,3 +523,10 @@ tool fails with `no web search backend configured`. SearXNG must have `json` in
 - `/docs.json` duplicates `/v1/openapi.json`; point `/docs` at `/v1/openapi.json` and delete it.
 - Workspace deps `grep-matcher`, `grep-regex`, `grep-searcher` and `ignore` in the root `Cargo.toml` may now be unused.
 - Tests that call the removed surfaces live outside this slice: `inventory-tests` (`inventory.rs`, `peer_forward_execute.rs`, `db_latency_budget.rs`), `mesh/src/listener.rs`, `mesh/src/wire_compat.rs`.
+
+## Follow-up: `plugin_credentials` (expand, then contract)
+
+- release N (this one): credentials are secrets named `<plugin>.<key>`; the migration `20261231000000__plugin_credentials_to_secrets` copies every row (its down deletes only the copies). The table, its read-only plugin policy (`plugin_db_policy.rs`), `plugin_toolkit::core_tables::plugin_creds` and the `orca mesh leave --wipe-all` wipe stay so the external mcp plugin keeps working.
+- N+1: switch the external mcp plugin to `plugin_toolkit::secrets` with grants on `<plugin>.*`, then delete `core_tables::plugin_creds` and the `plugin_credentials` policy rule.
+- N+2: drop the `plugin_credentials` table in a migration and remove it from the leave-wipe.
+- status: open

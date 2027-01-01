@@ -16,7 +16,7 @@ test-util = []
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 plugin-loader = { workspace = true }
-contract = { workspace = true }
+contract = { workspace = true, features = ["in-process"] }
 orca = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 
@@ -26,6 +26,7 @@ scrub = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
 secrets = { workspace = true }
+plugins = { workspace = true }
 futures = { workspace = true }
 url = { workspace = true }
 uuid = { workspace = true }

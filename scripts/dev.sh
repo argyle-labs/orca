@@ -143,7 +143,7 @@ _SERVER_PID=$!
 
 if [[ $SERVE_BINARY -eq 1 ]]; then
   echo "  binary   →  http://0.0.0.0:12009  (linux x86_64 fleet hot-reload)"
-  echo "              on each peer: orca update --source http://<hotel-ip>:12009"
+  echo "              peers with dev source http://<hotel-ip>:12009 pull each new build"
   echo ""
   (while true; do
      until [[ -f "$CARGO_TARGET/debug/orca" ]]; do sleep 1; done

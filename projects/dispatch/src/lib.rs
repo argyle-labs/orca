@@ -23,7 +23,7 @@ pub use tool_registry::{
 pub static DISPATCHER: tool_registry::ToolDispatcher = tool_registry::ToolDispatcher {
     init: registry::init_dispatcher,
     dispatch: registry::dispatch_boxed,
-    post_local_daemon: cli::post_local_daemon,
+    post_local_daemon: tool_registry::cli::post_daemon,
     tool_manifest_json,
 };
 
@@ -41,4 +41,4 @@ pub use registry::{
     tool_exists, tool_manifest_json, validate_tool_ids,
 };
 #[cfg(feature = "server")]
-pub use registry::{PEER_HEADER, UnboundCaller, axum_router};
+pub use registry::{PEER_HEADER, UnboundCaller};

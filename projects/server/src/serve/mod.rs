@@ -1842,7 +1842,6 @@ const EXPECTED_ROUTES: &[(&str, HttpMethod)] = &[
     ("/api/hooks/config-source", HttpMethod::Post),
     ("/storybook", HttpMethod::Any),
     ("/storybook/{*path}", HttpMethod::Any),
-    ("/api/v1/{name}", HttpMethod::Post),
     ("/v1/openapi.json", HttpMethod::Get),
     ("/version.json", HttpMethod::Get),
     ("/binary", HttpMethod::Get),
@@ -1919,18 +1918,14 @@ fn assemble_router(
         Ok(cfg) => {
             let ctx = Arc::new(crate::mcp::build_tool_ctx(cfg));
             mesh::dispatcher::install(Arc::clone(&ctx));
-            api.nest(
-                RouteMount::Tools.prefix(),
-                dispatch::axum_router(Arc::clone(&ctx))?,
-            )
-            .merge(dispatch::v1::router(
+            api.merge(dispatch::v1::router(
                 ctx,
                 watch_upgrade,
                 middleware::reauthenticate,
             )?)
         }
         Err(e) => {
-            tracing::warn!("Config::load failed, /api/v1/* disabled: {e}");
+            tracing::warn!("Config::load failed, /v1/* disabled: {e}");
             api
         }
     };
@@ -2480,7 +2475,7 @@ mod tests {
     fn the_declared_routes_are_exactly_the_expected_table() {
         verify_routes().unwrap();
         let mut declared: Vec<(String, &str)> = dispatch::routes::entries()
-            .map(|entry| (entry.served_path(), entry.method.as_str()))
+            .map(|entry| (entry.path.to_owned(), entry.method.as_str()))
             .collect();
         let mut expected: Vec<(String, &str)> = EXPECTED_ROUTES
             .iter()
@@ -2502,10 +2497,10 @@ mod tests {
                 entry.mount != RouteMount::DevServe
                     && ["/api/", "/v1/"]
                         .iter()
-                        .any(|prefix| entry.served_path().starts_with(prefix))
+                        .any(|prefix| entry.path.starts_with(prefix))
             });
             for entry in served {
-                let uri = entry.served_path().replace("{name}", "x");
+                let uri = entry.path;
                 let method = match entry.method {
                     HttpMethod::Post => "POST",
                     HttpMethod::Patch => "PATCH",
@@ -2514,7 +2509,7 @@ mod tests {
                 };
                 let req = axum::extract::Request::builder()
                     .method(method)
-                    .uri(&uri)
+                    .uri(uri)
                     .body(axum::body::Body::empty())
                     .unwrap();
                 let status = router.clone().oneshot(req).await.unwrap().status();

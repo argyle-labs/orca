@@ -1,14 +1,13 @@
 use mesh::fleet_targets::Target;
 use system::update::AssetDigest;
 use system::update_state::is_newer_full;
-use system_plugins::plugin_manager::{
-    PluginList, PluginListArgs, PluginLoadStatus, PluginUpdate, PluginUpdateArgs,
+use system_plugins::plugin_manager::{PluginLoadStatus, PluginUpdateArgs};
+use system_plugins::plugins::{
+    Plugin, PluginList, PluginUpdate, every_plugin, update_of, update_outcome,
 };
 
 use crate::commands::{SystemUpdate, SystemUpdateArgs, SystemUpdateResult};
 use crate::fleet_update::{GateTiming, dispatch_at, health_gate};
-
-const PLUGIN_PAGE: u32 = 200;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RollArtifact {
@@ -106,10 +105,9 @@ pub fn daemon_apply_args(version: &str, digests: &[AssetDigest]) -> SystemUpdate
 }
 
 #[must_use]
-pub fn plugin_apply_args(name: &str, version: &str, digests: &[AssetDigest]) -> PluginUpdateArgs {
+pub fn plugin_apply_args(version: &str, digests: &[AssetDigest]) -> PluginUpdateArgs {
     PluginUpdateArgs {
-        name: Some(name.to_owned()),
-        id: None,
+        system: None,
         all_systems: None,
         version: Some(version.to_owned()),
         prereleases: system_plugins::plugin_fetch::Prereleases::Include,
@@ -156,26 +154,25 @@ impl MeshTarget<'_> {
         }
     }
 
+    async fn listed_plugin(&self, name: &str) -> Result<Option<Plugin>, String> {
+        let list = dispatch_at::<PluginList>(self.target, every_plugin(), &self.probe_ctx())
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        Ok(list.items.into_iter().find(|p| p.name == name))
+    }
+
     pub async fn plugin_state(
         &self,
         name: &str,
     ) -> Result<Option<(String, PluginLoadStatus)>, String> {
-        let args = PluginListArgs {
-            limit: Some(PLUGIN_PAGE),
-            cursor: None,
-        };
-        let list = dispatch_at::<PluginList>(self.target, args, &self.probe_ctx())
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-        Ok(list
-            .plugins
-            .into_iter()
-            .find(|p| {
-                p.name == name
-                    && matches!(
-                        p.status,
-                        PluginLoadStatus::Loaded | PluginLoadStatus::InstalledNotLoaded
-                    )
+        Ok(self
+            .listed_plugin(name)
+            .await?
+            .filter(|p| {
+                matches!(
+                    p.status,
+                    PluginLoadStatus::Loaded | PluginLoadStatus::InstalledNotLoaded
+                )
             })
             .and_then(|p| p.installed_version.map(|v| (v, p.status))))
     }
@@ -247,9 +244,14 @@ impl TargetOps for MeshTarget<'_> {
                 }
             }
             RollArtifact::Plugin(name) => {
-                let args = plugin_apply_args(name, version, digests);
+                let plugin = self
+                    .listed_plugin(name)
+                    .await?
+                    .ok_or_else(|| format!("plugin {name} is not in the catalog or installed"))?;
+                let args = update_of(&plugin.id, plugin_apply_args(version, digests));
                 let out = dispatch_at::<PluginUpdate>(self.target, args, self.ctx)
                     .await
+                    .and_then(update_outcome)
                     .map_err(|e| format!("{e:#}"))?;
                 if out.executed {
                     Ok(())
@@ -500,7 +502,7 @@ mod tests {
         );
         assert!(args.action.is_none() && args.daemon.is_none());
         assert!(args.id.is_none() && args.fleet_options.is_empty());
-        let plugin = plugin_apply_args("caddy", "0.0.7", &d);
+        let plugin = plugin_apply_args("0.0.7", &d);
         assert_eq!(plugin.version.as_deref(), Some("0.0.7"));
         assert_eq!(plugin.expected_digests, d);
         assert_eq!(

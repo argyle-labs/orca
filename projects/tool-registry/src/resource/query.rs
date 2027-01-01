@@ -199,6 +199,37 @@ fn grouped(query: Vec<(String, String)>) -> Vec<(String, Vec<String>)> {
     groups
 }
 
+fn raw(value: &JsonRpcValue) -> Option<String> {
+    match value {
+        JsonRpcValue::String(text) => Some(text.clone()),
+        JsonRpcValue::Bool(_) | JsonRpcValue::Number(_) => Some(value.to_string()),
+        JsonRpcValue::Null | JsonRpcValue::Array(_) | JsonRpcValue::Object(_) => None,
+    }
+}
+
+fn encode_into(pairs: &mut Vec<(String, String)>, prefix: &str, level: &JsonRpcObject) {
+    for (key, value) in level {
+        let key = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match value {
+            JsonRpcValue::Object(next) => encode_into(pairs, &key, next),
+            JsonRpcValue::Array(items) => {
+                pairs.extend(items.iter().filter_map(raw).map(|text| (key.clone(), text)));
+            }
+            scalar => pairs.extend(raw(scalar).map(|text| (key, text))),
+        }
+    }
+}
+
+pub(super) fn encode(args: &JsonRpcObject) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    encode_into(&mut pairs, "", args);
+    pairs
+}
+
 pub(super) fn merge<T: JsonSchema>(
     args: &mut JsonRpcObject,
     query: Vec<(String, String)>,

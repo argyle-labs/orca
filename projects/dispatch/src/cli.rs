@@ -7,9 +7,10 @@ use clap::{ArgMatches, Command};
 use contract::ToolCtx;
 
 pub use tool_registry::cli::{
-    CliBuildFn, CliOp, CliRunFn, DRY_RUN_FLAG, DaemonClient, DaemonEndpoint, daemon_client,
-    exec_gated, exec_local_daemon, exec_remote, local_daemon_reachable, local_daemon_url,
-    local_http_port, resolve_http_port, set_daemon_client,
+    CliBuildFn, CliOp, CliRunFn, DRY_RUN_FLAG, DaemonClient, DaemonEndpoint, FrameFn, OUTPUT_FLAG,
+    OutputFormat, daemon_client, exec_gated, exec_local_daemon, exec_remote,
+    local_daemon_reachable, local_daemon_url, local_http_port, print, resolve_http_port,
+    set_daemon_client,
 };
 
 const PEER_FLAG: &str = "__orca_peer";
@@ -17,18 +18,6 @@ const PEER_FLAG: &str = "__orca_peer";
 pub fn ops() -> impl Iterator<Item = &'static CliOp> {
     inventory::iter::<CliOp>()
         .filter(|op| !tool_registry::withheld(&format!("{}.{}", op.domain, op.verb)))
-}
-
-const CLI_ALIASES: &[(&str, &str, &str)] = &[("update", "system", "update")];
-
-const ALIAS_ARG_DEFAULTS: &[(&str, &str, &str)] = &[];
-
-#[must_use]
-pub fn alias_target(name: &str) -> Option<(&'static str, &'static str)> {
-    CLI_ALIASES
-        .iter()
-        .find(|(alias, _, _)| *alias == name)
-        .map(|(_, domain, verb)| (*domain, *verb))
 }
 
 #[must_use]
@@ -75,17 +64,16 @@ pub fn build_root(mut root: Command) -> Command {
     for (name, node) in tree.children {
         root = root.subcommand(materialize(name, node));
     }
-    for (alias, domain, verb) in CLI_ALIASES {
-        let Some(op) = ops().find(|o| o.domain == *domain && o.verb == *verb) else {
-            continue;
-        };
-        let mut cmd = (op.build)().name(*alias);
-        for (_, arg, default) in ALIAS_ARG_DEFAULTS.iter().filter(|(a, _, _)| a == alias) {
-            cmd = cmd.mut_arg(*arg, |a| a.default_value(*default));
-        }
-        root = root.subcommand(cmd);
-    }
     root.arg(
+        clap::Arg::new(OUTPUT_FLAG)
+            .long(OUTPUT_FLAG)
+            .short('o')
+            .global(true)
+            .value_parser(clap::value_parser!(OutputFormat))
+            .default_value("table")
+            .help("How to print the reply."),
+    )
+    .arg(
         clap::Arg::new(PEER_FLAG)
             .long("peer")
             .value_name("HOSTNAME")
@@ -112,178 +100,8 @@ fn extract_peer_flag(matches: &ArgMatches) -> Result<Option<String>> {
     }
 }
 
-pub(crate) fn post_local_daemon<'a>(
-    name: &'a str,
-    body: contract::JsonAny,
-    ctx: &'a ToolCtx,
-) -> futures::future::BoxFuture<'a, Result<contract::JsonAny>> {
-    Box::pin(async move {
-        let client = daemon_client().ok_or_else(|| {
-            anyhow::anyhow!("no daemon client installed for local dispatch of {name}")
-        })?;
-        let cid = ctx.correlation_id().map(str::to_owned);
-        let started = std::time::SystemTime::now();
-        let _tail = spawn_progress_tail(name, started);
-        let daemon = DaemonEndpoint::for_ctx(ctx);
-        let out_value = match client.post_tool(&daemon, name, body.0, cid).await {
-            Ok(v) => v,
-            Err(e) => match recover_severed_output(name, &e, started) {
-                Some(v) => v,
-                None => return Err(e),
-            },
-        };
-        Ok(contract::JsonAny(out_value))
-    })
-}
-
-const SEVERING_RUN_RECORDS: &[(&str, &str)] = &[("system.update", "fleet-update-")];
-
-fn recover_severed_output(
-    name: &str,
-    err: &anyhow::Error,
-    started: std::time::SystemTime,
-) -> Option<JsonRpcValue> {
-    let (_, prefix) = SEVERING_RUN_RECORDS.iter().find(|(n, _)| *n == name)?;
-    if !is_transport_error(&err.to_string()) {
-        return None;
-    }
-    let path = newest_run_record(prefix, started)?;
-    let value: JsonRpcValue = serde_json::from_slice(&std::fs::read(&path).ok()?).ok()?;
-    say_err(&format!(
-        "[orca] the local daemon restarted as the last step of this operation, as designed — \
-         recovered the result from {}",
-        path.display()
-    ));
-    Some(value)
-}
-
-struct StopOnDrop(std::sync::mpsc::Sender<()>);
-
-impl Drop for StopOnDrop {
-    fn drop(&mut self) {
-        self.0.send(()).ok();
-    }
-}
-
-fn newest_run_record(prefix: &str, started: std::time::SystemTime) -> Option<std::path::PathBuf> {
-    let dir = contract::config::paths::orca_home()?.join(contract::config::APP_LOGS_SUBDIR);
-    let mut newest: Option<(std::time::SystemTime, std::path::PathBuf)> = None;
-    for entry in std::fs::read_dir(dir).ok()?.flatten() {
-        let path = entry.path();
-        if !path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-            n.starts_with(prefix)
-                && std::path::Path::new(n)
-                    .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("json"))
-        }) {
-            continue;
-        }
-        let Ok(modified) = entry.metadata().and_then(|m| m.modified()) else {
-            continue;
-        };
-        if modified + std::time::Duration::from_secs(1) < started {
-            continue;
-        }
-        if newest.as_ref().is_none_or(|(t, _)| modified > *t) {
-            newest = Some((modified, path));
-        }
-    }
-    newest.map(|(_, p)| p)
-}
-
-fn say_err(line: &str) {
-    use std::io::Write as _;
-    writeln!(std::io::stderr().lock(), "{line}").ok();
-}
-
-fn say_out(line: &str) -> std::io::Result<()> {
-    use std::io::Write as _;
-    writeln!(std::io::stdout().lock(), "{line}")
-}
-
-const PROGRESS_POLL: std::time::Duration = std::time::Duration::from_secs(2);
-
-#[derive(Default)]
-struct ProgressSeen {
-    systems: usize,
-    notes: usize,
-}
-
-fn emit_new_progress(value: &JsonRpcValue, seen: &mut ProgressSeen) {
-    if let Some(notes) = value.get("notes").and_then(|n| n.as_array()) {
-        for n in notes.iter().skip(seen.notes).filter_map(|n| n.as_str()) {
-            say_err(&format!("[orca] {n}"));
-        }
-        seen.notes = seen.notes.max(notes.len());
-    }
-    if let Some(systems) = value.get("systems").and_then(|s| s.as_array()) {
-        for row in systems.iter().skip(seen.systems) {
-            say_err(&format!("[orca] {}", system_progress_line(row)));
-        }
-        seen.systems = seen.systems.max(systems.len());
-    }
-}
-
-fn system_progress_line(row: &JsonRpcValue) -> String {
-    let field = |k: &str| row.get(k).and_then(|v| v.as_str());
-    let host = field("host").unwrap_or("?");
-    let reason = field("reason");
-    match field("status").unwrap_or("unknown") {
-        "updated" => format!("{host}: applied {}", field("applied").unwrap_or("?")),
-        "failed" => format!("{host}: FAILED {}", reason.unwrap_or("?")),
-        "blocked" => format!("{host}: BLOCKED {}", reason.unwrap_or("?")),
-        "up_to_date" => format!("{host}: on {}", field("current").unwrap_or("?")),
-        "update_available" => format!(
-            "{host}: on {}, {} available",
-            field("current").unwrap_or("?"),
-            field("target").unwrap_or("?")
-        ),
-        status => reason.map_or_else(
-            || format!("{host}: {status}"),
-            |r| format!("{host}: {status} ({r})"),
-        ),
-    }
-}
-
-fn spawn_progress_tail(name: &str, started: std::time::SystemTime) -> Option<StopOnDrop> {
-    let (_, prefix) = SEVERING_RUN_RECORDS.iter().find(|(n, _)| *n == name)?;
-    if !std::io::IsTerminal::is_terminal(&std::io::stderr()) {
-        return None;
-    }
-    let prefix = prefix.to_string();
-    let (stop, stopped) = std::sync::mpsc::channel::<()>();
-    std::thread::spawn(move || {
-        let mut seen = ProgressSeen::default();
-        loop {
-            match stopped.recv_timeout(PROGRESS_POLL) {
-                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
-                Ok(()) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return,
-            }
-            let Some(path) = newest_run_record(&prefix, started) else {
-                continue;
-            };
-            let Ok(bytes) = std::fs::read(&path) else {
-                continue;
-            };
-            let Ok(value) = serde_json::from_slice::<JsonRpcValue>(&bytes) else {
-                continue;
-            };
-            emit_new_progress(&value, &mut seen);
-        }
-    });
-    Some(StopOnDrop(stop))
-}
-
-fn is_transport_error(msg: &str) -> bool {
-    !msg.contains("local daemon returned")
-}
-
 pub async fn try_dispatch(matches: &ArgMatches, ctx: Arc<ToolCtx>) -> Option<Result<()>> {
     let (domain, verb, op_matches) = walk_to_verb(matches)?;
-    let (domain, verb): (&str, &str) = match alias_target(verb).filter(|_| domain.is_empty()) {
-        Some((d, v)) => (d, v),
-        None => (domain.as_str(), verb),
-    };
     let op = ops().find(|o| o.domain == domain && o.verb == verb)?;
     let ctx = match ctx_with_peer(matches, ctx) {
         Ok(ctx) => ctx,
@@ -323,7 +141,6 @@ mod tests {
     use super::*;
     use clap::Command;
     use contract::RemoteExec;
-    use std::pin::Pin;
 
     fn flat_root() -> Command {
         Command::new("orca").subcommand(
@@ -391,13 +208,6 @@ mod tests {
     fn ops_iterator_returns_inventory_entries() {
         let count = ops().count();
         let _ = count;
-    }
-
-    #[test]
-    fn alias_target_maps_bare_update_to_system_update() {
-        assert_eq!(alias_target("update"), Some(("system", "update")));
-        assert!(alias_target("system").is_none());
-        assert!(alias_target("nope").is_none());
     }
 
     #[test]
@@ -648,106 +458,9 @@ mod tests {
         DaemonEndpoint::at("http://127.0.0.1:1")
     }
 
-    fn ctx_with_daemon(daemon: DaemonEndpoint) -> Arc<ToolCtx> {
-        let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
-        ctx.register_service(daemon);
-        Arc::new(ctx)
-    }
-
-    fn test_ctx() -> Arc<ToolCtx> {
-        ctx_with_daemon(closed_port())
-    }
-
     #[test]
     fn closed_port_is_unreachable() {
         assert!(!closed_port().reachable());
-    }
-
-    struct MockDaemon;
-    impl DaemonClient for MockDaemon {
-        fn post_tool<'a>(
-            &'a self,
-            _daemon: &'a DaemonEndpoint,
-            name: &'a str,
-            args: JsonRpcValue,
-            _correlation_id: Option<String>,
-        ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
-            Box::pin(async move {
-                if name == "example.echo" {
-                    let x = args["x"].as_u64().unwrap_or(0);
-                    Ok(serde_json::json!({ "y": x * 2 }))
-                } else {
-                    Ok(serde_json::json!({ "unexpected": true }))
-                }
-            })
-        }
-
-        fn get_json<'a>(
-            &'a self,
-            _daemon: &'a DaemonEndpoint,
-            _path: &'a str,
-        ) -> Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'a>> {
-            Box::pin(async move { anyhow::bail!("mock get_json is unused") })
-        }
-    }
-
-    #[tokio::test]
-    async fn exec_local_daemon_round_trips_typed_args_and_output() {
-        use contract::OrcaToolDef;
-
-        #[orca::object(verbatim, no_clone, no_debug)]
-        struct Args {
-            x: u32,
-        }
-        #[orca::object(verbatim, no_clone, partial_eq)]
-        struct Out {
-            y: u32,
-        }
-        struct EchoTool;
-        impl OrcaToolDef for EchoTool {
-            const ID: &'static str = "02e4b269-fa43-7ff0-ba42-427ac4c00d9d";
-            type Args = Args;
-            type Output = Out;
-            const NAME: &'static str = "example.echo";
-            const DESCRIPTION: &'static str = "echo";
-        }
-
-        set_daemon_client(Box::new(MockDaemon));
-        let out = exec_local_daemon::<EchoTool>(&crate::DISPATCHER, Args { x: 21 }, &test_ctx())
-            .await
-            .expect("mock round-trip must succeed");
-        assert_eq!(out, Out { y: 42 });
-    }
-
-    #[tokio::test]
-    async fn exec_local_daemon_errors_when_output_shape_mismatches() {
-        use contract::OrcaToolDef;
-
-        #[orca::object(verbatim, no_clone, no_debug)]
-        struct Args {
-            x: u32,
-        }
-        #[orca::object(verbatim, no_clone)]
-        struct Out {
-            y: u32,
-        }
-        struct OtherTool;
-        impl OrcaToolDef for OtherTool {
-            const ID: &'static str = "4e01a310-6a76-7f39-ba63-306b5639eb04";
-            type Args = Args;
-            type Output = Out;
-            const NAME: &'static str = "other.mismatch";
-            const DESCRIPTION: &'static str = "mismatch";
-        }
-
-        set_daemon_client(Box::new(MockDaemon));
-        let err = exec_local_daemon::<OtherTool>(&crate::DISPATCHER, Args { x: 1 }, &test_ctx())
-            .await
-            .expect_err("undecodable output must error");
-        assert!(
-            err.to_string().contains("decode other.mismatch output"),
-            "error must name the failing decode: {err}"
-        );
     }
 
     struct WireRecorder(std::sync::Mutex<Vec<(String, Option<String>)>>);
@@ -818,90 +531,5 @@ mod tests {
             assert_eq!(sent[1].1, None);
             assert_eq!(ctx.cache_scope(), shared.cache_scope());
         }
-    }
-
-    #[test]
-    fn progress_reports_each_host_exactly_once_as_the_record_grows() {
-        let mut seen = ProgressSeen::default();
-        let first = serde_json::json!({
-            "notes": ["run record: /tmp/x.json"],
-            "systems": [{"host": "a", "applied": "0.2.1", "status": "updated"}],
-        });
-        emit_new_progress(&first, &mut seen);
-        assert_eq!(seen.systems, 1);
-        assert_eq!(seen.notes, 1);
-
-        let grown = serde_json::json!({
-            "notes": ["run record: /tmp/x.json", "a: healthy on 0.2.1"],
-            "systems": [
-                {"host": "a", "applied": "0.2.1", "status": "updated"},
-                {"host": "b", "status": "failed", "reason": "No route to host"},
-            ],
-        });
-        emit_new_progress(&grown, &mut seen);
-        assert_eq!(seen.systems, 2);
-        assert_eq!(seen.notes, 2);
-
-        emit_new_progress(&grown, &mut seen);
-        assert_eq!(seen.systems, 2);
-        assert_eq!(seen.notes, 2);
-    }
-
-    #[test]
-    fn progress_narrates_each_row_from_its_status_and_reason() {
-        let cases = [
-            (
-                serde_json::json!({"host": "a", "status": "updated", "applied": "0.2.1"}),
-                "a: applied 0.2.1",
-            ),
-            (
-                serde_json::json!({"host": "b", "status": "failed", "reason": "No route to host",
-                    "current": "0.2.0"}),
-                "b: FAILED No route to host",
-            ),
-            (
-                serde_json::json!({"host": "c", "status": "blocked",
-                    "reason": "no github_token and no trusted peer", "current": "0.2.0"}),
-                "c: BLOCKED no github_token and no trusted peer",
-            ),
-            (
-                serde_json::json!({"host": "d", "status": "unknown",
-                    "reason": "host reported no channel-latest version to compare against"}),
-                "d: unknown (host reported no channel-latest version to compare against)",
-            ),
-            (
-                serde_json::json!({"host": "e", "status": "up_to_date", "current": "0.2.1"}),
-                "e: on 0.2.1",
-            ),
-            (
-                serde_json::json!({"host": "f", "current": "0.2.0", "error": "boom"}),
-                "f: unknown",
-            ),
-        ];
-        for (row, want) in cases {
-            assert_eq!(system_progress_line(&row), want);
-        }
-    }
-
-    #[test]
-    fn progress_tolerates_a_record_missing_the_arrays_entirely() {
-        let mut seen = ProgressSeen::default();
-        emit_new_progress(&serde_json::json!({}), &mut seen);
-        assert_eq!(seen.systems, 0);
-        assert_eq!(seen.notes, 0);
-    }
-
-    #[test]
-    fn a_shrinking_record_never_rewinds_the_cursor() {
-        let mut seen = ProgressSeen {
-            systems: 5,
-            notes: 5,
-        };
-        emit_new_progress(
-            &serde_json::json!({"systems": [{"host": "a"}], "notes": ["x"]}),
-            &mut seen,
-        );
-        assert_eq!(seen.systems, 5);
-        assert_eq!(seen.notes, 5);
     }
 }

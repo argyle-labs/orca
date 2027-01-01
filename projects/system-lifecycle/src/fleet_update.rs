@@ -6,9 +6,8 @@ use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 use mesh::fleet_targets::{Target, fleet_targets};
 use mesh::subscribe::{self, FleetUpdateEvent, FleetUpdateFrame};
 pub use system::fleet::{FleetPluginResult, FleetSystemResult, FleetUpdateOutput, UpdateRowStatus};
-use system_plugins::plugin_manager::{
-    PluginListArgs, PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput,
-};
+use system_plugins::plugin_manager::{PluginLoadStatus, PluginUpdateArgs, PluginUpdateOutput};
+use system_plugins::plugins::{PluginList, PluginUpdate, every_plugin, update_of, update_outcome};
 
 const HEALTH_GATE_POLL: Duration = Duration::from_secs(5);
 fn run_record_path(started: &utils::time::Timestamp) -> Option<std::path::PathBuf> {
@@ -421,13 +420,7 @@ async fn run_plugins(
     if !t.is_local && db::reachability::is_asleep(&t.peer_id) {
         return;
     }
-    let list = match dispatch_at::<system_plugins::plugin_manager::PluginList>(
-        t,
-        PluginListArgs::default(),
-        ctx,
-    )
-    .await
-    {
+    let list = match dispatch_at::<PluginList>(t, every_plugin(), ctx).await {
         Ok(l) => l,
         Err(e) => {
             out.errors
@@ -437,7 +430,7 @@ async fn run_plugins(
     };
 
     let (installed, pinned): (Vec<_>, Vec<_>) = list
-        .plugins
+        .items
         .into_iter()
         .filter(|p| {
             matches!(
@@ -466,19 +459,21 @@ async fn run_plugins(
 
     if mode.execute {
         for p in installed {
-            let row = probe_or_apply(t, &p.name, p.installed_version.clone(), mode, ctx).await;
+            let row =
+                probe_or_apply(t, &p.id, &p.name, p.installed_version.clone(), mode, ctx).await;
             out.plugins.push(row);
         }
         return;
     }
     let probes = installed
         .iter()
-        .map(|p| probe_or_apply(t, &p.name, p.installed_version.clone(), mode, ctx));
+        .map(|p| probe_or_apply(t, &p.id, &p.name, p.installed_version.clone(), mode, ctx));
     out.plugins.extend(futures::future::join_all(probes).await);
 }
 
 async fn probe_or_apply(
     t: &Target,
+    id: &utils::id::Id,
     name: &str,
     installed: Option<String>,
     mode: RollMode<'_>,
@@ -487,8 +482,7 @@ async fn probe_or_apply(
     let args = PluginUpdateArgs {
         unsigned: system_plugins::plugin_fetch::Unsigned::Refuse,
         expected_digests: Vec::new(),
-        name: Some(name.to_owned()),
-        id: None,
+        system: None,
         all_systems: None,
         version: mode.version.map(str::to_owned),
         prereleases: system_plugins::plugin_fetch::Prereleases::included(mode.prerelease),
@@ -509,12 +503,9 @@ async fn probe_or_apply(
         row.reason = Some(PREDATES_INSTALL_RECORDS.to_owned());
         return row;
     }
-    match dispatch_at::<system_plugins::plugin_manager::PluginUpdate>(
-        t,
-        args,
-        &leg_ctx(ctx, mode.execute),
-    )
-    .await
+    match dispatch_at::<PluginUpdate>(t, update_of(id, args), &leg_ctx(ctx, mode.execute))
+        .await
+        .and_then(update_outcome)
     {
         Ok(out) => {
             (row.status, row.reason, row.applied) = plugin_row_outcome(&out);
@@ -972,6 +963,24 @@ impl system::fleet::PluginFleetUpdateHook for MeshPluginFleetUpdateHook {
         let targets = plugin_targets(fleet_targets()?, &req.scope)?;
         plugin_fleet_update(&targets, &req, ctx).await
     }
+
+    fn fleet_pin(&self, plugin: &str) -> Result<Option<String>> {
+        Ok(crate::plugin_pin::HeldPlugins::load()?
+            .of(plugin, crate::update_pin::FLEET_SCOPE)
+            .map(str::to_owned))
+    }
+
+    async fn set_fleet_pin(
+        &self,
+        plugin: &str,
+        version: Option<&str>,
+        ctx: &contract::ToolCtx,
+    ) -> Result<()> {
+        match version {
+            Some(version) => crate::plugin_pin::set_plugin_pin(plugin, version, None, ctx).await,
+            None => crate::plugin_pin::clear_plugin_pin(plugin, None),
+        }
+    }
 }
 
 fn plugin_targets(
@@ -1193,6 +1202,7 @@ mod tests {
             contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
         let row = probe_or_apply(
             &target,
+            &utils::id::Id::mint(),
             "bazarr",
             Some("0".into()),
             RollMode {

@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::io::Write as _;
 use std::marker::PhantomData;
 use std::sync::Arc;
 
@@ -16,10 +15,10 @@ use contract::resource::{
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 use utils::id::Id;
-use utils::json::JsonSchemaDoc;
+use utils::json::{JsonRpcObject, JsonRpcValue, JsonSchemaDoc};
 
 use crate::ToolDispatcher;
-use crate::cli::{CliOp, CliRunFuture};
+use crate::cli::{CliOp, CliRunFuture, OutputFormat};
 
 mod query;
 
@@ -598,11 +597,10 @@ fn fill_from_stdin<T: ResourceTool>(
     Ok(serde_json::from_value(fields)?)
 }
 
-fn cli_render<T: ResourceTool>(out: T::Output) {
-    let text = serde_json::to_value(out)
-        .and_then(|value| serde_json::to_string_pretty(&value))
-        .unwrap_or_else(|e| format!("<unserializable output: {e}>"));
-    writeln!(std::io::stdout().lock(), "{text}").ok();
+fn cli_render<T: ResourceTool>(out: T::Output, format: OutputFormat) {
+    let value = serde_json::to_value(out)
+        .unwrap_or_else(|e| format!("<unserializable output: {e}>").into());
+    crate::cli::print(&value, format).ok();
 }
 
 fn cli_run<T: ResourceTool>(
@@ -628,6 +626,118 @@ where
         build: cli_build::<T>,
         run: cli_run::<T>,
     }
+}
+
+fn watch_build<R: Watchable>() -> Command
+where
+    Query<R>: clap::Args,
+{
+    crate::cli::build_op::<ListTool<R>>(WATCH_VERB, WATCH_SUMMARY)
+}
+
+fn watch_run<R: Watchable>(
+    m: &ArgMatches,
+    ctx: Arc<ToolCtx>,
+    _: &'static ToolDispatcher,
+) -> CliRunFuture
+where
+    Query<R>: clap::FromArgMatches,
+{
+    let m = m.clone();
+    Box::pin(async move {
+        if ctx.peer().is_some() {
+            anyhow::bail!(
+                "`{} {WATCH_VERB}` streams from the local daemon only; drop `--peer`",
+                R::NAME
+            );
+        }
+        let format = crate::cli::output_format(&m);
+        let query = crate::cli::parse_op_args::<ListTool<R>>(&m)?;
+        let mut call = v1_call(ListTool::<R>::NAME, serde_json::to_value(query)?)?;
+        call.query.push((WATCH_FIELD.to_owned(), true.to_string()));
+        let client = crate::cli::daemon_client()
+            .ok_or_else(|| anyhow::anyhow!("no daemon client installed for {}", R::NAME))?;
+        let mut frames = |frame: Vec<u8>| -> Result<()> {
+            let change: JsonRpcValue = serde_json::from_slice(&frame)?;
+            crate::cli::print(&change, format)?;
+            Ok(())
+        };
+        client
+            .watch(
+                &crate::cli::DaemonEndpoint::for_ctx(&ctx),
+                call,
+                &mut frames,
+            )
+            .await
+    })
+}
+
+const WATCH_VERB: &str = "watch";
+
+const WATCH_SUMMARY: &str = "Stream every change to the rows a query matches, as it happens.";
+
+#[must_use]
+pub const fn watch_cli_op<R: Watchable>() -> CliOp
+where
+    Query<R>: clap::Args,
+{
+    CliOp {
+        domain: <R as contract::resource::ResourceDecl>::NAME,
+        verb: WATCH_VERB,
+        summary: WATCH_SUMMARY,
+        build: watch_build::<R>,
+        run: watch_run::<R>,
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct V1Call {
+    pub method: Method,
+    pub path: String,
+    pub query: Vec<(String, String)>,
+    pub body: Option<JsonRpcValue>,
+}
+
+pub fn v1_call(tool: &str, args: JsonRpcValue) -> Result<V1Call> {
+    let route = rest_routes()
+        .find(|route| route.tool == tool)
+        .ok_or_else(|| {
+            OrcaError::not_found(format!("{tool} has no /v1 operation"))
+                .with_code(contract::ErrorCode::ToolUnknown)
+        })?;
+    let mut args: JsonRpcObject = match args {
+        JsonRpcValue::Object(fields) => fields,
+        JsonRpcValue::Null => JsonRpcObject::new(),
+        other => anyhow::bail!("{tool} takes an object of arguments, not {other}"),
+    };
+    let path = if route.item {
+        let id = args
+            .remove(ID_FIELD)
+            .and_then(|id| id.as_str().map(utils::url::encode))
+            .ok_or_else(|| {
+                OrcaError::invalid(format!("{tool} needs an `{ID_FIELD}`"))
+                    .with_code(contract::ErrorCode::ArgsInvalid)
+                    .with_field(ID_FIELD)
+            })?;
+        route.path.replace("{id}", &id)
+    } else {
+        route.path.to_owned()
+    };
+    Ok(if route.method.writes() {
+        V1Call {
+            method: route.method,
+            path,
+            query: Vec::new(),
+            body: Some(args.into()),
+        }
+    } else {
+        V1Call {
+            method: route.method,
+            path,
+            query: query::encode(&args),
+            body: None,
+        }
+    })
 }
 
 #[derive(Debug, Clone)]
@@ -1477,6 +1587,9 @@ macro_rules! __orca_watch {
     ($ty:ty = $name:literal) => {
         $crate::inventory::submit! {
             $crate::resource::rest_watch_route::<$ty>(concat!("/v1/", $name))
+        }
+        $crate::inventory::submit! {
+            $crate::resource::watch_cli_op::<$ty>()
         }
     };
 }

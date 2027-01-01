@@ -8,7 +8,7 @@ credentials.
 ## The policy document
 
 The policy is `config/_fleet/rollout.toml` in the meerkat checkout. Systems are
-named by id (see the [`workloads`](api/workloads.md) list). Every field is typed, unknown
+named by id (`orca systems list` shows each one). Every field is typed, unknown
 fields are rejected, and all times are UTC.
 
 ```toml
@@ -72,11 +72,11 @@ path `update = "protected"`.
 
 ## Validating and applying
 
-The config repo diff validates every fleet document committed at the config repo's head,
+`orca config source diff` validates every fleet document committed at the config repo's head,
 including this one, alongside the per-host rows. Every problem, type errors
 included, is listed at once.
 
-Applying the rollout policy applies the document at the config repo commit this
+`orca rollout policy apply` applies the document at the config repo commit this
 system last applied (read from that commit, never the unapplied head or a working
 tree) on the controller it names, and is refused anywhere else. The commit that
 last changed the document, along the first-parent history, must carry `admin`
@@ -84,13 +84,14 @@ authority: a bound signer's, an approval of that commit, or an unsigned commit w
 `allowUnsigned` is set. It needs an admin, and automatic rolls act with the
 applying operator's authority.
 
-- A dry run validates and returns the revision and what would change.
-- A real apply names the reviewed revision and is refused if the document changed.
+- `--dry-run` validates and returns the revision and what would change.
+- `--revision <sha256>` applies only if the document is still the revision that
+  was reviewed.
 - Re-applying an unchanged document renews the authority.
 - Applying asks every other system to drop a policy that names a different
   controller, so only one controller rolls.
 
-The rollout policy shows the applied document, its revision, and the
+`orca rollout policy detail` shows the applied document, its revision, and the
 resolved mode, channel, ring and window of every system.
 
 ## Watching releases
@@ -113,7 +114,7 @@ name. The forge's prerelease flag is the channel:
    Drafts have no assets and are never resolved.
 2. Publishing the draft builds it once and attaches the assets. It is now on
    `beta`.
-3. Promoting a release clears the
+3. `orca release promote --version X.Y.Z [--plugins a,b]` clears the
    prerelease flag on orca's release and on the same version of each named
    plugin, through the registered `release_host` seam (the forge plugin). Run
    it with `dryRun` first: the plan lists each release and refuses drafts and
@@ -137,7 +138,7 @@ For plugins, the `orca-plugin-toolkit` version is also read from the plugin's
 `Cargo.lock` at the release tag.
 
 The verified digests are recorded in the plan, and every update is pinned to
-them. A system's `system.update` or `plugin.update` refuses any downloaded
+them. A system's update and a plugin's update (`plugins/{id}/updates`) refuse any downloaded
 bytes that match none of them, whether it fetched directly or through a peer.
 
 A release that is not fully signed is still recorded, but every system in it is
@@ -172,8 +173,9 @@ or paused plan that has not started rolling. A plan that has started keeps
 going, but each system is checked against the current policy before it is
 updated.
 
-The rollout list shows active and finished plans and what each release feed
-last showed; one rollout shows a plan in full, with its audit.
+`orca rollout list` shows active plans, and `--scope history` shows finished
+ones; pages come from `nextCursor`. The output also shows what each release feed
+last showed. `orca rollout detail <id>` shows one plan in full, with its audit.
 Both read the controller's records and never call the network. The 200 most
 recent finished plans and their audit are kept.
 
@@ -219,16 +221,19 @@ operator and the per-system result.
 
 ## Controls
 
-A rollout control (pause, resume, skip or force) needs an admin.
+`orca rollout control <id> --action <pause|resume|skip|force>` needs an admin.
 
-- `pause` stops after the system in flight.
-- `resume` continues in maintenance windows and retries the failed systems of the current ring.
-- `skip` abandons the release for good.
-- `force` rolls the current ring now, ignoring its window and soak, and only after confirmation. It never touches `manual` or `protected` systems.
+| Action | Allowed from | Effect |
+|---|---|---|
+| `pause` | scheduled, rolling, halted | Stops after the system in flight. |
+| `resume` | paused, halted | Continues in maintenance windows and retries the failed systems of the current ring. |
+| `skip` | any active state | Abandons the release. Terminal. |
+| `force` | scheduled, paused, halted | Rolls the current ring now, ignoring its window and soak. Without `--confirm` it only describes what it would do. It never touches `manual` or `protected` systems. |
 
 A control changes the recorded plan only; the controller acts on it within a
-minute. A dry run checks that the action is allowed without changing anything.
-The rollout endpoints are [planned endpoints](dev/api-cutover-gaps/README.md).
+minute. `--dry-run` checks that the action is allowed without changing anything.
+Their REST and MCP tools are retired; see
+[`dev/api-cutover-gaps/config.md`](dev/api-cutover-gaps/config.md).
 
 To stop everything automatic, set the systems to `manual` (or
 `defaults.update = "manual"`) and re-apply. Every system is checked against the
@@ -249,18 +254,19 @@ the mesh has no fleet-wide lease yet.
    key plugins already sign with, `plugin.release.signing_key` in meerkat's
    `[ci]` secrets). Releases published after that are signed; earlier ones are
    held as `unsigned`.
-2. Find the system ids in the [`workloads`](api/workloads.md) list.
+2. Find the system ids: `orca systems list`.
 3. Commit `config/_fleet/rollout.toml` to the config repo:
    - name the controller;
    - mark the gateway, DNS and the mesh anchor `update = "protected"`;
    - keep `defaults.update = "manual"` until the rings are as wanted.
-4. Check it: the config repo diff lists any problem under
+4. Check it: `orca config source diff` lists any problem under
    `fleetDocuments`.
-5. Let the controller apply that commit; the config repo status shows it
+5. Let the controller apply that commit: `orca config source status` shows it
    as `appliedCommit`.
-6. On the controller, as an admin, dry-run the rollout policy apply, review the
-   changes, then apply the reviewed revision.
-7. Confirm with the rollout policy.
-8. Within ten minutes the rollout list shows the release feeds and any plan.
-   Check the plan, then switch the canary to `auto`
+6. On the controller, as an admin, run
+   `orca rollout policy apply --dry-run`. Review the changes,
+   then apply with `--revision <sha256>` from the dry run.
+7. Confirm with `orca rollout policy detail`.
+8. Within ten minutes `orca rollout list` shows the release feeds and any plan.
+   Check it with `orca rollout detail <id>`, then switch the canary to `auto`
    and re-apply, and later the other rings.

@@ -16,7 +16,7 @@ use system_lifecycle::hook::{self as hook_cmd, HookAction};
 #[command(
     name = "orca",
     about = "Manage a fleet of machines from one CLI, REST API and MCP server",
-    after_help = "Fleet and plugin verbs run as `orca <domain> <verb>`; plugin domains appear once the plugin is loaded (`orca plugin list`).",
+    after_help = "Every /v1 resource is a command: `orca <resource> <verb>`, printed with `--output table|json`.",
     version = env!("ORCA_VERSION"),
     arg_required_else_help = true
 )]
@@ -69,7 +69,7 @@ enum Command {
 
     #[command(
         about = "Serve a locally built linux binary so fleet members can hot-reload it.",
-        long_about = "Serve a locally built linux binary so fleet members can hot-reload it.\n\nRun this on the dev machine after `cargo build --release --target x86_64-unknown-linux-gnu`. On each peer: `orca system update --dev-source http://<dev-ip>:12009` The daemon auto-polls and restarts when a new build lands."
+        long_about = "Serve a locally built linux binary so fleet members can hot-reload it.\n\nRun this on the dev machine after `cargo build --release --target x86_64-unknown-linux-gnu`. A peer whose dev source is `http://<dev-ip>:12009` polls it and restarts when a new build lands."
     )]
     DevServe {
         #[arg(long, value_name = "PATH")]
@@ -95,6 +95,14 @@ enum Command {
         #[command(subcommand)]
         action: HookAction,
     },
+
+    #[command(
+        about = "Install orca on this host: binary, PKI, agent hosts and the daemon supervisor"
+    )]
+    Install(system_lifecycle::commands::SystemInstallArgs),
+
+    #[command(about = "Uninstall orca from this host, or reap stale orca processes")]
+    Uninstall(system_lifecycle::commands::SystemDeleteArgs),
 
     #[command(about = "Print orca's OpenAPI 3 spec to stdout as raw JSON, with no envelope")]
     Openapi {
@@ -418,6 +426,8 @@ const BUILTIN_COMMANDS: &[&str] = &[
     "dev",
     "dev-serve",
     "mesh",
+    "install",
+    "uninstall",
     "openapi",
     "admin",
     "hook",
@@ -425,10 +435,7 @@ const BUILTIN_COMMANDS: &[&str] = &[
 ];
 
 fn names_static_op(rest_args: &[String]) -> bool {
-    let Some(first) = rest_args.first() else {
-        return false;
-    };
-    let names_domain = (1..=rest_args.len()).any(|depth| {
+    (1..=rest_args.len()).any(|depth| {
         let Some(domain_words) = rest_args.get(..depth) else {
             return false;
         };
@@ -439,8 +446,7 @@ fn names_static_op(rest_args: &[String]) -> bool {
             o.domain == dom
                 && (is_domain_help || verb_opt.is_none() || verb_opt.is_some_and(|v| o.verb == v))
         })
-    });
-    names_domain || dispatch::cli::alias_target(first).is_some()
+    })
 }
 
 async fn route_registered_op(env: &OrcaEnv, dev_mode: DevMode) -> Option<Result<()>> {
@@ -532,6 +538,12 @@ async fn run() -> Result<()> {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
         Some(Command::Mesh { action }) => cmd_mesh(action, &config.env).await,
+        Some(Command::Install(args)) => {
+            run_local::<system_lifecycle::commands::SystemCreate>(args, config).await
+        }
+        Some(Command::Uninstall(args)) => {
+            run_local::<system_lifecycle::commands::SystemDelete>(args, config).await
+        }
         Some(Command::Openapi {
             action: OpenapiAction::Emit,
         }) => cmd_openapi_emit(),
@@ -636,9 +648,22 @@ fn bootstrap_default_profile(config: &Config) -> Result<()> {
     Ok(())
 }
 
+async fn run_local<T: contract::OrcaTool>(
+    args: T::Args,
+    config: std::sync::Arc<Config>,
+) -> Result<()> {
+    let mut ctx = mcp::build_local_tool_ctx(config);
+    ctx.set_owner_cli(true);
+    let out = serde_json::to_value(T::run(args, &ctx).await?)?;
+    Ok(dispatch::cli::print(
+        &out,
+        dispatch::cli::OutputFormat::Json,
+    )?)
+}
+
 fn unknown_command(name: &str) -> anyhow::Error {
     anyhow::anyhow!(
-        "unknown command '{name}'. Plugin verbs run as `orca <domain> <verb>` once the plugin is loaded on the daemon; `orca plugin list` shows loaded plugins and `orca --help` lists commands."
+        "unknown command '{name}'. Resources run as `orca <resource> <verb>`; `orca --help` lists commands."
     )
 }
 
@@ -1380,7 +1405,7 @@ mod tests {
         assert_eq!(argv, ["unraid", "--help"]);
         let msg = unknown_command(&argv[0]).to_string();
         assert!(msg.starts_with("unknown command 'unraid'"), "got: {msg}");
-        assert!(msg.contains("orca <domain> <verb>"), "got: {msg}");
+        assert!(msg.contains("orca <resource> <verb>"), "got: {msg}");
     }
 
     #[test]
@@ -1399,13 +1424,13 @@ mod tests {
     #[test]
     fn a_static_domain_parses_without_the_daemon() {
         let tree = command_tree();
-        assert!(parse_op(tree, &args(&["system", "--help"])).is_ok());
+        assert!(parse_op(tree, &args(&["users", "--help"])).is_ok());
     }
 
     #[test]
     fn a_bad_verb_is_judged_by_its_domain() {
         let tree = command_tree();
-        let err = parse_op(tree, &args(&["system", "bogus"]))
+        let err = parse_op(tree, &args(&["users", "bogus"]))
             .unwrap()
             .unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);

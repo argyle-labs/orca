@@ -574,7 +574,7 @@ fn emit_one(op: &Op, qualifier: &str, plugin_name: &str, markers: Markers) -> St
     format!(
         "#[::orca::object(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\n\
          pub struct {args_ident} {{\n{fields}}}\n\n\
-         #[orca::tool(id = \"{id}\", domain = \"{plugin_name}\", verb = \"{module}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
+         #[orca::tool(id = \"{id}\", domain = \"{plugin_name}\", verb = \"{module}\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{module}(args: {args_ident}, _ctx: &ToolCtx) -> Result<{mod_path}::ResponseData> {{\n    \
          let client = crate::tools::surface_client(args.endpoint, args.from, args.api_key, args.insecure).await?;\n    \
          let vars = {vars_expr};\n    \

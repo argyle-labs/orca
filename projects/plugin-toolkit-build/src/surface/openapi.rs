@@ -556,7 +556,7 @@ fn emit_one(m: &OperationMethod, markers: Markers, flavor: &str) -> String {
     format!(
         "#[::orca::object(verbatim, no_clone, no_debug, crate = ::plugin_toolkit)]\n\
          pub struct {struct_ident} {{\n{fields}}}\n\n\
-         #[orca::tool(id = \"{id}\", domain = \"{flavor}\", verb = \"{verb}\", cli = \"skip\"{role}{data_mutation}, description = {description:?})]\n\
+         #[orca::tool(id = \"{id}\", domain = \"{flavor}\", verb = \"{verb}\"{role}{data_mutation}, description = {description:?})]\n\
          async fn surface_{verb}(args: {struct_ident}, _ctx: &ToolCtx) -> anyhow::Result<{ret}> {{\n    \
          let client = crate::tools::make_client(&args.endpoint).await?;\n    \
          let out = client.{ident}({call_args}).await.map_err(|e| anyhow::anyhow!(\"{flavor}.{verb}: {{e}}\"))?.into_inner();\n    \

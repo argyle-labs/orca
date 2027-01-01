@@ -672,6 +672,53 @@ pub fn exec_secret_op_pooled(
     exec_secret_op_via(principal, op, |f| db::pool::with_pooled_or_open(f))
 }
 
+struct ScopedSecrets;
+
+async fn scoped_value(record: &SecretRecord) -> Result<Option<String>> {
+    if record.backend == BACKEND_INLINE {
+        return db::pool::Db::process().read(|c| read_inline_value(c, &record.name));
+    }
+    match contract::secrets_backend::resolve(&record.backend, &record.ref_path).await {
+        Ok(value) => Ok(Some(value)),
+        Err(e) => {
+            let stored = db::pool::Db::process().read(|c| read_inline_value(c, &record.name))?;
+            if stored.is_none() {
+                return Err(e.context(format!(
+                    "secret '{}' (backend '{}')",
+                    record.name, record.backend
+                )));
+            }
+            Ok(stored)
+        }
+    }
+}
+
+impl contract::secret_resolver::SecretResolver for ScopedSecrets {
+    fn scoped<'a>(
+        &'a self,
+        scope: &'a str,
+    ) -> contract::BoxFuture<'a, Result<Vec<(String, String)>>> {
+        Box::pin(async move {
+            let prefix = format!("{scope}.");
+            let records = db::pool::Db::process().read(list)?;
+            let mut values = Vec::new();
+            for record in records {
+                let Some(key) = record.name.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if let Some(value) = scoped_value(&record).await? {
+                    values.push((key.to_owned(), value));
+                }
+            }
+            Ok(values)
+        })
+    }
+}
+
+inventory::submit! {
+    contract::secret_resolver::SecretResolverRegistration(&ScopedSecrets)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

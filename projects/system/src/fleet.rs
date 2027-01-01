@@ -45,7 +45,7 @@ pub struct FleetSystemResult {
     pub reason: Option<String>,
 }
 
-#[orca::object(default, no_clone)]
+#[orca::object(default)]
 pub struct FleetPluginResult {
     #[orca(description = "Display hostname of the host.")]
     pub host: String,
@@ -152,6 +152,15 @@ pub trait PluginFleetUpdateHook: Send + Sync {
         req: PluginFleetRequest,
         ctx: &contract::ToolCtx,
     ) -> anyhow::Result<PluginFleetOutput>;
+
+    fn fleet_pin(&self, plugin: &str) -> anyhow::Result<Option<String>>;
+
+    async fn set_fleet_pin(
+        &self,
+        plugin: &str,
+        version: Option<&str>,
+        ctx: &contract::ToolCtx,
+    ) -> anyhow::Result<()>;
 }
 
 pub trait ProvideFleetUpdate {

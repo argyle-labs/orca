@@ -3862,7 +3862,6 @@ dependencies = [
  "orca",
  "orca-contract",
  "orca-fleet-config",
- "orca-net",
  "orca-pki",
  "orca-plugin-abi",
  "orca-replicate",
@@ -3984,7 +3983,6 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
- "tower",
  "tracing",
 ]
 
@@ -4672,6 +4670,7 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "inventory",
  "orca-contract",
  "orca-db",
  "orca-plugin-abi",
@@ -4962,6 +4961,7 @@ dependencies = [
  "orca-net",
  "orca-plugin-loader",
  "orca-plugin-toolkit",
+ "orca-plugins",
  "orca-scrub",
  "orca-secrets",
  "orca-system",

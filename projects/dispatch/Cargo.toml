@@ -15,7 +15,7 @@ default = ["full"]
 full = ["in-process"]
 in-process = ["contract/in-process", "tokio/full"]
 core = ["in-process"]
-server = ["dep:axum", "dep:tower"]
+server = ["dep:axum"]
 
 [dependencies]
 contract = { workspace = true }
@@ -28,7 +28,6 @@ scrub = { workspace = true }
 anyhow = { workspace = true }
 axum = { workspace = true, optional = true }
 futures = { workspace = true }
-tower = { workspace = true, optional = true }
 inventory = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }

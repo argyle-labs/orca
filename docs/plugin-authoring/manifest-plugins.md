@@ -50,10 +50,13 @@ columns — the host re-reads it at dial time.
 ## Register
 
 ```bash
-orca plugin install ~/code/my-plugin/orca-plugin.toml
-orca plugin list
-orca plugin uninstall my-plugin
+orca plugins create --source manifest --from ~/code/my-plugin/orca-plugin.toml
+orca plugins list
+orca plugins delete --id <id>
 ```
+
+`--from` also takes the manifest's TOML text. Credentials the MCP server needs
+are secrets named `<plugin>.<key>`; each is set in the server's environment.
 
 ## Writing the MCP server (TypeScript)
 
