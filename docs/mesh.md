@@ -13,18 +13,18 @@ leave, and the security model.
 
 | You want to | Run |
 |---|---|
-| Start a brand-new mesh (one-time, on the "first" host) | `orca system join --action init` |
-| See what's on the network | `orca system list --discovery` |
-| See incoming pairing offers on this host | `orca system list --pending` |
+| Start a brand-new mesh (one-time, on the "first" host) | `orca mesh init` |
+| See what's on the network | `orca mesh discover` |
+| See incoming pairing offers on this host | `orca mesh pending` |
 | Accept an offer | `orca systems accept create --id <this-id> --code <6-char-code>` |
 | List mesh members | `orca systems list` |
 | Promote a member to secure (run on a secure member) | `orca systems patch --id <system-id> --tier secure` |
-| Verify a peer end-to-end | `orca system health --id <system-id>` |
+| Verify a peer end-to-end | `orca systems get --id <system-id>` |
 | Show cert expiry / rotation status | no v1 operation yet ([gap](dev/api-cutover-gaps/storage.md#systemcertslist)) |
-| Rotate the mesh CA (with overlap) | `orca system mesh update --action recover [--overlap-days 14]` |
-| Leave the mesh (keep local data) | `orca system mesh delete --action leave` |
-| Leave + wipe stored secrets | `orca system mesh delete --action leave --wipe-secrets` |
-| Leave + factory-reset (everything but binary + bootstrap identity) | `orca system mesh delete --action leave --wipe-all` |
+| Rotate the mesh CA (with overlap) | `orca mesh ca-rotate [--overlap-days 14]` |
+| Leave the mesh (keep local data) | `orca mesh leave` |
+| Leave + wipe stored secrets | `orca mesh leave --wipe-secrets` |
+| Leave + factory-reset (everything but binary + bootstrap identity) | `orca mesh leave --wipe-all` |
 
 A `<system-id>` is the system's UUID, never its hostname or address. Look one
 up in the `id` column of `orca systems list`. To run a verb with no id argument on another system, address the call with the
@@ -62,7 +62,7 @@ The fast path is fully automatic on a shared LAN.
    client cert). The offer carries the mesh CA cert, the mesh id, and the
    hash of a 6-character pairing code. The inviter prints the code in its
    daemon log so the user can read it on screen.
-3. **On the joiner, `orca system list --pending`** shows the offer.
+3. **On the joiner, `orca mesh pending`** shows the offer.
 4. **`orca systems accept create --id <this-id> --code <code>`** dials the inviter (TLS pinned to the
    inviter's bootstrap pubkey from the offer), sends two CSRs (client +
    server) plus the raw code, and receives signed certs back. The joiner
@@ -71,7 +71,7 @@ The fast path is fully automatic on a shared LAN.
 
 After this:
 
-* `orca system health --id <inviter-id>` should succeed both directions
+* `orca systems get --id <inviter-id>` should succeed both directions
   (`orca systems list` shows the inviter's `id`).
 * `orca systems list` on both hosts shows the other.
 * The joiner is **insecure** until a secure member promotes it with
@@ -211,7 +211,7 @@ replicated copy can never change or delete an existing row.
 If the mesh refuses a member (for example, it lost its bootstrap key, or a
 binding change shut it out):
 
-1. On a CA holder, run `orca system mesh delete --action forget --id <member>`.
+1. Forget `<member>` on every member. This has no v1 action yet; see [the gap list](dev/api-cutover-gaps/system.md#systemmeshdelete).
 2. On the same holder, run `orca systems join_token create --id <holder-id>`.
 3. On the locked-out member, run
    `orca systems rejoin create --id <this-id> --addr <holder> --token <token>`.
@@ -244,16 +244,16 @@ nonce with the mesh CA key; a bare "has key" reply is not enough. A grant must
 be relayed by the secure member that issued it. Rotating the mesh CA
 invalidates every grant still in flight, since grants are verified against the
 current CA cert; re-run `promote` after a rotation.
-`orca system join --action init` makes the first host secure.
+`orca mesh init` makes the first host secure.
 
 ## Leaving the mesh
 
 Three flavors, in increasing destructiveness:
 
 ```
-orca system mesh delete --action leave                  # notify peers, drop mesh PKI + mesh tables
-orca system mesh delete --action leave --wipe-secrets   # above + TRUNCATE secrets
-orca system mesh delete --action leave --wipe-all       # above + plugin_data, oauth_tokens,
+orca mesh leave                  # notify peers, drop mesh PKI + mesh tables
+orca mesh leave --wipe-secrets   # above + TRUNCATE secrets
+orca mesh leave --wipe-all       # above + plugin_data, oauth_tokens,
                                 # plugin_credentials, profile_credentials
 ```
 
@@ -412,7 +412,7 @@ clock skew across the mesh.
 ### Mesh CA (manual, with overlap)
 
 ```
-orca system mesh update --action recover [--overlap-days 14]
+orca mesh ca-rotate [--overlap-days 14]
 ```
 
 This is a more deliberate operation. It:
@@ -599,7 +599,7 @@ addresses; `api` there is the first non-tailnet endpoint.
 
 ### Neighbours
 
-`orca system mesh neighbour list` (REST `system.mesh.neighbour.list`, MCP the
+`orca workloads list --member false` (REST `/v1/workloads`, MCP the
 same tool) lists the orca instances this host sees over mDNS that are not in
 its mesh:
 
@@ -643,7 +643,7 @@ work ends; concurrent work for one member shares one wake.
 
 ## Troubleshooting
 
-**`system list --pending` is empty even though I started the daemon.**
+**`mesh pending` is empty even though I started the daemon.**
 Verify the daemon log says `[mesh] mDNS responder + discoverer up` and
 `[mesh] auto-offer scheduler armed`. If mDNS is blocked on your LAN
 (some "guest" VLANs do this), use `orca systems offer create --id <candidate-id>` from a
@@ -653,10 +653,10 @@ secure peer.
 * Code typo? Codes are case-sensitive and use Crockford-style
   base32 (no I/L/O/U).
 * Code expired? Default TTL is 10 minutes; rerun the discovery cycle
-  by toggling state with `system list --discovery`. (A new offer will be pushed on
+  by toggling state with `mesh discover`. (A new offer will be pushed on
   the next scheduler tick.)
 * Inviter restarted? A daemon restart drops in-memory offer state but
-  not DB rows; check `system list --pending` is still showing the offer.
+  not DB rows; check `mesh pending` is still showing the offer.
 
 **pairing succeeds but `system health --id <id>` fails.**
 Almost always a clock skew issue — the certs have `not_before` set to

@@ -101,7 +101,7 @@ Verify the service user came up:
 ```sh
 ssh "orca@$HOST" 'whoami'
 ssh "orca@$HOST" '~/.local/bin/orca --version'
-ssh "orca@$HOST" '~/.local/bin/orca system detail'   # version, uptime, pending_restart
+ssh "orca@$HOST" '~/.local/bin/orca systems status list --id <its-id>'   # version, uptime, pending_restart
 ```
 
 ### Privileged helper
@@ -118,10 +118,10 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   and no sudoers grant there.
 - **The helper must be installed.** If `/usr/local/libexec/orca/orca` is
   missing, every privileged op fails with an error naming it. orca never falls
-  back to the running binary. Fix: install the helper, then re-run `sudo orca system install --service-user <user>`, which rewrites the sudoers drop-in.
+  back to the running binary. Fix: install the helper, then run `sudo orca systems repair create --id <this-id> --kind privilege --reason "<why>"`, which rewrites the sudoers drop-in.
 - **The helper must be trusted.** The seam elevates only an absolute path that
   is a real file, not a symlink, and that file and every parent directory must
-  be owned by root and not writable by group or other. `orca system install`, the sudoers
+  be owned by root and not writable by group or other. `systems/{id}/repair`, the sudoers
   drift check and the seam all use the same check, so they cannot disagree.
   `sudo` itself comes from a fixed list (`/usr/bin/sudo`, `/bin/sudo`,
   `/usr/local/bin/sudo`), never from `PATH`, and must pass the same check.
@@ -130,7 +130,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
   filesystem lives in RAM and is rebuilt at every boot, so orca keeps the
   helper and the drop-in on the flash drive
   (`/boot/config/plugins/orca/`) and reinstalls both at boot from a
-  marked block in `/boot/config/go`; `orca system install` rewrites all three.
+  marked block in `/boot/config/go`; `systems/{id}/repair` rewrites all three.
 - **Every call has a timeout, on both sides.** The root helper stops itself at
   its own limit; the caller waits a little longer. If the caller's limit fires,
   it sends SIGTERM (which sudo relays to the helper), waits 10 s, then sends
@@ -171,7 +171,7 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
 - **Workstation power grants.** A member is a workstation only when root lists
   `workstation` in `/etc/orca/member-classes` (root-owned, not group- or
   world-writable, one class per line) and logind's `seat0` reports
-  `CAN_GRAPHICAL=1`. On a workstation, `orca system install --service-user <user>` grants
+  `CAN_GRAPHICAL=1`. On a workstation, `systems/{id}/repair` with `kind=privilege` grants
   the service user exactly what wake-on-LAN and idle sleep need. On any other
   member, it removes the polkit rule, the helper and the sudoers line.
   - `/etc/polkit-1/rules.d/50-orca-power.rules` answers `yes` for the service
@@ -194,12 +194,12 @@ those subcommands, nothing else. The checks below only make mistakes fail loud.
     ```sh
     sha256sum -c orca-wol-<version>-<target>.sha256
     sudo install -D -m 0750 -o root -g root orca-wol-<version>-<target> /usr/local/libexec/orca-wol
-    sudo orca system install --service-user <user>
+    sudo orca systems repair create --id <this-id> --kind privilege --reason "<why>"
     ```
 
-    Install then sets the group to the service user's, mode `0750`, and the
+    The repair then sets the group to the service user's, mode `0750`, and the
     file capability `cap_net_admin+ep` and nothing else. Without the helper,
-    Install says `orca-wol not installed: wake-on-LAN
+    The repair says `orca-wol not installed: wake-on-LAN
     must be armed manually (ethtool -s <iface> wol g)`. The helper takes
     exactly `arm <iface>`, where the interface must be a wired NIC in
     `/sys/class/net`, and sets magic-packet wake-on-LAN. The daemon runs it
@@ -219,8 +219,8 @@ automatic; the full model, security anchors, and manual fallback live in
 [`mesh.md`](mesh.md). The short version:
 
 ```sh
-orca system list --discovery                 # see candidates + members on the segment
-orca system list --pending                  # (on the joiner) shows an incoming offer + its code
+orca mesh discover                 # see candidates + members on the segment
+orca mesh pending                  # (on the joiner) shows an incoming offer + its code
 orca systems accept create --id <this-id> --code <6-char-code>     # (on the joiner) completes pairing
 ```
 
@@ -234,7 +234,7 @@ joiner is **insecure** (holds only its own plugins' secrets) until a secure memb
 ## Verify a fully onboarded host
 
 ```sh
-ssh "orca@$HOST" '~/.local/bin/orca system detail'   # reports the running version
+ssh "orca@$HOST" '~/.local/bin/orca systems status list --id <its-id>'   # reports the running version
 curl -sS "http://$HOST:12000/api/health"             # {"ok":true}
 orca systems list                                        # the new host appears, healthy
 ```
