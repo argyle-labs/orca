@@ -149,6 +149,8 @@ pub enum CollectionKind {
     Series,
     #[orca(description = "An explicitly ordered reading/viewing order.")]
     Readlist,
+    #[orca(description = "A listening/viewing playlist; with a `rule` the server fills it.")]
+    Playlist,
 }
 
 #[orca_macros::object(
@@ -169,6 +171,11 @@ pub struct Collection {
         description = "Ordered members, by identity (never by backend-local item id — order and membership are identity-keyed so they survive a re-scan / re-match)."
     )]
     pub items: Vec<MediaIdentity>,
+    #[orca(
+        default,
+        description = "Server-side filter that picks members itself (a smart playlist or collection), in the backend's own rule syntax. `items` is ignored while set."
+    )]
+    pub rule: Option<String>,
 }
 
 #[orca_macros::object(
@@ -238,6 +245,35 @@ pub struct CollectionQuery {
 )]
 pub struct CollectionSet {
     pub collection: Collection,
+    #[orca(default)]
+    pub dry_run: bool,
+}
+
+#[orca_macros::object(
+    aliases = snake,
+    eq,
+    description = "Args for [`crate::MediaBackend::collection_delete`].",
+)]
+pub struct CollectionDelete {
+    #[orca(description = "Backend-local collection id.")]
+    pub id: String,
+    #[orca(default)]
+    pub dry_run: bool,
+}
+
+#[orca_macros::object(
+    aliases = snake,
+    eq,
+    description = "Args for [`crate::MediaBackend::grab`]: hand one release from [`crate::MediaBackend::release_search`] to a download client.",
+)]
+pub struct GrabRequest {
+    pub identity: MediaIdentity,
+    pub release: ReleaseRef,
+    #[orca(
+        default,
+        description = "Download client by name; omit for the backend's default."
+    )]
+    pub download_client: Option<String>,
     #[orca(default)]
     pub dry_run: bool,
 }
@@ -711,6 +747,7 @@ mod tests {
                 name: "s".into(),
                 kind: CollectionKind::Series,
                 items: vec![],
+                rule: None,
             })
         }
         async fn collection_set(&self, _c: &Collection) -> Result<MediaMutation, MediaError> {
