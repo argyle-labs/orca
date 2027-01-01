@@ -64,7 +64,7 @@ pub const DEFAULT_SCOPES: [Scope; 2] = [
     },
     Scope {
         verb: GrantVerb::Read,
-        resource: Grantable::Titles,
+        resource: Grantable::Systems,
     },
 ];
 
@@ -157,4 +157,51 @@ pub fn allows(scopes: &[Scope], resource: Grantable, verb: GrantVerb) -> bool {
     scopes
         .iter()
         .any(|s| s.resource == resource && s.verb == verb)
+}
+
+pub fn ensure_watchable(scopes: &[Scope]) -> Result<(), OrcaError> {
+    match scopes.iter().find(|s| {
+        s.verb == GrantVerb::Read
+            && !plugin_toolkit::tool_registry::federation::watched(s.resource.as_str())
+    }) {
+        Some(s) => Err(OrcaError::invalid(format!(
+            "`{}` publishes no watch, so it cannot be granted for reading",
+            s.resource.as_str()
+        ))
+        .with_code("federation.unwatched")),
+        None => Ok(()),
+    }
+}
+
+#[orca::object(
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "A write sent to a row's home mesh."
+)]
+pub enum HomeVerb {
+    Create,
+    Patch,
+    Delete,
+}
+
+impl HomeVerb {
+    #[must_use]
+    pub const fn from_method(method: Method) -> Option<Self> {
+        match method {
+            Method::Create => Some(Self::Create),
+            Method::Patch => Some(Self::Patch),
+            Method::Delete => Some(Self::Delete),
+            Method::List | Method::Get | Method::BulkPatch => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn method(self) -> Method {
+        match self {
+            Self::Create => Method::Create,
+            Self::Patch => Method::Patch,
+            Self::Delete => Method::Delete,
+        }
+    }
 }

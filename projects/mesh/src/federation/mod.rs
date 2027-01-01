@@ -77,6 +77,7 @@ pub fn install() {
                     .map(|r| unified::remote_values(r, mesh))
                     .unwrap_or_default()
             },
+            forward: wire::forward,
         },
     );
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {

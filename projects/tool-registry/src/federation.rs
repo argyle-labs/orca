@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::marker::PhantomData;
 use std::sync::OnceLock;
 
@@ -5,8 +6,12 @@ use anyhow::Result;
 use async_trait::async_trait;
 use contract::api::ListQuery;
 use contract::paging::{Page, PageParams};
-use contract::resource::{Method, Query, Resource, ResourceStore, Sortable};
+use contract::resource::{
+    ChangeOp, ChangeSignal, Method, Query, Resource, ResourceStore, Sortable, Watchable,
+};
 use contract::{OrcaError, OrcaTool, OrcaToolDef, ToolCtx};
+use futures::SinkExt;
+use futures::channel::mpsc;
 use serde_json::Value;
 use utils::BoxFuture;
 
@@ -19,7 +24,11 @@ pub struct FederationSource {
     pub local_mesh: fn() -> Option<String>,
     pub readable: fn(&'static str) -> Vec<String>,
     pub rows: fn(&'static str, &str) -> Vec<Value>,
+    pub forward: Forward,
 }
+
+pub type Forward =
+    fn(String, &'static str, Method, String, Value) -> BoxFuture<'static, Result<Value>>;
 
 static SOURCE: OnceLock<FederationSource> = OnceLock::new();
 
@@ -174,12 +183,22 @@ pub async fn list<R: Resource>(
     Ok(Page::keyset(items, next.map(|c| c.encode()), None))
 }
 
-pub type Snapshot = for<'a> fn(&'a ToolCtx) -> BoxFuture<'a, Result<Vec<(String, Value)>>>;
+#[derive(Debug, Clone, PartialEq)]
+pub struct RowChange {
+    pub id: String,
+    pub op: ChangeOp,
+    pub value: Option<Value>,
+}
+
+pub type RowSender = mpsc::Sender<RowChange>;
+pub type WatchRows = fn(ToolCtx, RowSender) -> BoxFuture<'static, Result<()>>;
+pub type CallHome = fn(Method, Value, ToolCtx) -> BoxFuture<'static, Result<Value>>;
 
 #[derive(Debug, Clone, Copy)]
 pub struct FederatedResource {
     pub name: &'static str,
-    pub snapshot: Snapshot,
+    pub watch: Option<WatchRows>,
+    pub call: CallHome,
 }
 
 inventory::collect!(FederatedResource);
@@ -191,27 +210,192 @@ pub fn federated(name: &str) -> Option<&'static FederatedResource> {
         .find(|r| r.name == name)
 }
 
-pub fn snapshot<R: Resource>(ctx: &ToolCtx) -> BoxFuture<'_, Result<Vec<(String, Value)>>> {
+#[must_use]
+pub fn watched(name: &str) -> bool {
+    federated(name).is_some_and(|r| r.watch.is_some())
+}
+
+#[must_use]
+pub fn diff(
+    seen: &mut BTreeMap<String, String>,
+    rows: Vec<(String, Value)>,
+    reset: bool,
+) -> Vec<RowChange> {
+    let mut out = Vec::new();
+    if reset {
+        seen.clear();
+        out.push(RowChange {
+            id: String::new(),
+            op: ChangeOp::Resync,
+            value: None,
+        });
+    }
+    let mut present = BTreeSet::new();
+    for (id, value) in rows {
+        let text = value.to_string();
+        if seen.get(&id) != Some(&text) {
+            seen.insert(id.clone(), text);
+            out.push(RowChange {
+                id: id.clone(),
+                op: ChangeOp::Upsert,
+                value: Some(value),
+            });
+        }
+        present.insert(id);
+    }
+    let gone: Vec<String> = seen
+        .keys()
+        .filter(|id| !present.contains(*id))
+        .cloned()
+        .collect();
+    for id in gone {
+        seen.remove(&id);
+        out.push(RowChange {
+            id,
+            op: ChangeOp::Delete,
+            value: None,
+        });
+    }
+    out
+}
+
+async fn rows<R: Resource>(ctx: &ToolCtx) -> Result<Vec<(String, Value)>> {
+    let (items, _) = <R::Store as ResourceStore<R::Item>>::all(ctx).await?;
+    items
+        .iter()
+        .map(|item| {
+            Ok((
+                <R::SortKey as Sortable<R::Item>>::id_of(item),
+                serde_json::to_value(item)?,
+            ))
+        })
+        .collect()
+}
+
+pub fn watch<R: Watchable>(ctx: ToolCtx, mut out: RowSender) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move {
-        let (items, _) = <R::Store as ResourceStore<R::Item>>::all(ctx).await?;
-        items
-            .iter()
-            .map(|item| {
-                Ok((
-                    <R::SortKey as Sortable<R::Item>>::id_of(item),
-                    serde_json::to_value(item)?,
+        let mut feed = R::changes();
+        let mut seen = BTreeMap::new();
+        let mut reset = true;
+        loop {
+            for change in diff(&mut seen, rows::<R>(&ctx).await?, reset) {
+                if out.send(change).await.is_err() {
+                    return Ok(());
+                }
+            }
+            reset = match feed.next().await {
+                ChangeSignal::Changed => false,
+                ChangeSignal::Lagged => true,
+                ChangeSignal::Closed => return Ok(()),
+            };
+        }
+    })
+}
+
+pub fn call<R: Resource>(
+    method: Method,
+    args: Value,
+    ctx: ToolCtx,
+) -> BoxFuture<'static, Result<Value>> {
+    Box::pin(async move {
+        R::require(method)?;
+        Ok(match method {
+            Method::Create => {
+                serde_json::to_value(R::create(serde_json::from_value(args)?, &ctx).await?)?
+            }
+            Method::Patch => {
+                let args: crate::resource::PatchArgs<R::Key, R::Changes> =
+                    serde_json::from_value(args)?;
+                serde_json::to_value(R::patch(args.key, args.changes, &ctx).await?)?
+            }
+            Method::Delete => {
+                serde_json::to_value(R::delete(serde_json::from_value(args)?, &ctx).await?)?
+            }
+            Method::List | Method::Get | Method::BulkPatch => {
+                return Err(OrcaError::invalid(format!(
+                    "{} {} does not go to a home mesh",
+                    R::NAME,
+                    method.verb()
                 ))
-            })
-            .collect()
+                .into());
+            }
+        })
     })
 }
 
 #[must_use]
-pub const fn registration<R: Resource>() -> FederatedResource {
+pub const fn registration<R: Resource>(watch: Option<WatchRows>) -> FederatedResource {
     FederatedResource {
         name: R::NAME,
-        snapshot: snapshot::<R>,
+        watch,
+        call: call::<R>,
     }
+}
+
+#[orca_macros::object(
+    args,
+    description = "A write, sent to the row's home mesh when `mesh` names another mesh."
+)]
+#[schemars(rename = "Homed_for_{A}")]
+pub struct HomedArgs<A: clap::Args> {
+    #[command(flatten)]
+    #[orca(flatten)]
+    pub args: A,
+    #[arg(long)]
+    #[orca(optional, description = "The row's home mesh; this mesh when absent.")]
+    pub mesh: Option<String>,
+}
+
+#[derive(Debug)]
+pub struct Homed<T>(PhantomData<fn() -> T>);
+
+impl<T: ResourceTool> OrcaToolDef for Homed<T>
+where
+    T::Args: clap::Args,
+{
+    const ID: &'static str = T::ID;
+    const NAME: &'static str = T::NAME;
+    const DESCRIPTION: &'static str = T::DESCRIPTION;
+    const REQUIRED_ROLE: &'static str = T::REQUIRED_ROLE;
+    const REQUIRES_SECOND_FACTOR: bool = T::REQUIRES_SECOND_FACTOR;
+    const DRY_RUN_AWARE: bool = T::DRY_RUN_AWARE;
+    const RISK: contract::Risk = T::RISK;
+    type Args = HomedArgs<T::Args>;
+    type Output = T::Output;
+}
+
+#[async_trait]
+impl<T: ResourceTool> OrcaTool for Homed<T>
+where
+    T::Args: clap::Args,
+{
+    async fn run(args: Self::Args, ctx: &ToolCtx) -> Result<Self::Output> {
+        let Some(home) = args.mesh.filter(|m| *m != local_mesh()) else {
+            return T::run(args.args, ctx).await;
+        };
+        let forward = SOURCE.get().map(|s| s.forward).ok_or_else(|| {
+            OrcaError::unavailable("this mesh has no federation").with_code("federation.not_linked")
+        })?;
+        let user = ctx.caller().map(|c| c.user_id).unwrap_or_default();
+        let name = <T::Of as contract::resource::ResourceDecl>::NAME;
+        let reply = forward(
+            home,
+            name,
+            T::METHOD,
+            user,
+            serde_json::to_value(&args.args)?,
+        )
+        .await?;
+        Ok(serde_json::from_value(reply)?)
+    }
+}
+
+impl<T: ResourceTool> ResourceTool for Homed<T>
+where
+    T::Args: clap::Args,
+{
+    type Of = T::Of;
+    const METHOD: Method = T::METHOD;
 }
 
 #[derive(Debug)]

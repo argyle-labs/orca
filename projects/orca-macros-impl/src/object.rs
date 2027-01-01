@@ -122,8 +122,11 @@ impl ObjectAttr {
         self.verbs
             .iter()
             .map(|verb| {
-                if self.federated && verb == "list" {
-                    Ident::new("federated_list", verb.span())
+                let homed = ["list", "create", "patch", "delete"]
+                    .iter()
+                    .any(|v| verb == v);
+                if self.federated && homed {
+                    format_ident!("federated_{verb}")
                 } else {
                     verb.clone()
                 }
@@ -254,9 +257,22 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
             }
         },
     );
+    let federated = attr.federated.then(|| {
+        let watch = if watch.is_empty() {
+            quote!(None)
+        } else {
+            quote!(Some(#registry::federation::watch::<#ty>))
+        };
+        quote! {
+            #registry::inventory::submit! {
+                #registry::federation::registration::<#ty>(#watch)
+            }
+        }
+    });
     quote! {
         #declared
         #watched
+        #federated
         #(#subs)*
     }
 }

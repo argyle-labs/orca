@@ -5,57 +5,26 @@ use std::time::Duration;
 use anyhow::Result;
 use contract::CallerIdentity;
 use contract::resource::{ChangeOp, Method};
+use futures::StreamExt;
+use futures::channel::mpsc;
 use plugin_toolkit::tool_registry::federation::federated;
 use serde_json::Value;
 
 use super::link::{FederatedIdentity, Link, LinkState, TrustAnchor};
 use super::registry;
 use super::scope::{GrantVerb, Grantable};
-use super::unified::{CACHE, MAX_ROWS_PER_MESH};
+use super::unified::CACHE;
 use super::wire::{self, Frame};
 
 pub const LEASE_SECS: i64 = 60;
 pub const RENEW_EVERY: Duration = Duration::from_secs(20);
-pub const REFRESH_EVERY: Duration = Duration::from_secs(5);
+pub const LEASE_CHECK: Duration = Duration::from_secs(10);
+pub const WATCH_BUFFER: usize = 256;
 pub const WATCH_USER: &str = "watch";
 
 type Lease = (String, Grantable);
 
 static SERVING: LazyLock<Mutex<BTreeMap<Lease, i64>>> = LazyLock::new(Mutex::default);
-
-pub type Changed = (String, ChangeOp, Option<Value>);
-
-#[must_use]
-pub fn diff(
-    seen: &mut BTreeMap<String, String>,
-    rows: Vec<(String, Value)>,
-    reset: bool,
-) -> Vec<Changed> {
-    let mut out = Vec::new();
-    if reset {
-        seen.clear();
-        out.push((String::new(), ChangeOp::Resync, None));
-    }
-    let mut present = BTreeMap::new();
-    for (id, value) in rows.into_iter().take(MAX_ROWS_PER_MESH) {
-        let text = value.to_string();
-        if seen.get(&id) != Some(&text) {
-            seen.insert(id.clone(), text);
-            out.push((id.clone(), ChangeOp::Upsert, Some(value)));
-        }
-        present.insert(id, ());
-    }
-    let gone: Vec<String> = seen
-        .keys()
-        .filter(|id| !present.contains_key(*id))
-        .cloned()
-        .collect();
-    for id in gone {
-        seen.remove(&id);
-        out.push((id, ChangeOp::Delete, None));
-    }
-    out
-}
 
 pub fn apply(mesh: &str, resource: Grantable, id: &str, op: ChangeOp, value: Option<Value>) {
     if let Ok(mut cache) = CACHE.write() {
@@ -89,6 +58,10 @@ pub fn serve(link: &Link, resource: Grantable) -> Result<()> {
         user_id: WATCH_USER.to_owned(),
     };
     let caller = link.authorize(&who, resource.as_str(), Method::List)?;
+    super::scope::ensure_watchable(&[super::scope::Scope {
+        verb: GrantVerb::Read,
+        resource,
+    }])?;
     let lease = (link.id.clone(), resource);
     let now = utils::time::now_secs_since_epoch();
     let renewed = SERVING
@@ -104,33 +77,31 @@ pub fn serve(link: &Link, resource: Grantable) -> Result<()> {
 
 async fn serve_watch(lease: Lease, to: TrustAnchor, caller: CallerIdentity) {
     let (link_id, resource) = lease.clone();
-    let (Some(source), Some(base)) = (
-        federated(resource.as_str()),
-        crate::dispatcher::installed_ctx(),
-    ) else {
+    let watch = federated(resource.as_str()).and_then(|r| r.watch);
+    let (Some(watch), Some(base)) = (watch, crate::dispatcher::installed_ctx()) else {
         return;
     };
-    let ctx = (*base).clone().with_auth(caller);
-    let mut seen = BTreeMap::new();
-    let mut reset = true;
-    while leased(&lease, utils::time::now_secs_since_epoch()) && still_active(&link_id) {
-        if let Ok(rows) = (source.snapshot)(&ctx).await {
-            for (id, op, value) in diff(&mut seen, rows, reset) {
+    let (tx, mut rx) = mpsc::channel(WATCH_BUFFER);
+    let producer = tokio::spawn(watch((*base).clone().with_auth(caller), tx));
+    while still_active(&link_id) && leased(&lease, utils::time::now_secs_since_epoch()) {
+        match tokio::time::timeout(LEASE_CHECK, rx.next()).await {
+            Ok(Some(change)) => {
                 let frame = Frame::Change {
                     link_id: link_id.clone(),
                     resource,
-                    id,
-                    op,
-                    value,
+                    id: change.id,
+                    op: change.op,
+                    value: change.value,
                 };
-                reset = wire::send(&to, frame).await.is_err();
-                if reset {
+                if wire::send(&to, frame).await.is_err() {
                     break;
                 }
             }
+            Ok(None) => break,
+            Err(_) => {}
         }
-        tokio::time::sleep(REFRESH_EVERY).await;
     }
+    producer.abort();
     if let Ok(mut serving) = SERVING.lock() {
         serving.remove(&lease);
     }

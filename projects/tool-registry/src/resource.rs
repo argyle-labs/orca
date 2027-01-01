@@ -1406,9 +1406,16 @@ macro_rules! __orca_resource {
     };
     (@register $kind:ident $ty:ty, $name:literal, federated_list) => {
         $crate::__orca_resource!(@submit $ty, FederatedListTool, concat!("/v1/", $name), false);
-        $crate::inventory::submit! {
-            $crate::federation::registration::<$ty>()
-        }
+    };
+    (@register $kind:ident $ty:ty, $name:literal, federated_create) => {
+        $crate::__orca_resource!(@submit_homed $ty, CreateTool, concat!("/v1/", $name), false);
+    };
+    (@register collection $ty:ty, $name:literal, federated_patch) => {
+        $crate::__orca_resource!(@submit_homed $ty, PatchTool, concat!("/v1/", $name, "/{id}"), true);
+        $crate::__orca_resource!(@submit $ty, BulkPatchTool, concat!("/v1/", $name), false);
+    };
+    (@register $kind:ident $ty:ty, $name:literal, federated_delete) => {
+        $crate::__orca_resource!(@submit_homed $ty, DeleteTool, $crate::__orca_resource!(@path $kind $name), $crate::__orca_resource!(@item $kind));
     };
     (@register $kind:ident $ty:ty, $name:literal, create) => {
         $crate::__orca_resource!(@submit $ty, CreateTool, concat!("/v1/", $name), false);
@@ -1426,6 +1433,17 @@ macro_rules! __orca_resource {
     (@register $kind:ident $ty:ty, $name:literal, delete) => {
         $crate::__orca_resource!(@submit $ty, DeleteTool, $crate::__orca_resource!(@path $kind $name), $crate::__orca_resource!(@item $kind));
     };
+    (@submit_homed $ty:ty, $tool:ident, $path:expr, $item:expr) => {
+        $crate::inventory::submit! {
+            $crate::ToolRegistration::of::<$crate::federation::Homed<$crate::resource::$tool<$ty>>>()
+        }
+        $crate::inventory::submit! {
+            $crate::resource::cli_op::<$crate::federation::Homed<$crate::resource::$tool<$ty>>>()
+        }
+        $crate::inventory::submit! {
+            $crate::resource::rest_route::<$crate::federation::Homed<$crate::resource::$tool<$ty>>>($path, $item)
+        }
+    };
     (@submit $ty:ty, $tool:ident, $path:expr, $item:expr) => {
         $crate::inventory::submit! {
             $crate::ToolRegistration::of::<$crate::resource::$tool<$ty>>()
@@ -1439,6 +1457,9 @@ macro_rules! __orca_resource {
     };
     (@method list) => { $crate::contract::resource::Method::List };
     (@method federated_list) => { $crate::contract::resource::Method::List };
+    (@method federated_create) => { $crate::contract::resource::Method::Create };
+    (@method federated_patch) => { $crate::contract::resource::Method::Patch };
+    (@method federated_delete) => { $crate::contract::resource::Method::Delete };
     (@method get) => { $crate::contract::resource::Method::Get };
     (@method create) => { $crate::contract::resource::Method::Create };
     (@method patch) => { $crate::contract::resource::Method::Patch };
@@ -1669,9 +1690,25 @@ mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn a_federated_list_tags_rows_with_their_mesh_and_filters_by_mesh() {
-        crate::federation::set_source(crate::federation::FederationSource {
+    fn forward_stub(
+        mesh: String,
+        resource: &'static str,
+        method: Method,
+        user: String,
+        _args: serde_json::Value,
+    ) -> BoxFuture<'static, Result<serde_json::Value>> {
+        Box::pin(async move {
+            if mesh != "b" || resource != "bulb" || method != Method::Patch {
+                return Err(OrcaError::forbidden("not granted").into());
+            }
+            Ok(serde_json::to_value(Mutation::Applied {
+                value: Lamp { id: user, on: true },
+            })?)
+        })
+    }
+
+    fn federation_source() -> crate::federation::FederationSource {
+        crate::federation::FederationSource {
             local_mesh: || Some("a".to_owned()),
             readable: |_| vec!["b".to_owned()],
             rows: |_, mesh| {
@@ -1681,7 +1718,77 @@ mod tests {
                     Vec::new()
                 }
             },
+            forward: forward_stub,
+        }
+    }
+
+    fn homed_patch(mesh: &str) -> crate::federation::HomedArgs<PatchArgs<LampKey, LampChanges>> {
+        crate::federation::HomedArgs {
+            args: PatchArgs {
+                key: LampKey {
+                    id: "r1".to_owned(),
+                },
+                changes: LampChanges {
+                    on: Some(true),
+                    fail: None,
+                    pin: None,
+                },
+            },
+            mesh: Some(mesh.to_owned()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_write_to_another_mesh_goes_to_its_home_mesh() {
+        crate::federation::set_source(federation_source());
+        let ctx = crate::test_ctx().with_auth(contract::CallerIdentity {
+            user_id: "u1".to_owned(),
+            username: "u1".to_owned(),
+            role: "admin".to_owned(),
+            can_mutate: true,
         });
+        type Homed = crate::federation::Homed<PatchTool<Bulb>>;
+        let applied = <Homed as OrcaTool>::run(homed_patch("b"), &ctx)
+            .await
+            .unwrap();
+        assert!(matches!(&applied, Mutation::Applied { value } if value.id == "u1"));
+        assert!(
+            <Homed as OrcaTool>::run(homed_patch("c"), &ctx)
+                .await
+                .is_err()
+        );
+        let local = <Homed as OrcaTool>::run(homed_patch("a"), &ctx)
+            .await
+            .unwrap_err();
+        assert!(local.to_string().contains("patch"), "{local}");
+    }
+
+    #[test]
+    fn a_watch_diff_sends_a_resync_then_only_changes() {
+        use contract::resource::ChangeOp;
+        let mut seen = std::collections::BTreeMap::new();
+        let rows = |v: u8| vec![("w1".to_owned(), serde_json::json!({ "v": v }))];
+        let ops = |changes: Vec<crate::federation::RowChange>| {
+            changes.into_iter().map(|c| c.op).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            ops(crate::federation::diff(&mut seen, rows(1), true)),
+            [ChangeOp::Resync, ChangeOp::Upsert]
+        );
+        assert!(crate::federation::diff(&mut seen, rows(1), false).is_empty());
+        assert_eq!(
+            ops(crate::federation::diff(&mut seen, rows(2), false)),
+            [ChangeOp::Upsert]
+        );
+        assert_eq!(
+            ops(crate::federation::diff(&mut seen, Vec::new(), false)),
+            [ChangeOp::Delete]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_federated_list_tags_rows_with_their_mesh_and_filters_by_mesh() {
+        crate::federation::set_source(federation_source());
         let ctx = crate::test_ctx();
         let all = crate::federation::list::<Bulb>(federated_query(None), &ctx)
             .await

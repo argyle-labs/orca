@@ -13,3 +13,4 @@ Per-domain records of legacy tools and their v1 replacements: [auth](auth.md), [
 | `POST /v1/meshes/{id}/invite` | built |
 | `GET /v1/meshes/{id}/grants` | built |
 | `GET /v1/{workloads,titles,shares,systems}?mesh=` (rows tagged `mesh`) | built |
+| `POST`/`PATCH`/`DELETE /v1/{workloads,titles,shares,systems}` with `mesh` (routed to the home mesh) | built |

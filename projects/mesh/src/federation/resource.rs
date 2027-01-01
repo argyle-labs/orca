@@ -197,6 +197,7 @@ fn sign_and_send(
     mesh_id: &str,
     scopes: Vec<Scope>,
 ) -> Result<(super::link::TrustAnchor, Frame)> {
+    super::scope::ensure_watchable(&scopes)?;
     let key = super::signing_key()?;
     let link = reg.get_mut(&link_of(reg, mesh_id)?)?;
     link.approve(scopes, &key)?;

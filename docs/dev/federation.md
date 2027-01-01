@@ -14,7 +14,8 @@ Two meshes link and show up as one combined experience, while each stays its own
 ## Grants
 
 - A grant is a list of `verb:resource` scopes: `read`, `use` or `call` on `workloads`, `titles`, `shares`, `systems` or `backups`.
-- The default is `read:workloads` and `read:titles`.
+- The default is `read:workloads` and `read:systems`.
+- A `read` grant needs a resource that declares `watch`; `titles` and `shares` have none yet, so reading them is refused with `federation.unwatched`.
 - `PATCH /v1/meshes/{id} {granted}` re-signs the grant with new scopes; the old grant row is revoked.
 - `meshes` create, patch and delete and the invite action require step-up: `verbs(create(step_up), patch(step_up), delete(step_up))`. Any resource verb takes `step_up` and `second_factor` the same way.
 - `GET /v1/meshes/{id}/grants` lists both directions.
@@ -36,9 +37,9 @@ Federated peers use the same hardened mesh transport. The remote CA is an extra 
 Data stays where it lives. The other mesh reads it through grants, answered from `unified::CACHE`. No request fans out live.
 
 - **Unified lists.** `#[orca::object(..., federated)]` serves the list as `FederatedListTool`: an optional `mesh` filter, and every row tagged `mesh`. Pages walk this mesh first, then each readable linked mesh, under one cursor. `workloads`, `titles`, `shares` and `systems` are federated.
-- **Cache fill.** Every 20 seconds each active link renews a `watch` frame for each granted `read:` resource. The granting side checks the grant, then snapshots the resource as the federated identity every 5 seconds and sends `change` frames. A lease ends the watch after 60 seconds without renewal; a failed send resyncs.
+- **Cache fill.** Every 20 seconds each active link renews a `watch` frame for each granted `read:` resource. The granting side checks the grant, then subscribes to the resource's own change feed as the federated identity and forwards a resync, then each change, as `change` frames. Nothing polls. A 60-second lease ends the watch without renewal; a failed send ends it and the next renewal resyncs.
 - **Bounds.** Each mesh and resource holds at most 10,000 rows. Revoking, or a link leaving `active`, drops that mesh's rows.
-- **Writes.** Rows keep their home mesh. A write runs on the home mesh only, as the federated identity, and only under a `call` grant.
+- **Writes.** A federated resource's create, patch and delete take an optional `mesh`. When it names another mesh, the write goes there as a `call` frame, only if this mesh holds a `call` grant. The home mesh checks the grant with `federation::authorize`, runs the write as `mesh:<id>/user:<id>` and returns the result.
 
 ## Storage
 

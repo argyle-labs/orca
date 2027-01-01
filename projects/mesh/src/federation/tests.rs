@@ -4,8 +4,8 @@ use super::fill;
 use super::invite::Issued;
 use super::link::{FEDERATED_ROLE, FederatedIdentity, Link, LinkState, TrustAnchor};
 use super::registry::Registry;
-use super::scope::Grantable;
 use super::scope::{DEFAULT_SCOPES, Scope, parse_scopes};
+use super::scope::{Grantable, HomeVerb};
 use super::unified::RemoteCache;
 
 fn key(seed: u8) -> pki::BootstrapKey {
@@ -246,20 +246,34 @@ fn watches_are_renewed_only_for_granted_reads_on_active_links() {
 }
 
 #[test]
-fn a_watch_diff_sends_a_resync_then_only_changes() {
-    let mut seen = std::collections::BTreeMap::new();
-    let rows = |v: u8| vec![("w1".to_owned(), serde_json::json!({ "v": v }))];
-    let first = fill::diff(&mut seen, rows(1), true);
+fn a_home_write_is_refused_without_a_call_grant() {
+    let err = super::wire::admit_call(&linked(), "u1", Grantable::Workloads, HomeVerb::Patch)
+        .unwrap_err();
+    assert_eq!(code(&err), "federation.not_granted");
+}
+
+#[test]
+fn a_home_write_runs_as_the_federated_identity_when_granted() {
+    let mut link = linked();
+    let scopes = parse_scopes(["read:workloads", "call:workloads"]).unwrap();
+    link.approve(scopes, &key(1)).unwrap();
+    let caller =
+        super::wire::admit_call(&link, "u1", Grantable::Workloads, HomeVerb::Patch).unwrap();
+    assert_eq!(caller.user_id, "mesh:b/user:u1");
+    assert_eq!(caller.role, FEDERATED_ROLE);
+    assert!(caller.can_mutate);
+    link.revoke();
+    assert!(super::wire::admit_call(&link, "u1", Grantable::Workloads, HomeVerb::Patch).is_err());
+}
+
+#[test]
+fn a_resource_without_watch_cannot_be_granted_for_reading() {
+    let err = super::scope::ensure_watchable(&parse_scopes(["read:titles"]).unwrap()).unwrap_err();
     assert_eq!(
-        first.iter().map(|c| c.1).collect::<Vec<_>>(),
-        [ChangeOp::Resync, ChangeOp::Upsert]
+        err.code.map(|c| c.to_string()).as_deref(),
+        Some("federation.unwatched")
     );
-    assert!(fill::diff(&mut seen, rows(1), false).is_empty());
-    assert_eq!(fill::diff(&mut seen, rows(2), false)[0].1, ChangeOp::Upsert);
-    assert_eq!(
-        fill::diff(&mut seen, Vec::new(), false)[0].1,
-        ChangeOp::Delete
-    );
+    assert!(super::scope::ensure_watchable(&parse_scopes(["call:titles"]).unwrap()).is_ok());
 }
 
 #[test]
