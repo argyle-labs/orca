@@ -162,6 +162,16 @@ pub fn note_write(
     )
 }
 
+pub fn delete_stamp(conn: &Connection, entity: &str, key_val: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .query_row(
+            "SELECT stamp_ms FROM replication_ops WHERE entity = ?1 AND key_val = ?2 AND op = 'delete'",
+            params![entity, key_val],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 pub fn is_deleted(
     conn: &Connection,
     entity: &str,

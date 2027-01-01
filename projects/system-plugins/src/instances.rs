@@ -2,11 +2,13 @@ use std::collections::BTreeMap;
 
 use anyhow::Result;
 use contract::api::Mutation;
+use contract::paging::Page;
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::resource::{Listed, Resource, ResourceDecl, ResourceStore};
+use contract::resource::{Listed, Query, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
+use db::table::sqlite::Connection;
+use db::table::{Listing, SqlValue, Table, TableRow, Tx};
 use fleet_config::common::SecretRefDecl;
-use rusqlite::{Connection, OptionalExtension, params};
 use utils::BoxFuture;
 use utils::id::Id;
 use utils::json::ConfigJson;
@@ -14,43 +16,36 @@ use utils::time::Timestamp;
 
 pub const TABLE: &str = "instances";
 
-const CREATE_TABLE_SQL: &str = "CREATE TABLE IF NOT EXISTS instances (\n    \
-    id TEXT PRIMARY KEY,\n    \
-    plugin TEXT NOT NULL,\n    \
-    name TEXT NOT NULL,\n    \
-    config TEXT NOT NULL DEFAULT '{}',\n    \
-    secrets TEXT NOT NULL DEFAULT '{}',\n    \
-    enabled INTEGER NOT NULL DEFAULT 1,\n    \
-    created_at TEXT NOT NULL,\n    \
-    updated_at TEXT NOT NULL,\n    \
-    UNIQUE(plugin, name)\n);";
+const MAX_TOMBSTONE_SKEW_MS: i64 = 60_000;
 
-plugin_toolkit::inventory::submit! {
-    plugin_toolkit::SchemaFragment { name: TABLE, sql: CREATE_TABLE_SQL }
+#[orca::object(
+    table = "instances",
+    index(name = "instances_plugin_name", columns = ["plugin", "name"], unique)
+)]
+#[derive(Debug, Clone)]
+pub struct InstanceRow {
+    #[orca(key)]
+    pub id: Id,
+    pub plugin: String,
+    pub name: String,
+    pub config: String,
+    pub secrets: String,
+    pub enabled: bool,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
-const COLUMNS: &[&str] = &[
-    "id",
-    "plugin",
-    "name",
-    "config",
-    "secrets",
-    "enabled",
-    "created_at",
-    "updated_at",
-];
-
 fn replicate_export(conn: &Connection) -> Result<utils::json::ReplicaJson> {
-    ::replicate::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
+    ::replicate::replicate_table::export_table(conn, TABLE, InstanceRow::COLUMNS, "id")
 }
 
 fn replicate_merge(conn: &Connection, rows: utils::json::ReplicaJson) -> Result<usize> {
-    let rows = surviving_claims(conn, rows)?;
+    let rows = surviving_claims(Tx::on(conn), rows)?;
     ::replicate::replicate_table::merge_table(
         conn,
         ::replicate::replicate_table::TableShape {
             table: TABLE,
-            columns: COLUMNS,
+            columns: InstanceRow::COLUMNS,
             pk: "id",
             lww: "updated_at",
             peer_writable: &[],
@@ -71,43 +66,64 @@ plugin_toolkit::inventory::submit! {
 }
 
 fn tombstone_is_newer(conn: &Connection, id: &str) -> bool {
-    conn.query_row(
-        "SELECT NOT EXISTS (SELECT 1 FROM instances WHERE id = ?1)
-             OR EXISTS (SELECT 1 FROM replication_ops o JOIN instances i ON i.id = o.key_val
-                 WHERE o.entity = ?2 AND o.key_val = ?1 AND o.op = 'delete'
-                   AND o.stamp_ms > CAST((julianday(i.updated_at) - 2440587.5) * 86400000 AS INTEGER))",
-        params![id, TABLE],
-        |r| r.get(0),
-    )
-    .unwrap_or(false)
+    delete_wins(conn, id).unwrap_or(false)
 }
 
-fn claim_order(row: &serde_json::Value) -> (String, String) {
-    let field = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
-    (field("created_at"), field("id"))
+fn delete_wins(conn: &Connection, id: &str) -> Result<bool> {
+    let Some(stamp) = db::replication_ops::delete_stamp(conn, TABLE, id)? else {
+        return Ok(false);
+    };
+    if stamp > utils::time::now_millis_since_epoch() + MAX_TOMBSTONE_SKEW_MS {
+        return Ok(false);
+    }
+    let tx = Tx::on(conn);
+    let Some(row) = tx.get::<InstanceRow, _>(&id)? else {
+        return Ok(false);
+    };
+    Ok(stamp > row.updated_at.unix_millis() || loses_its_claim(tx, &row)?)
+}
+
+fn claim_of(plugin: &str, name: &str) -> Result<[(&'static str, SqlValue); 2]> {
+    Ok([
+        ("plugin", db::table::value(plugin)?),
+        ("name", db::table::value(name)?),
+    ])
+}
+
+fn claim_order(row: &InstanceRow) -> (i64, &str) {
+    (row.created_at.unix_millis(), row.id.as_str())
+}
+
+fn loses_its_claim(tx: Tx<'_>, row: &InstanceRow) -> Result<bool> {
+    Ok(tx
+        .matching::<InstanceRow>(&claim_of(&row.plugin, &row.name)?)?
+        .iter()
+        .any(|other| other.id != row.id && claim_order(other) < claim_order(row)))
 }
 
 fn surviving_claims(
-    conn: &Connection,
+    tx: Tx<'_>,
     rows: utils::json::ReplicaJson,
 ) -> Result<utils::json::ReplicaJson> {
     let rows: Vec<serde_json::Value> = serde_json::from_value(rows)?;
     let mut survivors = Vec::with_capacity(rows.len());
     for row in rows {
-        let (plugin, name) = (row["plugin"].as_str(), row["name"].as_str());
-        let held: Option<(String, String)> = conn
-            .query_row(
-                "SELECT created_at, id FROM instances WHERE plugin = ?1 AND name = ?2 AND id <> ?3",
-                params![plugin, name, row["id"].as_str()],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        match held {
-            Some(local) if local <= claim_order(&row) => continue,
-            Some((_, loser)) => {
-                conn.execute("DELETE FROM instances WHERE id = ?1", params![loser])?;
-            }
-            None => {}
+        let field = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+        let Ok(created_at) = Timestamp::parse_stored(&field("created_at")) else {
+            continue;
+        };
+        let id = field("id");
+        let incoming = (created_at.unix_millis(), id.as_str());
+        let held: Vec<InstanceRow> = tx
+            .matching::<InstanceRow>(&claim_of(&field("plugin"), &field("name"))?)?
+            .into_iter()
+            .filter(|local| local.id.as_str() != id)
+            .collect();
+        if held.iter().any(|local| claim_order(local) <= incoming) {
+            continue;
+        }
+        for loser in held {
+            tx.delete::<InstanceRow, _>(&loser.id)?;
         }
         survivors.push(row);
     }
@@ -193,12 +209,40 @@ fn validate_config(conn: &Connection, plugin: &str, config: &ConfigJson) -> Resu
         ));
     };
     let schema = declared.schema()?;
+    refuse_inline_secrets(config, &schema, "")?;
     let defs = schema
         .get("$defs")
         .cloned()
         .unwrap_or_else(|| ConfigJson::Object(serde_json::Map::new()));
     wire::json_validate::validate(config, &schema, &defs)
         .map_err(|errs| OrcaError::invalid_field("config", errs.join("; ")))
+}
+
+fn refuse_inline_secrets(config: &ConfigJson, schema: &ConfigJson, at: &str) -> Result<()> {
+    let Some(fields) = config.as_object() else {
+        return Ok(());
+    };
+    for (key, value) in fields {
+        let declared = &schema["properties"][key];
+        let path = if at.is_empty() {
+            key.clone()
+        } else {
+            format!("{at}.{key}")
+        };
+        if scrub::is_sensitive_key(key)
+            || declared["x-orca-secret"] == true
+            || declared["format"] == "password"
+        {
+            return Err(OrcaError::invalid_field(
+                "config",
+                format!(
+                    "`{path}` is a secret; give it in `secrets` as a reference, never inline in config"
+                ),
+            ));
+        }
+        refuse_inline_secrets(value, declared, &path)?;
+    }
+    Ok(())
 }
 
 fn validate_name(name: &str) -> Result<()> {
@@ -212,93 +256,94 @@ fn validate_name(name: &str) -> Result<()> {
     }
 }
 
-fn from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<Instance> {
-    let json_err = |i, e: serde_json::Error| {
-        rusqlite::Error::FromSqlConversionFailure(i, rusqlite::types::Type::Text, Box::new(e))
-    };
-    let config: String = r.get(3)?;
-    let secrets: String = r.get(4)?;
+fn instance_of(row: InstanceRow) -> Result<Instance> {
     Ok(Instance {
-        id: r.get(0)?,
-        plugin: r.get(1)?,
-        name: r.get(2)?,
-        config: serde_json::from_str(&config).map_err(|e| json_err(3, e))?,
-        secrets: serde_json::from_str(&secrets).map_err(|e| json_err(4, e))?,
-        enabled: r.get(5)?,
-        created_at: r.get(6)?,
-        updated_at: r.get(7)?,
+        id: row.id,
+        plugin: row.plugin,
+        name: row.name,
+        config: serde_json::from_str(&row.config)?,
+        secrets: serde_json::from_str(&row.secrets)?,
+        enabled: row.enabled,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
     })
 }
 
-const SELECT: &str =
-    "SELECT id, plugin, name, config, secrets, enabled, created_at, updated_at FROM instances";
-
-pub fn of_plugin(conn: &Connection, plugin: Option<&str>) -> Result<Vec<Instance>> {
-    let mut stmt = conn.prepare(&format!(
-        "{SELECT} WHERE ?1 IS NULL OR plugin = ?1 ORDER BY plugin, name"
-    ))?;
-    let rows = stmt.query_map(params![plugin], from_row)?;
-    Ok(rows.collect::<rusqlite::Result<_>>()?)
+fn row_of(instance: &Instance) -> Result<InstanceRow> {
+    Ok(InstanceRow {
+        id: instance.id.clone(),
+        plugin: instance.plugin.clone(),
+        name: instance.name.clone(),
+        config: serde_json::to_string(&instance.config)?,
+        secrets: serde_json::to_string(&instance.secrets)?,
+        enabled: instance.enabled,
+        created_at: instance.created_at,
+        updated_at: instance.updated_at,
+    })
 }
 
-fn one(conn: &Connection, id: &Id) -> Result<Instance> {
-    conn.query_row(&format!("{SELECT} WHERE id = ?1"), [id.as_str()], from_row)
-        .optional()?
-        .ok_or_else(|| OrcaError::not_found(format!("no instance has the id `{id}`")).into())
+fn instances_of(rows: Vec<InstanceRow>) -> Result<Vec<Instance>> {
+    rows.into_iter().map(instance_of).collect()
 }
 
-fn save(conn: &Connection, instance: &Instance) -> Result<()> {
-    let taken: Option<String> = conn
-        .query_row(
-            "SELECT id FROM instances WHERE plugin = ?1 AND name = ?2 AND id <> ?3",
-            params![instance.plugin, instance.name, instance.id.as_str()],
-            |r| r.get(0),
+pub fn of_plugin(plugin: Option<&str>) -> Result<Vec<Instance>> {
+    let rows = match plugin {
+        Some(plugin) => Table::<InstanceRow>::matching(&[("plugin", db::table::value(plugin)?)])?,
+        None => Table::<InstanceRow>::all()?,
+    };
+    instances_of(rows)
+}
+
+fn one(id: &Id) -> Result<Instance> {
+    instance_of(
+        Table::<InstanceRow>::get(id)?
+            .ok_or_else(|| OrcaError::not_found(format!("no instance has the id `{id}`")))?,
+    )
+}
+
+fn save(instance: &Instance) -> Result<()> {
+    let row = row_of(instance)?;
+    db::pool::Db::process().write(|conn| {
+        let tx = Tx::on(conn);
+        let taken = tx
+            .matching::<InstanceRow>(&claim_of(&row.plugin, &row.name)?)?
+            .iter()
+            .any(|held| held.id != row.id);
+        if taken {
+            return Err(OrcaError::conflict(format!(
+                "plugin `{}` already has an instance named `{}`",
+                row.plugin, row.name
+            ))
+            .into());
+        }
+        tx.upsert(&row)?;
+        db::replication_ops::note_write(
+            conn,
+            TABLE,
+            "id",
+            row.id.as_str(),
+            utils::time::now_millis_since_epoch(),
         )
-        .optional()?;
-    if taken.is_some() {
-        return Err(OrcaError::conflict(format!(
-            "plugin `{}` already has an instance named `{}`",
-            instance.plugin, instance.name
-        ))
-        .into());
-    }
-    conn.execute(
-        "INSERT INTO instances (id, plugin, name, config, secrets, enabled, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-         ON CONFLICT(id) DO UPDATE SET
-             name = excluded.name, config = excluded.config, secrets = excluded.secrets,
-             enabled = excluded.enabled, updated_at = excluded.updated_at",
-        params![
-            instance.id.as_str(),
-            instance.plugin,
-            instance.name,
-            serde_json::to_string(&instance.config)?,
-            serde_json::to_string(&instance.secrets)?,
-            instance.enabled,
-            instance.created_at,
-            instance.updated_at,
-        ],
-    )?;
-    db::replication_ops::note_write(
-        conn,
-        TABLE,
-        "id",
-        instance.id.as_str(),
-        utils::time::now_millis_since_epoch(),
-    )?;
+    })?;
     db::replicate::notify_write(TABLE);
     Ok(())
 }
 
-fn remove(conn: &Connection, id: &Id) -> Result<()> {
-    if conn.execute("DELETE FROM instances WHERE id = ?1", [id.as_str()])? > 0 {
-        db::replication_ops::note_delete(
-            conn,
-            TABLE,
-            "id",
-            id.as_str(),
-            utils::time::now_millis_since_epoch(),
-        )?;
+fn remove(id: &Id) -> Result<()> {
+    let removed = db::pool::Db::process().write(|conn| {
+        let removed = Tx::on(conn).delete::<InstanceRow, _>(id)?;
+        if removed {
+            db::replication_ops::note_delete(
+                conn,
+                TABLE,
+                "id",
+                id.as_str(),
+                utils::time::now_millis_since_epoch(),
+            )?;
+        }
+        Ok(removed)
+    })?;
+    if removed {
         db::replicate::notify_write(TABLE);
     }
     Ok(())
@@ -315,10 +360,22 @@ fn plan<T>(tool: &str, summary: String, change: PlannedChange) -> Mutation<T> {
 
 impl ResourceStore<Self> for Instance {
     fn all(_ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<Self>>> {
-        Box::pin(async {
-            Ok((
-                db::pool::Db::process().read(|conn| of_plugin(conn, None))?,
-                Vec::new(),
+        Box::pin(async { Ok((of_plugin(None)?, Vec::new())) })
+    }
+
+    fn page<Q: Resource<Item = Self>>(
+        query: Query<Q>,
+        _ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Page<Self>>> {
+        Box::pin(async move {
+            let Some(listing) = Listing::of::<Q>(&query) else {
+                return contract::paging::paged::<Q>(of_plugin(None)?, &query);
+            };
+            let page = Table::<InstanceRow>::page(&listing)?;
+            Ok(Page::keyset(
+                instances_of(page.items)?,
+                page.next_cursor,
+                page.total,
             ))
         })
     }
@@ -334,7 +391,7 @@ impl Resource for Instance {
     type Changes = InstanceChanges;
 
     fn get(key: InstanceKey, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
-        Box::pin(async move { db::pool::Db::process().read(|conn| one(conn, &key.id)) })
+        Box::pin(async move { one(&key.id) })
     }
 
     fn create(draft: InstanceDraft, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
@@ -363,7 +420,7 @@ impl Resource for Instance {
                     PlannedChange::new(TABLE, "create"),
                 ));
             }
-            db::pool::Db::process().write(|conn| save(conn, &instance))?;
+            save(&instance)?;
             Ok(Mutation::Applied { value: instance })
         })
     }
@@ -374,7 +431,7 @@ impl Resource for Instance {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            let mut instance = db::pool::Db::process().read(|conn| one(conn, &key.id))?;
+            let mut instance = one(&key.id)?;
             if let Some(name) = changes.name {
                 validate_name(&name)?;
                 instance.name = name.trim().to_owned();
@@ -398,14 +455,14 @@ impl Resource for Instance {
                     PlannedChange::new(format!("{TABLE}/{}", key.id), "patch"),
                 ));
             }
-            db::pool::Db::process().write(|conn| save(conn, &instance))?;
+            save(&instance)?;
             Ok(Mutation::Applied { value: instance })
         })
     }
 
     fn delete(key: InstanceKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            let current = db::pool::Db::process().read(|conn| one(conn, &key.id))?;
+            let current = one(&key.id)?;
             if ctx.dry_run() {
                 return Ok(plan(
                     Self::TOOLS.delete.name,
@@ -413,7 +470,7 @@ impl Resource for Instance {
                     PlannedChange::new(format!("{TABLE}/{}", key.id), "delete"),
                 ));
             }
-            db::pool::Db::process().write(|conn| remove(conn, &key.id))?;
+            remove(&key.id)?;
             Ok(Mutation::Applied { value: current })
         })
     }
@@ -448,6 +505,13 @@ mod tests {
                             RequiredAuthority::Admin,
                         )?;
                     }
+                    db::config_store::register_schema(
+                        conn,
+                        &schema_noun("gamma"),
+                        r#"{"type":"object","properties":{"url":{"type":"string"},"api_token":{"type":"string"},"login":{"type":"string","format":"password"}}}"#,
+                        &[],
+                        RequiredAuthority::Admin,
+                    )?;
                     Ok(())
                 })
                 .unwrap();
@@ -512,9 +576,7 @@ mod tests {
         in_db(async || {
             created("alpha", "one").await;
             created("beta", "two").await;
-            let mine = db::pool::Db::process()
-                .read(|conn| of_plugin(conn, Some("alpha")))
-                .unwrap();
+            let mine = of_plugin(Some("alpha")).unwrap();
             assert_eq!(mine.len(), 1);
             assert_eq!(mine[0].plugin, "alpha");
         });
@@ -559,8 +621,7 @@ mod tests {
     }
 
     fn holder() -> Vec<String> {
-        db::pool::Db::process()
-            .read(|conn| of_plugin(conn, Some("alpha")))
+        of_plugin(Some("alpha"))
             .unwrap()
             .into_iter()
             .map(|i| i.id.to_string())
@@ -594,11 +655,7 @@ mod tests {
     fn peer_tombstone(id: &str, stamp_ms: i64) -> bool {
         db::pool::Db::process()
             .write(|conn| {
-                conn.execute(
-                    "UPDATE replication_ops SET op = 'delete', stamp_ms = ?2
-                     WHERE entity = ?3 AND key_val = ?1",
-                    params![id, stamp_ms, TABLE],
-                )?;
+                db::replication_ops::note_delete(conn, TABLE, "id", id, stamp_ms)?;
                 Ok(tombstone_is_newer(conn, id))
             })
             .unwrap()
@@ -608,7 +665,7 @@ mod tests {
     fn a_peer_delete_applies_only_when_newer_than_the_local_write() {
         in_db(async || {
             let kept = created("alpha", "kept").await;
-            let later = utils::time::now_millis_since_epoch() + 60_000;
+            let later = utils::time::now_millis_since_epoch() + 30_000;
             assert!(
                 !peer_tombstone(kept.id.as_str(), 0),
                 "an older delete is refused"
@@ -617,11 +674,54 @@ mod tests {
                 peer_tombstone(kept.id.as_str(), later),
                 "a newer delete propagates"
             );
-            assert!(
-                db::pool::Db::process()
-                    .read(|conn| Ok(tombstone_is_newer(conn, "gone")))
-                    .unwrap()
-            );
+        });
+    }
+
+    #[test]
+    fn a_delete_stamped_past_the_clock_skew_is_refused() {
+        in_db(async || {
+            let kept = created("alpha", "kept").await;
+            let future = utils::time::now_millis_since_epoch() + 120_000;
+            assert!(!peer_tombstone(kept.id.as_str(), future));
+        });
+    }
+
+    #[test]
+    fn a_delete_of_an_unknown_id_is_not_newer() {
+        in_db(async || {
+            assert!(!peer_tombstone(
+                "gone",
+                utils::time::now_millis_since_epoch()
+            ));
+        });
+    }
+
+    #[test]
+    fn a_second_instance_with_a_taken_name_is_refused() {
+        in_db(async || {
+            created("alpha", "one").await;
+            let config = serde_json::json!({ "url": "https://example.test" });
+            let err = Instance::create(draft("alpha", "one", config), &ctx())
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("already has an instance"), "{err}");
+        });
+    }
+
+    #[test]
+    fn a_plaintext_secret_in_config_is_refused() {
+        in_db(async || {
+            for config in [
+                serde_json::json!({ "url": "x", "api_token": "hunter2" }),
+                serde_json::json!({ "url": "x", "login": "hunter2" }),
+            ] {
+                let err = Instance::create(draft("gamma", "g", config), &ctx())
+                    .await
+                    .unwrap_err()
+                    .to_string();
+                assert!(err.contains("secrets"), "{err}");
+            }
         });
     }
 }

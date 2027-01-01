@@ -159,6 +159,9 @@ impl StoredPasskey {
                 ("public_key", serde_json::to_value(&self.public_key)?),
                 ("aaguid", serde_json::to_value(&self.aaguid)?),
                 ("created_at", serde_json::to_value(&self.created_at)?),
+                ("name", serde_json::to_value(&self.name)?),
+                ("backup", serde_json::to_value(self.backup)?),
+                ("last_used_at", serde_json::to_value(&self.last_used_at)?),
                 ("suspect", serde_json::to_value(self.suspect)?),
                 ("sign_count", serde_json::to_value(self.sign_count)?),
                 ("version", serde_json::to_value(self.version)?),
@@ -169,24 +172,44 @@ impl StoredPasskey {
     }
 }
 
-const MAX_SIGN_COUNT_STEP: i64 = 1_000_000;
+const MAX_FIRST_SEEN_SIGN_COUNT: i64 = 1_000_000;
+const MAX_SIGN_COUNT_STEP: i64 = 1_000;
 
 fn seal_holds(
     conn: &rusqlite::Connection,
     before: Option<&StoredPasskey>,
     row: &StoredPasskey,
 ) -> bool {
-    let advanced = (0..=i64::from(u32::MAX)).contains(&row.sign_count)
-        && before.is_none_or(|before| {
+    (0..=i64::from(u32::MAX)).contains(&row.sign_count)
+        && owner_is_a_user(conn, &row.user_id)
+        && before.map_or(row.sign_count <= MAX_FIRST_SEEN_SIGN_COUNT, |before| {
             row.version > before.version
-                && (before.sign_count..=before.sign_count + MAX_SIGN_COUNT_STEP)
-                    .contains(&row.sign_count)
+                && sign_count_advances(before, row)
                 && (!before.suspect || row.suspect)
-        });
-    advanced
+        })
         && row.seal_message().is_ok_and(|message| {
             orca::replicate_table::seal_holds(conn, &row.sealed_by, &message, &row.seal)
         })
+}
+
+fn owner_is_a_user(conn: &rusqlite::Connection, user_id: &str) -> bool {
+    identities::users::find_by_id(conn, user_id).is_ok_and(|found| found.is_some())
+}
+
+fn sign_count_advances(before: &StoredPasskey, row: &StoredPasskey) -> bool {
+    row.sign_count == before.sign_count
+        || (row.sign_count > before.sign_count
+            && row.sign_count - before.sign_count <= MAX_SIGN_COUNT_STEP
+            && used_later(row.last_used_at.as_deref(), before.last_used_at.as_deref()))
+}
+
+fn used_later(row: Option<&str>, before: Option<&str>) -> bool {
+    let at = |stamp: Option<&str>| stamp.and_then(|s| utils::time::Timestamp::parse_stored(s).ok());
+    match (at(row), at(before)) {
+        (Some(row), Some(before)) => row > before,
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
 }
 
 pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {

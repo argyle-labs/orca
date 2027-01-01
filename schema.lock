@@ -1,3 +1,52 @@
+[table.instances]
+triggers = []
+
+[[table.instances.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.instances.columns]]
+name = "plugin"
+type = "text"
+nullable = false
+
+[[table.instances.columns]]
+name = "name"
+type = "text"
+nullable = false
+
+[[table.instances.columns]]
+name = "config"
+type = "text"
+nullable = false
+
+[[table.instances.columns]]
+name = "secrets"
+type = "text"
+nullable = false
+
+[[table.instances.columns]]
+name = "enabled"
+type = "integer"
+nullable = false
+
+[[table.instances.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+
+[[table.instances.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+
+[[table.instances.indexes]]
+name = "instances_plugin_name"
+columns = ["plugin", "name"]
+unique = true
+
 [table.model_secrets]
 indexes = []
 triggers = []

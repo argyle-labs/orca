@@ -255,6 +255,13 @@ pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().read(|conn| f(Tx(conn)))
 }
 
+impl<'a> Tx<'a> {
+    #[must_use]
+    pub const fn on(conn: &'a rusqlite::Connection) -> Self {
+        Self(conn)
+    }
+}
+
 impl Tx<'_> {
     pub fn matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Vec<R>> {
         let sql = format!("{}{}", select::<R>(), where_clause::<R>(columns)?);

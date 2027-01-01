@@ -795,7 +795,11 @@ async fn with_db(test: impl Future<Output = ()>) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
-    db::with_db_path(path, test).await;
+    db::with_db_path(path, async {
+        add_user(OWNER, "owner");
+        test.await;
+    })
+    .await;
 }
 
 #[tokio::test]
@@ -1089,29 +1093,191 @@ async fn a_resealed_passkey_cannot_change_its_public_key_at_apply() {
     .await;
 }
 
+fn used(mut row: store::StoredPasskey, sign_count: i64, ago_ms: i64) -> store::StoredPasskey {
+    row.sign_count = sign_count;
+    row.last_used_at = Some(at(ago_ms));
+    sealed(row, 0)
+}
+
 #[tokio::test]
 async fn a_sign_count_out_of_range_or_jumping_is_refused_at_apply() {
     in_db(|| async {
         let user = new_user("alice");
+        let mut first = passkey("big", &user);
+        first.sign_count = 1_000_001;
+        assert_eq!(
+            upsert(&sealed(first, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
         let mut row = passkey("cred", &user);
         row.sign_count = 10;
+        row.last_used_at = Some(at(10_000));
         let row = sealed(row, 0);
         assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
-        for count in [i64::from(u32::MAX) + 1, -1, 10 + 1_000_001] {
-            let mut bad = row.clone();
-            bad.sign_count = count;
+        for count in [i64::from(u32::MAX) + 1, -1, 10 + 1_001] {
             assert_eq!(
-                upsert(&sealed(bad, 0)),
+                upsert(&used(row.clone(), count, 0)),
                 db::consistent::WriteOutcome::Rejected,
                 "sign_count {count}"
             );
         }
-        let mut row = row;
-        row.sign_count = 10 + 1_000_000;
         assert_eq!(
-            upsert(&sealed(row, 0)),
+            upsert(&used(row.clone(), 10 + 1_000, 0)),
             db::consistent::WriteOutcome::Applied
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_sign_count_raise_needs_a_later_use() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut row = passkey("cred", &user);
+        row.sign_count = 5;
+        row.last_used_at = Some(at(5_000));
+        let row = sealed(row, 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        let mut unused = row.clone();
+        unused.sign_count = 6;
+        unused.last_used_at = None;
+        for bad in [
+            sealed(unused, 0),
+            used(row.clone(), 6, 5_000),
+            used(row.clone(), 6, 9_000),
+        ] {
+            assert_eq!(upsert(&bad), db::consistent::WriteOutcome::Rejected);
+        }
+        assert_eq!(store::get("cred").unwrap(), Some(row));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn repeated_raises_cannot_outrun_the_per_write_bound() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut row = passkey("cred", &user);
+        row.sign_count = 5;
+        row.last_used_at = Some(at(100_000));
+        let mut row = sealed(row, 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        for step in 1..=5 {
+            let ago = 90_000 - step * 1_000;
+            assert_eq!(
+                upsert(&used(row.clone(), row.sign_count + 1_001, ago)),
+                db::consistent::WriteOutcome::Rejected
+            );
+            row = used(row.clone(), row.sign_count + 1_000, ago);
+            assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        }
+        assert_eq!(
+            store::get("cred").unwrap().unwrap().sign_count,
+            5 + 5 * 1_000
+        );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_passkey_of_no_user_is_refused_at_apply() {
+    in_db(|| async {
+        let orphan = sealed(passkey("orphan", "no-such-user"), 0);
+        assert_eq!(upsert(&orphan), db::consistent::WriteOutcome::Rejected);
+        assert!(
+            !db::pool::Db::process()
+                .read(
+                    |c| Ok(db::consistent::ConsistentTables::registered().admits(
+                        c,
+                        "user_passkeys",
+                        &db::table::TableRow::written(&orphan)?
+                            .into_iter()
+                            .map(db::consistent::Cell::from)
+                            .collect::<Vec<_>>()
+                    ))
+                )
+                .unwrap()
+        );
+        assert_eq!(store::get("orphan").unwrap(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn unsealed_mutable_fields_are_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let row = sealed(passkey("cred", &user), 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        let mut renamed = sealed(row.clone(), 0);
+        renamed.name = "renamed".into();
+        let mut backed = sealed(row.clone(), 0);
+        backed.backup = PasskeyBackup::BackedUp;
+        let mut touched = sealed(row.clone(), 0);
+        touched.last_used_at = Some(at(0));
+        for bad in [renamed, backed, touched] {
+            assert_eq!(upsert(&bad), db::consistent::WriteOutcome::Rejected);
+        }
+        assert_eq!(store::get("cred").unwrap(), Some(row));
+    })
+    .await;
+}
+
+fn other_member_pki(member: &str) -> tempfile::TempDir {
+    let shared = member_pki();
+    let other = tempfile::tempdir().unwrap();
+    for path in [pki::mesh_ca_cert_path, pki::mesh_ca_key_path] {
+        let to = path(other.path());
+        std::fs::create_dir_all(to.parent().unwrap()).unwrap();
+        std::fs::copy(path(&shared), to).unwrap();
+    }
+    std::fs::create_dir_all(pki::mesh_server_cert_path(other.path()).parent().unwrap()).unwrap();
+    pki::reissue_mesh_server_cert(other.path(), member).unwrap();
+    let now = utils::time::now_millis_since_epoch();
+    let ca_cert_pem = pki::read_pki_file(pki::mesh_ca_cert_path(&shared)).unwrap();
+    db::pool::Db::process()
+        .write(|c| {
+            c.execute(
+                "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at) VALUES (?1, ?1, ?2, ?3, ?3)",
+                rusqlite::params![member, ca_cert_pem, now],
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    other
+}
+
+fn resealed_by(
+    row: &store::StoredPasskey,
+    other: &tempfile::TempDir,
+    suspect: bool,
+) -> store::StoredPasskey {
+    let mut row = row.clone();
+    row.suspect = suspect;
+    store::sealed_by(&store::PkiSealer(Some(other.path().to_owned())), row, at(0)).unwrap()
+}
+
+#[tokio::test]
+async fn any_admitted_member_may_raise_suspect_but_none_may_lower_it() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let original = store::insert(passkey("cred", &user)).unwrap();
+        let flagged = resealed_by(&original, &other_member_pki("member-z"), true);
+        assert_eq!(upsert(&flagged), db::consistent::WriteOutcome::Applied);
+        assert!(store::get("cred").unwrap().unwrap().suspect);
+        for lowering in [
+            resealed_by(&flagged, &other_member_pki("member-y"), false),
+            sealed(
+                store::StoredPasskey {
+                    suspect: false,
+                    ..flagged.clone()
+                },
+                0,
+            ),
+        ] {
+            assert_eq!(upsert(&lowering), db::consistent::WriteOutcome::Rejected);
+        }
+        assert_eq!(store::get("cred").unwrap(), Some(flagged));
     })
     .await;
 }

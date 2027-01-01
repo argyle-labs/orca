@@ -21,7 +21,6 @@ orca = { workspace = true }
 serde_json = { workspace = true, features = ["raw_value"] }
 fleet-config = { workspace = true }
 wire = { workspace = true }
-rusqlite = { workspace = true }
 
 utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }

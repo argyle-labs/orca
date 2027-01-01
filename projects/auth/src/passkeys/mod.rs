@@ -348,7 +348,7 @@ pub struct UserPasskey {
     #[orca(description = "The authenticator says the passkey is synced.")]
     pub backed_up: bool,
     #[orca(
-        description = "Its signature counter did not grow, so it may be cloned; refused until `confirm`."
+        description = "Its signature counter did not grow, so it may be cloned; delete and register it again."
     )]
     pub suspect: bool,
 }
