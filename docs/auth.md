@@ -15,7 +15,8 @@ enforced only in core: `require_auth` in
 A Bearer value is tried as an API token first, then as a session. Only a
 client session (one with `client` set) is valid as Bearer; a browser cookie's
 session id is refused there. Sessions slide: each use extends them by 30 days,
-or by 12 hours for a session flagged `insecure`.
+or by 12 hours for a session flagged `insecure`. A `host` session starts at
+24 hours.
 
 Client sessions count as in-person, like browser sessions: both come from a
 person signing in with their password.
@@ -97,10 +98,6 @@ A user manages their own factors after a step-up:
 * The first factor enrolled returns 10 recovery codes, once. They are stored
   as argon2 hashes and each works once. `POST /v1/users/{id}/recovery_codes`
   replaces the whole set at once.
-
-A TOTP enrolment made under HMAC-SHA256 does not verify; migration
-`20261231000200__totp_sha1_reenrol` cleared them, so such a user removes the
-old authenticator entry and enrols again.
 
 `settings.secondFactorPolicy` (super-admin) says who must hold a second
 factor: `optional`, `required_for_admins` (the default) or

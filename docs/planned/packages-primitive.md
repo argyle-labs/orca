@@ -139,7 +139,7 @@ On apply, each plugin bulk-calls `package_create` then `package_reconcile`:
 - MCP auto-registration: `projects/dispatch/src/registry.rs`
 - Host detection / package-format idioms: `projects/system-lifecycle/src/package.rs`
 
-## POC findings (macOS, 2026-07-31)
+## POC findings (macOS)
 
 A pure-Python prototype of the reconcile plan (parse Brewfile[.host] + mise
 config → query brew/mise → bidirectional diff) validated the whole logic on a

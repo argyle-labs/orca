@@ -4,9 +4,6 @@
 plans. `docs/` top-level is **current state only** (how orca works now). There is
 no `ROADMAP.md`; this directory replaces it.
 
-> Follow-up: split the sections below into per-project folders
-> (`docs/planned/<project>/`). Kept as one file for now.
-
 > **Sequencing:** [`build-order.md`](build-order.md) — the consolidated,
 > dependency-ordered build order across all programs (two parallel lanes:
 > Platform, and Identity→Media), grounding the phases below.
@@ -29,8 +26,8 @@ top-level so that tree stays current-state only):
   per-plugin logic that should move to core (todo backlog; nothing implemented).
 - [`icon-system-followups.md`](icon-system-followups.md) — next-phase icon work
   (metadata-surface exposure, repo social images, Unraid template wiring).
-- [`storage-serving-followups.md`](storage-serving-followups.md) — fix-forward
-  items from the 2026-08-27 SMB cutover incident (unRAID SMB-user reboot
+- [`storage-serving-followups.md`](storage-serving-followups.md) — storage serving-side
+  items (unRAID SMB-user reboot
   durability, daemon-side mount privilege, convergence gaps, mesh-pairing bug).
 
 ---
@@ -169,9 +166,8 @@ the shipped `start`/`stop`), provided by the proxmox plugin.
 **Exit** — `reconcile` is a no-op on every Proxmox CT; `pct start` via
 orca succeeds only when the inner service comes up healthy; zero diverged
 keys for 7 consecutive days; the hand-maintained `lxcs/*.sh` scripts retired
-under the parity rule. **Driver:** a 2026-06-01 media-host restore — silent
-repo↔live drift, manual `sed` to re-point binds, plex came up
-enabled-but-inactive.
+under the parity rule. **Why:** repo↔live drift is silent today, and a restored guest can come up
+with stale binds and its service enabled but inactive.
 
 ### 1.2 Host update lifecycle — packages + drivers + reboot
 
@@ -210,7 +206,7 @@ gate wired into the reconcile (1.1) and reboot (1.2) paths.
 ### 1.5 Storage — server side
 
 **Have** — client side is shipped (§Phase 0 `storage.*`, nfs/smb plugins). The
-mesh-wide **share/mount desired-state model landed** (rc.47, orca #187): two
+mesh-wide **share/mount desired-state model** has two
 replicated entities — Share (defined once, mesh-wide) and Mount (per-host desired
 placement) — plus a convergence loop that materializes each host's own mounts.
 Surface is the `shares` resource: mounts are its `placements` and exports its
@@ -221,10 +217,8 @@ convergence + native-mount apply path lives in
 
 **Missing** — NFS export + SMB share reconcilers (the *serving* side), Avahi/WSD
 advertise, gateway-mode detection, runtime health + failover across a share's
-ordered sources. **Driver:** a 2026-08-27 `data` NFS→SMB cutover — a host reboot
-corrupted samba's `orca`→unix mapping (tcon `rc -13` fleet-wide), the daemon
-could not mount without a `sudo -n` allowance, and the mounts were hand-run and
-non-durable. Concrete items:
+ordered sources. **Why:** an unRAID reboot can break samba's `orca`→unix mapping, and the
+daemon cannot mount without a `sudo -n` allowance. Concrete items:
 [`storage-serving-followups.md`](storage-serving-followups.md).
 
 ### 1.6 Backup — native-API-first + PBS
@@ -267,8 +261,8 @@ presentation (emoji, dispatch tagline) is read from each agent's own
 frontmatter — core names zero agents. The audit-default agent is config-driven.
 
 **Blocks on** — **LLM backends as plugins** (the `projects/model` retirement
-above), and the `orca agents` CLI surface shape above. The plugin-supplied-roster
-half has landed; the LLM-backend-as-plugin half has not.
+above), and the `orca agents` CLI surface shape above. The plugin-supplied roster
+exists; LLM backends as plugins do not.
 
 ---
 

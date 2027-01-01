@@ -1,9 +1,9 @@
 # Plugin registry: release-derived discovery + org manifests
 
-Status: **planned** · Owner: TBD · Prompted by nut's first release (2026-08)
+Status: **planned** · Owner: TBD
 
-Phases 1 and 2 have landed for the first-party org; phase 3 (third-party
-manifests) remains.
+Phases 1 and 2 are built for the first-party org. Next: phase 3 (third-party
+manifests).
 
 ## Principles
 

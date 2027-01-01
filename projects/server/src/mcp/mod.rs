@@ -1,5 +1,3 @@
-mod tools;
-use ::mcp::context7;
 use utils::json::JsonRpcValue;
 
 use anyhow::Result;
@@ -364,7 +362,7 @@ async fn tools_call(
     } else if dispatch::tool_exists(name) {
         reply(id, call_registered(name, args, rpc.tool_ctx).await)
     } else {
-        reply(id, call_legacy(name, args, rpc.config).await)
+        error_reply(id, -32602, &format!("unknown tool: {name}"))
     }
 }
 
@@ -406,13 +404,6 @@ async fn call_registered(name: &str, args: &JsonRpcValue, tool_ctx: &ToolCtx) ->
     match dispatch::dispatch(name, clean_args, &ctx).await {
         Ok(value) => tool_ok_result(&value),
         Err(e) => tool_error_result(&e),
-    }
-}
-
-async fn call_legacy(name: &str, args: &JsonRpcValue, config: &Config) -> JsonRpcValue {
-    match dispatch(name, args, config).await {
-        Ok(text) => text_result(&text, false),
-        Err(e) => text_result(&format!("Error: {e}"), true),
     }
 }
 
@@ -463,11 +454,6 @@ pub fn cached_core_tool_catalog() -> Arc<Vec<JsonRpcValue>> {
 #[must_use]
 pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
     let registry_defs = dispatch::mcp_definitions();
-    let registry_names: std::collections::HashSet<String> = registry_defs
-        .iter()
-        .filter_map(|t| str_field(t, "name").map(str::to_owned))
-        .collect();
-
     let mut all_orca: Vec<JsonRpcValue> = registry_defs;
     for def in &mut all_orca {
         let resource_tool = str_field(def, "name")
@@ -475,13 +461,6 @@ pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
             .map(tool_registry::resource::mcp_name);
         if let (Some(mcp), Some(obj)) = (resource_tool, def.as_object_mut()) {
             obj.insert("name".to_owned(), JsonRpcValue::String(mcp));
-        }
-    }
-    if let Some(arr) = tools::tool_defs().as_array() {
-        for t in arr {
-            if str_field(t, "name").is_none_or(|n| !registry_names.contains(n)) {
-                all_orca.push(t.clone());
-            }
         }
     }
     all_orca
@@ -540,15 +519,6 @@ fn tool_error_result(e: &anyhow::Error) -> JsonRpcValue {
             "isError": true,
             "structuredContent": sc,
         }))
-}
-
-async fn dispatch(name: &str, args: &JsonRpcValue, config: &Config) -> Result<String> {
-    match name {
-        "resolve_library" | "get_library_docs" => {
-            context7::proxy_context7(name, args, config).await
-        }
-        _ => anyhow::bail!("unknown tool: {name}"),
-    }
 }
 
 const MAX_CONSECUTIVE_ERRORS: u32 = 5;
@@ -830,19 +800,6 @@ mod tests {
         assert!(
             port.parse::<u16>().is_ok(),
             "loopback base must end in a numeric port: {base}"
-        );
-    }
-
-    #[tokio::test]
-    async fn dispatch_rejects_unknown_tool() {
-        let cfg = Config::sandboxed();
-        let err = dispatch("nope_not_a_tool", &json!({}), &cfg)
-            .await
-            .expect_err("unknown tool must error");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("unknown tool") && msg.contains("nope_not_a_tool"),
-            "error must name the offending tool: {msg}"
         );
     }
 

@@ -98,8 +98,7 @@ Internal order by dependency:
    as-built on the dedicated `backup` domain, `../BACKUP-SUBSYSTEM.md`).
 7. **§1.7 network reconciler + DNS convergence self-heal** — `resolution-target`
    crate mirroring deploy-target; `dns_converge.rs` pure `plan()`; producers for
-   OPNsense Unbound then AdGuard; split-DNS multi-resolver. Incident-driven
-   (gitea.example.com NXDOMAIN negative-cache).
+   OPNsense Unbound then AdGuard; split-DNS multi-resolver.
 8. **§1.8 host lifecycle** — doctor, uninstall, decommission
    (drain → deregister → wipe secrets/certs).
 9. **Plugin self-heal + correlation** (directive, woven across plugins as they're
@@ -184,12 +183,12 @@ Design of record: [`../design/unified-media-acquisition.md`](../design/unified-m
   (version-pinnable builds) + channel-based fleet-roll (rc→beta, stable→both;
   fleet update pulls PUBLIC GitHub assets).
 - **Plugin registry discovery** — 2FA-gated third-party manifests (first-party
-  org-topic membership + release-derived availability have landed). See
+  org-topic membership + release-derived availability exist). See
   [`plugin-registry-discovery.md`](plugin-registry-discovery.md).
 - **Deploy-target provisioning (opt-in)** — any host opts in to become a deploy
   target; generic Linux hosts get a provisioned docker/podman runtime via one
   scoped sudoers bootstrap. First target = dev-11.
-- **Notification transports** — extend the shipped `notify.send` typed dispatcher
+- **Notification transports** — extend the typed notification dispatcher
   (`projects/notifications`) with pluggable delivery channels beyond ntfy:
   **email (SMTP) now** — reliable, per-user address from the identity directory,
   templated typed events; **push later** — APNs/FCM, gated on the native app

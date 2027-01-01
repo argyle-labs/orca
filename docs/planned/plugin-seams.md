@@ -162,7 +162,7 @@ separate concept.
 
 #### Deployment model (binding; supersedes anything below that conflicts)
 
-**User rule (2026-12-23):** "we have a deploy, plugins define how they can be
+**Rule:** "we have a deploy, plugins define how they can be
 deployed (bare metal, vm, lxc, docker, podman, apple container, cloud provider),
 and orca facilitates … deployment plugins answer seams that they are initiated
 against … NOTHING SHOULD KNOW OR CARE ABOUT WHERE IT IS GOING, IT SHOULD JUST
