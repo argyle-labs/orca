@@ -164,31 +164,34 @@ pub(crate) fn enable_require_bound(conn: &Connection, pki: &Path) -> Result<()> 
     record_require_bound(conn, &signer(pki)?)
 }
 
-pub(crate) fn set_leaf_lifetime(
-    conn: &Connection,
-    pki: &Path,
-    lifetime: pki::leaf::LeafLifetime,
-) -> Result<()> {
-    record_policy(
-        conn,
-        &signer(pki)?,
-        pdb::POLICY_LEAF_LIFETIME_HOURS,
-        &lifetime.hours().to_string(),
-    )
+pub(crate) fn set_policy(conn: &Connection, pki: &Path, key: &str, value: &str) -> Result<()> {
+    record_policy(conn, &signer(pki)?, key, value)
 }
 
-pub(crate) fn leaf_lifetime(conn: &Connection, pki: &Path) -> pki::leaf::LeafLifetime {
+pub(crate) fn policy_value(conn: &Connection, pki: &Path, key: &str) -> Option<String> {
     let cas = known_cas(pki);
     pdb::policy_entries(conn)
         .unwrap_or_default()
         .into_iter()
         .filter(|e| {
-            e.key == pdb::POLICY_LEAF_LIFETIME_HOURS
+            e.key == key
                 && verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature).is_some()
         })
         .max_by(|a, b| a.updated_at.cmp(&b.updated_at))
-        .and_then(|e| e.value.parse().ok())
+        .map(|e| e.value)
+}
+
+pub(crate) fn leaf_lifetime(conn: &Connection, pki: &Path) -> pki::leaf::LeafLifetime {
+    policy_value(conn, pki, pdb::POLICY_LEAF_LIFETIME_HOURS)
+        .and_then(|v| v.parse().ok())
         .and_then(|hours| pki::leaf::LeafLifetime::from_hours(hours).ok())
+        .unwrap_or_default()
+}
+
+pub(crate) fn max_offline(conn: &Connection, pki: &Path) -> pki::leaf::MaxOffline {
+    policy_value(conn, pki, pdb::POLICY_MAX_OFFLINE_DAYS)
+        .and_then(|v| v.parse().ok())
+        .and_then(|days| pki::leaf::MaxOffline::from_days(days).ok())
         .unwrap_or_default()
 }
 
@@ -204,6 +207,7 @@ pub(crate) fn record_revocation(
         id: utils::id::new(),
         serial: revocation.serial.clone(),
         subject: revocation.subject.clone(),
+        identity_fp: revocation.identity_fp.clone(),
         issued_before: revocation.issued_before,
         expires_at: revocation.expires_at,
         signer_id: own_id.to_owned(),

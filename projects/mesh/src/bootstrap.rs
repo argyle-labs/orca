@@ -89,8 +89,16 @@ struct JoinConfirmResult {
 }
 
 pub async fn handle_mesh_bootstrap_connection(
+    tls: TlsStream<tokio::net::TcpStream>,
+    peer: std::net::SocketAddr,
+) -> Result<()> {
+    handle_mesh_bootstrap_connection_as(tls, peer, system::host_identity::machine_id()).await
+}
+
+pub(crate) async fn handle_mesh_bootstrap_connection_as(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer: std::net::SocketAddr,
+    own_id: &str,
 ) -> Result<()> {
     let frame_bytes = read_frame(&mut tls).await.context("read bootstrap frame")?;
     let msg: Message =
@@ -104,11 +112,11 @@ pub async fn handle_mesh_bootstrap_connection(
         }
     };
 
-    let response = dispatch(request, peer);
+    let response = dispatch(request, peer, own_id);
     respond_and_close(&mut tls, &response, peer).await
 }
 
-fn dispatch(request: Request, peer: std::net::SocketAddr) -> RpcResponse {
+fn dispatch(request: Request, peer: std::net::SocketAddr, own_id: &str) -> RpcResponse {
     let id = request.id.clone();
     let method = request.method.as_str();
 
@@ -149,6 +157,10 @@ fn dispatch(request: Request, peer: std::net::SocketAddr) -> RpcResponse {
             Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
         MESH_CA_ATTEST_METHOD => match handle_ca_attest() {
+            Ok(r) => value_response(id, &r),
+            Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
+        },
+        crate::re_enroll::METHOD => match crate::re_enroll::handle(&env, own_id) {
             Ok(r) => value_response(id, &r),
             Err(e) => RpcResponse::err(id, peer_facing_error(method, &e)),
         },
@@ -647,7 +659,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_missing_params_is_internal_error() {
         let req = Request::new(1, MESH_OFFER_METHOD, None);
-        let resp = dispatch(req, test_peer());
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("expected error");
         assert_eq!(err.code, -32603);
         assert!(
@@ -661,7 +673,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_unparseable_params_is_internal_error() {
         let req = Request::new(7, MESH_OFFER_METHOD, Some(serde_json::json!(42)));
-        let resp = dispatch(req, test_peer());
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("expected error");
         assert_eq!(err.code, -32603);
         assert!(
@@ -678,7 +690,7 @@ mod tests {
             "mesh/does-not-exist",
             Some(serde_json::to_value(dummy_envelope()).unwrap()),
         );
-        let resp = dispatch(req, test_peer());
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("expected error");
         assert_eq!(err.code, -32601);
         assert!(
@@ -846,7 +858,7 @@ mod tests {
     #[tokio::test]
     async fn dispatch_rejects_missing_params() {
         let req = Request::new(1u64, MESH_OFFER_METHOD, None);
-        let resp = dispatch(req, test_peer());
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32603);
         assert!(err.message.contains("requires signed params"));
@@ -856,7 +868,7 @@ mod tests {
     async fn dispatch_rejects_unparseable_params() {
         let params = serde_json::to_value(serde_json::Map::new()).unwrap();
         let req = Request::new(1u64, MESH_OFFER_METHOD, Some(params));
-        let resp = dispatch(req, test_peer());
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32603);
         assert!(err.message.contains("malformed signed envelope"));
@@ -872,7 +884,7 @@ mod tests {
         };
         let params = serde_json::to_value(&env).unwrap();
         let req = Request::new(1u64, "mesh/does-not-exist", Some(params));
-        let resp = dispatch(req, test_peer());
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32601);
         assert!(err.message.contains("not supported"));
@@ -907,7 +919,7 @@ mod tests {
             MESH_JOIN_CONFIRM_METHOD,
             Some(serde_json::to_value(unverifiable_envelope()).unwrap()),
         );
-        let resp = dispatch(req, test_peer());
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32603);
         assert_eq!(
@@ -923,7 +935,7 @@ mod tests {
             MESH_REQUEST_OFFER_METHOD,
             Some(serde_json::to_value(unverifiable_envelope()).unwrap()),
         );
-        let resp = dispatch(req, test_peer());
+        let resp = dispatch(req, test_peer(), "own-id");
         let err = resp.error.expect("error expected");
         assert_eq!(err.code, -32603);
         assert_eq!(
@@ -1217,7 +1229,7 @@ mod tests {
             let env = pki::sign_envelope(&key, &body).unwrap();
             let params = serde_json::to_value(&env).unwrap();
             let req = Request::new(1u64, MESH_OFFER_METHOD, Some(params));
-            let resp = dispatch(req, test_peer());
+            let resp = dispatch(req, test_peer(), "own-id");
             assert!(!resp.is_error(), "valid offer must succeed");
             let conn = db::open_default().unwrap();
             assert_eq!(pdb::list_pending_offers(&conn, "in").unwrap().len(), 1);

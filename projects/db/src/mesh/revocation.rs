@@ -10,6 +10,7 @@ const SQL: &str = "CREATE TABLE IF NOT EXISTS mesh_revocations (
     id            TEXT PRIMARY KEY,
     serial        TEXT,
     subject       TEXT,
+    identity_fp   TEXT,
     issued_before INTEGER NOT NULL,
     expires_at    INTEGER NOT NULL,
     signer_id     TEXT NOT NULL,
@@ -40,6 +41,7 @@ pub struct RevocationEntry {
     pub id: String,
     pub serial: Option<String>,
     pub subject: Option<String>,
+    pub identity_fp: Option<String>,
     pub issued_before: i64,
     pub expires_at: i64,
     pub signer_id: String,
@@ -50,12 +52,13 @@ pub struct RevocationEntry {
 
 impl RevocationEntry {
     #[must_use]
-    pub fn signed_fields(&self) -> [String; 7] {
+    pub fn signed_fields(&self) -> [String; 8] {
         [
             "orca-mesh-revocation-v1".into(),
             self.id.clone(),
             self.serial.clone().unwrap_or_default(),
             self.subject.clone().unwrap_or_default(),
+            self.identity_fp.clone().unwrap_or_default(),
             self.issued_before.to_string(),
             self.expires_at.to_string(),
             self.signer_id.clone(),
@@ -67,6 +70,7 @@ impl RevocationEntry {
         pki::revocation::Revocation {
             serial: self.serial.clone(),
             subject: self.subject.clone(),
+            identity_fp: self.identity_fp.clone(),
             issued_before: self.issued_before,
             expires_at: self.expires_at,
         }
@@ -76,12 +80,13 @@ impl RevocationEntry {
 pub fn insert_revocation(conn: &Connection, e: &RevocationEntry) -> Result<()> {
     conn.execute(
         "INSERT INTO mesh_revocations
-            (id, serial, subject, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            (id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
         params![
             e.id,
             e.serial,
             e.subject,
+            e.identity_fp,
             e.issued_before,
             e.expires_at,
             e.signer_id,
@@ -95,7 +100,8 @@ pub fn insert_revocation(conn: &Connection, e: &RevocationEntry) -> Result<()> {
 
 pub fn revocation_entries(conn: &Connection) -> Result<Vec<RevocationEntry>> {
     conn.prepare(
-        "SELECT id, serial, subject, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature
+        "SELECT id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp,
+                revoked_at, signature
          FROM mesh_revocations",
     )?
     .query_map([], |r| {
@@ -103,12 +109,13 @@ pub fn revocation_entries(conn: &Connection) -> Result<Vec<RevocationEntry>> {
             id: r.get(0)?,
             serial: r.get(1)?,
             subject: r.get(2)?,
-            issued_before: r.get(3)?,
-            expires_at: r.get(4)?,
-            signer_id: r.get(5)?,
-            ca_fp: r.get(6)?,
-            revoked_at: r.get(7)?,
-            signature: r.get(8)?,
+            identity_fp: r.get(3)?,
+            issued_before: r.get(4)?,
+            expires_at: r.get(5)?,
+            signer_id: r.get(6)?,
+            ca_fp: r.get(7)?,
+            revoked_at: r.get(8)?,
+            signature: r.get(9)?,
         })
     })?
     .collect::<rusqlite::Result<_>>()
@@ -164,6 +171,7 @@ mod tests {
             id: id.to_owned(),
             serial: Some("0a".to_owned()),
             subject: None,
+            identity_fp: None,
             issued_before: 1,
             expires_at,
             signer_id: "holder".to_owned(),

@@ -706,6 +706,8 @@ pub enum SystemState {
         restart = systems::Restart,
         rotate_ca(step_up, second_factor) = systems::RotateCa,
         revoke = systems::Revoke,
+        rotate_identity(step_up, second_factor) = systems::RotateIdentity,
+        repin = systems::Repin,
         wake = power::actions::Wake,
         forget_asleep = power::actions::ForgetAsleep,
         arm = power::actions::Arm,
@@ -2379,6 +2381,7 @@ pub mod mdns;
 pub mod mesh_listener;
 pub mod peer_info;
 pub mod power_state;
+pub(crate) mod re_enroll;
 pub mod refusal;
 pub mod roster_sync;
 pub mod route_health;

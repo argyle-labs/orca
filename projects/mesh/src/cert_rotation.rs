@@ -157,8 +157,10 @@ fn sync_revocations(pki_d: &std::path::Path) -> Result<()> {
 pub(crate) fn revoke_here(peer_id: &str) -> Result<()> {
     let pki_d = pki_dir();
     let own = system::host_identity::machine_id().to_owned();
-    let revocation = pki::revocation::Revocation::of_subject(peer_id, now_secs());
     db::pool::with_pooled_or_open(|conn| {
+        let identity = pdb::peer_pubkey_fp_raw(conn, peer_id)?.flatten();
+        let revocation =
+            pki::revocation::Revocation::of_subject(peer_id, identity.as_deref(), now_secs());
         crate::trust_registry::record_revocation(conn, &pki_d, &own, &revocation)
     })?;
     sync_revocations(&pki_d)
@@ -243,12 +245,24 @@ fn renew_as_sole_holder(pki_d: &std::path::Path) -> Result<()> {
 
 pub(crate) fn set_leaf_lifetime(hours: u32) -> Result<()> {
     let lifetime = pki::leaf::LeafLifetime::from_hours(hours)?;
-    let pki_d = pki_dir();
-    db::pool::with_pooled_or_open(|conn| {
-        crate::trust_registry::set_leaf_lifetime(conn, &pki_d, lifetime)
-    })?;
+    set_policy(
+        pdb::POLICY_LEAF_LIFETIME_HOURS,
+        &lifetime.hours().to_string(),
+    )?;
     pki::leaf::set_current(lifetime);
     Ok(())
+}
+
+pub(crate) fn set_max_offline(days: u16) -> Result<()> {
+    let window = pki::leaf::MaxOffline::from_days(days)?;
+    set_policy(pdb::POLICY_MAX_OFFLINE_DAYS, &window.days().to_string())
+}
+
+fn set_policy(key: &str, value: &str) -> Result<()> {
+    let pki_d = pki_dir();
+    db::pool::with_pooled_or_open(|conn| {
+        crate::trust_registry::set_policy(conn, &pki_d, key, value)
+    })
 }
 
 async fn auto_rotate_ca(pki_d: &std::path::Path) {
@@ -478,17 +492,44 @@ struct RefreshCertParams<'a> {
     envelope: pki::SignedEnvelope,
 }
 
-const EXPIRED_REMEDY: &str = "the mesh leaf has expired, and renewal runs only over mTLS \
-    with a still-valid leaf: rejoin through a CA holder with a fresh join token \
-    (`systems.join_token` on the holder, then `systems.rejoin`)";
+const RE_ENROLL_REMEDY: &str = "automatic re-enrolment failed; the reason above comes \
+    from the CA holder. If it says the system is revoked, forgotten, unknown or past the \
+    max-offline window, rejoin through a CA holder with a fresh join token \
+    (`systems.join_token` on the holder, then `systems.rejoin`); otherwise bring a CA holder \
+    online and it retries on its own";
 
 async fn refresh_via_peer(policy: DialPolicy) -> Result<()> {
     let client_valid = std::fs::read_to_string(pki::mesh_client_cert_path(&pki_dir()))
         .ok()
         .and_then(|p| pki::leaf::LeafWindow::of_pem(&p).ok())
         .is_some_and(|w| w.not_after > now_secs());
-    anyhow::ensure!(client_valid, "{EXPIRED_REMEDY}");
-    refresh_via_peer_mtls(policy).await
+    if client_valid {
+        return refresh_via_peer_mtls(policy).await;
+    }
+    info!("[cert-rotation] mesh leaf expired — re-enrolling with the identity key");
+    re_enroll(policy).await.context(RE_ENROLL_REMEDY)
+}
+
+async fn re_enroll(policy: DialPolicy) -> Result<()> {
+    let host = system::host_identity::machine_id().to_owned();
+    let candidates: Vec<RotationCandidate> = refresh_candidates(&host, policy.canonical_port)?
+        .into_iter()
+        .filter(|c| c.pinned_fp.is_some())
+        .collect();
+    if candidates.is_empty() {
+        anyhow::bail!("no CA holder with a pinned identity is known to re-enrol through");
+    }
+    let leaves = RefreshLeaves::build(&host)?;
+    let fetch = |c: RotationCandidate| {
+        let (leaves, host) = (&leaves, &host);
+        async move { leaves.re_enroll_via(host, &c).await }
+    };
+    let install = |client: &str, server: &str| leaves.install(&host, client, server);
+    let used = first_installed(candidates, policy.exchange_timeout, fetch, install)
+        .await
+        .context("every CA holder refused re-enrolment")?;
+    info!("[cert-rotation] re-enrolled via {used}");
+    Ok(())
 }
 
 async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
@@ -587,6 +628,52 @@ impl RefreshLeaves {
             &utils::id::new(),
             now + REFRESH_ENVELOPE_TTL_SECS,
         )
+    }
+
+    async fn re_enroll_via(&self, host: &str, c: &RotationCandidate) -> Result<(String, String)> {
+        let pinned = c.pinned_fp.as_deref().unwrap_or_default();
+        let ask = crate::re_enroll::ReEnrollBody {
+            system_id: host.to_owned(),
+            csr_client_pem: None,
+            csr_server_pem: None,
+        };
+        let reply = crate::cli::dial_bootstrap_pub(
+            &c.addr,
+            c.port,
+            pinned,
+            crate::re_enroll::METHOD,
+            serde_json::to_value(pki::sign_envelope(&self.signing, &ask)?)?,
+        )
+        .await?;
+        let challenge: crate::re_enroll::ReEnrollChallenge =
+            serde_json::from_value(reply).context("re-enrol reply carries no challenge")?;
+        let answer = crate::re_enroll::ReEnrollBody {
+            system_id: host.to_owned(),
+            csr_client_pem: Some(self.csrs.csr_client_pem.clone()),
+            csr_server_pem: Some(self.csrs.csr_server_pem.clone()),
+        };
+        let envelope = pki::sign_bound_envelope(
+            &self.signing,
+            &answer,
+            pki::EnvelopeRoute {
+                method: crate::re_enroll::METHOD,
+                sender: host,
+                receiver: &c.peer_id,
+            },
+            &challenge.nonce,
+            challenge.expires_at,
+        )?;
+        let reply = crate::cli::dial_bootstrap_pub(
+            &c.addr,
+            c.port,
+            pinned,
+            crate::re_enroll::METHOD,
+            serde_json::to_value(envelope)?,
+        )
+        .await?;
+        let enrolled: crate::re_enroll::ReEnrolled =
+            serde_json::from_value(reply).context("re-enrol reply carries no certificates")?;
+        Ok((enrolled.client_cert_pem, enrolled.server_cert_pem))
     }
 
     fn install(&self, host: &str, client: &str, server: &str) -> Result<()> {
@@ -1172,7 +1259,7 @@ mod tests {
 
     #[test]
     #[serial_test::serial(env)]
-    fn renewal_with_an_expired_leaf_never_falls_back_to_the_bootstrap_channel() {
+    fn renewal_with_an_expired_leaf_re_enrols_instead_of_the_bootstrap_refresh() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
             system::host_identity::init(dir.path()).unwrap();
@@ -1182,8 +1269,8 @@ mod tests {
             seed_unreachable_peer("fp-bootstrap-only");
             corrupt_leaves(&pki);
             let err = format!("{:#}", refresh_via_peer(test_policy()).await.unwrap_err());
-            assert!(err.contains("fresh join token"), "got: {err}");
-            assert!(!err.contains("bootstrap"), "got: {err}");
+            assert!(err.contains("re-enrol"), "got: {err}");
+            assert!(!err.contains("refresh-cert-bootstrap"), "got: {err}");
         });
     }
 
@@ -1253,6 +1340,104 @@ mod tests {
             assert_eq!(pki::revocation::read_revocations(&pki).len(), 1);
             pki::revocation::install(Vec::new());
         });
+    }
+
+    async fn serve_join_listener(
+        listener: tokio::net::TcpListener,
+        acceptor: tokio_rustls::TlsAcceptor,
+        serve_as: String,
+    ) {
+        loop {
+            let (tcp, peer) = listener.accept().await.unwrap();
+            let Ok(tls) = acceptor.accept(tcp).await else {
+                continue;
+            };
+            let sni = tls.get_ref().1.server_name().unwrap_or_default().to_owned();
+            if pki::mesh_compat::accepts_bootstrap_sni(&sni) {
+                crate::bootstrap::handle_mesh_bootstrap_connection_as(tls, peer, &serve_as)
+                    .await
+                    .unwrap();
+            }
+        }
+    }
+
+    fn offline_member_rejoins<F>(
+        offline_secs: i64,
+        drive: impl FnOnce(DialPolicy) -> F,
+    ) -> Result<()>
+    where
+        F: Future<Output = Result<()>>,
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().to_path_buf();
+        with_home_db(dir.path(), async move {
+            system::host_identity::init(&home).unwrap();
+            apply_schema();
+            let own = system::host_identity::machine_id().to_owned();
+            let pki = pki_dir();
+            pki::init_mesh_ca(&pki, &own).unwrap();
+            let key = pki::load_or_init_bootstrap_key(&pki).unwrap();
+            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
+            let acceptor = crate::mesh_listener::build_acceptor(&pki).unwrap();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let signer = utils::id::new();
+            let conn = db::open_default().unwrap();
+            for (id, name) in [(&signer, "signer"), (&own, "me")] {
+                pdb::upsert_peer(
+                    &conn,
+                    pdb::PeerEndpoint {
+                        peer_id: id,
+                        hostname: name,
+                        addr: "127.0.0.1",
+                        port,
+                    },
+                    Some(&fp),
+                    "",
+                )
+                .unwrap();
+            }
+            crate::trust_registry::grant(&conn, &pki, &signer).unwrap();
+            conn.execute(
+                "UPDATE mesh_peers SET last_seen_at = ?1 WHERE peer_id = ?2",
+                rusqlite::params![now_secs() - offline_secs, own],
+            )
+            .unwrap();
+            drop(conn);
+            corrupt_leaves(&pki);
+
+            let server = serve_join_listener(listener, acceptor, signer);
+            let policy = DialPolicy {
+                canonical_port: port,
+                exchange_timeout: Duration::from_secs(10),
+            };
+            let rejoined = tokio::time::timeout(Duration::from_secs(30), async {
+                tokio::select! {
+                    r = drive(policy) => r,
+                    () = server => unreachable!(),
+                }
+            })
+            .await
+            .expect("re-enrolment finished");
+            let client = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
+            let window = pki::leaf::LeafWindow::of_pem(&client)?;
+            anyhow::ensure!(window.not_after > now_secs(), "no fresh leaf installed");
+            rejoined
+        })
+    }
+
+    static E2E_BACKOFF: Backoff = Backoff(std::sync::Mutex::new((0, 0)));
+
+    #[serial_test::serial(env)]
+    #[test]
+    fn an_expired_leaf_re_enrols_automatically() {
+        offline_member_rejoins(3_600, refresh_via_peer).unwrap();
+    }
+
+    #[serial_test::serial(env)]
+    #[test]
+    fn a_node_offline_past_twelve_hours_rejoins_without_a_token() {
+        offline_member_rejoins(13 * 3_600, |_| tick(&E2E_BACKOFF)).unwrap();
     }
 
     fn raise_stale_notification() {

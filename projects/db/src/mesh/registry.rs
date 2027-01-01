@@ -6,6 +6,7 @@ pub const SECURE_GRANTED: &str = "granted";
 pub const SECURE_REVOKED: &str = "revoked";
 pub const POLICY_REQUIRE_BOUND: &str = "require_bound_envelopes";
 pub const POLICY_LEAF_LIFETIME_HOURS: &str = "leaf_lifetime_hours";
+pub const POLICY_MAX_OFFLINE_DAYS: &str = "max_offline_days";
 
 #[orca::object(
     no_schema,

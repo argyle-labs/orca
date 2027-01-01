@@ -1731,8 +1731,7 @@ pub type BootstrapKey = ed25519_dalek::SigningKey;
 
 pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<BootstrapKey> {
     use ed25519_dalek::SigningKey;
-    use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
-    use ed25519_dalek::pkcs8::{DecodePrivateKey, EncodePrivateKey, EncodePublicKey};
+    use ed25519_dalek::pkcs8::DecodePrivateKey;
 
     let key_path = bootstrap_key_path(pki_dir);
     if key_path.exists() {
@@ -1744,23 +1743,44 @@ pub fn load_or_init_bootstrap_key(pki_dir: &Path) -> Result<BootstrapKey> {
     std::fs::create_dir_all(pki_dir)
         .with_context(|| format!("create pki dir {}", pki_dir.display()))?;
 
+    let signing = new_bootstrap_key();
+    let (key_pem, pub_pem) = bootstrap_key_pems(&signing)?;
+    write_pem(&key_path, &key_pem)?;
+    write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
+
+    Ok(signing)
+}
+
+#[must_use]
+pub fn new_bootstrap_key() -> BootstrapKey {
     let mut seed = [0u8; 32];
     rand::Rng::fill_bytes(&mut rand::rng(), &mut seed);
-    let signing = SigningKey::from_bytes(&seed);
+    ed25519_dalek::SigningKey::from_bytes(&seed)
+}
 
+fn bootstrap_key_pems(signing: &BootstrapKey) -> Result<(Zeroizing<String>, String)> {
+    use ed25519_dalek::pkcs8::spki::der::pem::LineEnding;
+    use ed25519_dalek::pkcs8::{EncodePrivateKey, EncodePublicKey};
     let key_pem = signing
         .to_pkcs8_pem(LineEnding::LF)
-        .map_err(|e| anyhow::anyhow!("encode bootstrap key: {e}"))?
-        .to_string();
-    write_pem(&key_path, &key_pem)?;
-
+        .map_err(|e| anyhow::anyhow!("encode bootstrap key: {e}"))?;
     let pub_pem = signing
         .verifying_key()
         .to_public_key_pem(LineEnding::LF)
         .map_err(|e| anyhow::anyhow!("encode bootstrap pub: {e}"))?;
-    write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
+    Ok((Zeroizing::new(key_pem.to_string()), pub_pem))
+}
 
-    Ok(signing)
+pub fn install_bootstrap_key(pki_dir: &Path, signing: &BootstrapKey) -> Result<()> {
+    let (key_pem, pub_pem) = bootstrap_key_pems(signing)?;
+    atomic_write_pem(&bootstrap_key_path(pki_dir), &key_pem)?;
+    atomic_write_pem(&bootstrap_pub_path(pki_dir), &pub_pem)?;
+    let cert_path = bootstrap_cert_path(pki_dir);
+    if cert_path.exists() {
+        std::fs::remove_file(&cert_path)
+            .with_context(|| format!("remove {}", cert_path.display()))?;
+    }
+    load_or_init_bootstrap_cert(pki_dir).map(|_| ())
 }
 
 #[must_use]
@@ -4002,6 +4022,20 @@ mod tests {
             "got: {err:#}"
         );
         Ok(())
+    }
+
+    #[test]
+    fn an_installed_bootstrap_key_replaces_the_identity_and_its_cert() {
+        let dir = tempfile::tempdir().unwrap();
+        let old = load_or_init_bootstrap_key(dir.path()).unwrap();
+        let (old_cert, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
+        let new = new_bootstrap_key();
+        install_bootstrap_key(dir.path(), &new).unwrap();
+        let loaded = load_or_init_bootstrap_key(dir.path()).unwrap();
+        assert_eq!(loaded.verifying_key(), new.verifying_key());
+        assert_ne!(loaded.verifying_key(), old.verifying_key());
+        let (cert, _) = load_or_init_bootstrap_cert(dir.path()).unwrap();
+        assert_ne!(cert, old_cert);
     }
 
     #[test]

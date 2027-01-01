@@ -400,9 +400,33 @@ exception is a CA holder that is the only secure member: it renews itself,
 audits it, and raises the persistent `mesh.single_ca_holder` finding until a
 second member is promoted. From then on a peer holder signs.
 
-There is no unauthenticated renewal. A node whose leaf has expired rejoins
-through a CA holder with a fresh join token (`systems.join_token` on the
-holder, then `systems.rejoin`).
+### Re-enrolment after an outage
+
+A node whose leaf has expired (offline longer than the lifetime) rejoins on its
+own, on startup or at the renewal that finds the leaf expired, with backoff.
+It proves its long-lived identity key, the bootstrap key the roster pins as
+`pubkey_fp`, not the expired leaf. Over the join listener it calls
+`mesh/re-enroll` twice: first for a single-use nonce from a CA holder, then
+with CSRs in an envelope signed by the identity key and bound to that nonce,
+the holder and the method. The holder issues a fresh leaf only when:
+
+- the key matches the fingerprint pinned for that system;
+- the system is active, not forgotten, and neither it nor its identity key is
+  in the revocation set;
+- it was last seen within the max-offline window (`systems.patch
+  max_offline_days`, default 90, 1–365, a CA-signed mesh policy).
+
+Each re-enrolment is audited; six for one key within an hour raise the
+`mesh.re_enroll_spike:<id>` finding. A refusal names its reason in the
+`mesh.cert_renewal` finding. Past the window, or once revoked or forgotten,
+the node needs a human: rejoin through a CA holder with a fresh join token
+(`systems.join_token` on the holder, then `systems.rejoin`).
+
+`systems.rotate_identity` (super-admin, `step_up`, `second_factor`, audited)
+replaces the identity key. The system asks every member to re-pin the new
+key through `systems.repin`, which only the system itself may call, and drops
+the old key only after a CA holder has re-pinned it. Kicking or forgetting a
+system also revokes its identity key.
 
 A failed renewal retries with exponential backoff (1 minute up to 30). In the
 last quarter of the lifetime it raises the `mesh.cert_renewal` finding with

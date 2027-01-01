@@ -4,10 +4,12 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub mod neighbours;
 pub mod peerdb;
+pub mod reenroll;
 pub mod registry;
 pub mod revocation;
 pub use neighbours::*;
 pub use peerdb::*;
+pub use reenroll::*;
 pub use registry::*;
 pub use revocation::*;
 

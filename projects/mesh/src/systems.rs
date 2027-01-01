@@ -70,6 +70,12 @@ pub struct SystemChanges {
         description = "Mesh-wide lifetime of node certificates in hours, 1 to 48 (default 12). Signed by a CA holder and replicated, so it runs on a secure member."
     )]
     pub leaf_lifetime_hours: Option<u32>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Mesh-wide days a system may stay offline and still re-enrol on its own, 1 to 365 (default 90). Runs on a secure member."
+    )]
+    pub max_offline_days: Option<u16>,
 }
 
 #[orca::object(
@@ -316,6 +322,18 @@ impl Resource for MeshInstance {
                 })
                 .await;
             }
+            if let Some(days) = changes.max_offline_days {
+                let summary = format!("systems offline over {days} days would need a join token");
+                if !is_local(&key.id) {
+                    let args = serde_json::json!({ "max_offline_days": days });
+                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
+                }
+                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
+                    crate::cert_rotation::set_max_offline(days)?;
+                    system(key.id.as_str(), ctx).await
+                })
+                .await;
+            }
             if let Some(power) = changes.power {
                 let summary = format!("system `{}` would follow a new power policy", key.id);
                 return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
@@ -413,6 +431,89 @@ impl SubResource for RotateCa {
             let id = key.id.clone();
             on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
                 crate::cli::cmd_mesh_ca_rotate(overlap).await?;
+                system(id.as_str(), ctx).await
+            })
+            .await
+        })
+    }
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Replace this system's identity key; every member re-pins it before the old key is dropped."
+)]
+pub struct RotateIdentityBody {
+    #[arg(long)]
+    #[orca(description = "Why the identity key is rotated; kept in the audit log.")]
+    pub reason: String,
+}
+
+#[derive(Debug)]
+pub struct RotateIdentity;
+
+impl SubResource for RotateIdentity {
+    type Of = MeshInstance;
+    type Body = RotateIdentityBody;
+    type Output = MeshInstance;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+    const SENSITIVE: bool = true;
+
+    fn reason(body: &RotateIdentityBody) -> Option<&str> {
+        Some(&body.reason)
+    }
+
+    fn post(
+        key: SystemKey,
+        body: RotateIdentityBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshInstance>>> {
+        Box::pin(async move {
+            let summary = format!("the identity key of `{}` would be rotated", key.id);
+            let id = key.id.clone();
+            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+                crate::re_enroll::rotate_identity(ctx).await?;
+                system(id.as_str(), ctx).await
+            })
+            .await
+        })
+    }
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Move the identity pin of `subject` to a new key; only `subject` itself may call it."
+)]
+pub struct RepinBody {
+    #[arg(long)]
+    pub subject: SystemId,
+    #[arg(long)]
+    pub identity_fp: String,
+}
+
+pub(crate) const REPIN_TOOL: &str = <Repin as SubResourceDecl>::TOOL.name;
+
+#[derive(Debug)]
+pub struct Repin;
+
+impl SubResource for Repin {
+    type Of = MeshInstance;
+    type Body = RepinBody;
+    type Output = MeshInstance;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: SystemKey,
+        body: RepinBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshInstance>>> {
+        Box::pin(async move {
+            let summary = format!("`{}` would re-pin `{}`", key.id, body.subject);
+            let id = key.id.clone();
+            let (subject, fp) = (body.subject.clone(), body.identity_fp.clone());
+            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+                crate::re_enroll::repin(ctx, subject.as_str(), &fp)?;
                 system(id.as_str(), ctx).await
             })
             .await

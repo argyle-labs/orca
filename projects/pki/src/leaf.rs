@@ -7,6 +7,9 @@ use x509_cert::der::Decode;
 pub const DEFAULT_HOURS: u32 = 12;
 pub const MIN_HOURS: u32 = 1;
 pub const MAX_HOURS: u32 = 48;
+pub const MAX_OFFLINE_DAYS_DEFAULT: u16 = 90;
+pub const MAX_OFFLINE_DAYS_MIN: u16 = 1;
+pub const MAX_OFFLINE_DAYS_MAX: u16 = 365;
 pub const LEGACY_LIFETIME_SECS: i64 = crate::PEER_VALIDITY_DAYS * 86_400;
 const HOUR_SECS: i64 = 3_600;
 const JITTER_PERCENT: i64 = 10;
@@ -38,6 +41,35 @@ impl LeafLifetime {
 impl Default for LeafLifetime {
     fn default() -> Self {
         Self(DEFAULT_HOURS)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MaxOffline(u16);
+
+impl MaxOffline {
+    pub fn from_days(days: u16) -> Result<Self> {
+        anyhow::ensure!(
+            (MAX_OFFLINE_DAYS_MIN..=MAX_OFFLINE_DAYS_MAX).contains(&days),
+            "the max-offline window must be {MAX_OFFLINE_DAYS_MIN} to {MAX_OFFLINE_DAYS_MAX} days, got {days}"
+        );
+        Ok(Self(days))
+    }
+
+    #[must_use]
+    pub const fn days(self) -> u16 {
+        self.0
+    }
+
+    #[must_use]
+    pub fn secs(self) -> i64 {
+        i64::from(self.0) * 86_400
+    }
+}
+
+impl Default for MaxOffline {
+    fn default() -> Self {
+        Self(MAX_OFFLINE_DAYS_DEFAULT)
     }
 }
 
@@ -189,6 +221,14 @@ mod tests {
         assert_eq!(LeafLifetime::from_hours(1).unwrap().secs(), HOUR_SECS);
         assert_eq!(LeafLifetime::from_hours(48).unwrap().hours(), 48);
         assert_eq!(LeafLifetime::default().hours(), DEFAULT_HOURS);
+    }
+
+    #[test]
+    fn max_offline_bounds_are_enforced() {
+        assert!(MaxOffline::from_days(0).is_err());
+        assert!(MaxOffline::from_days(366).is_err());
+        assert_eq!(MaxOffline::from_days(365).unwrap().days(), 365);
+        assert_eq!(MaxOffline::default().secs(), 90 * 86_400);
     }
 
     #[test]

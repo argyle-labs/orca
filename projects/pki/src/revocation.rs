@@ -9,18 +9,26 @@ pub struct Revocation {
     pub serial: Option<String>,
     #[orca(optional)]
     pub subject: Option<String>,
+    #[orca(optional)]
+    pub identity_fp: Option<String>,
     pub issued_before: i64,
     pub expires_at: i64,
 }
 
 impl Revocation {
     #[must_use]
-    pub fn of_subject(subject: &str, now: i64) -> Self {
+    pub fn of_subject(subject: &str, identity_fp: Option<&str>, now: i64) -> Self {
+        let lasts = if identity_fp.is_some() {
+            i64::from(crate::leaf::MAX_OFFLINE_DAYS_MAX) * 86_400
+        } else {
+            crate::leaf::LEGACY_LIFETIME_SECS
+        };
         Self {
             serial: None,
             subject: Some(subject.to_owned()),
+            identity_fp: identity_fp.map(str::to_owned),
             issued_before: now,
-            expires_at: now + crate::leaf::LEGACY_LIFETIME_SECS,
+            expires_at: now + lasts,
         }
     }
 
@@ -29,6 +37,7 @@ impl Revocation {
         Self {
             serial: Some(window.serial.clone()),
             subject: None,
+            identity_fp: None,
             issued_before: window.not_before,
             expires_at: window.not_after,
         }
@@ -41,6 +50,13 @@ impl Revocation {
                 .as_ref()
                 .is_some_and(|s| subjects.contains(s) && window.not_before <= self.issued_before)
     }
+}
+
+#[must_use]
+pub fn bars_identity(set: &[Revocation], subject: &str, identity_fp: &str) -> bool {
+    set.iter().any(|r| {
+        r.subject.as_deref() == Some(subject) || r.identity_fp.as_deref() == Some(identity_fp)
+    })
 }
 
 #[must_use]
@@ -126,9 +142,15 @@ mod tests {
         assert!(!set_covers(&[], &der));
         assert!(set_covers(&[Revocation::of_serial(&window)], &der));
         let now = utils::time::now().unix_seconds();
-        assert!(set_covers(&[Revocation::of_subject("host-r", now)], &der));
-        assert!(!set_covers(&[Revocation::of_subject("other", now)], &der));
-        let before = Revocation::of_subject("host-r", window.not_before - 1);
+        assert!(set_covers(
+            &[Revocation::of_subject("host-r", None, now)],
+            &der
+        ));
+        assert!(!set_covers(
+            &[Revocation::of_subject("other", None, now)],
+            &der
+        ));
+        let before = Revocation::of_subject("host-r", None, window.not_before - 1);
         assert!(!set_covers(&[before], &der));
     }
 
@@ -142,6 +164,15 @@ mod tests {
         assert!(is_revoked(&der));
         install(Vec::new());
         assert!(!is_revoked(&der));
+    }
+
+    #[test]
+    fn an_identity_revocation_bars_the_subject_and_its_key() {
+        let set = [Revocation::of_subject("sys", Some("fp-1"), 10)];
+        assert!(bars_identity(&set, "sys", "fp-2"));
+        assert!(bars_identity(&set, "other", "fp-1"));
+        assert!(!bars_identity(&set, "other", "fp-2"));
+        assert_eq!(set[0].expires_at, 10 + 365 * 86_400);
     }
 
     #[test]
