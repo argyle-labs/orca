@@ -46,6 +46,7 @@ system-ops = { workspace = true }
 views = { workspace = true }
 tool-registry = { workspace = true }
 system-services = { workspace = true }
+topology = { workspace = true }
 backup = { workspace = true }
 containers = { workspace = true }
 system-lifecycle = { workspace = true }

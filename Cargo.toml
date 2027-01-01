@@ -202,6 +202,7 @@ storage = { path = "projects/storage", package = "orca-storage", default-feature
 system-lifecycle = { path = "projects/system-lifecycle", package = "orca-system-lifecycle" }
 backup = { path = "projects/backup", package = "orca-backup" }
 system-services = { path = "projects/system-services", package = "orca-system-services" }
+topology = { path = "projects/topology", package = "orca-topology" }
 system-ops = { path = "projects/system-ops", package = "orca-system-ops" }
 views = { path = "projects/views", package = "orca-views" }
 system-storage = { path = "projects/system-storage", package = "orca-system-storage" }
@@ -255,6 +256,7 @@ members = [
     "projects/system-ops",
     "projects/views",
     "projects/system-services",
+    "projects/topology",
     "projects/backup",
     "projects/system-lifecycle",
     "projects/config-source",
