@@ -279,7 +279,7 @@ async fn pull_and_merge(t: &dyn ReplicationTransport, p: &TransportPeer) -> Sync
     };
     let merged = crate::pool::with_pooled_or_open(|conn| {
         let mut bundle = bundle;
-        crate::replicate::withhold(conn, &p.peer_id, &mut bundle);
+        crate::replicate::withhold(&p.peer_id, &mut bundle);
         ::replicate::replicate_table::with_merge_peer(&p.peer_id, || {
             crate::replicate::merge_bundle(conn, bundle)
         })
@@ -309,14 +309,12 @@ async fn sync_peer(
         crate::reachability::notify_reachable(&p.peer_id);
     }
     let shared_roots = |local: &BTreeMap<String, String>| {
-        crate::pool::with_pooled_or_open(|conn| {
-            let (mut local, mut remote) = (local.clone(), remote_roots.clone());
-            crate::replicate::withhold(conn, &p.peer_id, &mut local);
-            crate::replicate::withhold(conn, &p.peer_id, &mut remote);
-            Ok(local == remote)
-        })
+        let (mut local, mut remote) = (local.clone(), remote_roots.clone());
+        crate::replicate::withhold(&p.peer_id, &mut local);
+        crate::replicate::withhold(&p.peer_id, &mut remote);
+        local == remote
     };
-    if shared_roots(local_roots)? {
+    if shared_roots(local_roots) {
         clear_backoff(&p.peer_id);
         return Ok(SyncOutcome::InSync);
     }
@@ -331,7 +329,7 @@ async fn sync_peer(
         }
     }
     *local_roots = crate::pool::with_pooled_or_open(crate::replicate::roots)?;
-    if shared_roots(local_roots)? {
+    if shared_roots(local_roots) {
         clear_backoff(&p.peer_id);
     } else {
         note_divergence(p, started);
@@ -372,9 +370,7 @@ pub async fn push_now() -> Result<()> {
             continue;
         }
         let t = Arc::clone(&t);
-        let withheld = crate::pool::with_pooled_or_open(|conn| {
-            Ok(crate::replicate::withheld_from(conn, &p.peer_id))
-        })?;
+        let withheld = crate::replicate::withheld_from(&p.peer_id);
         let bundle = if withheld.is_empty() {
             Arc::clone(&bundle)
         } else {
@@ -409,13 +405,13 @@ pub fn export_for(
     peer: &str,
 ) -> Result<BTreeMap<String, ReplicaJson>> {
     let mut bundle = crate::replicate::export_all(conn)?;
-    crate::replicate::withhold(conn, peer, &mut bundle);
+    crate::replicate::withhold(peer, &mut bundle);
     Ok(bundle)
 }
 
 pub fn merge_into_local(peer: &str, mut bundle: BTreeMap<String, ReplicaJson>) -> Result<usize> {
     crate::pool::with_pooled_or_open(|conn| {
-        crate::replicate::withhold(conn, peer, &mut bundle);
+        crate::replicate::withhold(peer, &mut bundle);
         ::replicate::replicate_table::with_merge_peer(peer, || {
             crate::replicate::merge_bundle(conn, bundle)
         })

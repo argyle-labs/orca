@@ -241,9 +241,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_helper_root_does_not_own_is_refused() {
+        const NOBODY: u32 = 65_534;
         let dir = tempfile::tempdir().unwrap();
         let helper = dir.path().join("orca-wol");
         std::fs::write(&helper, "helper").unwrap();
+        std::os::unix::fs::chown(&helper, Some(NOBODY), None).ok();
         let err = wol_helper_ready(&helper).unwrap_err().to_string();
         assert!(err.starts_with("refusing"), "{err}");
         assert!(!err.contains("not installed"), "{err}");

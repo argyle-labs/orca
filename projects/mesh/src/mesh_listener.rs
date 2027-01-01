@@ -701,8 +701,10 @@ mod tests {
             .apply(&acceptors, vec![route("lan_v4", "127.0.0.1")])
             .await;
         assert_eq!(binder.routes(), vec![route("lan_v4", "127.0.0.1")]);
-        binder.apply(&acceptors, vec![route("lan_v6", "::1")]).await;
-        assert_eq!(binder.routes(), vec![route("lan_v6", "::1")]);
+        binder
+            .apply(&acceptors, vec![route("lan_v4", "0.0.0.0")])
+            .await;
+        assert_eq!(binder.routes(), vec![route("lan_v4", "0.0.0.0")]);
         binder.clear();
         assert!(binder.routes().is_empty());
         shutdown.cancel();

@@ -15,7 +15,7 @@ The per-resource reference is generated in [`docs/cli/`](cli/). `orca --help`
 and `orca <resource> --help` always match the running build.
 
 Commands removed or renamed by the `/v1` cutover are in
-[api-cutover-gaps/cli.md](dev/api-cutover-gaps/cli.md).
+[api-cutover-gaps/README.md](dev/api-cutover-gaps/README.md).
 
 ## Output
 

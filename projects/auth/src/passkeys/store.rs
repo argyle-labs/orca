@@ -204,6 +204,7 @@ pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
     }
     let row = sealed_by(sealer(), row, utils::time::now_rfc3339())?;
     Passkeys::insert(&row)?;
+    note_verified(&row.id, u32::try_from(row.sign_count)?)?;
     db::replicate::notify_write(PASSKEYS);
     Ok(row)
 }

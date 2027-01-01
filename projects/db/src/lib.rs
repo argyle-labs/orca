@@ -85,6 +85,7 @@ fn open_with_schema(
     path: &Path,
     connect: impl FnOnce() -> Result<Connection>,
 ) -> Result<Connection> {
+    refuse_live_db(path, live_db_allowed())?;
     ::replicate::replicate_table::install_seal_check(mesh::row_seal::holds);
     let guard = schema_guard(path);
     let mut migrated = guard.locked();
@@ -431,6 +432,9 @@ pub fn default_db_path_from(env_db_path: Option<String>) -> Result<std::path::Pa
 static LIVE_DB_ALLOWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn allow_live_db() {
+    if utils::TEST_SCOPE {
+        return;
+    }
     LIVE_DB_ALLOWED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -570,11 +574,13 @@ fn discover_migrations() -> &'static [Migration] {
 fn ensure_migrations_table(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_migrations (
-            version    INTEGER PRIMARY KEY,
+            version    INTEGER NOT NULL,
             slug       TEXT NOT NULL,
-            applied_at INTEGER NOT NULL
+            applied_at INTEGER NOT NULL,
+            PRIMARY KEY (version, slug)
         );",
     )?;
+    key_migrations_by_version_and_slug(conn)?;
     let already_seeded: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM schema_migrations WHERE version = 0)",
@@ -593,6 +599,32 @@ fn ensure_migrations_table(conn: &Connection) -> Result<()> {
         )?;
         conn.execute_batch("PRAGMA user_version = 0;")?;
     }
+    Ok(())
+}
+
+fn key_migrations_by_version_and_slug(conn: &Connection) -> Result<()> {
+    let key_columns: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM pragma_table_info('schema_migrations') WHERE pk > 0",
+        [],
+        |r| r.get(0),
+    )?;
+    if key_columns == 2 {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(
+        "CREATE TABLE schema_migrations_keyed (
+             version    INTEGER NOT NULL,
+             slug       TEXT NOT NULL,
+             applied_at INTEGER NOT NULL,
+             PRIMARY KEY (version, slug)
+         );
+         INSERT INTO schema_migrations_keyed (version, slug, applied_at)
+             SELECT version, slug, applied_at FROM schema_migrations;
+         DROP TABLE schema_migrations;
+         ALTER TABLE schema_migrations_keyed RENAME TO schema_migrations;",
+    )?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -696,117 +728,117 @@ fn declares(sql: &str, marker: &str) -> bool {
         .any(|l| l.contains(marker))
 }
 
+type AppliedMigrations = HashSet<(i64, String)>;
+
+fn applied_migrations(conn: &Connection) -> Result<AppliedMigrations> {
+    let mut stmt = conn.prepare("SELECT version, slug FROM schema_migrations")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
+    Ok(rows.filter_map(std::result::Result::ok).collect())
+}
+
+fn is_known(all: &[Migration], version: i64, slug: &str) -> bool {
+    all.iter().any(|m| m.version == version && m.slug == slug)
+}
+
 pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> Result<i64> {
     register_sql_functions(conn)?;
     ensure_migrations_table(conn)?;
-
-    let applied_slugs: HashMap<i64, String> = {
-        let mut stmt = conn.prepare("SELECT version, slug FROM schema_migrations")?;
-        let rows = stmt.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)))?;
-        rows.filter_map(std::result::Result::ok).collect()
-    };
-    let applied: HashSet<i64> = applied_slugs.keys().copied().collect();
-
+    let applied = applied_migrations(conn)?;
     let all = discover_migrations();
-
     match direction {
-        MigrateDirection::Up => {
-            for (version, slug) in &applied_slugs {
-                if *version > 0 && !all.iter().any(|m| m.version == *version) {
-                    tracing::warn!(
-                        version,
-                        slug,
-                        "schema_migrations row unknown to this build; skipping it"
-                    );
-                }
-            }
-            let pending: Vec<&Migration> = all
-                .iter()
-                .filter(|m| applied_slugs.get(&m.version) != Some(&m.slug))
-                .take(steps)
-                .collect();
+        MigrateDirection::Up => migrate_up(conn, all, &applied, steps)?,
+        MigrateDirection::Down => migrate_down(conn, all, &applied, steps)?,
+    }
+    schema_version(conn)
+}
 
-            if pending.is_empty() {
-                tracing::trace!("nothing to migrate");
-            }
-
-            for m in pending {
-                let foreign_slug = applied_slugs.get(&m.version);
-                if let Some(foreign) = foreign_slug {
-                    tracing::warn!(
-                        version = m.version,
-                        ours = m.slug,
-                        recorded = foreign,
-                        "schema_migrations holds another migration at this version; \
-                         applying ours without recording it"
-                    );
-                }
-                let record = |c: &Connection| {
-                    if foreign_slug.is_some() {
-                        return Ok(());
-                    }
-                    c.execute(
-                        "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
-                        rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
-                    )
-                    .map(drop)
-                };
-                let tolerance = Tolerance::declared_by(&m.up).map_err(|refusal| {
-                    anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug)
-                })?;
-                if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
-                    let nothing_to_rename = tolerates_missing_table(&m.up)
-                        && e.to_string().to_lowercase().contains("no such table");
-                    if !nothing_to_rename {
-                        return Err(anyhow::anyhow!(
-                            "migration {} ({}) failed: {e}",
-                            m.version,
-                            m.slug
-                        ));
-                    }
-                    record(conn)?;
-                }
-                tracing::info!("migration applied: {} {}", m.version, m.slug);
-            }
-        }
-
-        MigrateDirection::Down => {
-            let mut applied_sorted: Vec<i64> = applied.iter().copied().filter(|v| *v > 0).collect();
-            applied_sorted.sort_unstable();
-            applied_sorted.reverse();
-
-            for v in applied_sorted.into_iter().take(steps) {
-                let Some(m) = all.iter().find(|m| m.version == v) else {
-                    anyhow::bail!(
-                        "migration {v} was applied by a newer orca than this one, which carries \
-                         no down step for it. Revert it with a binary that has {v}, or upgrade \
-                         this one — clearing the tracking row would make the reported schema \
-                         version disagree with the tables."
-                    );
-                };
-                let forget = |c: &Connection| {
-                    c.execute(
-                        "DELETE FROM schema_migrations WHERE version = ?1",
-                        rusqlite::params![m.version],
-                    )
-                    .map(drop)
-                };
-                if let Some(sql) = &m.down {
-                    execute_atomically(conn, sql, Tolerance::None, forget)?;
-                    tracing::info!("migration reverted: {} {}", m.version, m.slug);
-                } else {
-                    tracing::warn!(
-                        "{} {}: no down migration — clearing tracking row only",
-                        m.version,
-                        m.slug
-                    );
-                    forget(conn)?;
-                }
-            }
+fn migrate_up(
+    conn: &Connection,
+    all: &[Migration],
+    applied: &AppliedMigrations,
+    steps: usize,
+) -> Result<()> {
+    for (version, slug) in applied {
+        if *version > 0 && !is_known(all, *version, slug) {
+            tracing::warn!(
+                version,
+                slug,
+                "schema_migrations row unknown to this build; skipping it"
+            );
         }
     }
+    let pending: Vec<&Migration> = all
+        .iter()
+        .filter(|m| !applied.contains(&(m.version, m.slug.clone())))
+        .take(steps)
+        .collect();
+    if pending.is_empty() {
+        tracing::trace!("nothing to migrate");
+    }
+    for m in pending {
+        let record = |c: &Connection| {
+            c.execute(
+                "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
+                rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
+            )
+            .map(drop)
+        };
+        let tolerance = Tolerance::declared_by(&m.up)
+            .map_err(|refusal| anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug))?;
+        if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
+            let nothing_to_rename = tolerates_missing_table(&m.up)
+                && e.to_string().to_lowercase().contains("no such table");
+            if !nothing_to_rename {
+                return Err(anyhow::anyhow!(
+                    "migration {} ({}) failed: {e}",
+                    m.version,
+                    m.slug
+                ));
+            }
+            record(conn)?;
+        }
+        tracing::info!("migration applied: {} {}", m.version, m.slug);
+    }
+    Ok(())
+}
 
-    schema_version(conn)
+fn migrate_down(
+    conn: &Connection,
+    all: &[Migration],
+    applied: &AppliedMigrations,
+    steps: usize,
+) -> Result<()> {
+    let mut applied_sorted: Vec<&(i64, String)> = applied.iter().filter(|(v, _)| *v > 0).collect();
+    applied_sorted.sort_unstable();
+    applied_sorted.reverse();
+    for (v, slug) in applied_sorted.into_iter().take(steps) {
+        let Some(m) = all.iter().find(|m| m.version == *v && m.slug == *slug) else {
+            anyhow::bail!(
+                "migration {v} ({slug}) was applied by a newer orca or another branch, and this \
+                 binary carries no down step for it. Revert it with a binary that has it, or upgrade this one — clearing \
+                 the tracking row would make the reported schema version disagree with the tables."
+            );
+        };
+        let forget = |c: &Connection| {
+            c.execute(
+                "DELETE FROM schema_migrations WHERE version = ?1 AND slug = ?2",
+                rusqlite::params![m.version, m.slug],
+            )
+            .map(drop)
+        };
+        if let Some(sql) = &m.down {
+            execute_atomically(conn, sql, Tolerance::None, forget)?;
+            tracing::info!("migration reverted: {} {}", m.version, m.slug);
+        } else {
+            tracing::warn!(
+                "{} {}: no down migration — clearing tracking row only",
+                m.version,
+                m.slug
+            );
+            forget(conn)?;
+        }
+    }
+    Ok(())
 }
 
 const TRANSACTION_CONTROL: &[&str] = &[
@@ -1417,6 +1449,15 @@ mod registry_tests {
     fn the_opted_in_binary_may_open_any_db() {
         let live = Path::new("/Users/someone/.orca").join(APP_DB_FILE);
         refuse_live_db(&live, true).unwrap();
+    }
+
+    #[test]
+    fn a_test_scope_build_refuses_to_open_a_real_home_db_even_after_opting_in() {
+        allow_live_db();
+        let live = Path::new("/Users/someone/.orca").join(APP_DB_FILE);
+        let err = open(&live).unwrap_err();
+        assert!(err.to_string().contains("refusing a live"), "{err}");
+        assert!(!live.exists());
     }
 
     #[test]
@@ -2110,7 +2151,7 @@ mod registry_tests {
 
     #[test]
     fn a_row_unknown_to_this_build_does_not_stop_startup() {
-        let conn = testing::test_conn().unwrap();
+        let conn = test_conn().unwrap();
         conn.execute(
             "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (99991231000000, 'from_a_newer_branch', 0)",
             [],
@@ -2144,6 +2185,42 @@ mod registry_tests {
             .unwrap();
         assert!(bootstrap_table);
         run_pending_migrations(&conn).unwrap();
+        let recorded: Vec<String> = conn
+            .prepare("SELECT slug FROM schema_migrations WHERE version = ?1 ORDER BY slug")
+            .unwrap()
+            .query_map(rusqlite::params![bootstrap.version], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(recorded, ["bootstrap_token", "scenes"]);
+    }
+
+    #[test]
+    fn a_ledger_keyed_by_version_alone_is_rekeyed_by_version_and_slug() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE schema_migrations (
+                 version    INTEGER PRIMARY KEY,
+                 slug       TEXT NOT NULL,
+                 applied_at INTEGER NOT NULL
+             );
+             INSERT INTO schema_migrations VALUES (7, 'seven', 1);",
+        )
+        .unwrap();
+        ensure_migrations_table(&conn).unwrap();
+        conn.execute(
+            "INSERT INTO schema_migrations VALUES (7, 'another_seven', 2)",
+            [],
+        )
+        .unwrap();
+        let rows: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM schema_migrations WHERE version = 7",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 2);
     }
 
     #[test]

@@ -37,7 +37,7 @@ export function referencedPaths(text: string): Set<string> {
   for (let i = 1; i < chunks.length; i += 2) {
     const chunk = (chunks[i] ?? "").trim();
     if (!REFERENCE_ROOTS.some((root) => chunk.startsWith(root))) continue;
-    const path = (chunk.split(/\s+/)[0] ?? "").replace(/[,.;:)]+$/, "").split("::")[0] ?? "";
+    const path = (chunk.split(/\s+/)[0] ?? "").replace(/[,.;:)]+$/, "").split("::")[0]?.replace(/:[0-9][0-9,-]*$/, "") ?? "";
     if (path === "" || /[*<{…]/.test(path)) continue;
     found.add(path);
   }

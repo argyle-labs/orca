@@ -185,7 +185,7 @@ fn assert_with(
     verify::assert(
         expected(&rp()),
         &soft.key(),
-        verify::Counters::local(stored),
+        verify::SignCounters::local(stored),
         Assertion {
             client_data_json: cdj,
             authenticator_data: &data,
@@ -206,7 +206,7 @@ fn a_p256_and_an_ed25519_passkey_register_then_assert() {
         let asserted = verify::assert(
             expected(&rp()),
             &key,
-            verify::Counters::local(registration.authenticated.sign_count),
+            verify::SignCounters::local(registration.authenticated.sign_count),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -359,7 +359,7 @@ fn authenticator_data_checks_rp_id_and_flags() {
         verify::assert(
             expected(&rp()),
             &soft.key(),
-            verify::Counters::local(0),
+            verify::SignCounters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -385,7 +385,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
             verify::assert(
                 expected(&rp()),
                 &soft.key(),
-                verify::Counters::local(0),
+                verify::SignCounters::local(0),
                 Assertion {
                     client_data_json: &cdj,
                     authenticator_data: &data,
@@ -404,7 +404,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
         verify::assert(
             expected(&rp()),
             &Soft::ed().key(),
-            verify::Counters::local(0),
+            verify::SignCounters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -418,26 +418,26 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
 
 #[test]
 fn the_sign_count_must_grow_unless_both_are_zero() {
-    assert!(verify::sign_count(verify::Counters::local(0), 0).is_ok());
-    assert!(verify::sign_count(verify::Counters::local(0), 1).is_ok());
-    assert!(verify::sign_count(verify::Counters::local(4), 5).is_ok());
+    assert!(verify::sign_count(verify::SignCounters::local(0), 0).is_ok());
+    assert!(verify::sign_count(verify::SignCounters::local(0), 1).is_ok());
+    assert!(verify::sign_count(verify::SignCounters::local(4), 5).is_ok());
     assert_eq!(
-        verify::sign_count(verify::Counters::local(5), 5),
+        verify::sign_count(verify::SignCounters::local(5), 5),
         Err(PasskeyRefusal::CounterRollback)
     );
     assert_eq!(
-        verify::sign_count(verify::Counters::local(5), 2),
+        verify::sign_count(verify::SignCounters::local(5), 2),
         Err(PasskeyRefusal::CounterRollback)
     );
     assert_eq!(
-        verify::sign_count(verify::Counters::local(5), 0),
+        verify::sign_count(verify::SignCounters::local(5), 0),
         Err(PasskeyRefusal::CounterRollback)
     );
 }
 
 #[test]
 fn a_count_a_peer_raised_is_not_a_clone_while_the_authenticator_beats_the_local_count() {
-    let raised = verify::Counters {
+    let raised = verify::SignCounters {
         stored: 1005,
         verified_here: 5,
     };
@@ -517,7 +517,7 @@ fn attested_credential_data_on_an_assertion_is_refused() {
         verify::assert(
             expected(&rp()),
             &soft.key(),
-            verify::Counters::local(0),
+            verify::SignCounters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -940,7 +940,25 @@ fn sealed(row: store::StoredPasskey, ago_ms: i64) -> store::StoredPasskey {
     store::sealed_by(&store::PkiSealer(Some(member_pki())), row, at(ago_ms)).unwrap()
 }
 
+fn peer_runs(version: &str) {
+    db::pool::Db::process()
+        .write(|c| {
+            c.execute(
+                "INSERT OR IGNORE INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
+                 VALUES ('member-b', 'member-b', '', 0, 0)",
+                [],
+            )?;
+            db::replicate::note_peer_version(c, "member-b", version)
+        })
+        .unwrap();
+}
+
 fn replicate(rows: &[store::StoredPasskey]) {
+    peer_runs("0.2.28");
+    replicate_from_any_version(rows);
+}
+
+fn replicate_from_any_version(rows: &[store::StoredPasskey]) {
     let bundle = std::iter::once((
         "user_passkeys".to_owned(),
         serde_json::to_value(rows).unwrap(),
@@ -1060,6 +1078,26 @@ async fn deleting_a_user_cascades_to_their_credentials() {
             .unwrap();
         assert!(secret.is_none());
         assert!(!factor.enrolled);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn passkeys_neither_flow_to_nor_from_a_peer_below_0_2_28() {
+    in_db(|| async {
+        let user = new_user("alice");
+        peer_runs("0.2.25");
+        let row = sealed(passkey("cred", &user), 0);
+        replicate_from_any_version(std::slice::from_ref(&row));
+        assert!(store::get("cred").unwrap().is_none());
+        store::insert(passkey("mine", &user)).unwrap();
+        let sent = db::pool::Db::process()
+            .read(|c| db::replicate_engine::export_for(c, "member-b"))
+            .unwrap();
+        assert!(!sent.contains_key("user_passkeys"));
+        peer_runs("0.2.28");
+        replicate_from_any_version(std::slice::from_ref(&row));
+        assert_eq!(store::get("cred").unwrap(), Some(row));
     })
     .await;
 }

@@ -618,7 +618,6 @@ fn finish_register(
         seal: String::new(),
     };
     let row = store::insert(row)?;
-    store::note_verified(&row.id, registration.authenticated.sign_count)?;
     set_enrolled(user_id)?;
     Ok(row.into())
 }
@@ -720,7 +719,7 @@ fn asserted(
             challenge: &challenge,
         },
         &key,
-        verify::Counters {
+        verify::SignCounters {
             stored: u32::try_from(row.sign_count)?,
             verified_here: store::verified_here(&row.id)?.unwrap_or_default(),
         },
