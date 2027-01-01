@@ -4,7 +4,7 @@ use std::time::{Duration, Instant};
 
 use contract::api::{Mutation, NoFilter, NoSortKey};
 use contract::plan::{ExecutionPlan, PlannedChange};
-use contract::resource::{NoStore, Resource, ResourceDecl, StdinField, SubResource};
+use contract::resource::{Carry, FollowUp, NoStore, Resource, ResourceDecl, StdinField, SubResource};
 use contract::roles::RoleName;
 use contract::transport::{CallerTransport, FreshFactors};
 use contract::{OrcaError, ToolCtx};
@@ -966,6 +966,13 @@ impl Resource for OrcaSession {
         field: "password",
         flag: "password-stdin",
     }];
+    const CREATE_FOLLOW_UP: Option<FollowUp> = Some(FollowUp {
+        prompt: "/value/approval",
+        carry: &[Carry {
+            from: "/value/approval/code",
+            into: "code",
+        }],
+    });
 
     fn get(key: SessionKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Self>> {
         Box::pin(async move {
