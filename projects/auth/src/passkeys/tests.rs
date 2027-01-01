@@ -1,0 +1,547 @@
+use ciborium::Value;
+use coset::iana::{self, EnumI64};
+use coset::{CborSerializable, CoseKeyBuilder};
+use p256::ecdsa::signature::Signer;
+use sha2::{Digest, Sha256};
+
+use super::store::{self, CeremonyKind, NewCeremony};
+use super::verify::{self, Assertion, CredentialKey, Expected, Refusal, RelyingParty};
+
+const UP: u8 = 0x01;
+const UV: u8 = 0x04;
+const BE: u8 = 0x08;
+const BS: u8 = 0x10;
+const AT: u8 = 0x40;
+const CHALLENGE: &[u8] = b"a thirty-two byte test challenge";
+const CRED_ID: &[u8] = b"credential-1";
+
+fn rp() -> RelyingParty {
+    RelyingParty {
+        id: "orca.example".to_owned(),
+        origins: vec!["https://orca.example".to_owned()],
+    }
+}
+
+enum Soft {
+    P256(p256::ecdsa::SigningKey),
+    Ed(ed25519_dalek::SigningKey),
+}
+
+impl Soft {
+    fn p256() -> Self {
+        Self::P256(p256::ecdsa::SigningKey::from_slice(&[7u8; 32]).unwrap())
+    }
+
+    fn ed() -> Self {
+        Self::Ed(ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]))
+    }
+
+    const fn alg(&self) -> iana::Algorithm {
+        match self {
+            Self::P256(_) => iana::Algorithm::ES256,
+            Self::Ed(_) => iana::Algorithm::EdDSA,
+        }
+    }
+
+    fn cose(&self) -> Vec<u8> {
+        match self {
+            Self::P256(k) => {
+                let point = k.verifying_key().to_sec1_point(false);
+                let bytes = point.as_bytes();
+                CoseKeyBuilder::new_ec2_pub_key(
+                    iana::EllipticCurve::P_256,
+                    bytes[1..33].to_vec(),
+                    bytes[33..].to_vec(),
+                )
+                .algorithm(iana::Algorithm::ES256)
+                .build()
+            }
+            Self::Ed(k) => CoseKeyBuilder::new_okp_key()
+                .param(
+                    iana::OkpKeyParameter::Crv.to_i64(),
+                    Value::from(iana::EllipticCurve::Ed25519.to_i64()),
+                )
+                .param(
+                    iana::OkpKeyParameter::X.to_i64(),
+                    Value::Bytes(k.verifying_key().to_bytes().to_vec()),
+                )
+                .algorithm(iana::Algorithm::EdDSA)
+                .build(),
+        }
+        .to_vec()
+        .unwrap()
+    }
+
+    fn sign(&self, auth_data: &[u8], client_data_json: &[u8]) -> Vec<u8> {
+        let mut signed = auth_data.to_vec();
+        signed.extend_from_slice(Sha256::digest(client_data_json).as_slice());
+        match self {
+            Self::P256(k) => {
+                let sig: p256::ecdsa::Signature = k.sign(&signed);
+                sig.to_der().as_bytes().to_vec()
+            }
+            Self::Ed(k) => k.sign(&signed).to_bytes().to_vec(),
+        }
+    }
+
+    fn key(&self) -> CredentialKey {
+        CredentialKey::decode(&self.cose()).unwrap()
+    }
+}
+
+fn client_data(ty: &str, challenge: &[u8], origin: &str, cross_origin: bool) -> Vec<u8> {
+    format!(
+        r#"{{"type":"{ty}","challenge":"{}","origin":"{origin}","crossOrigin":{cross_origin}}}"#,
+        utils::encoding::base64url_encode(challenge)
+    )
+    .into_bytes()
+}
+
+fn auth_data(rp_id: &str, flags: u8, count: u32, attested: Option<&[u8]>) -> Vec<u8> {
+    let mut out = Sha256::digest(rp_id.as_bytes()).to_vec();
+    out.push(flags | attested.map_or(0, |_| AT));
+    out.extend_from_slice(&count.to_be_bytes());
+    if let Some(cose) = attested {
+        out.extend_from_slice(&[0u8; 16]);
+        out.extend_from_slice(&u16::try_from(CRED_ID.len()).unwrap().to_be_bytes());
+        out.extend_from_slice(CRED_ID);
+        out.extend_from_slice(cose);
+    }
+    out
+}
+
+fn attestation(fmt: &str, statement: Vec<(Value, Value)>, auth_data: &[u8]) -> Vec<u8> {
+    let object = Value::Map(vec![
+        (Value::from("fmt"), Value::from(fmt)),
+        (Value::from("attStmt"), Value::Map(statement)),
+        (Value::from("authData"), Value::Bytes(auth_data.to_vec())),
+    ]);
+    let mut out = Vec::new();
+    ciborium::ser::into_writer(&object, &mut out).unwrap();
+    out
+}
+
+fn expected(rp: &RelyingParty) -> Expected<'_> {
+    Expected {
+        rp,
+        challenge: CHALLENGE,
+    }
+}
+
+fn create(origin: &str) -> Vec<u8> {
+    client_data("webauthn.create", CHALLENGE, origin, false)
+}
+
+fn get() -> Vec<u8> {
+    client_data("webauthn.get", CHALLENGE, "https://orca.example", false)
+}
+
+fn register_none(soft: &Soft) -> Result<verify::Registration, Refusal> {
+    let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
+    verify::register(
+        expected(&rp()),
+        &create("https://orca.example"),
+        &attestation("none", Vec::new(), &data),
+    )
+}
+
+fn assert_with(
+    soft: &Soft,
+    stored: u32,
+    flags: u8,
+    count: u32,
+    cdj: &[u8],
+) -> Result<verify::Authenticated, Refusal> {
+    let data = auth_data("orca.example", flags, count, None);
+    let sig = soft.sign(&data, cdj);
+    verify::assert(
+        expected(&rp()),
+        &soft.key(),
+        stored,
+        Assertion {
+            client_data_json: cdj,
+            authenticator_data: &data,
+            signature: &sig,
+        },
+    )
+}
+
+#[test]
+fn a_p256_and_an_ed25519_passkey_register_then_assert() {
+    for soft in [Soft::p256(), Soft::ed()] {
+        let registration = register_none(&soft).unwrap();
+        assert_eq!(registration.credential.id, CRED_ID);
+        let key = CredentialKey::decode(&registration.credential.cose).unwrap();
+        let data = auth_data("orca.example", UP | UV | BE | BS, 1, None);
+        let cdj = get();
+        let sig = soft.sign(&data, &cdj);
+        let asserted = verify::assert(
+            expected(&rp()),
+            &key,
+            registration.authenticated.sign_count,
+            Assertion {
+                client_data_json: &cdj,
+                authenticator_data: &data,
+                signature: &sig,
+            },
+        )
+        .unwrap();
+        assert_eq!(asserted.sign_count, 1);
+        assert!(asserted.backup_eligible && asserted.backed_up);
+    }
+}
+
+#[test]
+fn packed_self_attestation_verifies_with_the_credential_key() {
+    for soft in [Soft::p256(), Soft::ed()] {
+        let cdj = create("https://orca.example");
+        let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
+        let statement = |alg: i64, sig: Vec<u8>| {
+            vec![
+                (Value::from("alg"), Value::from(alg)),
+                (Value::from("sig"), Value::Bytes(sig)),
+            ]
+        };
+        let good = statement(soft.alg().to_i64(), soft.sign(&data, &cdj));
+        assert!(
+            verify::register(expected(&rp()), &cdj, &attestation("packed", good, &data)).is_ok()
+        );
+        let forged = statement(soft.alg().to_i64(), soft.sign(&data, b"other"));
+        assert_eq!(
+            verify::register(expected(&rp()), &cdj, &attestation("packed", forged, &data))
+                .unwrap_err(),
+            Refusal::BadSignature
+        );
+        let wrong_alg = statement(-257, soft.sign(&data, &cdj));
+        assert_eq!(
+            verify::register(
+                expected(&rp()),
+                &cdj,
+                &attestation("packed", wrong_alg, &data)
+            )
+            .unwrap_err(),
+            Refusal::AlgorithmMismatch
+        );
+        let mut x5c = statement(soft.alg().to_i64(), soft.sign(&data, &cdj));
+        x5c.push((
+            Value::from("x5c"),
+            Value::Array(vec![Value::Bytes(vec![1])]),
+        ));
+        assert_eq!(
+            verify::register(expected(&rp()), &cdj, &attestation("packed", x5c, &data))
+                .unwrap_err(),
+            Refusal::UnsupportedAttestation
+        );
+    }
+}
+
+#[test]
+fn other_attestation_formats_are_refused() {
+    let soft = Soft::p256();
+    let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
+    let cdj = create("https://orca.example");
+    assert_eq!(
+        verify::register(
+            expected(&rp()),
+            &cdj,
+            &attestation("fido-u2f", Vec::new(), &data)
+        )
+        .unwrap_err(),
+        Refusal::UnsupportedAttestation
+    );
+    let filled = vec![(Value::from("alg"), Value::from(-7))];
+    assert_eq!(
+        verify::register(expected(&rp()), &cdj, &attestation("none", filled, &data)).unwrap_err(),
+        Refusal::UnsupportedAttestation
+    );
+}
+
+#[test]
+fn client_data_checks_type_challenge_origin_and_cross_origin() {
+    let soft = Soft::p256();
+    let good = get();
+    assert!(assert_with(&soft, 0, UP | UV, 0, &good).is_ok());
+    let cases = [
+        (
+            client_data("webauthn.create", CHALLENGE, "https://orca.example", false),
+            Refusal::WrongType,
+        ),
+        (
+            client_data(
+                "webauthn.get",
+                b"another challenge of 32 bytes!!!",
+                "https://orca.example",
+                false,
+            ),
+            Refusal::WrongChallenge,
+        ),
+        (
+            client_data("webauthn.get", CHALLENGE, "https://evil.example", false),
+            Refusal::WrongOrigin,
+        ),
+        (
+            client_data("webauthn.get", CHALLENGE, "https://orca.example", true),
+            Refusal::CrossOrigin,
+        ),
+        (b"not json".to_vec(), Refusal::ClientData),
+    ];
+    for (cdj, refusal) in cases {
+        assert_eq!(
+            assert_with(&soft, 0, UP | UV, 0, &cdj).unwrap_err(),
+            refusal
+        );
+    }
+    assert_eq!(
+        register_none_with_origin(&soft, "https://evil.example").unwrap_err(),
+        Refusal::WrongOrigin
+    );
+}
+
+fn register_none_with_origin(soft: &Soft, origin: &str) -> Result<verify::Registration, Refusal> {
+    let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
+    verify::register(
+        expected(&rp()),
+        &create(origin),
+        &attestation("none", Vec::new(), &data),
+    )
+}
+
+#[test]
+fn authenticator_data_checks_rp_id_and_flags() {
+    let soft = Soft::ed();
+    let cdj = get();
+    assert_eq!(
+        assert_with(&soft, 0, UV, 0, &cdj).unwrap_err(),
+        Refusal::UserNotPresent
+    );
+    assert_eq!(
+        assert_with(&soft, 0, UP, 0, &cdj).unwrap_err(),
+        Refusal::UserNotVerified
+    );
+    assert_eq!(
+        assert_with(&soft, 0, UP | UV | BS, 0, &cdj).unwrap_err(),
+        Refusal::AuthenticatorData
+    );
+    let data = auth_data("evil.example", UP | UV, 0, None);
+    let sig = soft.sign(&data, &cdj);
+    assert_eq!(
+        verify::assert(
+            expected(&rp()),
+            &soft.key(),
+            0,
+            Assertion {
+                client_data_json: &cdj,
+                authenticator_data: &data,
+                signature: &sig,
+            },
+        )
+        .unwrap_err(),
+        Refusal::WrongRpId
+    );
+    assert_eq!(
+        verify::authenticator_data(&[0u8; 10], &rp()).unwrap_err(),
+        Refusal::AuthenticatorData
+    );
+}
+
+#[test]
+fn a_bad_signature_is_refused_for_both_algorithms() {
+    for soft in [Soft::p256(), Soft::ed()] {
+        let cdj = get();
+        let data = auth_data("orca.example", UP | UV, 0, None);
+        let sig = soft.sign(&data, b"something else");
+        assert_eq!(
+            verify::assert(
+                expected(&rp()),
+                &soft.key(),
+                0,
+                Assertion {
+                    client_data_json: &cdj,
+                    authenticator_data: &data,
+                    signature: &sig,
+                },
+            )
+            .unwrap_err(),
+            Refusal::BadSignature
+        );
+    }
+    let other = Soft::Ed(ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]));
+    let cdj = get();
+    let data = auth_data("orca.example", UP | UV, 0, None);
+    let sig = other.sign(&data, &cdj);
+    assert_eq!(
+        verify::assert(
+            expected(&rp()),
+            &Soft::ed().key(),
+            0,
+            Assertion {
+                client_data_json: &cdj,
+                authenticator_data: &data,
+                signature: &sig,
+            },
+        )
+        .unwrap_err(),
+        Refusal::BadSignature
+    );
+}
+
+#[test]
+fn the_sign_count_must_grow_unless_both_are_zero() {
+    assert!(verify::sign_count(0, 0).is_ok());
+    assert!(verify::sign_count(0, 1).is_ok());
+    assert!(verify::sign_count(4, 5).is_ok());
+    assert_eq!(verify::sign_count(5, 5), Err(Refusal::CounterRollback));
+    assert_eq!(verify::sign_count(5, 2), Err(Refusal::CounterRollback));
+    assert_eq!(verify::sign_count(5, 0), Err(Refusal::CounterRollback));
+}
+
+#[test]
+fn a_replayed_assertion_is_refused_by_its_counter() {
+    let soft = Soft::p256();
+    let cdj = get();
+    let first = assert_with(&soft, 0, UP | UV, 7, &cdj).unwrap();
+    assert_eq!(
+        assert_with(&soft, first.sign_count, UP | UV, 7, &cdj).unwrap_err(),
+        Refusal::CounterRollback
+    );
+}
+
+#[test]
+fn an_unsupported_key_is_refused() {
+    let rsa = CoseKeyBuilder::new_okp_key()
+        .algorithm(iana::Algorithm::RS256)
+        .build()
+        .to_vec()
+        .unwrap();
+    assert_eq!(
+        CredentialKey::decode(&rsa).unwrap_err(),
+        Refusal::UnsupportedKey
+    );
+}
+
+fn transport(peer: [u8; 4], tls: bool, host: &str) -> contract::transport::CallerTransport {
+    contract::transport::CallerTransport {
+        peer: std::net::SocketAddr::from((peer, 443)),
+        tls,
+        forwarded_for: Vec::new(),
+        session_id: None,
+        host: Some(host.to_owned()),
+    }
+}
+
+#[test]
+fn the_relying_party_defaults_to_the_serving_host() {
+    let https = super::resolve(
+        None,
+        None,
+        Some(&transport([10, 0, 0, 2], true, "orca.example:8443")),
+    )
+    .unwrap();
+    assert_eq!(https.id, "orca.example");
+    assert_eq!(https.origins, ["https://orca.example:8443"]);
+    let local = super::resolve(
+        None,
+        None,
+        Some(&transport([127, 0, 0, 1], false, "localhost:3000")),
+    )
+    .unwrap();
+    assert_eq!(local.origins, ["http://localhost:3000"]);
+    assert!(
+        super::resolve(
+            None,
+            None,
+            Some(&transport([10, 0, 0, 2], false, "orca.example"))
+        )
+        .is_err()
+    );
+    assert!(super::resolve(None, None, None).is_err());
+}
+
+#[test]
+fn configured_origins_must_be_secure_and_under_the_rp_id() {
+    let set = super::resolve(
+        Some("example.com".into()),
+        Some("https://orca.example.com, https://example.com".into()),
+        None,
+    )
+    .unwrap();
+    assert_eq!(set.origins.len(), 2);
+    assert!(
+        super::resolve(
+            Some("example.com".into()),
+            Some("http://orca.example.com".into()),
+            None
+        )
+        .is_err()
+    );
+    assert!(
+        super::resolve(
+            Some("example.com".into()),
+            Some("https://evil.test".into()),
+            None
+        )
+        .is_err()
+    );
+    assert!(super::resolve(None, Some("http://127.0.0.1:8080".into()), None).is_ok());
+}
+
+#[tokio::test]
+async fn a_ceremony_is_taken_once_by_the_user_who_began_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    db::open_unencrypted(&path).unwrap();
+    db::with_db_path(path, async {
+        let rp = rp();
+        let begin = |user_id: &'static str| {
+            store::open(NewCeremony {
+                kind: CeremonyKind::Assert,
+                user_id,
+                challenge: "c",
+                rp: &rp,
+                name: "",
+            })
+            .unwrap()
+        };
+        let id = begin("u1");
+        let taken = store::take(&id, CeremonyKind::Assert, "u1").unwrap();
+        assert_eq!(taken.relying_party(), rp);
+        assert!(store::take(&id, CeremonyKind::Assert, "u1").is_err());
+        let other = begin("u1");
+        assert!(store::take(&other, CeremonyKind::Assert, "u2").is_err());
+        assert!(store::take(&other, CeremonyKind::Assert, "u1").is_err());
+        let kind = begin("u1");
+        assert!(store::take(&kind, CeremonyKind::Register, "u1").is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn passkeys_are_stored_per_user_with_unique_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    db::open_unencrypted(&path).unwrap();
+    db::with_db_path(path, async {
+        let row = store::StoredPasskey {
+            id: "cred".into(),
+            user_id: "u1".into(),
+            name: "laptop".into(),
+            public_key: utils::encoding::base64url_encode(&Soft::p256().cose()),
+            sign_count: 0,
+            backup_eligible: false,
+            backed_up: false,
+            aaguid: String::new(),
+            created_at: "t0".into(),
+            last_used_at: None,
+            updated_at: "t0".into(),
+        };
+        store::insert(&row).unwrap();
+        let mut stolen = row.clone();
+        stolen.user_id = "u2".into();
+        assert!(store::insert(&stolen).is_err());
+        assert_eq!(store::of_user("u1").unwrap(), std::slice::from_ref(&row));
+        assert!(store::of_user("u2").unwrap().is_empty());
+        assert!(store::delete("cred").unwrap());
+        assert!(store::get("cred").unwrap().is_none());
+    })
+    .await;
+}

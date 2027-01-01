@@ -64,6 +64,16 @@ pub struct Settings {
         description = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` sign-in believes; empty trusts no proxy. Omitted below `admin`."
     )]
     pub trusted_proxies: String,
+    #[orca(
+        optional,
+        description = "The WebAuthn relying party id; `null` is the request's host."
+    )]
+    pub webauthn_rp_id: Option<String>,
+    #[orca(
+        optional,
+        description = "Comma-separated WebAuthn origins; `null` is `https://<host>` (`http` on loopback)."
+    )]
+    pub webauthn_origin: Option<String>,
 }
 
 #[orca::object(
@@ -111,6 +121,18 @@ pub struct SettingsChanges {
         description = "Allow a trusted proxy outside private, loopback or link-local space."
     )]
     pub allow_public_proxies: bool,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The WebAuthn relying party id; empty clears it. Needs `super-admin`."
+    )]
+    pub webauthn_rp_id: Option<String>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Comma-separated WebAuthn origins, each https (or http on loopback) under the relying party id; empty clears it. Needs `super-admin`."
+    )]
+    pub webauthn_origin: Option<String>,
 }
 
 inventory::submit! {
@@ -157,6 +179,20 @@ impl Resource for Settings {
                     &format!(
                         "setting trusted proxies needs `{}`",
                         SECRET_SETTINGS_ROLE.as_str()
+                    ),
+                ))
+                .into());
+            }
+            if (changes.webauthn_rp_id.is_some() || changes.webauthn_origin.is_some())
+                && !ctx
+                    .relay_caller()
+                    .is_some_and(|c| contract::roles::satisfies(&c.role, LOCAL_ONLY_ROLE.as_str()))
+            {
+                return Err(OrcaError::forbidden(contract::refusal::deny(
+                    Self::TOOLS.patch.name,
+                    &format!(
+                        "setting the WebAuthn relying party needs `{}`",
+                        LOCAL_ONLY_ROLE.as_str()
                     ),
                 ))
                 .into());
@@ -247,6 +283,18 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
             ));
         }
     }
+    if let Some(origins) = changes
+        .webauthn_origin
+        .as_deref()
+        .filter(|o| !o.trim().is_empty())
+    {
+        auth::passkeys::resolve(
+            changes.webauthn_rp_id.clone(),
+            Some(origins.to_owned()),
+            None,
+        )
+        .map_err(|e| OrcaError::invalid_field("webauthnOrigin", e.to_string()))?;
+    }
     let Some(sources) = &changes.release_sources else {
         return Ok(());
     };
@@ -327,6 +375,12 @@ impl Settings {
         if let Some(proxies) = &changes.trusted_proxies {
             self.trusted_proxies = normalized_proxies(proxies);
         }
+        if let Some(rp_id) = &changes.webauthn_rp_id {
+            self.webauthn_rp_id = Some(rp_id.trim().to_owned()).filter(|v| !v.is_empty());
+        }
+        if let Some(origin) = &changes.webauthn_origin {
+            self.webauthn_origin = Some(normalized_proxies(origin)).filter(|v| !v.is_empty());
+        }
         self
     }
 
@@ -358,6 +412,16 @@ impl Settings {
                 "trustedProxies",
                 json(&self.trusted_proxies),
                 json(&next.trusted_proxies),
+            ),
+            (
+                "webauthnRpId",
+                json(&self.webauthn_rp_id),
+                json(&next.webauthn_rp_id),
+            ),
+            (
+                "webauthnOrigin",
+                json(&self.webauthn_origin),
+                json(&next.webauthn_origin),
             ),
         ];
         fields
@@ -410,6 +474,8 @@ fn load(conn: &Connection) -> Result<Settings> {
             .collect::<Result<_>>()?,
         trusted_proxies: db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?
             .unwrap_or_default(),
+        webauthn_rp_id: db::settings::get(conn, auth::passkeys::RP_ID_SETTING)?,
+        webauthn_origin: db::settings::get(conn, auth::passkeys::ORIGIN_SETTING)?,
     })
 }
 
@@ -430,6 +496,17 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
             &next.trusted_proxies,
         )?;
         tracing::info!(target: "audit", caller = %actor, old = %old_proxies, new = %next.trusted_proxies, "trusted proxies update");
+    }
+    for (key, value) in [
+        (auth::passkeys::RP_ID_SETTING, &next.webauthn_rp_id),
+        (auth::passkeys::ORIGIN_SETTING, &next.webauthn_origin),
+    ] {
+        match value {
+            Some(value) => db::settings::set(conn, key, value)?,
+            None => {
+                db::settings::delete(conn, key)?;
+            }
+        }
     }
     repo.map_or(Ok(()), |repo| repo::replace(conn, repo, actor))
 }
@@ -545,6 +622,9 @@ mod tests {
             config_repo: None,
             secret_sources: Vec::new(),
             allowed_refs: BTreeMap::from([("onepassword".to_owned(), vec!["orca".to_owned()])]),
+            trusted_proxies: String::new(),
+            webauthn_rp_id: None,
+            webauthn_origin: None,
         }
     }
 

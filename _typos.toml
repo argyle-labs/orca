@@ -26,3 +26,5 @@ extend-ignore-re = [
 [default.extend-words]
 WRONLY = "WRONLY"
 unparseable = "unparseable"
+cose = "cose"
+Cose = "Cose"

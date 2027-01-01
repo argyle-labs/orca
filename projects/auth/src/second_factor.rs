@@ -15,7 +15,7 @@ const DIGITS: u32 = 6;
 const SECRET_BYTES: usize = 20;
 const ISSUER: &str = "orca";
 
-fn active_key(user_id: &str) -> String {
+pub(crate) fn active_key(user_id: &str) -> String {
     format!("auth.totp.{user_id}")
 }
 

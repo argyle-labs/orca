@@ -275,7 +275,7 @@ async fn create(draft: AccountDraft) -> Result<Account> {
         };
     }
     account.state = AccountState::Active;
-    account.updated_at = now();
+    account.updated_at = now;
     db::pool::Db::process()
         .write(|c| store::update(c, &account))
         .map_err(|e| {
