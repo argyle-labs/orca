@@ -9,7 +9,7 @@ pub struct SceneRow {
     #[orca(unique)]
     pub name: String,
     #[orca(index)]
-    pub area_id: String,
+    pub area_id: Id,
     #[orca(default = 100)]
     pub brightness: u8,
     #[orca(clear)]

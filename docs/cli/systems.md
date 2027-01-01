@@ -68,6 +68,7 @@ Create systems; `dryRun` returns the plan.
 | `--addr` | `ADDR` | yes |  | The inviter to dial: host or `host:port`. |
 | `--token` | `TOKEN` | yes |  | A single-use token from the inviter's `systems/{id}/join_token`. |
 | `--port` | `PORT` | no |  |  |
+| `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
 
 ## `orca systems cron`
 
@@ -111,6 +112,7 @@ Delete systems; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
+| `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
 
 ## `orca systems forget`
 
@@ -185,20 +187,7 @@ List systems: paged, searchable, filterable and sortable.
 | `--state` | `STATE` | no |  |  |
 | `--sort` | `label` | no |  | The resource's sort key. |
 | `--dir` | `asc \| desc` | no | `asc` |  |
-
-## `orca systems offer`
-
-Manage offer
-
-### `orca systems offer create`
-
-Record one of the offer of systems by `id`.
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
-| `--id` | `ID` | yes |  |  |
-| `--port` | `PORT` | no |  |  |
+| `--mesh` | `MESH` | no |  | Only rows whose home is this mesh. |
 
 ## `orca systems patch`
 
@@ -211,6 +200,11 @@ Set fields of systems; `dryRun` returns the plan.
 | `--tier` | `secure \| insecure` | no |  | `secure` promotes the system with a mesh-CA-signed grant; `insecure` demotes it. Runs on a secure member. |
 | `--remediation` | `auto_fix \| auto_fix_notify \| notify \| disabled` | no |  | Whether this system's repairs ask first (`notify`, the default) or run on their own (`auto_fix`, `auto_fix_notify`). |
 | `--power` | `POWER` | no |  | This system's power policy: idle sleep and wake-on-LAN. It layers over the mesh-wide policy. |
+| `--mdns` | `true \| false` | no |  | Whether this system advertises a mesh id and fingerprint over mDNS. Off unless set; applies on restart. |
+| `--mesh-routes` | `MESH_ROUTES...` | no |  | The ids of the routes the mesh port binds, from `transport.dialable_routes`, e.g. `tailscale_v4:100.64.0.9`. |
+| `--leaf-lifetime-hours` | `LEAF_LIFETIME_HOURS` | no |  | Mesh-wide lifetime of node certificates in hours, 1 to 48 (default 12). Signed by a CA holder and replicated, so it runs on a secure member. |
+| `--max-offline-days` | `MAX_OFFLINE_DAYS` | no |  | Mesh-wide days a system may stay offline and still re-enrol on its own, 1 to 365 (default 90). Runs on a secure member. |
+| `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
 
 ## `orca systems pin`
 
@@ -224,6 +218,7 @@ Record one of the pin of systems by `id`.
 |---|---|---|---|---|
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
+| `--version` | `VERSION` | no |  | The version to hold the system at; omit to clear the pin. |
 
 ## `orca systems power`
 
@@ -279,6 +274,7 @@ Record one of the release of systems by `id`.
 |---|---|---|---|---|
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
+| `--version` | `VERSION` | no |  | Release tag to fetch, with or without `v` prefix (e.g. `0.0.6-rc.15` or `v0.0.6-rc.15`). Optional — when omitted the holder resolves the channel's latest tag using its own GitHub token. |
 | `--target` | `TARGET` | yes |  | Rust target triple of the requester (e.g. `x86_64-unknown-linux-gnu`, `aarch64-apple-darwin`). The holder may be on a different arch, so the caller MUST specify the asset they need. |
 | `--channel` | `CHANNEL` | no |  | Channel the requester wants the latest of (`stable` \| `rc`). Required when `version` is omitted; ignored when `version` is present. |
 
@@ -300,6 +296,21 @@ Record one of the repair of systems by `id`.
 | `--class` | `rust-targets \| ci-cache \| sccache \| go-cache \| package-caches \| worktrees...` | no |  | Which classes to plan; repeatable. Empty means every class except `worktrees`, which is planned only when named. |
 | `--item` | `ITEMS...` | no |  | The exact items a dry run pinned. The plan fills these in and `activities.patch` replays them; without items the verb only plans. |
 | `--action` | `ACTIONS...` | no |  | The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `activities.patch` replays them. |
+
+## `orca systems repin`
+
+Manage repin
+
+### `orca systems repin create`
+
+Record one of the repin of systems by `id`.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--id` | `ID` | yes |  |  |
+| `--subject` | `SUBJECT` | yes |  |  |
+| `--identity-fp` | `IDENTITY_FP` | yes |  |  |
 
 ## `orca systems require_bound`
 
@@ -328,6 +339,20 @@ Record one of the restart of systems by `id`.
 | `--id` | `ID` | yes |  |  |
 | `--service` | `SERVICE` | yes |  | The service as the init system spells it, e.g. `act_runner`. |
 
+## `orca systems revoke`
+
+Manage revoke
+
+### `orca systems revoke create`
+
+Record one of the revoke of systems by `id`.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--id` | `ID` | yes |  |  |
+| `--subject` | `SUBJECT` | yes |  |  |
+
 ## `orca systems roll`
 
 Manage roll
@@ -342,8 +367,9 @@ Record one of the roll of systems by `id`.
 | `--id` | `ID` | yes |  |  |
 | `--fleet-option` | `prerelease \| break-lock \| daemons-only...` | no |  | Fleet scope only: roll modifiers. Repeat the flag to combine them. |
 | `--channel` | `CHANNEL` | no |  | Switch update channel: stable \| beta. On change, applies latest on the new channel. (For local hot-reload dev builds use `orca dev enable` — that is a separate mechanism, not an update channel.) |
+| `--version` | `VERSION` | no |  | Apply a specific version (semver, leading `v` optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy. |
 | `--dev-source` | `DEV_SOURCE` | no |  | Set the dev-source URL (orca fetches binaries from there instead of GitHub). |
-| `--release-source` | `RELEASE_SOURCE` | no |  | Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `system.update` to roll. |
+| `--release-source` | `RELEASE_SOURCE` | no |  | Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll. |
 | `--plugin-signatures` | `PLUGIN_SIGNATURES` | no |  | Set the fleet plugin signature policy: `enforce` refuses a plugin release published without a `.minisig`; `warn` (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both. |
 | `--versions-page` | `VERSIONS_PAGE` | no |  | Zero-based page of the version list to return in `available_versions`. The list is channel-scoped and ordered most-recent-first; page 0 is the newest `versions_per_page` releases. `versions_total` reports the full count so callers can drive a pager. Omit → page 0. |
 | `--versions-per-page` | `VERSIONS_PER_PAGE` | no |  | Page size for the version list (default 20, capped at 100 — the GitHub listing window). Omit → 20. |
@@ -356,11 +382,11 @@ Record one of the roll of systems by `id`.
 | `--tailscale-v4` | `TAILSCALE_V4` | no |  | Manual Tailscale IPv4 override. |
 | `--tailscale-v6` | `TAILSCALE_V6` | no |  | Manual Tailscale IPv6 override. |
 | `--host-action` | `os-packages \| refresh-host \| clear-dev-source...` | no |  | THIS-system maintenance actions to run. Repeat the flag to combine them. |
-| `--daemon` | `DAEMON` | no |  | Daemon action: "stop" (SIGTERM), "park" (SIGUSR1, release port), or "reclaim" (SIGUSR2, take port back). Was the `system.daemon.{stop,park,reclaim}` family. |
+| `--daemon` | `DAEMON` | no |  | Daemon action: "stop" (SIGTERM), "park" (SIGUSR1, release port), or "reclaim" (SIGUSR2, take port back). |
 | `--component` | `orca \| web` | no |  | What to update; the orca binary and host when omitted. |
 | `--web-path` | `WEB_PATH` | no |  | `component=web`: the exact route path to give an owner, e.g. `/`. |
 | `--web-owner` | `WEB_OWNER` | no |  | `component=web`: the provider to serve `webPath`. |
-| `--action` | `enable-cap \| disable-cap \| recheck-cap \| set-retention` | no |  | Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry (was `system.capability_{enable,disable,recheck}`); `set_retention` writes retention knobs (was `system.retention_set`). |
+| `--action` | `enable-cap \| disable-cap \| recheck-cap \| set-retention` | no |  | Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry; `set_retention` writes retention knobs. |
 | `--name` | `NAME` | no |  | Capability provider name for `enable_cap` / `disable_cap` / `recheck_cap` (e.g. `docker`, `proxmox`). |
 | `--reason` | `REASON` | no |  | Operator-visible reason for `disable_cap`. |
 | `--retention-peer` | `PEER` | no |  | Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`. |
@@ -384,6 +410,35 @@ List the roster of one of systems by `id`, paged.
 | `--id` | `ID` | yes |  |  |
 | `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+
+## `orca systems rotate_ca`
+
+Manage rotate_ca
+
+### `orca systems rotate_ca create`
+
+Record one of the rotate_ca of systems by `id`.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--id` | `ID` | yes |  |  |
+| `--reason` | `REASON` | yes |  | Why the CA is rotated; kept in the audit log. |
+| `--overlap-days` | `OVERLAP_DAYS` | no |  | Days the old CA stays trusted, 1 to 90 (default 30). |
+
+## `orca systems rotate_identity`
+
+Manage rotate_identity
+
+### `orca systems rotate_identity create`
+
+Record one of the rotate_identity of systems by `id`.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--id` | `ID` | yes |  |  |
+| `--reason` | `REASON` | yes |  | Why the identity key is rotated; kept in the audit log. |
 
 ## `orca systems run_schedule`
 
@@ -481,8 +536,9 @@ Record one of the update of systems by `id`.
 | `--id` | `ID` | yes |  |  |
 | `--fleet-option` | `prerelease \| break-lock \| daemons-only...` | no |  | Fleet scope only: roll modifiers. Repeat the flag to combine them. |
 | `--channel` | `CHANNEL` | no |  | Switch update channel: stable \| beta. On change, applies latest on the new channel. (For local hot-reload dev builds use `orca dev enable` — that is a separate mechanism, not an update channel.) |
+| `--version` | `VERSION` | no |  | Apply a specific version (semver, leading `v` optional) as a one-shot — it does not pin, and never blocks a later update to latest. Omit to update to the channel latest. A daemon never updates itself; updates come from an operator, or from the rollout controller under the meerkat policy. |
 | `--dev-source` | `DEV_SOURCE` | no |  | Set the dev-source URL (orca fetches binaries from there instead of GitHub). |
-| `--release-source` | `RELEASE_SOURCE` | no |  | Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `system.update` to roll. |
+| `--release-source` | `RELEASE_SOURCE` | no |  | Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll. |
 | `--plugin-signatures` | `PLUGIN_SIGNATURES` | no |  | Set the fleet plugin signature policy: `enforce` refuses a plugin release published without a `.minisig`; `warn` (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both. |
 | `--versions-page` | `VERSIONS_PAGE` | no |  | Zero-based page of the version list to return in `available_versions`. The list is channel-scoped and ordered most-recent-first; page 0 is the newest `versions_per_page` releases. `versions_total` reports the full count so callers can drive a pager. Omit → page 0. |
 | `--versions-per-page` | `VERSIONS_PER_PAGE` | no |  | Page size for the version list (default 20, capped at 100 — the GitHub listing window). Omit → 20. |
@@ -495,11 +551,11 @@ Record one of the update of systems by `id`.
 | `--tailscale-v4` | `TAILSCALE_V4` | no |  | Manual Tailscale IPv4 override. |
 | `--tailscale-v6` | `TAILSCALE_V6` | no |  | Manual Tailscale IPv6 override. |
 | `--host-action` | `os-packages \| refresh-host \| clear-dev-source...` | no |  | THIS-system maintenance actions to run. Repeat the flag to combine them. |
-| `--daemon` | `DAEMON` | no |  | Daemon action: "stop" (SIGTERM), "park" (SIGUSR1, release port), or "reclaim" (SIGUSR2, take port back). Was the `system.daemon.{stop,park,reclaim}` family. |
+| `--daemon` | `DAEMON` | no |  | Daemon action: "stop" (SIGTERM), "park" (SIGUSR1, release port), or "reclaim" (SIGUSR2, take port back). |
 | `--component` | `orca \| web` | no |  | What to update; the orca binary and host when omitted. |
 | `--web-path` | `WEB_PATH` | no |  | `component=web`: the exact route path to give an owner, e.g. `/`. |
 | `--web-owner` | `WEB_OWNER` | no |  | `component=web`: the provider to serve `webPath`. |
-| `--action` | `enable-cap \| disable-cap \| recheck-cap \| set-retention` | no |  | Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry (was `system.capability_{enable,disable,recheck}`); `set_retention` writes retention knobs (was `system.retention_set`). |
+| `--action` | `enable-cap \| disable-cap \| recheck-cap \| set-retention` | no |  | Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry; `set_retention` writes retention knobs. |
 | `--name` | `NAME` | no |  | Capability provider name for `enable_cap` / `disable_cap` / `recheck_cap` (e.g. `docker`, `proxmox`). |
 | `--reason` | `REASON` | no |  | Operator-visible reason for `disable_cap`. |
 | `--retention-peer` | `PEER` | no |  | Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`. |

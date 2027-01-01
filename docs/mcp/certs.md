@@ -62,7 +62,7 @@ REST: `GET /v1/certs` (`certs_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_CertSortKey or null` | no |  |
 
-### Output (`Page`)
+### Output (`Page_for_OrcaCert`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

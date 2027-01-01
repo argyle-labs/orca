@@ -30,6 +30,7 @@ Create titles; `dryRun` returns the plan.
 | `--prefer` | `PREFER...` | no |  | Preferred quality or format, best first. |
 | `--reject` | `REJECT...` | no |  | A quality or format never to grab. |
 | `--search-now` | `flag` | no | `false` | Search now instead of only monitoring. |
+| `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
 
 ## `orca titles delete`
 
@@ -39,6 +40,7 @@ Delete titles; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
+| `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
 
 ## `orca titles get`
 
@@ -62,6 +64,7 @@ List titles: paged, searchable, filterable and sortable.
 | `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
 | `--sort` | `media-type \| title \| year` | no |  | The resource's sort key. |
 | `--dir` | `asc \| desc` | no | `asc` |  |
+| `--mesh` | `MESH` | no |  | Only rows whose home is this mesh. |
 
 ## `orca titles patch`
 
@@ -80,6 +83,22 @@ Set fields of titles; `dryRun` returns the plan.
 | `--blocklist` | `BLOCKLIST` | no |  | The acquirer-local id of a bad release never to grab again; a search follows. |
 | `--field` | `METADATA...` | no |  | Metadata to set, e.g. `--field series_index=2`; each server maps the keys onto its own fields. |
 | `--collection` | `COLLECTIONS...` | no |  | The collections that hold the title, by name; it joins the end of each new one and leaves the rest. A name no server holds is created. |
+| `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
+
+## `orca titles watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--media-type` | `movies \| tv \| music \| podcasts \| audiobooks \| ebooks \| comics` | no |  |  |
+| `--wanted` | `wanted \| searching \| snatched \| downloading \| imported \| failed \| skipped \| unmonitored \| unknown` | no |  |  |
+| `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
+| `--sort` | `media-type \| title \| year` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
 
 ## Example
 

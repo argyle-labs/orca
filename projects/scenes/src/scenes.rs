@@ -1,6 +1,7 @@
 use anyhow::Result;
 use contract::api::Mutation;
 use contract::paging::Page;
+use contract::patch::Cleared;
 use contract::resource::{
     ChangeFeed, Listed, Query, Resource, ResourceDecl, ResourceStore, Watchable,
 };
@@ -26,7 +27,7 @@ pub struct Scene {
     #[orca(filter, sort(default), search)]
     pub name: String,
     #[orca(filter)]
-    pub area_id: String,
+    pub area_id: Id,
     #[orca(sort)]
     pub brightness: u8,
     #[orca(optional)]
@@ -48,7 +49,7 @@ pub struct SceneDraft {
     #[arg(long)]
     pub name: String,
     #[arg(long)]
-    pub area_id: String,
+    pub area_id: Id,
     #[arg(long, default_value_t = MAX_BRIGHTNESS)]
     #[orca(default = MAX_BRIGHTNESS)]
     pub brightness: u8,
@@ -68,13 +69,17 @@ pub struct SceneChanges {
     pub name: Option<String>,
     #[arg(long)]
     #[orca(optional)]
-    pub area_id: Option<String>,
+    pub area_id: Option<Id>,
     #[arg(long)]
     #[orca(optional)]
     pub brightness: Option<u8>,
     #[arg(long)]
-    #[orca(optional)]
-    pub color_temp: Option<u16>,
+    #[orca(
+        optional,
+        deserialize_with = "contract::patch::present",
+        description = "The colour temperature; `null`, or an empty value, clears it."
+    )]
+    pub color_temp: Option<Cleared<u16>>,
     #[arg(long)]
     #[orca(optional)]
     pub active: Option<bool>,
@@ -132,7 +137,7 @@ fn row_changes(changes: &SceneChanges) -> Result<SceneRowChanges> {
         name: changes.name.as_deref().map(named).transpose()?,
         area_id: changes.area_id.clone(),
         brightness: changes.brightness.map(checked_brightness).transpose()?,
-        color_temp: changes.color_temp.map(Some),
+        color_temp: changes.color_temp.map(Cleared::into_option),
         active: changes.active,
         created_at: None,
     })
@@ -291,10 +296,10 @@ mod tests {
         value
     }
 
-    fn draft(name: &str, area_id: &str) -> SceneDraft {
+    fn draft(name: &str, area_id: &Id) -> SceneDraft {
         SceneDraft {
             name: name.to_owned(),
-            area_id: area_id.to_owned(),
+            area_id: area_id.clone(),
             brightness: MAX_BRIGHTNESS,
             color_temp: None,
         }
@@ -319,17 +324,18 @@ mod tests {
     async fn a_scene_is_created_listed_patched_and_deleted() {
         in_db(|| async {
             let ctx = ctx();
-            let evening = applied(Scene::create(draft("Evening", "lounge"), &ctx).await);
-            applied(Scene::create(draft("Morning", "kitchen"), &ctx).await);
-            assert!(Scene::create(draft("Evening", "hall"), &ctx).await.is_err());
+            let (lounge, kitchen, hall) = (Id::mint(), Id::mint(), Id::mint());
+            let evening = applied(Scene::create(draft("Evening", &lounge), &ctx).await);
+            applied(Scene::create(draft("Morning", &kitchen), &ctx).await);
+            assert!(Scene::create(draft("Evening", &hall), &ctx).await.is_err());
             let dim = SceneDraft {
                 brightness: 101,
-                ..draft("Dim", "hall")
+                ..draft("Dim", &hall)
             };
             assert!(Scene::create(dim, &ctx).await.is_err());
 
             let mut query = every(None);
-            query.filter.area_id = Some("lounge".to_owned());
+            query.filter.area_id = Some(lounge);
             let page = Scene::list(query, &ctx).await.unwrap();
             let names: Vec<&str> = page.items.iter().map(|s| s.name.as_str()).collect();
             assert_eq!(names, ["Evening"]);
@@ -351,7 +357,7 @@ mod tests {
             };
             let changes = SceneChanges {
                 brightness: Some(40),
-                color_temp: Some(2700),
+                color_temp: Some(Cleared::Set(2700)),
                 active: Some(true),
                 ..SceneChanges::default()
             };
@@ -360,6 +366,9 @@ mod tests {
                 (patched.brightness, patched.color_temp, patched.active),
                 (40, Some(2700), true)
             );
+            let cleared: SceneChanges = serde_json::from_str(r#"{"colorTemp": null}"#).unwrap();
+            let cleared = applied(Scene::patch(key(), cleared, &ctx).await);
+            assert_eq!((cleared.color_temp, cleared.brightness), (None, 40));
             let (held, _) = <Scene as ResourceStore<Scene>>::all(&ctx).await.unwrap();
             assert!(
                 held.iter()

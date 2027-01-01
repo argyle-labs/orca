@@ -81,6 +81,17 @@ Per-slice detail (source, args, callers of every removed tool):
 | `PATCH /v1/models` | built |  |
 | `DELETE /v1/models/{id}` | built |  |
 
+### scenes
+
+| Endpoint | Status | Absorbs |
+|---|---|---|
+| `GET /v1/scenes` | built |  |
+| `GET /v1/scenes/{id}` | built |  |
+| `POST /v1/scenes` | built |  |
+| `PATCH /v1/scenes/{id}` | built |  |
+| `PATCH /v1/scenes` | built |  |
+| `DELETE /v1/scenes/{id}` | built |  |
+
 ### networks
 
 | Endpoint | Status | Absorbs |

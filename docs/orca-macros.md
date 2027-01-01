@@ -67,6 +67,7 @@ Source: `ModelRow` in [`projects/model/src/rows.rs`](../projects/model/src/rows.
 - Column keys: `key`, `unique`, `index`, `optional`, `clear`, `references = Row`, `cascade` (`ON DELETE CASCADE`), `default = <literal or now>`, `was = "old"`, `drop`. Table keys: `index(name, columns, unique, filter)` and `trigger(name, sql)`.
 - `db::table::Table<Row>` is its store: `get`, `matching`, `page`, `held`, `insert`, `update(key, changes)`, `upsert`, `delete`, and `db::table::in_transaction` across tables.
 - A column in `schema.lock` with no field, `drop` or `was` fails to compile.
+- On an API type, `patch(clear)` on an `Option` field makes its `Changes` field an `Option<Option<T>>`: an absent field is left alone, `null` (or the bare CLI flag) clears it.
 - `orca db migrate --name <change>` (run from the repo root) diffs every declared table against `schema.lock`. It writes `projects/db/migrations/<timestamp>__<change>.up.sql` and `.down.sql` and updates the lock. `--check` fails on drift. See [`cli/db.md`](cli/db.md).
 - Commit the migration and `schema.lock` together.
 

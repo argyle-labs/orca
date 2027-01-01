@@ -82,6 +82,7 @@ List workloads: paged, searchable, filterable and sortable.
 | `--area-id` | `AREA_ID` | no |  |  |
 | `--sort` | `name \| kind \| health \| updated-at` | no |  | The resource's sort key. |
 | `--dir` | `asc \| desc` | no | `asc` |  |
+| `--mesh` | `MESH` | no |  | Only rows whose home is this mesh. |
 
 ## `orca workloads logs`
 

@@ -4457,6 +4457,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-utils",
+ "serde_json",
  "tempfile",
  "tokio",
 ]
