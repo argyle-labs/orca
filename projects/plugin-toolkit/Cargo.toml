@@ -76,6 +76,7 @@ container-runtime = { workspace = true, optional = true }
 utils = { workspace = true, features = ["reactor"] }
 zeroize = { workspace = true }
 wire = { workspace = true }
+fleet-config = { workspace = true }
 scrub = { workspace = true, features = ["sink"] }
 net = { workspace = true, optional = true }
 mcp = { workspace = true, optional = true }

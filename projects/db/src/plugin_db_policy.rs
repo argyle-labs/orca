@@ -7,10 +7,12 @@ enum CoreTableAccess {
     ReadWrite,
     ReadOnly,
     InstalledPluginCredentials,
+    ReadOwnInstances,
 }
 
 const CORE_TABLE_POLICY: &[(&str, Option<&str>, CoreTableAccess)] = &[
     ("endpoints", None, CoreTableAccess::SharedByProvider),
+    ("instances", None, CoreTableAccess::ReadOwnInstances),
     ("ntfy_endpoints", Some("ntfy"), CoreTableAccess::ReadWrite),
     ("mcp_servers", Some("mcp"), CoreTableAccess::ReadWrite),
     ("mcp_tool_mappings", Some("mcp"), CoreTableAccess::ReadWrite),
@@ -126,6 +128,14 @@ pub fn exec_db_op_policed(conn: &crate::Conn, op: &DbOp, principal: &str) -> Res
         CoreTableAccess::InstalledPluginCredentials => {
             Err(deny(principal, op, table, "table is read-only"))
         }
+        CoreTableAccess::ReadOwnInstances if is_read => {
+            let mut reply = crate::plugin_tables::exec_db_op(conn, op)?;
+            reply
+                .rows
+                .retain(|r| matches!(r.get("plugin"), Some(DbValue::Text(p)) if p == principal));
+            Ok(reply)
+        }
+        CoreTableAccess::ReadOwnInstances => Err(deny(principal, op, table, "table is read-only")),
         CoreTableAccess::SharedByProvider if is_read => {
             let mut reply = crate::plugin_tables::exec_db_op(conn, op)?;
             reply.rows.retain(|r| row_provider_is(r, principal));

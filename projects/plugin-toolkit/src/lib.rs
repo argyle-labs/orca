@@ -16,6 +16,7 @@ pub mod descriptor;
 #[cfg(any(feature = "http", feature = "delegated-http"))]
 pub mod envelope;
 pub mod host_paths;
+pub mod instances;
 pub mod instrument;
 pub mod io;
 pub mod lifecycle;
