@@ -21,7 +21,10 @@ fn make_ctx(h: &Fixture) -> ToolCtx {
 }
 
 fn fixture_home() -> anyhow::Result<Fixture> {
-    auth::testing::member_pki()?;
+    let pki = contract::config::paths::pki_dir()?;
+    if !pki::mesh_server_cert_path(&pki).exists() {
+        pki::init_mesh_ca(&pki, "member-a")?;
+    }
     db::consistent::testing::solo();
     let dir = tempfile::tempdir()?;
     let db_path = dir.path().join("orca.db");

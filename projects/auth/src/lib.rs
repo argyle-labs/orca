@@ -14,6 +14,7 @@ pub mod secret_refs;
 pub mod secrets;
 pub mod sessions;
 pub mod signin;
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod users;
 

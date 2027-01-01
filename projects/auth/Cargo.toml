@@ -9,6 +9,9 @@ license.workspace = true
 name = "auth"
 path = "src/lib.rs"
 
+[features]
+testing = []
+
 [dependencies]
 subtle = { workspace = true }
 orca = { workspace = true }
