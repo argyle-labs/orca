@@ -1,13 +1,6 @@
 use anyhow::Result;
 use db::consistent::{Consistent, WriteOutcome};
 
-#[orca::object(no_schema, copy, eq, default, rename_all = "snake_case")]
-pub enum SessionAccess {
-    #[default]
-    ReadOnly,
-    Mutate,
-}
-
 #[orca::object(
     no_schema,
     eq,
@@ -23,10 +16,8 @@ pub struct Session {
     pub last_used_at: String,
     pub expires_at: String,
     pub revoked_at: Option<String>,
-    pub access: SessionAccess,
+    pub flags: SessionFlags,
     pub client: Option<String>,
-    pub client_verified: bool,
-    pub insecure: bool,
 }
 
 type Sessions = Consistent<Session>;
@@ -43,10 +34,52 @@ pub struct SessionWithUser {
     pub flags: SessionFlags,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SessionFlags {
-    pub client_verified: bool,
-    pub insecure: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFlag {
+    CanMutate,
+    ClientVerified,
+    Insecure,
+}
+
+impl SessionFlag {
+    const fn bit(self) -> i64 {
+        match self {
+            Self::CanMutate => 1,
+            Self::ClientVerified => 1 << 1,
+            Self::Insecure => 1 << 2,
+        }
+    }
+}
+
+#[orca::object(no_schema, copy, eq, default, verbatim)]
+pub struct SessionFlags(i64);
+
+impl SessionFlags {
+    #[must_use]
+    pub const fn has(self, flag: SessionFlag) -> bool {
+        self.0 & flag.bit() != 0
+    }
+
+    #[must_use]
+    pub const fn with(self, flag: SessionFlag, on: bool) -> Self {
+        if on {
+            Self(self.0 | flag.bit())
+        } else {
+            Self(self.0 & !flag.bit())
+        }
+    }
+}
+
+impl rusqlite::ToSql for SessionFlags {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(self.0.into())
+    }
+}
+
+impl rusqlite::types::FromSql for SessionFlags {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value.as_i64().map(Self)
+    }
 }
 
 pub fn insert(id: &str, user_id: &str, now: &str, expires_at: &str) -> Result<Session> {
@@ -80,10 +113,10 @@ pub fn insert_for_client(s: &NewSession<'_>) -> Result<Session> {
         last_used_at: s.now.to_owned(),
         expires_at: s.expires_at.to_owned(),
         revoked_at: None,
-        access: SessionAccess::ReadOnly,
+        flags: SessionFlags::default()
+            .with(SessionFlag::ClientVerified, s.client_verified)
+            .with(SessionFlag::Insecure, s.insecure),
         client: s.client.map(str::to_owned),
-        client_verified: s.client_verified,
-        insecure: s.insecure,
     };
     Sessions::insert(&session)?.require(format_args!("session {}", s.id))?;
     Ok(session)
@@ -103,12 +136,9 @@ pub fn find_active(id: &str) -> Result<Option<SessionWithUser>> {
             username: user.username,
             role: user.role,
             expires_at: session.expires_at,
-            can_mutate: session.access == SessionAccess::Mutate,
+            can_mutate: session.flags.has(SessionFlag::CanMutate),
             client: session.client,
-            flags: SessionFlags {
-                client_verified: session.client_verified,
-                insecure: session.insecure,
-            },
+            flags: session.flags,
         }))
 }
 
@@ -210,7 +240,9 @@ mod tests {
             .unwrap();
             let app = find_active("app").unwrap().unwrap();
             assert_eq!(app.client.as_deref(), Some("Keelhaven"));
-            assert!(app.flags.client_verified && app.flags.insecure);
+            assert!(
+                app.flags.has(SessionFlag::ClientVerified) && app.flags.has(SessionFlag::Insecure)
+            );
             assert!(revoke("app", "t1").unwrap());
             assert!(find_active("app").unwrap().is_none());
             assert_eq!(find_active("cli").unwrap().unwrap().client, None);

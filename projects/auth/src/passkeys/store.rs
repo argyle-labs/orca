@@ -158,8 +158,8 @@ pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
 }
 
 pub fn update(row: &StoredPasskey) -> Result<()> {
-    Passkeys::update(row)?;
-    Ok(())
+    let row = sealed_by(sealer(), row.clone(), utils::time::now_rfc3339())?;
+    Passkeys::update(&row)?.require(format_args!("passkey {}", row.id))
 }
 
 pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
@@ -175,7 +175,7 @@ pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
     row.suspect = true;
     row.updated_at.clone_from(&now);
     let row = sealed_by(sealer(), row, now)?;
-    update(&row)?;
+    Passkeys::update(&row)?.require(format_args!("passkey {}", row.id))?;
     Ok(row)
 }
 

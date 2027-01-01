@@ -883,8 +883,8 @@ fn current(ctx: &ToolCtx) -> anyhow::Result<OrcaSession> {
     if let Some(row) = row {
         session.expires_at = Some(row.expires_at);
         session.client = row.client;
-        session.client_verified = row.flags.client_verified;
-        session.insecure = row.flags.insecure;
+        session.client_verified = row.flags.has(crate::sessions::SessionFlag::ClientVerified);
+        session.insecure = row.flags.has(crate::sessions::SessionFlag::Insecure);
     }
     session.profile = namespace::profiles::get_active(&conn, &caller.user_id)?;
     let required = crate::second_factor::SecondFactorPolicy::load(&conn).covers(&caller.role)
