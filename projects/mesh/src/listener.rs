@@ -1493,14 +1493,15 @@ mod tests {
                 rt.block_on(dispatch(r, &peer));
             }
             assert_eq!(crate::power::keep_awake::last_activity_unix(), 0);
-            let idle_since = std::time::SystemTime::now() - std::time::Duration::from_hours(1);
+            let now = std::time::SystemTime::now();
+            let idle_since = now - std::time::Duration::from_hours(1);
             let decision = crate::power::idle::decide(&crate::power::idle::Inputs {
                 sleep_after_idle: Some(std::time::Duration::from_mins(30)),
                 work: &[],
                 user_idle_since: Some(idle_since),
                 orca_active_unix: crate::power::keep_awake::last_activity_unix(),
                 awake_since_unix: 0,
-                now: std::time::SystemTime::now(),
+                now,
             });
             assert_eq!(decision, crate::power::idle::Decision::Sleep);
         });

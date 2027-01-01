@@ -404,7 +404,9 @@ mod tests {
             drop(run_client(client_io, codec, &own_for_client, tx).await);
         });
 
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        while crate::subscribe::host_status_subscriber_count() == 0 {
+            tokio::task::yield_now().await;
+        }
 
         publish_host_status(HostStatusEvent {
             peer_id: "e2e-foreign".into(),
@@ -445,6 +447,7 @@ mod tests {
         let own = "e2e-heartbeat";
         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
         let (tx, _rx) = mpsc::channel::<HostStatusEvent>(8);
+        let before = subscribe_demand::heartbeats_seen();
 
         let own_for_server = own.to_owned();
         let server = tokio::spawn(async move {
@@ -465,18 +468,13 @@ mod tests {
             write_frame(&mut s, &serde_json::to_vec(&hb).unwrap())
                 .await
                 .unwrap();
-            tokio::time::sleep(Duration::from_millis(50)).await;
             s
         });
 
-        let before = subscribe_demand::heartbeats_seen();
         let _client_io = driver.await.unwrap();
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        let after = subscribe_demand::heartbeats_seen();
-        assert!(
-            after > before,
-            "expected heartbeats_seen to advance; before={before} after={after}"
-        );
+        while subscribe_demand::heartbeats_seen() <= before {
+            tokio::task::yield_now().await;
+        }
 
         drop(tx);
         drop(tokio::time::timeout(Duration::from_secs(2), server).await);

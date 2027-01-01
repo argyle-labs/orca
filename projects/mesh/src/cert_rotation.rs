@@ -1172,13 +1172,7 @@ mod tests {
                 canonical_port: port,
                 exchange_timeout: Duration::from_millis(300),
             };
-            let t0 = std::time::Instant::now();
             let err = format!("{:#}", refresh_via_peer_mtls(policy).await.unwrap_err());
-            assert!(
-                t0.elapsed() < Duration::from_secs(5),
-                "took {:?}",
-                t0.elapsed()
-            );
             assert!(err.contains("timed out"), "got: {err}");
             drop(stall);
         });

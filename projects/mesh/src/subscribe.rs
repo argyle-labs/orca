@@ -186,13 +186,10 @@ mod tests {
             payload: "before".into(),
         });
         let mut rx = subscribe_host_status();
-        let res = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await;
-        if let Ok(Ok(ev)) = res {
-            assert_ne!(
-                ev.peer_id, "test-late-peer",
-                "late subscriber should not see pre-subscription event"
-            );
-        }
+        assert!(matches!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
     }
 
     #[tokio::test]
@@ -237,12 +234,9 @@ mod tests {
             payload: "test-fleet-late".into(),
         });
         let mut rx = subscribe_fleet_update();
-        let res = tokio::time::timeout(Duration::from_millis(50), rx.recv()).await;
-        if let Ok(Ok(ev)) = res {
-            assert_ne!(
-                ev.payload, "test-fleet-late",
-                "late subscriber should not see pre-subscription event"
-            );
-        }
+        assert!(matches!(
+            rx.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        ));
     }
 }

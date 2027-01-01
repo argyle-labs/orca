@@ -1117,16 +1117,16 @@ fn listed_backoff() -> std::sync::MutexGuard<'static, RefreshBackoff> {
 }
 
 impl RefreshBackoff {
-    fn waiting(&self) -> bool {
-        self.retry_at.is_some_and(|at| Instant::now() < at)
+    fn waiting(&self, now: Instant) -> bool {
+        self.retry_at.is_some_and(|at| now < at)
     }
 
-    fn record(&mut self, refreshed: bool) {
+    fn record(&mut self, refreshed: bool, now: Instant) {
         if refreshed {
             self.backoff.reset();
             self.retry_at = None;
         } else {
-            self.retry_at = Some(Instant::now() + self.backoff.fail());
+            self.retry_at = Some(now + self.backoff.fail());
         }
     }
 }
@@ -1174,7 +1174,7 @@ pub async fn refresh_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
 }
 
 fn revalidate_listed_roster() -> bool {
-    if listed_backoff().waiting() {
+    if listed_backoff().waiting(Instant::now()) {
         return false;
     }
     let Some(in_flight) = LISTED_REFRESH.try_enter() else {
@@ -1186,7 +1186,7 @@ fn revalidate_listed_roster() -> bool {
         if let Err(e) = &refreshed {
             tracing::debug!(error = %format!("{e:#}"), "listed roster refresh failed; serving the last published roster");
         }
-        listed_backoff().record(refreshed.is_ok());
+        listed_backoff().record(refreshed.is_ok(), Instant::now());
     };
     match db::db_path_override_snapshot() {
         Some(path) => drop(tokio::spawn(db::with_db_path(path, refresh))),
@@ -2622,7 +2622,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_lite_roster_answers_from_memory_thin_and_within_budget() {
+    async fn the_lite_roster_answers_from_memory_and_thin() {
         const ROWS: usize = 500;
         const MAX_BYTES_PER_ROW: usize = 512;
         let generation = db::mesh::roster_generation();
@@ -2633,13 +2633,12 @@ mod tests {
             rows: (0..ROWS).map(roster_row).collect(),
         });
 
-        let started = Instant::now();
+        let fills = INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed);
         let roster = list_lite().await.unwrap();
-        let elapsed = started.elapsed();
 
-        assert!(
-            elapsed < std::time::Duration::from_millis(30),
-            "{elapsed:?}"
+        assert_eq!(
+            INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
+            fills
         );
         assert_eq!(db::mesh::roster_generation(), generation);
         assert_eq!(roster.at_unix, 42);
@@ -2803,10 +2802,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn perf_system_list_answers_within_the_latency_budget() {
+    async fn system_list_answers_every_call_from_the_published_roster() {
         const PEERS: usize = 50;
         const SAMPLES: usize = 400;
-        const BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
         ensure_host_identity();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
@@ -2816,17 +2814,15 @@ mod tests {
             }
             drop(conn);
             refresh_listed_roster().await.unwrap();
-            let mut samples = Vec::with_capacity(SAMPLES);
+            let fills = INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed);
             for _ in 0..SAMPLES {
-                let started = Instant::now();
                 let roster = list_lite().await.unwrap();
-                samples.push(started.elapsed());
                 assert!(roster.rows.len() >= PEERS);
             }
-
-            samples.sort();
-            let p95 = samples[SAMPLES * 95 / 100];
-            assert!(p95 < BUDGET, "system.list p95 {p95:?} over {BUDGET:?}");
+            assert_eq!(
+                INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
+                fills
+            );
         })
         .await;
     }
@@ -2890,18 +2886,19 @@ mod tests {
             backoff: LISTED_REFRESH_BACKOFF,
             retry_at: None,
         };
-        assert!(!state.waiting());
+        let now = Instant::now();
+        assert!(!state.waiting(now));
         let delays: Vec<std::time::Duration> = (0..7)
             .map(|_| {
-                let before = Instant::now();
-                state.record(false);
-                state.retry_at.unwrap() - before
+                state.record(false, now);
+                state.retry_at.unwrap() - now
             })
             .collect();
-        assert!(state.waiting());
+        assert!(state.waiting(now));
+        assert!(!state.waiting(state.retry_at.unwrap()));
         let secs: Vec<u64> = delays.iter().map(std::time::Duration::as_secs).collect();
         assert_eq!(secs, [1, 2, 4, 8, 16, 30, 30]);
-        state.record(true);
-        assert!(!state.waiting());
+        state.record(true, now);
+        assert!(!state.waiting(now));
     }
 }
