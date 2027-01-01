@@ -60,11 +60,77 @@ pub fn mesh_client_config(bundle: &crate::NodeBundle, alpn: &[&[u8]]) -> Result<
     let certified = crate::certified_key(&bundle.cert_pem, &bundle.key_pem)
         .context("build mesh client TLS config")?;
     let roots = crate::ca_root_store(&bundle.ca_cert_pem)?;
+    let webpki = rustls::client::WebPkiServerVerifier::builder_with_provider(
+        Arc::new(roots),
+        Arc::new(tls::crypto_provider()),
+    )
+    .build()
+    .context("build mesh server cert verifier")?;
     let mut config = tls::client_config(tls::TlsVersions::Tls13)?
-        .with_root_certificates(roots)
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(RevocationChecked(webpki)))
         .with_client_cert_resolver(crate::single_cert_resolver(certified));
     config.alpn_protocols = alpn_list(alpn);
     Ok(config)
+}
+
+#[derive(Debug)]
+pub(crate) struct RevocationChecked<V>(pub(crate) V);
+
+pub(crate) fn refuse_revoked(
+    end_entity: &rustls::pki_types::CertificateDer<'_>,
+) -> Result<(), rustls::Error> {
+    if crate::revocation::is_revoked(end_entity.as_ref()) {
+        return Err(rustls::Error::InvalidCertificate(
+            rustls::CertificateError::Revoked,
+        ));
+    }
+    Ok(())
+}
+
+impl<V: rustls::client::danger::ServerCertVerifier> rustls::client::danger::ServerCertVerifier
+    for RevocationChecked<V>
+{
+    fn verify_server_cert(
+        &self,
+        end_entity: &rustls::pki_types::CertificateDer<'_>,
+        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        server_name: &rustls::pki_types::ServerName<'_>,
+        ocsp_response: &[u8],
+        now: rustls::pki_types::UnixTime,
+    ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
+        let verified = self.0.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
+        refuse_revoked(end_entity)?;
+        Ok(verified)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &rustls::pki_types::CertificateDer<'_>,
+        dss: &rustls::DigitallySignedStruct,
+    ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<rustls::SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
 }
 
 #[derive(Debug)]

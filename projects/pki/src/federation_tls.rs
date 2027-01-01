@@ -113,7 +113,9 @@ impl ServerCertVerifier for PinnedServer {
         )
         .build()
         .map_err(other_error)?
-        .verify_server_cert(end_entity, &[], server_name, ocsp_response, now)
+        .verify_server_cert(end_entity, &[], server_name, ocsp_response, now)?;
+        crate::mesh_tls::refuse_revoked(end_entity)?;
+        Ok(ServerCertVerified::assertion())
     }
 
     fn verify_tls12_signature(
