@@ -450,6 +450,23 @@ Cert expiry and rotation status have no v1 operation yet; see
   installs at startup. There is no loopback HTTP hop and no token
   impersonation; authorization is the caller's role, not the relaying peer's.
 
+### Wire
+
+Every mesh connection carries JSON-RPC `Request`, `Response` and
+`Notification` messages through `wire::mesh_frame`. ALPN picks the codec:
+`orca-mesh/cbor1` selects binary, and `orca-mesh/json` or no ALPN selects
+JSON, so an N peer and an N+1 peer still talk.
+
+A binary frame is a 4-byte big-endian length, a 1-byte tag (`1` request,
+`2` response, `3` notification), a 1-byte version (`1`), then a CBOR payload.
+The reader refuses a frame before allocating if its length is above the
+global 16 MiB cap or its tag's cap: request 8 MiB, response 16 MiB,
+notification 1 MiB. Decoding is strict. Unknown tags, unknown versions,
+trailing bytes and nesting deeper than 64 levels are refused.
+
+A JSON frame is a length-prefixed JSON body under the same caps and depth
+limit. It lives in `wire::mesh_frame::json` and is deleted in N+2.
+
 ### Dial targets
 
 Dial-target selection is a pure function over the local addressing channels and

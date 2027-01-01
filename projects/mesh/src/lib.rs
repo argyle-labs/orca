@@ -2390,8 +2390,8 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use wire::framing::{read_frame, write_frame};
 use wire::jsonrpc::{Message, Request, RpcResponse};
+use wire::mesh_frame::{Codec, read_message, write_message};
 
 pub const MESH_PING_METHOD: &str = "mesh/ping";
 pub const MESH_DEV_SYNC_METHOD: &str = "mesh/dev-sync";
@@ -3064,6 +3064,28 @@ fn is_relayable_code(code: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'.')
 }
 
+pub(crate) async fn exchange(
+    tls: &mut tokio_rustls::client::TlsStream<TcpStream>,
+    request: Request,
+    timeout: Duration,
+) -> Result<RpcResponse> {
+    let codec = Codec::negotiated(tls.get_ref().1.alpn_protocol());
+    let method = request.method.clone();
+    write_message(tls, codec, &Message::Request(request))
+        .await
+        .context("write request frame")?;
+    let reply = tokio::time::timeout(timeout, read_message(tls, codec))
+        .await
+        .with_context(|| format!("{method} read timed out"))?
+        .context("read response")?;
+    match reply {
+        Message::Response(r) => Ok(r),
+        Message::Request(_) | Message::Notification(_) => {
+            anyhow::bail!("unexpected message type in response to {method}")
+        }
+    }
+}
+
 async fn call_typed<P, R>(
     host: &str,
     method: &str,
@@ -3080,24 +3102,7 @@ where
         Some(p) => Some(serde_json::to_value(p).context("serialize request params")?),
         None => None,
     };
-    let req = Request::new(1, method, params_value);
-    let envelope = serde_json::to_vec(&req).context("serialize request")?;
-    write_frame(&mut tls, &envelope)
-        .await
-        .context("write request frame")?;
-
-    let raw = tokio::time::timeout(timeout, read_frame(&mut tls))
-        .await
-        .with_context(|| format!("{method} read timed out"))?
-        .context("read response")?;
-    let msg: Message =
-        serde_json::from_slice(&raw).context("parse response as JSON-RPC Message")?;
-    let resp: RpcResponse = match msg {
-        Message::Response(r) => r,
-        Message::Request(_) | Message::Notification(_) => {
-            anyhow::bail!("unexpected message type in response to {method}")
-        }
-    };
+    let resp = exchange(&mut tls, Request::new(1, method, params_value), timeout).await?;
     if let Some(err) = resp.error {
         return Err(peer_error(host, &err));
     }

@@ -4,6 +4,8 @@ pub mod json_schema;
 pub mod json_validate;
 pub mod json_wire;
 pub mod jsonrpc;
+#[cfg(feature = "framing")]
+pub mod mesh_frame;
 pub mod stored;
 #[cfg(feature = "yaml")]
 pub mod yaml;

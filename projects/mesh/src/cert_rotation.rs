@@ -7,8 +7,7 @@ use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tracing::{info, warn};
-use wire::framing::{read_frame, write_frame};
-use wire::jsonrpc::{Message, Request};
+use wire::jsonrpc::Request;
 
 use super::pki_dir;
 use db::mesh as pdb;
@@ -503,22 +502,8 @@ async fn call_refresh(
     let sni = ServerName::try_from(pki::MESH_SERVER_SAN)?.to_owned();
     let mut tls = connector.connect(sni, tcp).await?;
 
-    write_frame(
-        &mut tls,
-        &serde_json::to_vec(&Request::new(
-            1,
-            "mesh/refresh-cert",
-            Some(serde_json::to_value(params)?),
-        ))?,
-    )
-    .await?;
-    let raw = tokio::time::timeout(Duration::from_secs(15), read_frame(&mut tls))
-        .await
-        .context("mesh/refresh-cert timed out")??;
-    let msg: Message = serde_json::from_slice(&raw)?;
-    let Message::Response(resp) = msg else {
-        anyhow::bail!("non-response frame");
-    };
+    let req = Request::new(1, "mesh/refresh-cert", Some(serde_json::to_value(params)?));
+    let resp = crate::exchange(&mut tls, req, Duration::from_secs(15)).await?;
     if let Some(err) = resp.error {
         anyhow::bail!("peer rejected refresh: {}", err.message);
     }
