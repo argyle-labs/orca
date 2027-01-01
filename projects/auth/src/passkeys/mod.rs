@@ -29,6 +29,27 @@ const USER_BEGIN_CAP: usize = 32;
 const SIGN_IN_BEGIN_CAP: usize = 16;
 const BEGIN_GLOBAL_CAP: usize = 4096;
 
+pub(crate) fn ceremony_member(args: &utils::json::JsonRpcValue) -> Option<String> {
+    args.get("ceremony")?
+        .as_str()
+        .and_then(store::owner_of)
+        .map(str::to_owned)
+}
+
+inventory::submit! {
+    tool_registry::ownership::MemberRoute {
+        tool: <UserPasskeys as contract::resource::SubResourceDecl>::TOOL.name,
+        member_of: ceremony_member,
+    }
+}
+
+inventory::submit! {
+    tool_registry::ownership::MemberRoute {
+        tool: <crate::signin::OrcaSession as contract::resource::ResourceDecl>::TOOLS.create.name,
+        member_of: ceremony_member,
+    }
+}
+
 pub(crate) static PASSKEY_FAILURES: LazyLock<InviteThrottle> =
     LazyLock::new(InviteThrottle::default);
 static CLIENT_BEGINS: LazyLock<InviteThrottle> =
@@ -483,7 +504,7 @@ fn begin_register(
             }),
             rp_id: None,
             user: Some(PasskeyUser {
-                id: utils::encoding::base64url_encode(caller.user_id.as_bytes()),
+                id: utils::encoding::base64url_encode(&store::user_handle(&caller.user_id)?),
                 name: caller.username.clone(),
                 display_name: caller.username.clone(),
             }),
@@ -563,19 +584,25 @@ fn finish_register(
     let row = StoredPasskey {
         id,
         user_id: user_id.to_owned(),
+        user_handle: utils::encoding::base64url_encode(&store::user_handle(user_id)?),
+        rp_id: ceremony.rp_id,
         name: ceremony.name,
         public_key: utils::encoding::base64url_encode(&registration.credential.cose),
         sign_count: i64::from(registration.authenticated.sign_count),
         backup_eligible: registration.authenticated.backup_eligible,
         backed_up: registration.authenticated.backed_up,
+        suspect: false,
         aaguid: utils::encoding::base64url_encode(&registration.credential.aaguid),
         rp_id: ceremony.rp_id.clone(),
         suspect: false,
         created_at: now.clone(),
         last_used_at: None,
         updated_at: now,
+        sealed_by: String::new(),
+        sealed_at: String::new(),
+        seal: String::new(),
     };
-    store::insert(&row)?;
+    let row = store::insert(row)?;
     set_enrolled(user_id)?;
     Ok(row.into())
 }
@@ -641,17 +668,14 @@ fn asserted(
         credential.response.user_handle.as_deref(),
     )
     .ok()
-    .map(String::from_utf8);
+    .map(|h| utils::encoding::base64url_encode(&h));
     let bound = if user_id.is_empty() {
-        handle.is_some_and(|h| h.is_ok_and(|h| h == row.user_id))
+        handle.is_some_and(|h| h == row.user_handle)
     } else {
-        row.user_id == user_id && handle.is_none_or(|h| h.is_ok_and(|h| h == row.user_id))
+        row.user_id == user_id && handle.is_none_or(|h| h == row.user_handle)
     };
-    if !bound {
-        return Err(OrcaError::unauthorized("the passkey is not the user's").into());
-    }
-    if row.rp_id != ceremony.rp_id {
-        return Err(OrcaError::unauthorized("the passkey is for another relying party").into());
+    if !bound || row.rp_id != ceremony.rp_id {
+        return Err(unknown().into());
     }
     if row.suspect {
         return Err(

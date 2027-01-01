@@ -268,3 +268,25 @@ These are kept for the owner of the named crate.
 - **`identity.privilege.*`:** `system-lifecycle/src/privilege_tools.rs:426`. Status: gap -> `users` (privilege grants).
 - **`/api/auth/web/*`, `/api/auth/native/token` and `/api/auth/bootstrap`:** `server/src/serve/auth_routes.rs`. Status: replaced-by `POST /v1/sessions` (`kind` web, client, native, code or host), `GET`/`PATCH`/`DELETE /v1/sessions/current`, the `step_up`, `second_factor` and `password` actions, `POST /v1/users` with no caller (first user, public sign-up or invite) and `GET /v1/signup`. See [`../../auth.md`](../../auth.md).
 - **`AuthErrorResponse`:** `server/src/serve/{auth_routes,discovery_routes,openapi}.rs`. Status: replaced-by the `Error` component (`contract::api::ApiError`). Every auth and discovery failure answers `{code, message, remediation}`; a 429 keeps its `Retry-After` header and answers `code: rate_limited`.
+
+## Replicated credential tables
+A member seals a row with its mesh identity key by signing the table, the primary key, the row's immutable fields, its member id and the seal time. Peers then verify the seal against the mesh CA and the current roster. See `replicate(signed = "true", immutable_fields = ...)` in `orca-macros-impl/src/replicated.rs`. A row with a bad seal, a signer that isn't a current member, or a change to an immutable field is refused and audited.
+
+| Table | Replicated | Result |
+| --- | --- | --- |
+| `user_passkeys` | yes | Sealed. `user_id`, `user_handle`, `rp_id`, `public_key`, `aaguid` and `created_at` can't change. `suspect` is in the seal, so only the member that registered the passkey can change it, by sealing the row again. `sign_count` merges as max. A row is accepted only when its user exists on this member. Inserts, updates and deletes in the op log must be sealed too. |
+| `webauthn_ceremonies` | no | Local to each member. The ceremony id names the member that opened it. A `finish` for `sessions.create` or `users.passkeys.create` is forwarded to that member over mesh exec through a `MemberRoute`. |
+| TOTP secrets and state (`settings` keys `secrets.auth.totp.*`, `secrets.auth.totp_pending.*`, `auth.totp_last_step.*`) | no | Local. Not peer-writable. |
+| `user_two_factor` | no | Local. Not peer-writable. |
+| Recovery codes | n/a | This tree has no recovery-code table. |
+| `sessions` | no | Local. Not peer-writable. |
+| `api_tokens` | no | Local. Not peer-writable. |
+| User roles (`users.role`) and `users.user_handle` | yes, as `users` | Locally owned: a peer can't set a role, rewrite a handle or create a user. Only `email` is peer-writable. |
+
+Deleting a user removes that user's passkeys, `user_two_factor` row and TOTP settings through the `users_cascade_credentials` trigger.
+
+Still open:
+- **Strict credential-id uniqueness** needs the raft store. Until then, when two members register the same credential id, the earlier seal wins on every member and the other row is refused.
+- **`users` rows stay owned by each member.** A peer can't create one, by design: roles and password hashes are local. So each member has its own `user_handle` for a user, and the passkey row carries the handle it was registered with. Sign-in then checks the handle against the passkey row, not against the local `users` row.
+- **A forwarded passkey sign-in** creates its session on the member that opened the ceremony, and sessions are local to each member. A client has to keep talking to that member.
+- **Only the registering member can set `suspect`.** Another member that sees a suspect counter can't set it; it can only refuse the sign-in.

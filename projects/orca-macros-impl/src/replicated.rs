@@ -24,6 +24,10 @@ struct ReplicateAttr {
     peer_delete: Option<syn::Path>,
     verify: Option<syn::Path>,
     immutable: bool,
+    fixed: Vec<String>,
+    owner_sealed: Vec<String>,
+    signed: bool,
+    max: Vec<String>,
     crate_path: syn::Path,
 }
 
@@ -37,7 +41,20 @@ struct ReplicateAttrBuilder {
     peer_delete: Option<syn::Path>,
     verify: Option<syn::Path>,
     immutable: bool,
+    fixed: Vec<String>,
+    owner_sealed: Vec<String>,
+    signed: bool,
+    max: Vec<String>,
     crate_path: Option<syn::Path>,
+}
+
+const SEAL_FIELDS: [&str; 3] = ["sealed_by", "sealed_at", "seal"];
+
+fn field_list(val: &str) -> Vec<String> {
+    val.split(',')
+        .map(|f| f.trim().to_owned())
+        .filter(|f| !f.is_empty())
+        .collect()
 }
 
 fn replicate_string(value: &Expr) -> syn::Result<String> {
@@ -75,13 +92,11 @@ impl ReplicateAttrBuilder {
             "pk" => self.pk = Some(val),
             "unique" => self.unique = Some(val),
             "immutable" => self.immutable = val == "true",
-            "peer_writable" => {
-                self.protected = val
-                    .split(',')
-                    .map(|f| f.trim().to_owned())
-                    .filter(|f| !f.is_empty())
-                    .collect();
-            }
+            "signed" => self.signed = val == "true",
+            "immutable_fields" => self.fixed = field_list(&val),
+            "sealed_fields" => self.owner_sealed = field_list(&val),
+            "max" => self.max = field_list(&val),
+            "peer_writable" => self.protected = field_list(&val),
             other => {
                 return Err(syn::Error::new_spanned(
                     &nv.path,
@@ -106,6 +121,10 @@ impl ReplicateAttrBuilder {
             peer_delete: self.peer_delete,
             verify: self.verify,
             immutable: self.immutable,
+            fixed: self.fixed,
+            owner_sealed: self.owner_sealed,
+            signed: self.signed,
+            max: self.max,
             crate_path: self.crate_path.unwrap_or_else(crate::default_crate_path),
         })
     }
@@ -161,6 +180,32 @@ fn validate_replicate_fields(
     for p in &cfg.protected {
         require_field(field_names, ty, "peer_writable", p)?;
     }
+    for f in &cfg.fixed {
+        require_field(field_names, ty, "immutable_fields", f)?;
+    }
+    for f in &cfg.owner_sealed {
+        require_field(field_names, ty, "sealed_fields", f)?;
+    }
+    if !cfg.owner_sealed.is_empty() && !cfg.signed {
+        return Err(syn::Error::new_spanned(
+            ty,
+            "replicate(...) `sealed_fields` needs `signed`",
+        ));
+    }
+    for f in &cfg.max {
+        require_field(field_names, ty, "max", f)?;
+    }
+    if cfg.signed {
+        if cfg.fixed.is_empty() {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "replicate(...) `signed` seals `immutable_fields`; declare them",
+            ));
+        }
+        for f in SEAL_FIELDS {
+            require_field(field_names, ty, "seal field", f)?;
+        }
+    }
     Ok(())
 }
 
@@ -170,9 +215,30 @@ fn locally_owned_fields(cfg: &ReplicateAttr, field_names: &[String]) -> Vec<Stri
     }
     field_names
         .iter()
-        .filter(|f| **f != cfg.pk && **f != cfg.lww && !cfg.protected.contains(f))
+        .filter(|f| {
+            **f != cfg.pk
+                && **f != cfg.lww
+                && !cfg.protected.contains(f)
+                && !cfg.fixed_columns().any(|c| c == f.as_str())
+        })
         .cloned()
         .collect()
+}
+
+impl ReplicateAttr {
+    fn fixed_columns(&self) -> impl Iterator<Item = &str> {
+        self.fixed
+            .iter()
+            .map(String::as_str)
+            .chain(self.owner_columns())
+    }
+
+    fn owner_columns(&self) -> impl Iterator<Item = &str> {
+        self.owner_sealed
+            .iter()
+            .map(String::as_str)
+            .chain(SEAL_FIELDS.into_iter().filter(|_| self.signed))
+    }
 }
 
 struct ReplicationAttr<'a> {
@@ -211,7 +277,13 @@ impl<'a> ReplicationAttr<'a> {
         self.field_names
             .iter()
             .filter(|f| !skip.contains(f))
-            .map(|f| format!("{f} = excluded.{f}"))
+            .map(|f| {
+                if self.cfg.max.contains(f) {
+                    format!("{f} = MAX({f}, excluded.{f})")
+                } else {
+                    format!("{f} = excluded.{f}")
+                }
+            })
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -333,10 +405,20 @@ impl<'a> ReplicationAttr<'a> {
 
     fn param_exprs(&self) -> Vec<TokenStream2> {
         let protected_vars = self.protected_vars();
+        let owner: Vec<&str> = self.cfg.owner_columns().collect();
         self.field_idents
             .iter()
             .zip(&self.field_names)
             .map(|(ident, name)| {
+                if let Some(at) = owner.iter().position(|c| c == name) {
+                    let at = syn::Index::from(at);
+                    return quote! {
+                        match &__owner {
+                            ::std::option::Option::Some(local) => ::std::clone::Clone::clone(&local.#at),
+                            ::std::option::Option::None => ::std::clone::Clone::clone(&row.#ident),
+                        }
+                    };
+                }
                 self.cfg
                     .protected
                     .iter()
@@ -348,13 +430,17 @@ impl<'a> ReplicationAttr<'a> {
     }
 
     fn protected_tys(&self) -> syn::Result<Vec<&'a Type>> {
-        self.cfg
-            .protected
+        let names: Vec<&str> = self.cfg.protected.iter().map(String::as_str).collect();
+        self.tys_of(&names)
+    }
+
+    fn tys_of(&self, names: &[&str]) -> syn::Result<Vec<&'a Type>> {
+        names
             .iter()
             .map(|p| {
                 self.named
                     .iter()
-                    .find(|f| f.ident.as_ref().is_some_and(|i| i == p))
+                    .find(|f| f.ident.as_ref().is_some_and(|i| i == *p))
                     .map(|f| &f.ty)
                     .ok_or_else(|| {
                         syn::Error::new_spanned(
@@ -421,6 +507,173 @@ impl<'a> ReplicationAttr<'a> {
         })
     }
 
+    fn seal_method(&self) -> TokenStream2 {
+        let cfg = &self.cfg;
+        if !cfg.signed {
+            return quote! {};
+        }
+        let crate_path = &cfg.crate_path;
+        let table = &cfg.table;
+        let names: Vec<&String> = ::std::iter::once(&cfg.pk)
+            .chain(&cfg.fixed)
+            .chain(&cfg.owner_sealed)
+            .collect();
+        let idents: Vec<Ident> = names
+            .iter()
+            .map(|n| Ident::new(n, Span::call_site()))
+            .collect();
+        quote! {
+            pub fn replicate_seal_message(
+                &self,
+            ) -> #crate_path::anyhow::Result<::std::vec::Vec<u8>> {
+                #crate_path::replicate_table::seal_message(
+                    #table,
+                    &[ #( (#names, #crate_path::serde_json::to_value(&self.#idents)?), )* ],
+                    &self.sealed_by,
+                    &self.sealed_at,
+                )
+            }
+        }
+    }
+
+    fn seal_guard(&self) -> TokenStream2 {
+        let cfg = &self.cfg;
+        if !cfg.signed {
+            return quote! {};
+        }
+        let crate_path = &cfg.crate_path;
+        let table = &cfg.table;
+        let pk_ident = &self.pk_ident;
+        quote! {
+            if !row.replicate_seal_message().is_ok_and(|message| {
+                #crate_path::replicate_table::seal_holds(conn, &row.sealed_by, &message, &row.seal)
+            }) {
+                #crate_path::replicate_table::audit_reject(#table, &row.#pk_ident, "row seal did not verify");
+                continue;
+            }
+        }
+    }
+
+    fn fixed_guard(&self) -> syn::Result<TokenStream2> {
+        let cfg = &self.cfg;
+        if cfg.fixed.is_empty() {
+            return Ok(quote! {
+                let __supersedes = false;
+                let __owner: ::std::option::Option<()> = ::std::option::Option::None;
+            });
+        }
+        let crate_path = &cfg.crate_path;
+        let table = &cfg.table;
+        let pk_ident = &self.pk_ident;
+        let columns: Vec<&str> = cfg.fixed_columns().collect();
+        let owner_columns: Vec<&str> = cfg.owner_columns().collect();
+        let var = |c: &str| Ident::new(&format!("__local_{c}"), Span::call_site());
+        let vars: Vec<Ident> = columns.iter().map(|c| var(c)).collect();
+        let fixed_idents: Vec<Ident> = cfg
+            .fixed
+            .iter()
+            .map(|c| Ident::new(c, Span::call_site()))
+            .collect();
+        let fixed_vars: Vec<Ident> = cfg.fixed.iter().map(|c| var(c)).collect();
+        let owner_vars: Vec<Ident> = owner_columns.iter().map(|c| var(c)).collect();
+        let tys = self.tys_of(&columns)?;
+        let idx: Vec<syn::Index> = (0..columns.len()).map(syn::Index::from).collect();
+        let select_sql = format!(
+            "SELECT {} FROM {table} WHERE {} = ?1",
+            columns.join(", "),
+            cfg.pk
+        );
+        let refuse = quote! {
+            #crate_path::replicate_table::audit_reject(
+                #table,
+                &row.#pk_ident,
+                "peer change to immutable fields refused",
+            );
+            continue;
+        };
+        let (matching, conflicting) = if cfg.signed {
+            (
+                quote! {
+                    if row.sealed_by == __local_sealed_by
+                        && #crate_path::replicate_table::seal_is_earlier(
+                            (&__local_sealed_at, &__local_sealed_by),
+                            (&row.sealed_at, &row.sealed_by),
+                        )
+                    {
+                        (false, ::std::option::Option::None)
+                    } else {
+                        (false, ::std::option::Option::Some(( #( #owner_vars, )* )))
+                    }
+                },
+                quote! {
+                    if #crate_path::replicate_table::seal_is_earlier(
+                        (&row.sealed_at, &row.sealed_by),
+                        (&__local_sealed_at, &__local_sealed_by),
+                    ) {
+                        #crate_path::replicate_table::audit_reject(
+                            #table,
+                            &row.#pk_ident,
+                            "an earlier sealed row replaces a conflicting local row",
+                        );
+                        (true, ::std::option::Option::None)
+                    } else {
+                        #refuse
+                    }
+                },
+            )
+        } else {
+            (
+                quote! { (false, ::std::option::Option::Some(( #( #owner_vars, )* ))) },
+                refuse,
+            )
+        };
+        Ok(quote! {
+            let __local = conn
+                .query_row(#select_sql, #crate_path::rusqlite::params![row.#pk_ident], |r| {
+                    ::std::result::Result::Ok(( #( r.get::<_, #tys>(#idx)?, )* ))
+                })
+                .optional()?;
+            let (__supersedes, __owner) = match __local {
+                ::std::option::Option::None => (false, ::std::option::Option::None),
+                ::std::option::Option::Some(( #( #vars, )* ))
+                    if #( row.#fixed_idents == #fixed_vars )&&* => { #matching }
+                ::std::option::Option::Some(( #( #vars, )* )) => { #conflicting }
+            };
+        })
+    }
+
+    fn superseded_delete(&self) -> TokenStream2 {
+        let cfg = &self.cfg;
+        if cfg.fixed.is_empty() {
+            return quote! {};
+        }
+        let crate_path = &cfg.crate_path;
+        let pk_ident = &self.pk_ident;
+        let delete_sql = format!("DELETE FROM {} WHERE {} = ?1", cfg.table, cfg.pk);
+        quote! {
+            if __supersedes {
+                conn.execute(#delete_sql, #crate_path::rusqlite::params![row.#pk_ident])?;
+            }
+        }
+    }
+
+    fn max_on_skip(&self) -> TokenStream2 {
+        let cfg = &self.cfg;
+        let crate_path = &cfg.crate_path;
+        let pk_ident = &self.pk_ident;
+        let updates = cfg.max.iter().map(|f| {
+            let ident = Ident::new(f, Span::call_site());
+            let sql = format!(
+                "UPDATE {} SET {f} = MAX({f}, ?2) WHERE {} = ?1",
+                cfg.table, cfg.pk
+            );
+            quote! {
+                conn.execute(#sql, #crate_path::rusqlite::params![row.#pk_ident, row.#ident])?;
+            }
+        });
+        quote! { #( #updates )* }
+    }
+
     fn verify_guard(&self) -> TokenStream2 {
         let crate_path = &self.cfg.crate_path;
         let table = &self.cfg.table;
@@ -478,6 +731,10 @@ impl<'a> ReplicationAttr<'a> {
         let verify_guard = self.verify_guard();
         let poison_guard = self.poison_guard();
         let protected_guard = self.protected_guard()?;
+        let seal_guard = self.seal_guard();
+        let fixed_guard = self.fixed_guard()?;
+        let superseded_delete = self.superseded_delete();
+        let max_on_skip = self.max_on_skip();
         Ok(quote! {
             fn __replicate_merge(
                 conn: &#crate_path::rusqlite::Connection,
@@ -494,16 +751,21 @@ impl<'a> ReplicationAttr<'a> {
                         #crate_path::replicate_table::audit_reject(#table, &row.#pk_ident, reason);
                         continue;
                     }
+                    #seal_guard
+                    #fixed_guard
                     let existing: ::std::option::Option<::std::string::String> = conn
                         .query_row(#lww_select_sql, #lww_lookup_params, |r| r.get(0))
                         .optional()?;
-                    if let ::std::option::Option::Some(local) = &existing
+                    if !__supersedes
+                        && let ::std::option::Option::Some(local) = &existing
                         && !#crate_path::replicate_table::lww_str_is_newer(&row.#lww_ident, local)
                     {
+                        #max_on_skip
                         continue;
                     }
                     #poison_guard
                     #protected_guard
+                    #superseded_delete
                     match conn.execute(
                         #insert_sql,
                         #crate_path::rusqlite::params![ #( #param_exprs, )* ],
@@ -531,8 +793,18 @@ fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<T
     let ty = replication.ty;
     let table = &replication.cfg.table;
     let export_fn = replication.export_fn();
+    let seal_method = replication.seal_method();
     let merge_fn = replication.merge_fn()?;
     let peer_delete = replication.peer_delete();
+    let signed_entity = if replication.cfg.signed {
+        quote! {
+            #crate_path::inventory::submit! {
+                #crate_path::SignedEntity { name: #table }
+            }
+        }
+    } else {
+        quote! {}
+    };
     let key_literals: Vec<&String> = ::std::iter::once(&replication.cfg.pk)
         .chain(replication.cfg.unique.as_ref())
         .collect();
@@ -542,6 +814,8 @@ fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<T
                 #export_fn
 
                 #merge_fn
+
+                #seal_method
             }
 
             #crate_path::inventory::submit! {
@@ -554,6 +828,8 @@ fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<T
                     unhashed: &[],
                 }
             }
+
+            #signed_entity
         };
     })
 }

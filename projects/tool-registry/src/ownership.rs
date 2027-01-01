@@ -26,3 +26,18 @@ pub(crate) fn not_owner(scope: &str, tool: &str) -> anyhow::Error {
         .with_code(format!("{scope}.not_owner"))
         .into()
 }
+
+#[derive(Debug, Clone, Copy)]
+pub struct MemberRoute {
+    pub tool: &'static str,
+    pub member_of: fn(&serde_json::Value) -> Option<String>,
+}
+
+inventory::collect!(MemberRoute);
+
+#[must_use]
+pub fn member_route(tool: &str) -> Option<&'static MemberRoute> {
+    inventory::iter::<MemberRoute>
+        .into_iter()
+        .find(|route| route.tool == tool)
+}
