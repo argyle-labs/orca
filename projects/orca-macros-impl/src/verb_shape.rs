@@ -21,7 +21,6 @@ pub fn is_read_shaped(verb: &str) -> bool {
             | "server_info"
             | "diff"
             | "serve_asset"
-            | "serve_release"
             | "render"
             | "get"
             | "inspect"
@@ -36,7 +35,7 @@ mod tests {
     #[test]
     fn inspect_is_read_shaped() {
         assert!(is_read_shaped("inspect"));
-        assert!(is_read_shaped("system.power.inspect"));
+        assert!(is_read_shaped("containers.inspect"));
         assert!(!is_read_shaped("update"));
     }
 

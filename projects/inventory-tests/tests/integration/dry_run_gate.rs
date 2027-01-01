@@ -33,31 +33,15 @@ fn profile_is_a_gated_admin_write() {
 }
 
 #[test]
-fn cron_verbs_are_admin_and_only_update_is_gated() {
-    let gated = dispatch::core_planned_names();
-    for tool in ["system.cron.list", "system.cron.diff", "system.cron.update"] {
-        assert_eq!(dispatch::required_role(tool), Some("admin"), "{tool}");
-    }
+fn cron_actions_are_admin_and_not_data_mutations() {
     let mutations = dispatch::data_mutation_names();
-    for tool in ["system.cron.list", "system.cron.diff", "system.cron.update"] {
+    for tool in ["systems.crontab.create", "systems.cron.create"] {
+        assert_eq!(dispatch::required_role(tool), Some("admin"), "{tool}");
         assert!(
             !mutations.contains(&tool),
             "{tool} must not be a data_mutation"
         );
-        assert!(
-            !dispatch::tool_roles::authorize(
-                dispatch::tool_roles::CallerGrant::new("member", true),
-                dispatch::tool_roles::ToolRequirement::new(
-                    dispatch::required_role(tool).unwrap_or("any"),
-                    mutations.contains(&tool),
-                ),
-            ),
-            "{tool}: a non-admin with can_mutate must be refused"
-        );
     }
-    assert!(gated.contains(&"system.cron.update"));
-    assert!(!gated.contains(&"system.cron.list"));
-    assert!(!gated.contains(&"system.cron.diff"));
 }
 
 const ALLOWED_DATA_MUTATIONS: &[&str] = &[

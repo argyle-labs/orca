@@ -52,7 +52,7 @@ async fn p95_per_tool(
 ) -> anyhow::Result<Vec<(&'static str, Duration)>> {
     let mut p95s = Vec::new();
     for (tool, args) in [
-        ("system.list", serde_json::json!({})),
+        ("systems.list", serde_json::json!({})),
         ("plugin.list", serde_json::json!({})),
         ("secrets.get", serde_json::json!({ "id": secret })),
         ("service.list", serde_json::json!({})),

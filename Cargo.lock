@@ -4893,6 +4893,7 @@ dependencies = [
  "orca-files",
  "orca-identities",
  "orca-mesh",
+ "orca-containers",
  "orca-inventory",
  "orca-net",
  "orca-notifications",

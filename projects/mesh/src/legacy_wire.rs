@@ -47,6 +47,27 @@ const fn legacy(
 
 const LEGACY: &[Legacy] = &[
     legacy(
+        "system.mesh.delete",
+        Some("kick"),
+        "systems.delete",
+        Args::Pass,
+        Reply::Applied,
+    ),
+    legacy(
+        "system.mesh.delete",
+        Some("leave"),
+        "systems.delete",
+        Args::Pass,
+        Reply::Applied,
+    ),
+    legacy(
+        "system.mesh.delete",
+        Some("forget"),
+        "systems.forget.create",
+        Args::Pass,
+        Reply::Applied,
+    ),
+    legacy(
         "pki.create",
         None,
         "certs.create",
@@ -221,6 +242,7 @@ const DEFAULT_ACTION: &[(&str, &str)] = &[
     ("system.join", "join"),
     ("system.mesh.update", "settings"),
     ("system.mesh.tier.update", "promote"),
+    ("system.mesh.delete", "kick"),
 ];
 
 pub(crate) struct Translated {

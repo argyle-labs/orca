@@ -1,31 +1,48 @@
 use dispatch::ToolRegistration;
 
+const SYSTEMS_SURFACE: &[&str] = &[
+    "systems.list",
+    "systems.get",
+    "systems.create",
+    "systems.patch",
+    "systems.delete",
+    "systems.roster.list",
+    "systems.status.list",
+    "systems.power.list",
+    "systems.schedules.list",
+    "systems.update.create",
+    "systems.roll.create",
+    "systems.release.create",
+    "systems.repair.create",
+    "systems.restart.create",
+    "systems.forget.create",
+    "systems.pin.create",
+    "systems.cron.create",
+    "systems.crontab.create",
+    "systems.run_schedule.create",
+    "workloads.exec.create",
+    "workloads.packages.create",
+    "workloads.files.create",
+    "workloads.devices.create",
+    "workloads.reconcile.create",
+];
+
 #[test]
-fn host_tools_present_in_inventory_slice() {
+fn every_systems_action_is_registered() {
     let names: Vec<&'static str> = inventory::iter::<ToolRegistration>
         .into_iter()
         .map(|e| e.name)
         .collect();
-    assert!(names.contains(&"system.detail"), "{names:?}");
-    assert!(names.contains(&"system.update"), "{names:?}");
-    assert!(names.contains(&"system.info.detail"), "{names:?}");
-    assert!(names.contains(&"system.info.claims.list"), "{names:?}");
+    for present in SYSTEMS_SURFACE {
+        assert!(names.contains(present), "missing `{present}`: {names:?}");
+    }
 }
 
 #[test]
-fn dispatch_names_includes_host_tools() {
+fn the_retired_system_tools_are_gone() {
     let names = dispatch::names();
-    assert!(names.contains(&"system.detail"));
-    assert!(names.contains(&"system.update"));
-}
-
-#[test]
-fn system_surface_is_collapsed() {
-    let names: Vec<&'static str> = inventory::iter::<ToolRegistration>
-        .into_iter()
-        .map(|e| e.name)
-        .collect();
-    for present in [
+    for gone in [
+        "system.list",
         "system.detail",
         "system.health",
         "system.join",
@@ -34,22 +51,14 @@ fn system_surface_is_collapsed() {
         "system.uninstall",
         "system.build",
         "system.serve_release",
-        "system.history",
-    ] {
-        assert!(names.contains(&present), "missing `{present}`: {names:?}");
-    }
-    for gone in [
+        "system.mesh.update",
+        "system.mesh.tier.update",
+        "system.mesh.delete",
+        "system.info.detail",
+        "system.info.claims.list",
         "system.capability_list",
-        "system.capability_enable",
-        "system.capability_disable",
-        "system.capability_recheck",
-        "system.retention_get",
         "system.retention_set",
-        "system.retention_list",
-        "system.create",
-        "system.delete",
         "system.kill",
-        "system.logs",
         "setting.plan",
     ] {
         assert!(!names.contains(&gone), "`{gone}` should be gone: {names:?}");

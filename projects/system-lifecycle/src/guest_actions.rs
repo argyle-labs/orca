@@ -370,3 +370,114 @@ impl SubResource for WorkloadFiles {
         })
     }
 }
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Bind a host device into an LXC guest."
+)]
+pub struct DeviceBody {
+    #[arg(long)]
+    #[orca(description = "Why the device is bound; kept in the audit log.")]
+    pub reason: String,
+    #[arg(long)]
+    #[orca(description = "The host device; it must be on the passthrough allowlist.")]
+    pub dev_path: String,
+}
+
+#[orca::object(plain, sub_of = "workloads/devices")]
+#[derive(Debug, Clone, Copy)]
+pub struct WorkloadDevices;
+
+impl SubResource for WorkloadDevices {
+    type Of = Workload;
+    type Body = DeviceBody;
+    type Output = contract::api::Singleton;
+    const SENSITIVE: bool = true;
+    const STEP_UP: bool = true;
+
+    fn reason(body: &DeviceBody) -> Option<&str> {
+        Some(&body.reason)
+    }
+
+    fn post(
+        key: WorkloadKey,
+        body: DeviceBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<contract::api::Singleton>>> {
+        Box::pin(async move {
+            let id = key.id.to_string();
+            let vmid: u32 = id
+                .parse()
+                .map_err(|_| anyhow::anyhow!("workload `{id}` is not an LXC vmid"))?;
+            if ctx.dry_run() {
+                return Ok(Mutation::planned(
+                    Self::TOOL.name,
+                    "workloads",
+                    &id,
+                    format!("{} would be bound into {id}", body.dev_path),
+                    "create",
+                ));
+            }
+            let op = crate::lxc_dev::LxcDevPassthroughOp {
+                vmid,
+                dev_path: body.dev_path,
+            };
+            let res = crate::lxc_dev::run_privileged_dev_passthrough(&op).await;
+            if !res.ok {
+                bail!("{}", res.error);
+            }
+            Ok(Mutation::Applied {
+                value: contract::api::Singleton {},
+            })
+        })
+    }
+}
+
+#[orca::object(args, default, description = "Reconcile this system's containers.")]
+pub struct ReconcileBody {
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Only this runtime: `docker`, `lxc`, `podman` or `nspawn`."
+    )]
+    pub runtime: Option<String>,
+}
+
+#[orca::object(plain, sub_of = "workloads/reconcile")]
+#[derive(Debug, Clone, Copy)]
+pub struct WorkloadReconcile;
+
+impl SubResource for WorkloadReconcile {
+    type Of = Workload;
+    type Body = ReconcileBody;
+    type Output = containers::reconciler::ReconcileOutput;
+
+    fn post(
+        _key: WorkloadKey,
+        body: ReconcileBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<containers::reconciler::ReconcileOutput>>> {
+        Box::pin(async move {
+            let adapters = containers::registered_adapters()
+                .into_iter()
+                .filter(|a| {
+                    body.runtime
+                        .as_deref()
+                        .is_none_or(|r| a.kind().as_str() == r)
+                })
+                .collect();
+            let probe = containers::reconciler::RealMountProbe;
+            let breaker_store = containers::reconciler::default_breaker_store();
+            let value = containers::reconciler::reconcile(containers::reconciler::ReconcileInput {
+                adapters,
+                probe: &probe,
+                dispatcher: None,
+                breaker_store: breaker_store.as_ref(),
+                dry_run: ctx.dry_run(),
+            })
+            .await;
+            Ok(Mutation::Applied { value })
+        })
+    }
+}

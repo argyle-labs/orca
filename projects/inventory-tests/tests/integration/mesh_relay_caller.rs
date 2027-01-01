@@ -198,7 +198,7 @@ async fn a_relayed_ctx_cannot_sign_a_caller_through_a_direct_exec() -> anyhow::R
     };
     let Err(err) = mesh::exec::exec_with(
         "not-a-member",
-        "system.mesh.update",
+        "systems.sync.create",
         serde_json::json!({}),
         route,
     )

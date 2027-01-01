@@ -155,18 +155,21 @@ fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDelet
     }
 }
 
-fn bootstrap_command<A: clap::Args>(verb: &'static str, about: &'static str) -> clap::Command {
+pub(crate) fn bootstrap_command<A: clap::Args>(
+    verb: &'static str,
+    about: &'static str,
+) -> clap::Command {
     A::augment_args(clap::Command::new(verb).about(about))
 }
 
-fn bootstrap_run<A: clap::FromArgMatches, O: serde::Serialize>(
+pub(crate) fn bootstrap_run<A: clap::FromArgMatches, O: serde::Serialize>(
     m: &clap::ArgMatches,
     ctx: Arc<contract::ToolCtx>,
-    run: fn(A, &contract::ToolCtx) -> O,
+    run: fn(A, &contract::ToolCtx) -> Result<O>,
 ) -> CliRunFuture {
     let args = A::from_arg_matches(m);
     Box::pin(async move {
-        let text = serde_json::to_string_pretty(&run(args?, &ctx))?;
+        let text = serde_json::to_string_pretty(&run(args?, &ctx)?)?;
         writeln!(std::io::stdout().lock(), "{text}")?;
         Ok(())
     })
@@ -182,7 +185,7 @@ inventory::submit! {
         verb: "install",
         summary: INSTALL_ABOUT,
         build: || bootstrap_command::<SystemInstallArgs>("install", INSTALL_ABOUT),
-        run: |m, ctx, _| bootstrap_run(m, ctx, system_create),
+        run: |m, ctx, _| bootstrap_run(m, ctx, |a, ctx| Ok(system_create(a, ctx))),
     }
 }
 
@@ -192,7 +195,7 @@ inventory::submit! {
         verb: "uninstall",
         summary: UNINSTALL_ABOUT,
         build: || bootstrap_command::<SystemDeleteArgs>("uninstall", UNINSTALL_ABOUT),
-        run: |m, ctx, _| bootstrap_run(m, ctx, system_delete),
+        run: |m, ctx, _| bootstrap_run(m, ctx, |a, ctx| Ok(system_delete(a, ctx))),
     }
 }
 
@@ -496,6 +499,28 @@ pub struct SystemUpdateArgs {
 
     #[orca(optional)]
     #[arg(long, value_enum)]
+    #[orca(description = "What to update; the orca binary and host when omitted.")]
+    pub component: Option<UpdateComponent>,
+
+    #[orca(optional)]
+    #[arg(long)]
+    #[orca(description = "`component=web`: the exact route path to give an owner, e.g. `/`.")]
+    pub web_path: Option<String>,
+
+    #[orca(optional)]
+    #[arg(long)]
+    #[orca(description = "`component=web`: the provider to serve `webPath`.")]
+    pub web_owner: Option<String>,
+
+    #[orca(default)]
+    #[arg(long)]
+    #[orca(
+        description = "After updating another system, re-read its runtime until it answers, so its roster row shows the new version."
+    )]
+    pub refresh_runtime: bool,
+
+    #[orca(optional)]
+    #[arg(long, value_enum)]
     #[orca(
         description = "Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry (was `system.capability_{enable,disable,recheck}`); `set_retention` writes retention knobs (was `system.retention_set`)."
     )]
@@ -676,9 +701,25 @@ pub enum SystemUpdateResult {
         description = "Every system (no `--id`). Ordered BEFORE `Update`: every `FleetUpdateOutput` field is required, so a single-system payload can never decode as `Fleet`, whereas `SystemUpdateOutput` is all-`default` and would swallow a fleet payload if it came first."
     )]
     Fleet(Box<system::fleet::FleetUpdateOutput>),
+    #[orca(description = "`component=web`: the route table and the owner this call set.")]
+    Web(crate::web_routes::WebRouteReport),
     Update(Box<SystemUpdateOutput>),
     Capability(CapabilityRow),
     Retention(RetentionSetOutput),
+}
+
+#[orca::object(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "What a system update changes."
+)]
+pub enum UpdateComponent {
+    #[orca(description = "The orca binary, host identity and OS packages.")]
+    Orca,
+    #[orca(description = "Which provider serves each web route.")]
+    Web,
 }
 
 #[orca::object(plain, sub_of = "systems/update")]
@@ -741,14 +782,31 @@ pub async fn update_on(
     body: SystemUpdateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<SystemUpdateResult> {
+    let refresh = body.refresh_runtime;
     let key = SystemKey { id: id.clone() };
     let args = orca::tool_registry::resource::PostArgs { key, body };
     match dispatch::cli::exec_remote::<SubPostTool<SystemsUpdate>>(id, args, ctx).await? {
-        Mutation::Applied { value } => Ok(value),
+        Mutation::Applied { value } => {
+            if refresh && let Ok(remote) = ctx.service::<Arc<dyn RemoteExec>>() {
+                refresh_runtime(remote, id.to_string());
+            }
+            Ok(value)
+        }
         Mutation::Plan { .. } | Mutation::Unknown => {
             anyhow::bail!("{id} answered its update with another shape")
         }
     }
+}
+
+fn refresh_runtime(remote: Arc<dyn RemoteExec>, peer: String) {
+    utils::reactor::spawn_detached(async move {
+        for delay_ms in [500u64, 2000, 5000, 10_000, 20_000] {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            if remote.refresh_peer_runtime(&peer).await.is_ok() {
+                return;
+            }
+        }
+    });
 }
 
 pub async fn update_at(
@@ -808,6 +866,12 @@ pub(crate) async fn system_update(
         (None, false) => false,
     };
 
+    if this_system && args.component == Some(UpdateComponent::Web) {
+        return Ok(SystemUpdateResult::Web(crate::web_routes::apply(
+            args.web_path.as_deref(),
+            args.web_owner.as_deref(),
+        )?));
+    }
     if !this_system && fleet_incompatible_arg(&args).is_none() {
         return update_every_system(&args, ctx).await;
     }
@@ -2496,7 +2560,8 @@ mod tests {
             }
             SystemUpdateResult::Fleet(_)
             | SystemUpdateResult::Capability(_)
-            | SystemUpdateResult::Retention(_) => panic!("expected Update variant"),
+            | SystemUpdateResult::Retention(_)
+            | SystemUpdateResult::Web(_) => panic!("expected Update variant"),
         }
     }
 
@@ -2513,7 +2578,8 @@ mod tests {
             }
             SystemUpdateResult::Fleet(_)
             | SystemUpdateResult::Capability(_)
-            | SystemUpdateResult::Retention(_) => panic!("expected Update variant"),
+            | SystemUpdateResult::Retention(_)
+            | SystemUpdateResult::Web(_) => panic!("expected Update variant"),
         }
     }
 
@@ -2653,7 +2719,8 @@ mod tests {
             }
             SystemUpdateResult::Fleet(_)
             | SystemUpdateResult::Capability(_)
-            | SystemUpdateResult::Retention(_) => panic!("expected Update variant"),
+            | SystemUpdateResult::Retention(_)
+            | SystemUpdateResult::Web(_) => panic!("expected Update variant"),
         }
     }
 

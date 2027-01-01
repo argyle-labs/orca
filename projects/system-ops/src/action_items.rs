@@ -554,7 +554,7 @@ mod tests {
         ));
         assert!(!admissible(
             CREATE,
-            &steps_with(vec![], CREATE, Some("system.update"))
+            &steps_with(vec![], CREATE, Some("systems.update.create"))
         ));
         assert!(admissible(
             CREATE,

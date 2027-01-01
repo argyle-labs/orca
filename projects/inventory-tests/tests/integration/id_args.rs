@@ -29,9 +29,6 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
         "containerId",
         "container runtime: docker id, LXC vmid",
     ),
-    ("guest.exec", "id", "Proxmox vmid"),
-    ("guest.write_file", "id", "Proxmox vmid"),
-    ("guest.read_packages", "id", "Proxmox vmid"),
     (
         "titles.create",
         "id",
@@ -45,11 +42,11 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
         "provider-declared repair slug",
     ),
     (
-        "disk.logs.repair",
+        "systems.repair.create",
         "id",
         "container runtime id of the container whose log is truncated or recreated",
     ),
-    ("pki.create", "pluginId", "plugin manifest id"),
+    ("certs.create", "pluginId", "plugin manifest id"),
     ("plugin.data.create", "instanceId", "plugin manifest id"),
     ("plugin.data.delete", "id", "plugin manifest id"),
     ("plugin.data.detail", "id", "plugin manifest id"),
@@ -58,11 +55,6 @@ const NATURAL_KEY_IDS: &[(&str, &str, &str)] = &[
         "storage.detail",
         "id",
         "storage backend locator (`s3://bucket/prefix`, …)",
-    ),
-    (
-        "system.mesh.delete",
-        "storedId",
-        "a mesh row's id exactly as stored — uppercase, braced, or URN — so a non-canonical row can be removed",
     ),
     (
         "tunnel.apply",

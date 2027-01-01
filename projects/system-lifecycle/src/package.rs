@@ -1172,6 +1172,18 @@ fn find_file_ext(dir: &Path, ext: &str) -> Result<Option<PathBuf>> {
     Ok(None)
 }
 
+const BUILD_ABOUT: &str = "Build a distributable package (deb, rpm, apk, PKGBUILD, pkg, homebrew, plg) from an orca binary; the format follows this host when omitted.";
+
+inventory::submit! {
+    orca::tool_registry::cli::CliOp {
+        domain: "system",
+        verb: "build",
+        summary: BUILD_ABOUT,
+        build: || crate::commands::bootstrap_command::<PackageBuildArgs>("build", BUILD_ABOUT),
+        run: |m, ctx, _| crate::commands::bootstrap_run(m, ctx, |a, _| build_package(a)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
 

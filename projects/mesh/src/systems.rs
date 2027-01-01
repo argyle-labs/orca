@@ -227,6 +227,7 @@ impl Resource for MeshInstance {
     type Key = SystemKey;
     type Draft = SystemJoin;
     type Changes = SystemChanges;
+    const WRITE_ROLE: &'static str = "super-admin";
 
     fn get(key: SystemKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Self>> {
         Box::pin(async move { system(key.id.as_str(), ctx).await })

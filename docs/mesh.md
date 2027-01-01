@@ -211,7 +211,7 @@ replicated copy can never change or delete an existing row.
 If the mesh refuses a member (for example, it lost its bootstrap key, or a
 binding change shut it out):
 
-1. Forget `<member>` on every member. This has no v1 action yet; see [the gap list](dev/api-cutover-gaps/system.md#systemmeshdelete).
+1. Run `orca systems forget create --id <member>`.
 2. On the same holder, run `orca systems join_token create --id <holder-id>`.
 3. On the locked-out member, run
    `orca systems rejoin create --id <this-id> --addr <holder> --token <token>`.

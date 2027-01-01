@@ -150,7 +150,8 @@ impl MeshTarget<'_> {
             Ok(
                 SystemUpdateResult::Fleet(_)
                 | SystemUpdateResult::Capability(_)
-                | SystemUpdateResult::Retention(_),
+                | SystemUpdateResult::Retention(_)
+                | SystemUpdateResult::Web(_),
             ) => Err("unexpected non-update system.update result".to_owned()),
             Err(e) => Err(format!("{e:#}")),
         }
@@ -241,7 +242,8 @@ impl TargetOps for MeshTarget<'_> {
                     Ok(
                         SystemUpdateResult::Fleet(_)
                         | SystemUpdateResult::Capability(_)
-                        | SystemUpdateResult::Retention(_),
+                        | SystemUpdateResult::Retention(_)
+                        | SystemUpdateResult::Web(_),
                     ) => Err("unexpected non-update system.update result".to_owned()),
                     Err(e) => Err(format!("{e:#}")),
                 }

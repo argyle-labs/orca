@@ -276,8 +276,8 @@ async fn an_execute_switch_is_refused_and_never_forwards() {
             serde_json::json!({ "noun": "orca-gate-probe", "name": "x", "execute": false }),
         ),
         (
-            "system.update",
-            serde_json::json!({ "self_only": true, "execute": true }),
+            "systems.update.create",
+            serde_json::json!({ "id": "019f0000-0000-7000-8000-0000000000d3", "self_only": true, "execute": true }),
         ),
     ] {
         let err = dispatch::dispatch(tool, args, &ctx).await.unwrap_err();
@@ -293,8 +293,8 @@ async fn an_execute_switch_is_refused_and_never_forwards() {
 async fn a_dry_run_forwards_dry_run_and_neutralized_args() {
     let cases = [
         (
-            "system.update",
-            serde_json::json!({ "version": "9.9.9", "dryRun": true }),
+            "systems.update.create",
+            serde_json::json!({ "id": "019f0000-0000-7000-8000-0000000000d3", "version": "9.9.9", "dryRun": true }),
         ),
         (
             "plugin.update",

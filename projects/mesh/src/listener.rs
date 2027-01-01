@@ -630,6 +630,8 @@ fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
     let action = args.get("action").and_then(|v| v.as_str());
     let forbidden = matches!(tool, "systems.recover.create" | "systems.rejoin.create")
         || SIGN_IN_TOOLS.contains(&tool)
+        || (tool == "systems.delete"
+            && args.get("id").and_then(Value::as_str) == Some(system::host_identity::machine_id()))
         || (tool == "systems.patch" && args.get("tier").is_some());
     deny_unless!(
         !forbidden,
