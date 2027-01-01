@@ -58,5 +58,25 @@ ORCA_PREPUSH_GATE_MAX_GB=0 gate_enforce_cap "$gates/prepush-gate-live" || fail "
 [ ! -d "$gates/prepush-gate-idle" ] || fail "the cap kept an idle gate dir over the limit"
 kill "$busy_pid"
 wait "$busy_pid" 2>/dev/null || true
+mkdir -p "$work/a" "$work/b"
+git worktree add -q "$work/a/twin" -b twin-a
+git worktree add -q "$work/b/twin" -b twin-b
+twin_a="$(cd "$work/a/twin" && pwd -P)"
+twin_b="$(cd "$work/b/twin" && pwd -P)"
+[ "$(gate_src_for "$twin_a")" != "$(gate_src_for "$twin_b")" ] || fail "two worktrees share one snapshot source"
+snapshot_into() {
+  gate_claim "$(gate_dir_for "$1")" "$1"
+  mkdir -p "$(gate_src_for "$1")"
+  printf '%s\n' "$2" >"$(gate_src_for "$1")/commit"
+  sleep 1
+  [ "$(cat "$(gate_src_for "$1")/commit")" = "$2" ]
+  gate_release "$(gate_dir_for "$1")"
+}
+snapshot_into "$twin_a" commit-a &
+pid_a=$!
+snapshot_into "$twin_b" commit-b &
+pid_b=$!
+wait "$pid_a" || fail "a concurrent gate overwrote the first gate's snapshot"
+wait "$pid_b" || fail "a concurrent gate overwrote the second gate's snapshot"
 [ "$repo" != "$live" ] || fail "fixture worktrees collapsed"
 echo "test-prepush-gate-lib: ok"
