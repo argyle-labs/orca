@@ -5,7 +5,8 @@ use uuid::Uuid;
 use crate::model::{
     ActionIntent, ActionOpens, AllowedAction, Attention, Block, ChartSlice, ChartUnit,
     DestinationKind, Fact, HealthLevel, ItemKey, LinkTarget, Ref, RemediationView, RichText, Row,
-    SeamPage, Segment, SegmentAddr, SegmentRef, SegmentText, Status, StepView, Tile, Tone,
+    SeamPage, Segment, SegmentAddr, SegmentRef, SegmentText, SegmentTime, Status, StepView, Tile,
+    Tone,
 };
 
 pub(crate) const TOP_ATTENTION: usize = 2;
@@ -32,6 +33,11 @@ pub(crate) fn addr(value: &str) -> Segment {
     Segment::Addr(SegmentAddr {
         addr: value.to_owned(),
     })
+}
+
+#[must_use]
+pub(crate) const fn at(time: utils::time::Timestamp) -> Segment {
+    Segment::Time(SegmentTime { time })
 }
 
 #[must_use]

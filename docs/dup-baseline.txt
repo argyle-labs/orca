@@ -12,8 +12,6 @@ fallible-iterator v0.2.0
 fallible-iterator v0.3.0
 getrandom v0.3.4
 getrandom v0.4.4
-hashbrown v0.16.1
-hashbrown v0.17.2
 rand v0.10.5
 rand v0.9.5
 rand_core v0.10.1

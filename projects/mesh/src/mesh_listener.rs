@@ -173,7 +173,8 @@ pub(crate) fn build_acceptor(pki_dir: &Path) -> Result<TlsAcceptor> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustls_pemfile::certs;
+    use rustls_pki_types::CertificateDer;
+    use rustls_pki_types::pem::PemObject;
     use tokio::io::AsyncReadExt;
     use tokio_util::sync::CancellationToken;
     use tokio_util::task::TaskTracker;
@@ -340,7 +341,7 @@ mod tests {
         let pki = tempfile::tempdir().expect("tempdir");
         let acceptor = build_acceptor(pki.path()).expect("acceptor");
         let (cert_pem, _) = pki::load_or_init_bootstrap_cert(pki.path()).expect("bootstrap cert");
-        let leaf = certs(&mut cert_pem.as_bytes())
+        let leaf = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
             .next()
             .expect("one cert")
             .expect("der");

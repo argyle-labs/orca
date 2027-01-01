@@ -30,7 +30,7 @@ plugin-proto = { workspace = true }
 verb-shape = { workspace = true }
 heck = "0.5"
 unicode-ident = "1"
-typify-impl = "0.6"
+typify-impl = "0.8"
 
 [dev-dependencies]
 dispatch = { workspace = true }

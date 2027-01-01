@@ -53,6 +53,7 @@ pub enum Segment {
     Text(SegmentText),
     Ref(SegmentRef),
     Addr(SegmentAddr),
+    Time(SegmentTime),
 }
 
 #[derive::orca_struct(eq)]
@@ -71,6 +72,12 @@ pub struct SegmentRef {
 #[orca(deny_unknown)]
 pub struct SegmentAddr {
     pub addr: String,
+}
+
+#[derive::orca_struct(copy, eq)]
+#[orca(deny_unknown)]
+pub struct SegmentTime {
+    pub time: utils::time::Timestamp,
 }
 
 pub type RichText = Vec<Segment>;
