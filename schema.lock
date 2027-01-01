@@ -500,132 +500,217 @@ type = "text"
 nullable = false
 default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
 
-[table.profile_credentials]
+[table.rollout_audit]
+triggers = []
+
+[[table.rollout_audit.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "auto"
+
+[[table.rollout_audit.columns]]
+name = "plan_id"
+type = "text"
+nullable = false
+
+[[table.rollout_audit.columns]]
+name = "at"
+type = "text"
+nullable = false
+
+[[table.rollout_audit.columns]]
+name = "entry"
+type = "text"
+nullable = false
+
+[[table.rollout_audit.indexes]]
+name = "rollout_audit_plan"
+columns = ["plan_id", "id"]
+unique = false
+
+[table.rollout_notices]
 indexes = []
 triggers = []
 
-[[table.profile_credentials.columns]]
-name = "profile_id"
-type = "text"
-nullable = false
-constraint = "key"
-references = "profiles(id) ON DELETE CASCADE"
-
-[[table.profile_credentials.columns]]
+[[table.rollout_notices.columns]]
 name = "key"
 type = "text"
 nullable = false
 constraint = "key"
 
-[[table.profile_credentials.columns]]
-name = "value"
+[[table.rollout_notices.columns]]
+name = "message"
 type = "text"
 nullable = false
 
-[[table.profile_credentials.columns]]
-name = "updated_at"
-type = "text"
+[[table.rollout_notices.columns]]
+name = "at"
+type = "integer"
 nullable = false
-default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
 
-[table.profile_shares]
+[table.rollout_plans]
 triggers = []
 
-[[table.profile_shares.columns]]
-name = "profile_id"
-type = "text"
-nullable = false
-constraint = "key"
-references = "profiles(id) ON DELETE CASCADE"
-
-[[table.profile_shares.columns]]
-name = "user_id"
-type = "text"
-nullable = false
-constraint = "key"
-
-[[table.profile_shares.columns]]
-name = "role"
-type = "text"
-nullable = false
-check = "role IN ('viewer', 'collaborator')"
-
-[[table.profile_shares.columns]]
-name = "shared_at"
-type = "text"
-nullable = false
-default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
-
-[[table.profile_shares.indexes]]
-name = "idx_profile_shares_user"
-columns = ["user_id"]
-unique = false
-
-[table.profiles]
-triggers = []
-
-[[table.profiles.columns]]
+[[table.rollout_plans.columns]]
 name = "id"
 type = "text"
 nullable = false
 constraint = "key"
 
-[[table.profiles.columns]]
-name = "name"
+[[table.rollout_plans.columns]]
+name = "artifact"
 type = "text"
 nullable = false
 
-[[table.profiles.columns]]
-name = "owner_user_id"
+[[table.rollout_plans.columns]]
+name = "channel"
 type = "text"
 nullable = false
 
-[[table.profiles.columns]]
-name = "description"
+[[table.rollout_plans.columns]]
+name = "version"
 type = "text"
-nullable = true
+nullable = false
 
-[[table.profiles.columns]]
+[[table.rollout_plans.columns]]
+name = "state"
+type = "text"
+nullable = false
+
+[[table.rollout_plans.columns]]
+name = "seq"
+type = "integer"
+nullable = false
+
+[[table.rollout_plans.columns]]
 name = "created_at"
 type = "text"
 nullable = false
-default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
 
-[[table.profiles.columns]]
-name = "updated_at"
+[[table.rollout_plans.columns]]
+name = "policy_revision"
 type = "text"
 nullable = false
-default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
 
-[[table.profiles.indexes]]
-name = "profiles_owner_name"
-columns = ["owner_user_id", "name"]
+[[table.rollout_plans.columns]]
+name = "plan"
+type = "text"
+nullable = false
+
+[[table.rollout_plans.indexes]]
+name = "rollout_plans_release"
+columns = ["artifact", "channel", "version", "policy_revision"]
 unique = true
 
-[[table.profiles.indexes]]
-name = "idx_profiles_owner"
-columns = ["owner_user_id"]
+[[table.rollout_plans.indexes]]
+name = "rollout_plans_state"
+columns = ["state", "created_at"]
 unique = false
 
-[table.user_active_profile]
+[table.rollout_policy]
 indexes = []
 triggers = []
 
-[[table.user_active_profile.columns]]
-name = "user_id"
+[[table.rollout_policy.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "key"
+
+[[table.rollout_policy.columns]]
+name = "source"
+type = "text"
+nullable = false
+
+[[table.rollout_policy.columns]]
+name = "revision"
+type = "text"
+nullable = false
+
+[[table.rollout_policy.columns]]
+name = "origin"
+type = "text"
+nullable = false
+
+[[table.rollout_policy.columns]]
+name = "applied_at"
+type = "text"
+nullable = false
+
+[[table.rollout_policy.columns]]
+name = "applied_by_user_id"
+type = "text"
+nullable = false
+
+[[table.rollout_policy.columns]]
+name = "applied_by_username"
+type = "text"
+nullable = false
+
+[table.rollout_release_checks]
+indexes = []
+triggers = []
+
+[[table.rollout_release_checks.columns]]
+name = "artifact"
 type = "text"
 nullable = false
 constraint = "key"
 
-[[table.user_active_profile.columns]]
-name = "profile_id"
+[[table.rollout_release_checks.columns]]
+name = "version"
 type = "text"
 nullable = false
-constraint = "index"
-references = "profiles(id) ON DELETE CASCADE"
+constraint = "key"
 
-[[table.user_active_profile.columns]]
-name = "updated_at"
+[[table.rollout_release_checks.columns]]
+name = "rejected"
+type = "integer"
+nullable = false
+
+[[table.rollout_release_checks.columns]]
+name = "reason"
 type = "text"
 nullable = false
-default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.rollout_release_checks.columns]]
+name = "attempts"
+type = "integer"
+nullable = false
+
+[[table.rollout_release_checks.columns]]
+name = "retry_after"
+type = "integer"
+nullable = false
+
+[table.rollout_releases]
+indexes = []
+triggers = []
+
+[[table.rollout_releases.columns]]
+name = "artifact"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.rollout_releases.columns]]
+name = "channel"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.rollout_releases.columns]]
+name = "latest"
+type = "text"
+nullable = true
+
+[[table.rollout_releases.columns]]
+name = "error"
+type = "text"
+nullable = true
+
+[[table.rollout_releases.columns]]
+name = "checked_at"
+type = "text"
+nullable = false
