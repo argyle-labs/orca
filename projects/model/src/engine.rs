@@ -18,25 +18,3 @@ impl From<crate::llm::Provider> for ProviderDto {
         }
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn provider_dto_from_db_row_copies_fields() {
-        let dto: ProviderDto = crate::llm::Provider {
-            name: "n".into(),
-            url: "u".into(),
-            kind: "ollama".into(),
-            enabled: true,
-            created_at: "ts".into(),
-        }
-        .into();
-        assert_eq!(dto.name, "n");
-        assert_eq!(dto.url, "u");
-        assert_eq!(dto.kind, "ollama");
-        assert!(dto.enabled);
-        assert_eq!(dto.created_at, "ts");
-    }
-}

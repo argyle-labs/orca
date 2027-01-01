@@ -47,6 +47,51 @@ name = "instances_plugin_name"
 columns = ["plugin", "name"]
 unique = true
 
+[table.llm_providers]
+
+[[table.llm_providers.columns]]
+name = "name"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.llm_providers.columns]]
+name = "url"
+type = "text"
+nullable = false
+
+[[table.llm_providers.columns]]
+name = "kind"
+type = "text"
+nullable = false
+default = "'lmstudio'"
+
+[[table.llm_providers.columns]]
+name = "enabled"
+type = "integer"
+nullable = false
+default = "1"
+
+[[table.llm_providers.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.llm_providers.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.llm_providers.indexes]]
+name = "idx_llm_providers_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.llm_providers.triggers]]
+name = "llm_providers_uuidv7_autofill"
+sql = "CREATE TRIGGER llm_providers_uuidv7_autofill AFTER INSERT ON llm_providers WHEN NEW.uuidv7 IS NULL BEGIN UPDATE llm_providers SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
 [table.model_secrets]
 indexes = []
 triggers = []

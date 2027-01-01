@@ -173,10 +173,8 @@ pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
         ("ollama".into(), config.ollama_url.clone()),
     ];
 
-    if let Ok(conn) = db::open(&config.db_path)
-        && let Ok(providers) = crate::llm::list(&conn)
-    {
-        for p in providers.into_iter().filter(|p| p.enabled) {
+    if let Ok(providers) = crate::llm::enabled() {
+        for p in providers {
             if !endpoints.iter().any(|(_, u)| u == &p.url) {
                 endpoints.push((p.kind, p.url));
             }

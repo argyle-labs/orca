@@ -22,7 +22,6 @@ files = { workspace = true }
 db = { workspace = true, default-features = true }
 
 anyhow = { workspace = true }
-rusqlite = { workspace = true }
 colored = { workspace = true }
 futures-util = { workspace = true }
 serde = { workspace = true }

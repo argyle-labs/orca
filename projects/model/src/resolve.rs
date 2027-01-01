@@ -2,7 +2,6 @@ use crate::discovery::{TaskKind, discover_all, select_for_task, to_config_model}
 use crate::models::ModelProvider;
 use anyhow::{Context, Result};
 use contract::config::{Config, Model};
-use db;
 
 const KEY_AGENT_MODEL_PREFIX: &str = "agent.";
 const KEY_AGENT_MODEL_SUFFIX: &str = ".model_id";
@@ -19,22 +18,21 @@ fn agent_pin_key(agent: &str) -> String {
 }
 
 pub fn set_agent_model(agent: &str, model_id: Option<&str>) -> Result<()> {
-    let conn = db::open_default()?;
     let key = agent_pin_key(agent);
-    model_id.map_or_else(
-        || db::settings::delete(&conn, &key).map(|_| ()),
-        |id| db::settings::set(&conn, &key, id),
-    )
+    db::pool::Db::process()?.write(|c| {
+        model_id.map_or_else(
+            || db::settings::delete(c, &key).map(|_| ()),
+            |id| db::settings::set(c, &key, id),
+        )
+    })
 }
 
 pub fn get_agent_model(agent: &str) -> Result<Option<String>> {
-    let conn = db::open_default()?;
-    db::settings::get(&conn, &agent_pin_key(agent))
+    db::pool::Db::process()?.read(|c| db::settings::get(c, &agent_pin_key(agent)))
 }
 
 pub fn lookup_model_for_agent(agent: &str) -> Result<crate::rows::ModelRow> {
-    let conn = db::open_default()?;
-    if let Some(pin) = db::settings::get(&conn, &agent_pin_key(agent))? {
+    if let Some(pin) = get_agent_model(agent)? {
         return crate::rows::named(&pin)?.with_context(|| {
             format!("agent '{agent}' pinned to model '{pin}' but that model does not exist")
         });
