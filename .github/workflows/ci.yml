@@ -453,7 +453,7 @@ jobs:
           workflow-file: .github/workflows/ci.yml
           actions: job-lint-deny
           paths: >-
-            *Cargo.toml Cargo.lock .config/lint/deny.toml lint/rules/deny.toml lint/deny-*.ts
+            *Cargo.toml Cargo.lock .config/lint/deny.toml scripts/cargo-deny.sh
             scripts/install-lint-tools.sh scripts/cargo-machete.sh
       - name: Pass cache (deny)
         id: deny-pass
@@ -470,7 +470,11 @@ jobs:
       - name: cargo-deny
         id: deny-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deny-pass.outputs.hit != 'true' }}
-        uses: argyle-labs/.github/.github/actions/job-lint-deny@main
+        shell: bash
+        run: |
+          set -euo pipefail
+          scripts/install-lint-tools.sh --dest "$HOME/.local/bin" cargo-deny
+          PATH="$HOME/.local/bin:$PATH" scripts/cargo-deny.sh
       - name: Unused dependencies (cargo-machete)
         id: machete-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deny-pass.outputs.hit != 'true' }}
