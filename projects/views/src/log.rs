@@ -1,7 +1,7 @@
-use chrono::DateTime;
 use contract::ToolCtx;
 use derive_tool::orca_tool;
 use system_ops::logs_tools::{LogLine, LogsOutput};
+use utils::time::Timestamp;
 
 use crate::args::LogArgs;
 use crate::build::{of_ref, txt, word};
@@ -48,8 +48,8 @@ pub(crate) fn entries(lines: Vec<LogLine>) -> Vec<LogEntry> {
             if let Some(ms) = record
                 .as_ref()
                 .and_then(|r| r.timestamp.as_deref())
-                .and_then(|t| DateTime::parse_from_rfc3339(t).ok())
-                .map(|t| t.timestamp_millis())
+                .and_then(|t| Timestamp::parse_rfc3339(t).ok())
+                .map(|t| t.unix_millis())
             {
                 at = ms;
             }

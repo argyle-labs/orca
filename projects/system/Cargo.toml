@@ -29,7 +29,7 @@ net = { workspace = true }
 url = { workspace = true }
 scrub = { workspace = true }
 croner = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 files = { workspace = true }
 wire = { workspace = true }
 db = { workspace = true, default-features = true }

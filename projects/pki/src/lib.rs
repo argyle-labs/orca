@@ -13,6 +13,8 @@ use rcgen::{
     PKCS_ECDSA_P384_SHA384, PKCS_ED25519, PublicKeyData, SanType, SerialNumber, SignatureAlgorithm,
     SigningKey,
 };
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, CertificateSigningRequestDer, PrivateKeyDer};
 use sha2::{Digest, Sha256};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
@@ -70,7 +72,7 @@ impl KeyPair {
 
     pub fn from_pem(pem: &str) -> Result<Self> {
         let key = parse_private_key(pem)?;
-        let rustls::pki_types::PrivateKeyDer::Pkcs8(der) = &*key else {
+        let PrivateKeyDer::Pkcs8(der) = &*key else {
             anyhow::bail!("private key is not PKCS#8");
         };
         Self::from_pkcs8(der.secret_pkcs8_der())
@@ -201,9 +203,7 @@ fn signed_by(
     params.signed_by(key, issuer).context("sign certificate")
 }
 
-pub fn self_signed_cert(
-    sans: Vec<String>,
-) -> Result<(rustls::pki_types::CertificateDer<'static>, KeyPair)> {
+pub fn self_signed_cert(sans: Vec<String>) -> Result<(CertificateDer<'static>, KeyPair)> {
     let key = KeyPair::generate_p256()?;
     let mut params = CertificateParams::new(sans)?;
     let cert = self_signed(&mut params, &key)?;
@@ -407,9 +407,9 @@ pub fn cert_lacks_mesh_san(cert_pem: &str) -> bool {
 }
 
 fn cert_dns_names(cert_pem: &str) -> Option<Vec<String>> {
-    use rustls_pemfile::certs;
-    let mut reader = cert_pem.as_bytes();
-    let der = certs(&mut reader).next()?.ok()?;
+    let der = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+        .next()?
+        .ok()?;
     cert_dns_names_der(der.as_ref())
 }
 
@@ -634,8 +634,7 @@ fn csr_info_bytes(csr_der: &[u8]) -> Result<&[u8]> {
 fn verified_csr(csr_pem: &str) -> Result<PeerCsr> {
     use x509_cert::request::CertReq;
 
-    let der = rustls_pemfile::csr(&mut csr_pem.as_bytes())
-        .context("read CSR PEM")?
+    let der = CertificateSigningRequestDer::from_pem_slice(csr_pem.as_bytes())
         .context("no CSR in PEM")?;
     let csr = CertReq::from_der(der.as_ref()).context("parse CSR")?;
     let alg = CsrAlgorithm::from_signature(&csr.algorithm)?;
@@ -978,9 +977,8 @@ fn sync_parent_dir(path: &Path) -> Result<()> {
 }
 
 pub fn ensure_key_matches_cert(cert_pem: &str, key_pem: &str) -> Result<()> {
-    use rustls_pemfile::certs;
     let key = KeyPair::from_pem(key_pem).context("key is not valid PEM")?;
-    let der = certs(&mut cert_pem.as_bytes())
+    let der = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .next()
         .context("no certificate in PEM")?
         .context("parse cert DER")?;
@@ -993,8 +991,7 @@ pub fn ensure_key_matches_cert(cert_pem: &str, key_pem: &str) -> Result<()> {
 }
 
 pub fn ensure_valid_ca_cert(cert_pem: &str, now: i64) -> Result<()> {
-    use rustls_pemfile::certs;
-    let der = certs(&mut cert_pem.as_bytes())
+    let der = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .next()
         .context("no certificate in PEM")?
         .context("parse cert DER")?;
@@ -1014,9 +1011,7 @@ pub fn ensure_valid_ca_cert(cert_pem: &str, now: i64) -> Result<()> {
 }
 
 pub fn cert_days_remaining(cert_pem: &str) -> Result<i64> {
-    use rustls_pemfile::certs;
-    let mut reader = cert_pem.as_bytes();
-    let der = certs(&mut reader)
+    let der = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .next()
         .context("no certificate in PEM")?
         .context("parse cert DER")?;
@@ -1226,10 +1221,9 @@ pub fn import_mesh_ca_state(
 pub fn ca_root_store_multi<'a, I: IntoIterator<Item = &'a str>>(
     ca_pems: I,
 ) -> Result<rustls::RootCertStore> {
-    use rustls_pemfile::certs;
     let mut store = rustls::RootCertStore::empty();
     for pem in ca_pems {
-        for der in certs(&mut pem.as_bytes()) {
+        for der in CertificateDer::pem_slice_iter(pem.as_bytes()) {
             store.add(der.context("parse CA cert")?)?;
         }
     }
@@ -1385,8 +1379,8 @@ pub fn verify_refreshed_peer_certs(
     })
 }
 
-fn first_cert_der(cert_pem: &str) -> Result<rustls::pki_types::CertificateDer<'static>> {
-    rustls_pemfile::certs(&mut cert_pem.as_bytes())
+fn first_cert_der(cert_pem: &str) -> Result<CertificateDer<'static>> {
+    CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .next()
         .context("no certificate in PEM")?
         .context("parse cert DER")
@@ -1470,9 +1464,7 @@ pub fn rest_server_cert_has_localhost_san(cert_pem: &str) -> bool {
 
 #[must_use]
 pub fn rest_server_cert_is_browser_compatible(cert_pem: &str) -> bool {
-    use rustls_pemfile::certs;
-    let mut reader = cert_pem.as_bytes();
-    let Some(Ok(der)) = certs(&mut reader).next() else {
+    let Some(Ok(der)) = CertificateDer::pem_slice_iter(cert_pem.as_bytes()).next() else {
         return false;
     };
     let Ok(cert) = Certificate::from_der(der.as_ref()) else {
@@ -1667,17 +1659,14 @@ pub fn load_plugin(pki_dir: &Path, plugin_id: &str) -> Result<NodeBundle> {
     })
 }
 
-fn parse_private_key(
-    key_pem: &str,
-) -> Result<Zeroizing<rustls::pki_types::PrivateKeyDer<'static>>> {
-    rustls_pemfile::private_key(&mut key_pem.as_bytes())
-        .context("parsing private key")?
+fn parse_private_key(key_pem: &str) -> Result<Zeroizing<PrivateKeyDer<'static>>> {
+    PrivateKeyDer::from_pem_slice(key_pem.as_bytes())
         .context("no private key found in PEM")
         .map(Zeroizing::new)
 }
 
-pub fn parse_cert_chain(cert_pem: &str) -> Result<Vec<rustls::pki_types::CertificateDer<'static>>> {
-    rustls_pemfile::certs(&mut cert_pem.as_bytes())
+pub fn parse_cert_chain(cert_pem: &str) -> Result<Vec<CertificateDer<'static>>> {
+    CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .collect::<std::result::Result<Vec<_>, _>>()
         .context("parsing cert chain")
 }
@@ -1704,10 +1693,8 @@ pub fn single_cert_resolver(
 }
 
 pub fn ca_root_store(ca_cert_pem: &str) -> Result<rustls::RootCertStore> {
-    use rustls_pemfile::certs;
-
     let mut store = rustls::RootCertStore::empty();
-    for der in certs(&mut ca_cert_pem.as_bytes()) {
+    for der in CertificateDer::pem_slice_iter(ca_cert_pem.as_bytes()) {
         store.add(der.context("parsing CA cert")?)?;
     }
     Ok(store)
@@ -2040,8 +2027,8 @@ struct CapturingFpVerifier {
 trait BootstrapCertCheck: std::fmt::Debug + Send + Sync {
     fn check(
         &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
     ) -> std::result::Result<(), rustls::Error>;
 }
 
@@ -2051,8 +2038,8 @@ struct BootstrapVerifier<C>(C);
 impl<C: BootstrapCertCheck> rustls::client::danger::ServerCertVerifier for BootstrapVerifier<C> {
     fn verify_server_cert(
         &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
         _server_name: &rustls::pki_types::ServerName<'_>,
         _ocsp: &[u8],
         _now: rustls::pki_types::UnixTime,
@@ -2063,7 +2050,7 @@ impl<C: BootstrapCertCheck> rustls::client::danger::ServerCertVerifier for Boots
     fn verify_tls12_signature(
         &self,
         _: &[u8],
-        _: &rustls::pki_types::CertificateDer<'_>,
+        _: &CertificateDer<'_>,
         _: &rustls::DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         Err(rustls::Error::PeerIncompatible(
@@ -2073,7 +2060,7 @@ impl<C: BootstrapCertCheck> rustls::client::danger::ServerCertVerifier for Boots
     fn verify_tls13_signature(
         &self,
         message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
+        cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> std::result::Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         rustls::crypto::verify_tls13_signature(
@@ -2091,8 +2078,8 @@ impl<C: BootstrapCertCheck> rustls::client::danger::ServerCertVerifier for Boots
 impl BootstrapCertCheck for CapturingFpVerifier {
     fn check(
         &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
     ) -> std::result::Result<(), rustls::Error> {
         if let Some(pin) = &self.ca_pin
             && !intermediates
@@ -2124,8 +2111,8 @@ struct PinnedFpVerifier {
 impl BootstrapCertCheck for PinnedFpVerifier {
     fn check(
         &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        _intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
     ) -> std::result::Result<(), rustls::Error> {
         let actual = spki_fingerprint_der(end_entity.as_ref())
             .map_err(|e| rustls::Error::General(format!("extract SPKI fp from cert: {e}")))?;
@@ -2386,9 +2373,7 @@ pub fn verify_envelope<T: serde::de::DeserializeOwned>(
 }
 
 pub fn cert_fingerprint(cert_pem: &str) -> Result<String> {
-    use rustls_pemfile::certs;
-    let mut reader = cert_pem.as_bytes();
-    let der = certs(&mut reader)
+    let der = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .next()
         .context("no certificate in PEM")?
         .context("parse cert DER")?;
@@ -2411,9 +2396,7 @@ pub struct CertSummary {
 }
 
 pub fn cert_summary(cert_pem: &str) -> Result<CertSummary> {
-    use rustls_pemfile::certs;
-    let mut reader = cert_pem.as_bytes();
-    let der = certs(&mut reader)
+    let der = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
         .next()
         .context("no certificate in PEM")?
         .context("parse cert DER")?;
@@ -4149,12 +4132,10 @@ mod tests {
 
     fn bootstrap_handshake(
         verifier: Arc<dyn rustls::client::danger::ServerCertVerifier>,
-        cert: rustls::pki_types::CertificateDer<'static>,
+        cert: CertificateDer<'static>,
         signing_key: &KeyPair,
     ) -> std::result::Result<(), rustls::Error> {
-        let key_der =
-            rustls::pki_types::PrivateKeyDer::try_from(signing_key.serialize_der().to_vec())
-                .unwrap();
+        let key_der = PrivateKeyDer::try_from(signing_key.serialize_der().to_vec()).unwrap();
         let signer = tls::crypto_provider()
             .key_provider
             .load_private_key(key_der)
@@ -4188,7 +4169,7 @@ mod tests {
         Err(rustls::Error::General("handshake did not complete".into()))
     }
 
-    fn bootstrap_cert_and_key(dir: &Path) -> (rustls::pki_types::CertificateDer<'static>, KeyPair) {
+    fn bootstrap_cert_and_key(dir: &Path) -> (CertificateDer<'static>, KeyPair) {
         let (cert_pem, key_pem) = load_or_init_bootstrap_cert(dir).unwrap();
         let chain = parse_cert_chain(&cert_pem).unwrap();
         (chain[0].clone(), KeyPair::from_pem(&key_pem).unwrap())

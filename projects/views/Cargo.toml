@@ -23,7 +23,6 @@ rusqlite = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time"] }
 tracing = { workspace = true }
 anyhow = { workspace = true }
-chrono = { workspace = true }
 clap = { workspace = true }
 schemars = { workspace = true, features = ["uuid1"] }
 serde = { workspace = true }

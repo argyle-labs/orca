@@ -1,5 +1,4 @@
 use auth::accounts::store::Account;
-use chrono::DateTime;
 use contract::ToolCtx;
 use contract::account::AccountKind;
 use contract::backup::BackupRecord;
@@ -11,6 +10,7 @@ use rollout::tools::{PlanSummary, ReleaseWatch, RolloutListOutput};
 use system_ops::notify_tools::NotificationView;
 use system_plugins::plugin_manager::{PluginListRow, PluginLoadStatus};
 use tool_registry::NoArgs;
+use utils::time::Timestamp;
 
 use crate::args::PluginNameArgs;
 use crate::build::{
@@ -41,8 +41,11 @@ fn bytes(n: u64) -> String {
 }
 
 fn when(ms: i64) -> String {
-    DateTime::from_timestamp_millis(ms)
-        .map_or_else(String::new, |t| t.format("%Y-%m-%d %H:%M UTC").to_string())
+    Timestamp::from_unix_millis(ms).map_or_else(String::new, |t| {
+        let stamp = t.to_rfc3339();
+        let minute = stamp.get(11..16).unwrap_or_default();
+        format!("{} {minute} UTC", t.date())
+    })
 }
 
 #[derive::orca_struct(serialize_only, no_schema, verbatim)]
