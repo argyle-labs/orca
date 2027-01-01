@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 
 use anyhow::Result;
@@ -11,11 +12,13 @@ use contract::{OrcaError, ToolCtx};
 use system::fleet::PluginFleetUpdateHook;
 use tokio::sync::broadcast;
 use utils::BoxFuture;
+use utils::id::Id;
 use utils::time::Timestamp;
 
 use crate::plugin_manager::{
     CatalogInstall, PluginDetailOutput, PluginLoadError, PluginLoadStatus, PluginUpdateArgs,
     PluginUpdateOutput, catalog_entry, current_plugin_rows, install_from_catalog, plugin_update,
+    uninstall,
 };
 
 #[orca::object(
@@ -23,17 +26,19 @@ use crate::plugin_manager::{
     filter(name = PluginFilter, description = "Which plugins a list returns."),
     sort(name = PluginSortKey, description = "What a plugin list is ordered by."),
     resource = "plugins",
-    verbs(list, get, create, patch, watch),
+    verbs(list, get, create, patch, delete, watch),
     sub(updates = PluginUpdates, data = PluginDataWrites),
     sublist(data = PluginDataEntries),
 )]
 pub struct Plugin {
+    pub id: Id,
     #[orca(
         description = "The plugin's name, also the software it manages.",
+        filter,
         sort(default),
         search
     )]
-    pub id: String,
+    pub name: String,
     #[orca(filter)]
     pub status: PluginLoadStatus,
     #[orca(optional, description = "The running version, when loaded.")]
@@ -58,21 +63,35 @@ pub struct Plugin {
     pub remedy: Option<contract::Remedy>,
 }
 
-#[orca::object(args, no_default, description = "Address a plugin by its name.")]
+#[orca::object(args, no_default, description = "Address a plugin by id.")]
 pub struct PluginKey {
     #[arg(long)]
-    pub id: String,
+    pub id: Id,
 }
 
 #[orca::object(
     args,
-    no_default,
-    description = "A plugin to install from the catalog."
+    copy,
+    eq,
+    rename_all = "lowercase",
+    description = "Where a plugin is installed from."
 )]
+pub enum PluginSource {
+    #[orca(description = "The plugin catalog, by entry name.")]
+    Catalog,
+    #[orca(description = "An `orca-plugin.toml` manifest, by path or as its text.")]
+    Manifest,
+}
+
+#[orca::object(args, no_default, description = "A plugin to install.")]
 pub struct PluginInstall {
+    #[arg(long, value_enum)]
+    pub source: PluginSource,
     #[arg(long)]
-    #[orca(description = "The catalog entry to install.")]
-    pub name: String,
+    #[orca(
+        description = "`catalog`: the entry name. `manifest`: the manifest's path, or its TOML text."
+    )]
+    pub from: String,
 }
 
 #[orca::object(
@@ -131,6 +150,8 @@ pub struct PluginDataWrites;
 #[derive(Debug, Clone, Copy)]
 pub struct PluginDataEntries;
 
+pub const KIND: &str = "plugins";
+
 static CHANGES: LazyLock<broadcast::Sender<()>> = LazyLock::new(|| broadcast::channel(16).0);
 
 pub fn changed() {
@@ -142,17 +163,35 @@ fn fleet_hook(ctx: &ToolCtx) -> Option<Arc<dyn PluginFleetUpdateHook + Send + Sy
         .ok()
 }
 
-fn enabled(id: &str) -> Result<bool> {
-    Ok(db::pool::Db::process()
-        .read(|c| db::plugins::get(c, id))?
-        .is_none_or(|row| row.enabled))
+fn pin_of(name: &str, ctx: &ToolCtx) -> Result<Option<String>> {
+    match fleet_hook(ctx) {
+        Some(hook) => hook.fleet_pin(name),
+        None => Ok(None),
+    }
+}
+
+fn ids<'a>(names: impl IntoIterator<Item = &'a str>) -> Result<HashMap<String, Id>> {
+    db::stable_ids::identified(KIND, names)
+}
+
+fn name_of(id: &Id) -> Result<String> {
+    db::stable_ids::name_of(KIND, id)?.ok_or_else(|| {
+        OrcaError::not_found(format!("no plugin has the id `{id}`"))
+            .with_code("plugins.not_found")
+            .into()
+    })
+}
+
+fn manifest_rows() -> Result<Vec<db::plugins::PluginRow>> {
+    db::pool::Db::process().read(db::plugins::list)
 }
 
 impl Plugin {
     #[must_use]
-    pub fn of(detail: &PluginDetailOutput, enabled: bool, pin: Option<String>) -> Self {
+    pub fn of(detail: &PluginDetailOutput, id: Id, enabled: bool, pin: Option<String>) -> Self {
         Self {
-            id: detail.name.clone(),
+            id,
+            name: detail.name.clone(),
             status: detail.status,
             installed_version: detail.installed_version.clone(),
             tool_count: detail.tools.len(),
@@ -164,33 +203,106 @@ impl Plugin {
         }
     }
 
-    fn joined(detail: &PluginDetailOutput, ctx: &ToolCtx) -> Result<Self> {
-        let pin = match fleet_hook(ctx) {
-            Some(hook) => hook.fleet_pin(&detail.name)?,
-            None => None,
-        };
-        Ok(Self::of(detail, enabled(&detail.name)?, pin))
+    fn registered(row: &db::plugins::PluginRow, id: Id) -> Self {
+        Self {
+            id,
+            name: row.id.clone(),
+            status: PluginLoadStatus::Manifest,
+            installed_version: None,
+            tool_count: 0,
+            sideloaded: true,
+            enabled: row.enabled,
+            pin: None,
+            load_error: None,
+            remedy: None,
+        }
     }
 }
 
 async fn every(ctx: &ToolCtx) -> Result<Vec<Plugin>> {
-    current_plugin_rows(ctx)
-        .await
+    let details = current_plugin_rows(ctx).await;
+    let (shared, manifests): (Vec<_>, Vec<_>) = manifest_rows()?
+        .into_iter()
+        .partition(|row| details.iter().any(|d| d.name == row.id));
+    let ids = ids(details
         .iter()
-        .map(|detail| Plugin::joined(detail, ctx))
-        .collect()
+        .map(|d| d.name.as_str())
+        .chain(manifests.iter().map(|row| row.id.as_str())))?;
+    let id_of = |name: &str| {
+        ids.get(name)
+            .cloned()
+            .ok_or_else(|| anyhow::anyhow!("no id was minted for plugin `{name}`"))
+    };
+    let mut plugins = Vec::with_capacity(details.len() + manifests.len());
+    for detail in &details {
+        let enabled = shared
+            .iter()
+            .find(|row| row.id == detail.name)
+            .is_none_or(|row| row.enabled);
+        plugins.push(Plugin::of(
+            detail,
+            id_of(&detail.name)?,
+            enabled,
+            pin_of(&detail.name, ctx)?,
+        ));
+    }
+    for row in &manifests {
+        plugins.push(Plugin::registered(row, id_of(&row.id)?));
+    }
+    Ok(plugins)
 }
 
-async fn one(id: &str, ctx: &ToolCtx) -> Result<Plugin> {
-    let rows = current_plugin_rows(ctx).await;
-    let detail = rows.iter().find(|row| row.name == id).ok_or_else(|| {
-        OrcaError::not_found(format!("no plugin named `{id}`")).with_code("plugins.not_found")
-    })?;
-    Plugin::joined(detail, ctx)
+async fn named(name: &str, ctx: &ToolCtx) -> Result<Plugin> {
+    every(ctx)
+        .await?
+        .into_iter()
+        .find(|plugin| plugin.name == name)
+        .ok_or_else(|| {
+            OrcaError::not_found(format!("no plugin named `{name}`"))
+                .with_code("plugins.not_found")
+                .into()
+        })
 }
 
-fn planned(tool: &str, id: &str, summary: String, action: &str) -> Mutation<Plugin> {
-    Mutation::planned(tool, Plugin::NAME, id, summary, action)
+async fn one(id: &Id, ctx: &ToolCtx) -> Result<Plugin> {
+    named(&name_of(id)?, ctx).await
+}
+
+fn planned(tool: &str, plugin: &str, summary: String, action: &str) -> Mutation<Plugin> {
+    Mutation::planned(tool, Plugin::NAME, plugin, summary, action)
+}
+
+const INLINE_MANIFEST_DIR: &str = "manifests";
+
+fn manifest_path(from: &str, ctx: &ToolCtx) -> Result<String> {
+    if !from.contains('\n') {
+        return Ok(from.to_owned());
+    }
+    let dir = crate::plugin_manager::install_dir_in(&ctx.config.app_dir).join(INLINE_MANIFEST_DIR);
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join(format!("{}.toml", utils::id::new()));
+    std::fs::write(&path, from)?;
+    Ok(path.to_string_lossy().into_owned())
+}
+
+async fn install(draft: &PluginInstall, ctx: &ToolCtx) -> Result<String> {
+    match draft.source {
+        PluginSource::Catalog => Ok(install_from_catalog(
+            CatalogInstall {
+                name: &draft.from,
+                version: None,
+                prereleases: crate::plugin_fetch::Prereleases::default(),
+                unsigned: crate::plugin_fetch::Unsigned::default(),
+                pinned: &[],
+            },
+            ctx,
+        )
+        .await?
+        .software),
+        PluginSource::Manifest => {
+            plugins::install::install_plugin(&manifest_path(&draft.from, ctx)?, None)
+        }
+    }
 }
 
 impl ResourceStore<Self> for Plugin {
@@ -220,36 +332,26 @@ impl Resource for Plugin {
 
     fn create(draft: PluginInstall, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            if catalog_entry(ctx, &draft.name).await.is_none() {
+            if draft.source == PluginSource::Catalog
+                && catalog_entry(ctx, &draft.from).await.is_none()
+            {
                 return Err(OrcaError::invalid_field(
-                    "name",
-                    format!("`{}` is not in the plugin catalog", draft.name),
+                    "from",
+                    format!("`{}` is not in the plugin catalog", draft.from),
                 ));
             }
             if ctx.dry_run() {
                 return Ok(planned(
                     Self::TOOLS.create.name,
-                    &draft.name,
-                    format!(
-                        "plugin `{}` would be installed from the catalog",
-                        draft.name
-                    ),
+                    &draft.from,
+                    format!("a plugin would be installed from `{}`", draft.from),
                     "create",
                 ));
             }
-            let installed = install_from_catalog(
-                CatalogInstall {
-                    name: &draft.name,
-                    version: None,
-                    prereleases: crate::plugin_fetch::Prereleases::default(),
-                    unsigned: crate::plugin_fetch::Unsigned::default(),
-                    pinned: &[],
-                },
-                ctx,
-            )
-            .await?;
+            let name = install(&draft, ctx).await?;
+            changed();
             Ok(Mutation::Applied {
-                value: one(&installed.software, ctx).await?,
+                value: named(&name, ctx).await?,
             })
         })
     }
@@ -260,21 +362,21 @@ impl Resource for Plugin {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
-            one(&key.id, ctx).await?;
+            let name = one(&key.id, ctx).await?.name;
             if ctx.dry_run() {
                 return Ok(planned(
                     Self::TOOLS.patch.name,
-                    &key.id,
-                    format!("plugin `{}` would change as given", key.id),
+                    &name,
+                    format!("plugin `{name}` would change as given"),
                     "set",
                 ));
             }
             if let Some(on) = changes.enabled
-                && !db::pool::Db::process().write(|c| db::plugins::set_enabled(c, &key.id, on))?
+                && !db::pool::Db::process().write(|c| db::plugins::set_enabled(c, &name, on))?
             {
                 return Err(OrcaError::invalid_field(
                     "enabled",
-                    format!("plugin `{}` has no enable switch on this system", key.id),
+                    format!("plugin `{name}` has no enable switch on this system"),
                 ));
             }
             if let Some(pin) = &changes.pin {
@@ -282,19 +384,41 @@ impl Resource for Plugin {
                     OrcaError::unavailable("pinning a plugin needs the daemon's mesh wiring")
                 })?;
                 let version = Some(pin.trim()).filter(|v| !v.is_empty());
-                hook.set_fleet_pin(&key.id, version, ctx).await?;
+                hook.set_fleet_pin(&name, version, ctx).await?;
             }
             if let Some(version) = changes.version {
                 let update = PluginUpdateArgs {
                     version: Some(version),
                     ..Default::default()
                 };
-                plugin_update(&key.id, update, ctx).await?;
+                plugin_update(&name, update, ctx).await?;
             }
             changed();
             Ok(Mutation::Applied {
-                value: one(&key.id, ctx).await?,
+                value: named(&name, ctx).await?,
             })
+        })
+    }
+
+    fn delete(key: PluginKey, ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let current = one(&key.id, ctx).await?;
+            if ctx.dry_run() {
+                return Ok(planned(
+                    Self::TOOLS.delete.name,
+                    &current.name,
+                    format!("plugin `{}` and its data would be removed", current.name),
+                    "delete",
+                ));
+            }
+            if current.status == PluginLoadStatus::Manifest {
+                plugins::install::remove_plugin(&current.name)?;
+            } else {
+                uninstall(&current.name, ctx)?;
+            }
+            db::stable_ids::forget(KIND, &current.name)?;
+            changed();
+            Ok(Mutation::Applied { value: current })
         })
     }
 }
@@ -310,7 +434,7 @@ impl SubResource for PluginUpdates {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<PluginUpdateOutput>>> {
         Box::pin(async move {
-            let value = plugin_update(&key.id, body, ctx).await?;
+            let value = plugin_update(&name_of(&key.id)?, body, ctx).await?;
             changed();
             Ok(Mutation::Applied { value })
         })
@@ -328,6 +452,7 @@ impl SubResource for PluginDataWrites {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<PluginDataWrite>>> {
         Box::pin(async move {
+            let name = name_of(&key.id)?;
             if let Some(value) = &body.value {
                 serde_json::from_str::<utils::json::JsonRpcValue>(value)
                     .map_err(|e| OrcaError::invalid_field("value", format!("not JSON: {e}")))?;
@@ -336,14 +461,14 @@ impl SubResource for PluginDataWrites {
                 return Ok(Mutation::planned(
                     PluginDataWrites::TOOL.name,
                     Plugin::NAME,
-                    &key.id,
-                    format!("plugin `{}` data `{}` would be written", key.id, body.key),
+                    &name,
+                    format!("plugin `{name}` data `{}` would be written", body.key),
                     "set",
                 ));
             }
             db::pool::Db::process().write(|c| match &body.value {
-                Some(value) => db::plugin_data::set(c, &key.id, &body.key, value),
-                None => db::plugin_data::delete(c, &key.id, &body.key).map(drop),
+                Some(value) => db::plugin_data::set(c, &name, &body.key, value),
+                None => db::plugin_data::delete(c, &name, &body.key).map(drop),
             })?;
             changed();
             Ok(Mutation::Applied { value: body })
@@ -361,7 +486,8 @@ impl SubList for PluginDataEntries {
         _ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Page<PluginDatum>>> {
         Box::pin(async move {
-            let rows = db::pool::Db::process().read(|c| db::plugin_data::list(c, &key.id))?;
+            let name = name_of(&key.id)?;
+            let rows = db::pool::Db::process().read(|c| db::plugin_data::list(c, &name))?;
             let data = rows
                 .into_iter()
                 .map(|row| PluginDatum {
@@ -392,11 +518,11 @@ pub fn every_plugin() -> contract::resource::Query<Plugin> {
 
 #[must_use]
 pub fn update_of(
-    id: &str,
+    id: &Id,
     body: PluginUpdateArgs,
 ) -> orca::tool_registry::resource::PostArgs<PluginKey, PluginUpdateArgs> {
     orca::tool_registry::resource::PostArgs {
-        key: PluginKey { id: id.to_owned() },
+        key: PluginKey { id: id.clone() },
         body,
     }
 }

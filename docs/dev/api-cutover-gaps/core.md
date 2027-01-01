@@ -223,7 +223,7 @@ listed are false; none had a second factor.
 - output: `id`: string, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string, `tool`: string
 - does: Installs a plugin from a manifest URL or file via `runtime::install::install_plugin`, refusing an existing `instance_id`. Writes the `plugins` and deps tables.
 - callers: CLI; MCP; tests in the same file
-- status: gap -> manifest registration has no resource yet; catalog installs are `plugins.create`
+- status: replaced-by `plugins.create --source manifest --from <path or TOML>`
 
 ## `plugin.data.update`
 
@@ -240,7 +240,7 @@ listed are false; none had a second factor.
 - output: `applied`: array<string>, `id`: string, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string, `tool`: string
 - does: Toggles `enabled`, stores a credential (`cred_key`+`cred_value`), syncs credentials into the plugin runtime (`db::plugin_creds::sync`), or sets a `plugin_data` JSON entry. Returns the list of applied changes.
 - callers: CLI; MCP; tests in the same file
-- status: replaced-by `plugins.patch` (enabled), `plugins.data.create` (data); credentials gap -> `secrets`
+- status: replaced-by `plugins.patch` (enabled), `plugins.data.create` (data); credentials are secrets named `<plugin>.<key>` (`secrets` resource), read by the MCP client with `db::settings::scoped_secrets`
 
 ## `plugin.data.delete`
 
@@ -253,7 +253,7 @@ listed are false; none had a second factor.
 - output: `applied`: array<string>, `id`: string, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string, `tool`: string
 - does: Removes one credential or data entry, or with neither key removes the whole plugin via `runtime::install::remove_plugin` (rows and deps).
 - callers: CLI; MCP; tests in the same file
-- status: replaced-by `plugins.data.create` without `value` (data); removing a plugin gap -> `plugins.delete`
+- status: replaced-by `plugins.data.create` without `value` (data), `plugins.delete` (the plugin)
 
 ## `plugin.detail`
 
@@ -295,7 +295,7 @@ listed are false; none had a second factor.
 - output: `droppedTables`: array<string>, `removedFromDisk`: boolean, `revokedGrants`: array<string>, `software`: string, `unloaded`: boolean, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string, `tool`: string
 - does: Deletes the plugin executable from the install dir, unregisters its tools, and with `action=purge` deletes its stored data rows in one transaction. Idempotent.
 - callers: CLI; MCP; inventory-tests inventory.rs; tests in plugin_manager.rs
-- status: gap -> `plugins` resource delete
+- status: replaced-by `plugins.delete`
 
 ## `plugin.file_fetch`
 

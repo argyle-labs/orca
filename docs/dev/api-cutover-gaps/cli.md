@@ -66,16 +66,16 @@ Status values: `renamed-to <command>`, `replaced-by <resource.verb>`, `gap -> <w
 
 - ids: `plugin.list` (`8ce5360c-ab9d-7d84-9677-e472c4859035`), `plugin.update` (`70cc8d12-ff1c-7b7d-b877-6ed9ab64c208`), both deleted from `projects/system-plugins/src/plugin_manager.rs`
 - old: `orca plugin list [--limit] [--cursor]`, `orca plugin update <name> [--id] [--all-systems] [--version] [--prereleases] [--unsigned]`
-- new: `orca plugins list|get|watch`; `orca plugins updates create --id <name> [--system] [--all-systems] [--version] [--prereleases] [--unsigned]`; `orca plugins patch --id <name> [--enabled] [--pin] [--version]`; `orca plugins create --name <catalog-entry>` (install)
+- new: `orca plugins list|get|watch`; `orca plugins updates create --id <name> [--system] [--all-systems] [--version] [--prereleases] [--unsigned]`; `orca plugins patch --id <name> [--enabled] [--pin] [--version]`; `orca plugins create --source catalog|manifest --from <name|path|TOML>` (install); `orca plugins delete --id <id>`
 - callers: `projects/system-lifecycle/src/{fleet_update,target_roll}.rs` (moved to `plugins.list` / `plugins.updates.create`), remediation text in `projects/system-plugins/src/{install_guard,plugin_manager}.rs`, `PLUGINS.md`, `docs/plugin-authoring/manifest-plugins.md` (updated); `projects/system-lifecycle/src/daemon_latency.rs` (text); `projects/mesh/src/listener.rs` test names `plugin.update`
-- status: replaced-by `plugins.list`, `plugins.get`, `plugins.updates.create`, `plugins.patch`, `plugins.create`
+- status: replaced-by `plugins.list`, `plugins.get`, `plugins.updates.create`, `plugins.patch`, `plugins.create`, `plugins.delete`
 
 ## `orca plugin data …`
 
 - ids: `plugin.data.list|detail|create|update|delete` (see [core.md](core.md))
 - new: `orca plugins data list --id <plugin>`, `orca plugins data create --id <plugin> --key K [--value JSON]` (no `--value` removes the entry), `orca plugins patch --id <plugin> --enabled`
 - callers: none left
-- status: replaced-by `plugins.data.list`, `plugins.data.create`, `plugins.patch`; registering a manifest plugin (`plugin.data.create --manifest`) and plugin credentials remain gap -> `secrets`
+- status: replaced-by `plugins.data.list`, `plugins.data.create`, `plugins.patch`, `plugins.create --source manifest`; credentials are secrets named `<plugin>.<key>`
 
 ## Every other `#[orca::tool]` CLI command
 

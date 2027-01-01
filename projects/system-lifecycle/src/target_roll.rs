@@ -2,7 +2,9 @@ use mesh::fleet_targets::Target;
 use system::update::AssetDigest;
 use system::update_state::is_newer_full;
 use system_plugins::plugin_manager::{PluginLoadStatus, PluginUpdateArgs};
-use system_plugins::plugins::{PluginList, PluginUpdate, every_plugin, update_of, update_outcome};
+use system_plugins::plugins::{
+    Plugin, PluginList, PluginUpdate, every_plugin, update_of, update_outcome,
+};
 
 use crate::commands::{SystemUpdate, SystemUpdateArgs, SystemUpdateResult};
 use crate::fleet_update::{GateTiming, dispatch_at, health_gate};
@@ -152,22 +154,25 @@ impl MeshTarget<'_> {
         }
     }
 
+    async fn listed_plugin(&self, name: &str) -> Result<Option<Plugin>, String> {
+        let list = dispatch_at::<PluginList>(self.target, every_plugin(), &self.probe_ctx())
+            .await
+            .map_err(|e| format!("{e:#}"))?;
+        Ok(list.items.into_iter().find(|p| p.name == name))
+    }
+
     pub async fn plugin_state(
         &self,
         name: &str,
     ) -> Result<Option<(String, PluginLoadStatus)>, String> {
-        let list = dispatch_at::<PluginList>(self.target, every_plugin(), &self.probe_ctx())
-            .await
-            .map_err(|e| format!("{e:#}"))?;
-        Ok(list
-            .items
-            .into_iter()
-            .find(|p| {
-                p.id == name
-                    && matches!(
-                        p.status,
-                        PluginLoadStatus::Loaded | PluginLoadStatus::InstalledNotLoaded
-                    )
+        Ok(self
+            .listed_plugin(name)
+            .await?
+            .filter(|p| {
+                matches!(
+                    p.status,
+                    PluginLoadStatus::Loaded | PluginLoadStatus::InstalledNotLoaded
+                )
             })
             .and_then(|p| p.installed_version.map(|v| (v, p.status))))
     }
@@ -239,7 +244,11 @@ impl TargetOps for MeshTarget<'_> {
                 }
             }
             RollArtifact::Plugin(name) => {
-                let args = update_of(name, plugin_apply_args(version, digests));
+                let plugin = self
+                    .listed_plugin(name)
+                    .await?
+                    .ok_or_else(|| format!("plugin {name} is not in the catalog or installed"))?;
+                let args = update_of(&plugin.id, plugin_apply_args(version, digests));
                 let out = dispatch_at::<PluginUpdate>(self.target, args, self.ctx)
                     .await
                     .and_then(update_outcome)

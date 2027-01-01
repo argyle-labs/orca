@@ -79,6 +79,18 @@ pub fn secret_get(conn: &Connection, name: &str) -> Result<Option<String>> {
     get(conn, &format!("{SECRET_PREFIX}{name}"))
 }
 
+pub fn scoped_secrets(conn: &Connection, scope: &str) -> Result<Vec<(String, String)>> {
+    let prefix = format!("{SECRET_PREFIX}{scope}.");
+    Ok(list_prefix(conn, &prefix)?
+        .into_iter()
+        .filter_map(|(key, value)| {
+            key.strip_prefix(&prefix)
+                .filter(|name| !name.contains('#'))
+                .map(|name| (name.to_owned(), value))
+        })
+        .collect())
+}
+
 pub fn secret_set(conn: &Connection, name: &str, value: &str) -> Result<()> {
     set(conn, &format!("{SECRET_PREFIX}{name}"), value)
 }

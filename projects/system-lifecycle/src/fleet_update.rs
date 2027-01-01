@@ -436,13 +436,13 @@ async fn run_plugins(
             matches!(
                 p.status,
                 PluginLoadStatus::Loaded | PluginLoadStatus::InstalledNotLoaded
-            ) && mode.name.is_none_or(|want| p.id == want)
+            ) && mode.name.is_none_or(|want| p.name == want)
         })
-        .partition(|p| mode.version.is_some() || mode.pins.of(&p.id, &t.peer_id).is_none());
+        .partition(|p| mode.version.is_some() || mode.pins.of(&p.name, &t.peer_id).is_none());
     out.plugins.extend(pinned.into_iter().map(|p| {
         let version = mode
             .pins
-            .of(&p.id, &t.peer_id)
+            .of(&p.name, &t.peer_id)
             .unwrap_or_default()
             .to_owned();
         FleetPluginResult {
@@ -451,7 +451,7 @@ async fn run_plugins(
             reason: Some(format!("pinned to {version}")),
             target: Some(version),
             installed: p.installed_version,
-            name: p.id,
+            name: p.name,
             status: UpdateRowStatus::Pinned,
             applied: None,
         }
@@ -459,19 +459,21 @@ async fn run_plugins(
 
     if mode.execute {
         for p in installed {
-            let row = probe_or_apply(t, &p.id, p.installed_version.clone(), mode, ctx).await;
+            let row =
+                probe_or_apply(t, &p.id, &p.name, p.installed_version.clone(), mode, ctx).await;
             out.plugins.push(row);
         }
         return;
     }
     let probes = installed
         .iter()
-        .map(|p| probe_or_apply(t, &p.id, p.installed_version.clone(), mode, ctx));
+        .map(|p| probe_or_apply(t, &p.id, &p.name, p.installed_version.clone(), mode, ctx));
     out.plugins.extend(futures::future::join_all(probes).await);
 }
 
 async fn probe_or_apply(
     t: &Target,
+    id: &utils::id::Id,
     name: &str,
     installed: Option<String>,
     mode: RollMode<'_>,
@@ -501,7 +503,7 @@ async fn probe_or_apply(
         row.reason = Some(PREDATES_INSTALL_RECORDS.to_owned());
         return row;
     }
-    match dispatch_at::<PluginUpdate>(t, update_of(name, args), &leg_ctx(ctx, mode.execute))
+    match dispatch_at::<PluginUpdate>(t, update_of(id, args), &leg_ctx(ctx, mode.execute))
         .await
         .and_then(update_outcome)
     {
@@ -1200,6 +1202,7 @@ mod tests {
             contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
         let row = probe_or_apply(
             &target,
+            &utils::id::Id::mint(),
             "bazarr",
             Some("0".into()),
             RollMode {

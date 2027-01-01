@@ -469,6 +469,51 @@ fn commit_install_records(
         .inspect_err(|_| plugin_loader::discard_staged_tool_call_pins(dest))
 }
 
+pub(crate) fn uninstall(software: &str, ctx: &ToolCtx) -> Result<()> {
+    let installed = Some(install_dir_in(&ctx.config.app_dir).join(install_filename(software)))
+        .filter(|path| path.is_file());
+    let unloaded = plugin_loader::unload_plugin(software) > 0;
+    if installed.is_none() && !unloaded {
+        bail!("plugin '{software}' is not installed or loaded");
+    }
+    db::pool::Db::process()
+        .write(|conn| purge_plugin_data(conn, software))
+        .with_context(|| {
+            format!("failed to purge data for plugin '{software}'; binary left in place, delete it again")
+        })?;
+    if let Some(path) = installed {
+        std::fs::remove_file(&path).with_context(|| {
+            format!(
+                "purged data for plugin '{software}' but failed to remove {}; delete it again",
+                path.display()
+            )
+        })?;
+        if let Some(dir) = path.parent() {
+            let sig = dir.join(signature_filename(software));
+            if let Err(e) = std::fs::remove_file(&sig)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                tracing::warn!(path = %sig.display(), error = %e, "could not remove plugin signature");
+            }
+        }
+    }
+    rescan_installed(&install_dir_in(&ctx.config.app_dir));
+    tracing::info!(plugin = %software, unloaded, "uninstalled plugin");
+    INSTALLED_PLUGINS_CHANGED.notify_one();
+    Ok(())
+}
+
+fn purge_plugin_data(conn: &db::Conn, software: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    if db::plugin_tables::validate_principal(software).is_ok() {
+        db::plugin_tables::drop_namespace(&tx, software)?;
+    }
+    secrets::revoke_holder(&tx, software)?;
+    db::plugin_installs::delete(&tx, db::plugin_installs::LOCAL_SYSTEM, software)?;
+    tx.commit()?;
+    Ok(())
+}
+
 fn rollback_install(
     incumbent: Option<&Path>,
     dest: &Path,
@@ -820,16 +865,18 @@ fn load_failure_steps(software: &str) -> contract::ManualSteps {
         "Reinstall the plugin",
         format!("Fetch a release of {software} built for this orca."),
     )
-    .command(format!("orca plugins updates create --id {software}"))
+    .command(format!(
+        "orca plugins updates create --id <the id `orca plugins list --name {software}` shows>"
+    ))
     .step(
         "Restart orca",
         "The plugin install dir is loaded when the daemon starts.",
     )
     .step(
         "Confirm it loaded",
-        format!("`orca plugins get --id {software}` reports it loaded."),
+        format!("`orca plugins list --name {software}` reports it loaded."),
     )
-    .command(format!("orca plugins get --id {software}"))
+    .command(format!("orca plugins list --name {software}"))
     .unblocks(format!("{software}'s tools on this system"))
 }
 
@@ -847,13 +894,15 @@ fn load_remedy(
         format!("{software} is installed but not loaded"),
     )
     .cause(cause);
-    let remedy = if sideloaded {
-        remedy
-    } else {
-        remedy.action(contract::Remediation::Automatic {
+    let id = db::stable_ids::identified(crate::plugins::KIND, [software])
+        .ok()
+        .and_then(|ids| ids.get(software).cloned());
+    let remedy = match id.filter(|_| !sideloaded) {
+        Some(id) => remedy.action(contract::Remediation::Automatic {
             tool: UPDATE_TOOL.to_owned(),
-            args: contract::JsonAny(serde_json::json!({ "id": software })),
-        })
+            args: contract::JsonAny(serde_json::json!({ "id": id })),
+        }),
+        None => remedy,
     };
     remedy.action(load_failure_steps(software))
 }
@@ -914,6 +963,8 @@ pub enum PluginLoadStatus {
         description = "Installed on disk but not loaded — usually a failed compat gate, or installed after startup with no live registration yet."
     )]
     InstalledNotLoaded,
+    #[orca(description = "Registered from an `orca-plugin.toml` manifest.")]
+    Manifest,
 }
 
 #[orca::object(
@@ -2664,8 +2715,8 @@ mod tests {
             load_error: None,
             remedy: None,
         };
-        let row = crate::plugins::Plugin::of(&detail, true, None);
-        assert_eq!(row.id, "jellyfin");
+        let row = crate::plugins::Plugin::of(&detail, utils::id::Id::mint(), true, None);
+        assert_eq!(row.name, "jellyfin");
         assert_eq!(row.installed_version.as_deref(), Some("9.9.9"));
         assert_eq!(row.tool_count, 2);
         assert_eq!(row.status, PluginLoadStatus::Loaded);

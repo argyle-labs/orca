@@ -11,7 +11,7 @@ path = "src/lib.rs"
 
 [features]
 default = ["http", "config"]
-http = ["dep:reqwest", "dep:net"]
+http = ["dep:reqwest"]
 config = ["dep:toml", "dep:fleet-config"]
 test-util = []
 
@@ -22,7 +22,6 @@ replicate = { workspace = true }
 plugin-abi = { workspace = true }
 utils = { workspace = true, features = ["rt", "sqlite"] }
 pki = { workspace = true }
-net = { workspace = true, optional = true }
 contract = { workspace = true, default-features = true }
 
 anyhow = { workspace = true }

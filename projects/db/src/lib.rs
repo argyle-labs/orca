@@ -16,7 +16,6 @@ pub mod openapi_specs;
 #[cfg(feature = "http")]
 pub mod openapi_specs_registry;
 #[cfg(feature = "http")]
-pub mod plugin_creds;
 pub mod plugin_data;
 pub mod plugin_db_policy;
 pub mod plugin_installs;

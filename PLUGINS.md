@@ -21,12 +21,13 @@ Orca has two ways to extend the tool surface. Both are first-class.
 
 ```bash
 orca plugins list                              # every plugin and its state
-orca plugins create --name <catalog-entry>     # install from the catalog
-orca plugins updates create --id <plugin>      # update one plugin
+orca plugins create --source catalog --from <entry>
+orca plugins create --source manifest --from ~/code/my-plugin/orca-plugin.toml
+orca plugins updates create --id <id>          # update one plugin
+orca plugins delete --id <id>
 ```
 
-Registering a manifest plugin has no command yet; see
-[api-cutover-gaps/cli.md](docs/dev/api-cutover-gaps/cli.md).
+A plugin's credentials are secrets named `<plugin>.<key>`.
 
 ## Guides
 
