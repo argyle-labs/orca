@@ -44,7 +44,7 @@ pub struct SecretAccessGrant {
     filter(name = SecretFilter, description = "Filter secrets."),
     sort(name = SecretSortKey, description = "What a list of secrets is ordered by."),
     resource = "secrets",
-    verbs(list, get, create, patch, delete),
+    verbs(list, get, create, patch, delete, upsert(step_up)),
     sub(reveals = SecretReveal),
 )]
 pub struct OrcaSecret {
@@ -406,13 +406,19 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
         path
     };
     let _guard = lock_secret(id).await?;
-    db::pool::Db::process().tx(|conn| {
+    let record = db::pool::Db::process().tx(|conn| {
         secrets::upsert(conn, id, source, stored_path, description)?;
         if let Some(value) = value.filter(|_| source == INLINE) {
             secrets::write_inline_value(conn, id, value)?;
         }
-        Ok(())
-    })
+        secrets::get(conn, id)
+    })?;
+    if let Some(record) = &record
+        && let Err(e) = secrets::refs::mirror(record)
+    {
+        tracing::warn!(secret = %id, "secret ref not replicated yet: {e:#}");
+    }
+    Ok(())
 }
 
 fn not_found(key: &str) -> anyhow::Error {
@@ -633,6 +639,7 @@ async fn apply(
     ctx: &ToolCtx,
 ) -> anyhow::Result<OrcaSecret> {
     let wanted = changes.grants.as_deref().map(holders).transpose()?;
+    let caller_domain = ctx.caller().and_then(|caller| caller.tool_domain);
     let source = changes
         .source
         .clone()
@@ -664,7 +671,7 @@ async fn apply(
             path: path.as_deref(),
             value: changes.value.as_deref(),
             description: description.as_deref(),
-            caller: None,
+            caller: caller_domain.as_ref(),
         })
         .await?;
     }
@@ -748,6 +755,33 @@ impl Resource for OrcaSecret {
         })
     }
 
+    fn upsert(draft: SecretDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+        Box::pin(async move {
+            secrets::ensure_valid_name(&draft.name)
+                .map_err(|e| OrcaError::invalid_field("name", e.to_string()))?;
+            let id = draft.name.clone();
+            let current = load_named(&id).ok();
+            let changes = SecretChanges::from(draft);
+            if let Some(grants) = &changes.grants {
+                holders(grants)?;
+            }
+            if ctx.dry_run() {
+                let planned = planned_changes(&id, current.as_ref(), &changes);
+                let verdict = if current.is_some() { "replaced" } else { "created" };
+                return Ok(plan(
+                    Self::TOOLS.upsert.name,
+                    "name",
+                    &id,
+                    format!("secret `{id}` would be {verdict}"),
+                    planned,
+                ));
+            }
+            Ok(Mutation::Applied {
+                value: apply(&id, current, changes, ctx).await?,
+            })
+        })
+    }
+
     fn patch(
         key: SecretKey,
         changes: SecretChanges,
@@ -791,6 +825,9 @@ impl Resource for OrcaSecret {
             }
             let _guard = lock_secret(&name).await?;
             db::pool::Db::process().tx(|conn| secrets::delete(conn, &name))?;
+            if let Err(e) = secrets::refs::forget(&name) {
+                tracing::warn!(secret = %name, "secret ref removal not replicated yet: {e:#}");
+            }
             Ok(Mutation::Applied { value: current })
         })
     }
@@ -1210,6 +1247,7 @@ mod tests {
             username: role.to_owned(),
             role: role.to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx
     }

@@ -645,6 +645,7 @@ mod tests {
             username: name.into(),
             role: role.into(),
             can_mutate: true,
+            tool_domain: None,
         };
         assert!(authorize_completer(&a, Some(&who("alice", "admin"))).is_ok());
         assert!(authorize_completer(&a, Some(&who("bob", "super-admin"))).is_ok());
@@ -766,6 +767,7 @@ mod tests {
             username: "bob".into(),
             role: role.into(),
             can_mutate: true,
+            tool_domain: None,
         };
         assert!(authorize_retry(&a, Some(&who("admin"))).is_ok());
         assert!(authorize_retry(&a, Some(&who("read"))).is_err());

@@ -119,6 +119,7 @@ impl Invocation {
                 username: "orca-system".into(),
                 role: SYSTEM_ROLE.as_str().into(),
                 can_mutate: false,
+                tool_domain: None,
             },
             gates: VerbGates::NONE,
             apply_confirmed: false,
@@ -239,6 +240,7 @@ impl Invocation {
                 username: verb.caller().username.clone(),
                 role,
                 can_mutate: verb.caller().can_mutate,
+                tool_domain: None,
             },
             apply_confirmed: verb.core_planned() && !verb.dry_run(),
             reaches: Vec::new(),
@@ -840,6 +842,7 @@ mod tests {
             username: "u".into(),
             role: role.into(),
             can_mutate,
+            tool_domain: None,
         }
     }
 
@@ -1833,6 +1836,7 @@ mod tests {
             username: "u".into(),
             role: ToolRole::Admin.as_str().into(),
             can_mutate: false,
+            tool_domain: None,
         };
         let mut chained = ctx(&admin, VerbGates::NONE.local(true));
         chained.set_call_chain(vec!["p".into()]);

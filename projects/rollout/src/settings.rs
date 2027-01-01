@@ -607,6 +607,7 @@ mod tests {
             username: "u1".to_owned(),
             role: role.to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx.set_local_transport(local);
         ctx

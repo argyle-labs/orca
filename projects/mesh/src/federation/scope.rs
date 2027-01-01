@@ -93,7 +93,11 @@ impl GrantVerb {
     pub const fn for_method(method: Method) -> Self {
         match method {
             Method::List | Method::Get => Self::Read,
-            Method::Create | Method::Patch | Method::BulkPatch | Method::Delete => Self::Call,
+            Method::Create
+            | Method::Patch
+            | Method::BulkPatch
+            | Method::Delete
+            | Method::Upsert => Self::Call,
         }
     }
 
@@ -178,7 +182,7 @@ impl HomeVerb {
             Method::Create => Some(Self::Create),
             Method::Patch => Some(Self::Patch),
             Method::Delete => Some(Self::Delete),
-            Method::List | Method::Get | Method::BulkPatch => None,
+            Method::List | Method::Get | Method::BulkPatch | Method::Upsert => None,
         }
     }
 

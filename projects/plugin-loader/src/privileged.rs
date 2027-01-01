@@ -106,6 +106,7 @@ mod tests {
             username: "u".into(),
             role: role.into(),
             can_mutate: true,
+            tool_domain: None,
         }));
         let reaches: Vec<String> = reaches.iter().map(ToString::to_string).collect();
         let args = if dry_run {

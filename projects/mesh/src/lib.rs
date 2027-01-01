@@ -2128,6 +2128,7 @@ mod tests {
                 username: "tester".into(),
                 role: role.into(),
                 can_mutate,
+                tool_domain: None,
             }));
             let err = tool
                 .run_json(
@@ -3909,6 +3910,7 @@ mod mesh_snapshot_tests {
                     username: role.into(),
                     role: role.into(),
                     can_mutate: false,
+                    tool_domain: None,
                 },
             )
         };
@@ -3944,6 +3946,7 @@ mod mesh_snapshot_tests {
                     username: role.into(),
                     role: role.into(),
                     can_mutate: false,
+                    tool_domain: None,
                 },
             )
         };
@@ -3954,6 +3957,7 @@ mod mesh_snapshot_tests {
                 username: role.into(),
                 role: role.into(),
                 can_mutate: false,
+                tool_domain: None,
             }
             .satisfies(required);
             assert_eq!(may_read_alerts(&as_role(role)), admitted, "{role}");

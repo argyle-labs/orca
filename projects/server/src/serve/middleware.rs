@@ -467,6 +467,7 @@ fn resolve_session_with(
             username: row.username.clone(),
             role: row.role.clone(),
             can_mutate: row.can_mutate,
+            tool_domain: None,
         }),
         ident: AuthIdentity {
             kind: AuthKind::Session {
@@ -556,6 +557,7 @@ fn resolve_token_hash_with(
                 username: user.username,
                 role: role.clone(),
                 can_mutate: row.can_mutate,
+                tool_domain: None,
             };
             (role, Some(caller))
         }
@@ -649,6 +651,7 @@ fn install_session_identity(req: &mut Request, ident: AuthIdentity) {
             username: username.clone(),
             role: ident.role.clone(),
             can_mutate: ident.can_mutate,
+            tool_domain: None,
         });
         req.extensions_mut().insert(contract::InPersonSession);
     }
@@ -683,6 +686,7 @@ async fn authenticate_bearer(req: &mut Request) -> anyhow::Result<bool> {
             username: "loopback".into(),
             role: ident.role.clone(),
             can_mutate: ident.can_mutate,
+            tool_domain: None,
         });
         req.extensions_mut().insert(ident);
         return Ok(true);
@@ -1007,6 +1011,7 @@ mod tests {
             username: "u1".into(),
             role: role.into(),
             can_mutate: false,
+            tool_domain: None,
         }
     }
 

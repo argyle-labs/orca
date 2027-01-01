@@ -762,6 +762,7 @@ fn authorize_role_gated(
         username: user.username,
         role,
         can_mutate: false,
+        tool_domain: None,
     })
 }
 
@@ -1779,6 +1780,7 @@ mod tests {
                     username: "host_admin".into(),
                     role: "admin".into(),
                     can_mutate: true,
+                    tool_domain: None,
                 });
         host.set_local_transport(true);
         host.set_second_factor(true);
@@ -1869,6 +1871,7 @@ mod tests {
                 username: "root".into(),
                 role: "admin".into(),
                 can_mutate: true,
+                tool_domain: None,
             };
             let mint = |tool: &str| {
                 crate::caller_token::mint(
@@ -2152,6 +2155,7 @@ mod tests {
                 username: "root".into(),
                 role: "admin".into(),
                 can_mutate: true,
+                tool_domain: None,
             };
             let args =
                 serde_json::json!({ "action": "invoke", "tool": PLUGIN_ANY_TOOL, "args": {} });
@@ -2274,6 +2278,7 @@ mod tests {
                 username: "root".into(),
                 role: "admin".into(),
                 can_mutate: true,
+                tool_domain: None,
             };
             let custody = "system.update";
             let args = serde_json::json!({});

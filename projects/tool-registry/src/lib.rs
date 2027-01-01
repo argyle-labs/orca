@@ -102,6 +102,7 @@ impl CallerView {
                 username: String::new(),
                 role: role.to_owned(),
                 can_mutate,
+                tool_domain: None,
             }),
             ..Self::default()
         }

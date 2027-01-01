@@ -22,5 +22,6 @@ pub fn ctx_as(dir: &Path, role: &str) -> contract::ToolCtx {
         username: "u".into(),
         role: role.into(),
         can_mutate: false,
+        tool_domain: None,
     })
 }

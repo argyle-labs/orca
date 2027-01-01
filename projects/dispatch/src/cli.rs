@@ -414,6 +414,7 @@ mod tests {
             username: name.into(),
             role: role.into(),
             can_mutate: false,
+            tool_domain: None,
         }
     }
 

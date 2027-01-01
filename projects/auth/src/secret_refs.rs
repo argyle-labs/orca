@@ -779,6 +779,7 @@ mod tests {
             username: role.to_owned(),
             role: role.to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }
     }
 

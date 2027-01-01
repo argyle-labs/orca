@@ -12,6 +12,7 @@ fn ctx(user_id: &str, role: &str) -> contract::ToolCtx {
         username: user_id.into(),
         role: role.into(),
         can_mutate: false,
+        tool_domain: None,
     }));
     ctx
 }

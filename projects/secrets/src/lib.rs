@@ -1,7 +1,10 @@
 pub mod allowed_refs;
+pub mod holders;
 pub mod plugin_columns;
+pub mod refs;
 pub mod reveals;
 pub mod vault_policy;
+pub mod vault_tokens;
 
 use anyhow::Result;
 use rusqlite::Connection;
@@ -562,6 +565,7 @@ fn exec_secret_op_via(
     match prepared {
         Prepared::Reply(reply) => Ok(reply),
         Prepared::External(row) => {
+            authorize_vault_for(principal, &row)?;
             let value = utils::reactor::off_async_worker(|| {
                 utils::reactor::block_on(contract::secrets_backend::resolve(
                     &row.backend,
@@ -577,6 +581,19 @@ fn exec_secret_op_via(
             })
         }
     }
+}
+
+fn authorize_vault_for(principal: &Principal, row: &SecretRecord) -> Result<()> {
+    let caller = match principal {
+        Principal::Core => None,
+        Principal::Plugin(plugin) => Some(plugin.parse::<vault_policy::ToolDomain>().map_err(|e| {
+            contract::OrcaError::forbidden(format!(
+                "plugin '{plugin}' is not a valid tool domain ({e}) and may not resolve vault secrets"
+            ))
+        })?),
+    };
+    let policies = vault_policy::load(&row.backend)?;
+    vault_policy::authorize(&row.backend, &policies, &row.ref_path, caller.as_ref()).map(|_| ())
 }
 
 fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Prepared> {

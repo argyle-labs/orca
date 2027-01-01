@@ -328,12 +328,14 @@ mod tests {
             username: "host_admin".into(),
             role: "admin".into(),
             can_mutate: true,
+            tool_domain: None,
         });
         ctx.set_verified_caller(Some(CallerIdentity {
             user_id: "u-alice".into(),
             username: "alice".into(),
             role: "member".into(),
             can_mutate: false,
+            tool_domain: None,
         }));
         ctx.register_service::<Arc<dyn RemoteExec>>(Arc::<Recording>::clone(&rec));
         exec_at::<Probe>("peer-a", &(), &ctx).await.unwrap();
@@ -345,6 +347,7 @@ mod tests {
                 username: "host_admin".into(),
                 role: "admin".into(),
                 can_mutate: true,
+                tool_domain: None,
             });
             c.register_service::<Arc<dyn RemoteExec>>(Arc::<Recording>::clone(&rec));
             c.register_service(crate::mesh_relay::RelayingPeer("peer-b".into()));
@@ -443,6 +446,7 @@ mod tests {
                 username: role.into(),
                 role: role.into(),
                 can_mutate: false,
+                tool_domain: None,
             })
         };
         let rows_seen_by_role = |_: String, ctx: ToolCtx| async move {

@@ -20,16 +20,18 @@ pub enum Method {
     Patch,
     BulkPatch,
     Delete,
+    Upsert,
 }
 
 impl Method {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::List,
         Self::Get,
         Self::Create,
         Self::Patch,
         Self::BulkPatch,
         Self::Delete,
+        Self::Upsert,
     ];
 
     #[must_use]
@@ -41,6 +43,7 @@ impl Method {
             Self::Patch => "patch",
             Self::BulkPatch => "bulk-patch",
             Self::Delete => "delete",
+            Self::Upsert => "upsert",
         }
     }
 
@@ -51,6 +54,7 @@ impl Method {
             Self::Create => HttpMethod::Post,
             Self::Patch | Self::BulkPatch => HttpMethod::Patch,
             Self::Delete => HttpMethod::Delete,
+            Self::Upsert => HttpMethod::Put,
         }
     }
 
@@ -63,6 +67,7 @@ impl Method {
                 | (Self::Patch, Self::Patch)
                 | (Self::BulkPatch, Self::BulkPatch)
                 | (Self::Delete, Self::Delete)
+                | (Self::Upsert, Self::Upsert)
         )
     }
 
@@ -87,7 +92,7 @@ impl Method {
     pub const fn writes(self) -> bool {
         matches!(
             self,
-            Self::Create | Self::Patch | Self::BulkPatch | Self::Delete
+            Self::Create | Self::Patch | Self::BulkPatch | Self::Delete | Self::Upsert
         )
     }
 }
@@ -97,6 +102,7 @@ pub enum HttpMethod {
     Get,
     Post,
     Patch,
+    Put,
     Delete,
     Any,
 }
@@ -115,6 +121,7 @@ pub struct ResourceTools {
     pub patch: ResourceToolName,
     pub bulk_patch: ResourceToolName,
     pub delete: ResourceToolName,
+    pub upsert: ResourceToolName,
 }
 
 impl ResourceTools {
@@ -127,6 +134,7 @@ impl ResourceTools {
             Method::Patch => self.patch,
             Method::BulkPatch => self.bulk_patch,
             Method::Delete => self.delete,
+            Method::Upsert => self.upsert,
         }
     }
 }
@@ -144,7 +152,12 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
     fn declares(method: Method) -> bool {
         match method {
             Method::BulkPatch => !Self::SINGLETON && Self::METHODS.contains(&Method::Patch),
-            Method::List | Method::Get | Method::Create | Method::Patch | Method::Delete => {
+            Method::List
+            | Method::Get
+            | Method::Create
+            | Method::Patch
+            | Method::Delete
+            | Method::Upsert => {
                 Self::METHODS.contains(&method)
             }
         }
@@ -510,6 +523,10 @@ pub trait Resource: ResourceDecl {
 
     fn create(_draft: Self::Draft, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
         Box::pin(async { Err(missing::<Self>(Method::Create)) })
+    }
+
+    fn upsert(_draft: Self::Draft, _ctx: &ToolCtx) -> BoxFuture<'_, Result<Mutation<Self::Item>>> {
+        Box::pin(async { Err(missing::<Self>(Method::Upsert)) })
     }
 
     fn patch(

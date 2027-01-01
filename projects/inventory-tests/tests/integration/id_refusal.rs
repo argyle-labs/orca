@@ -75,6 +75,7 @@ async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
             username: "root".into(),
             role: "super-admin".into(),
             can_mutate: true,
+            tool_domain: None,
         }));
         super_admin.set_second_factor(true);
         super_admin.set_step_up(true);

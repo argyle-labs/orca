@@ -196,8 +196,47 @@ pub fn deregister_provider(name: &str) -> bool {
     g.retain(|(p, _)| p.name() != name);
     let removed = before != g.len();
     drop(g);
+    VAULTS.write_now().retain(|_, backend| backend != name);
     forget_capabilities(name);
     removed
+}
+
+static VAULTS: LazyLock<RwLock<BTreeMap<String, String>>> = LazyLock::new(Default::default);
+
+pub fn register_vault(vault: &crate::tool_domain::VaultName, backend: &str) -> Result<()> {
+    find(backend)?;
+    let mut vaults = VAULTS.write_now();
+    match vaults.get(vault.as_str()) {
+        Some(held) if held != backend => {
+            anyhow::bail!("vault '{vault}' is already served by backend '{held}'")
+        }
+        _ => {
+            vaults.insert(vault.to_string(), backend.to_owned());
+            Ok(())
+        }
+    }
+}
+
+pub fn deregister_vault(vault: &crate::tool_domain::VaultName) -> bool {
+    VAULTS.write_now().remove(vault.as_str()).is_some()
+}
+
+#[must_use]
+pub fn served_vaults() -> BTreeMap<String, String> {
+    VAULTS.read_now().clone()
+}
+
+pub fn backend_for_vault(vault: &crate::tool_domain::VaultName) -> Result<Arc<dyn SecretsBackend>> {
+    let backend = VAULTS
+        .read_now()
+        .get(vault.as_str())
+        .cloned()
+        .ok_or_else(|| anyhow::anyhow!("no backend on this host serves vault '{vault}'"))?;
+    find(&backend)
+}
+
+pub async fn resolve_in_vault(vault: &crate::tool_domain::VaultName, ref_path: &str) -> Result<String> {
+    backend_for_vault(vault)?.resolve(ref_path).await
 }
 
 pub async fn resolve(backend_kind: &str, ref_path: &str) -> Result<String> {
@@ -489,6 +528,18 @@ mod tests {
         assert_eq!(fake.value.lock().unwrap().0, "old");
         assert!(restore_previous(kind, "r").await.is_err());
         assert!(deregister_provider(kind));
+    }
+
+    #[tokio::test]
+    async fn vaults_route_to_the_backend_that_serves_them() {
+        let kind = "contract-test-vaulted";
+        let vault: crate::tool_domain::VaultName = "contract-test-vault".parse().unwrap();
+        register_provider(Fake::new(kind, BackendCapabilities::read_only())).unwrap();
+        register_vault(&vault, kind).unwrap();
+        assert!(register_vault(&vault, "contract-test-other").is_err());
+        assert_eq!(resolve_in_vault(&vault, "r").await.unwrap(), "old");
+        assert!(deregister_provider(kind));
+        assert!(backend_for_vault(&vault).is_err());
     }
 
     #[test]

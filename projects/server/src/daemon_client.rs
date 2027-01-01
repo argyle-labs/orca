@@ -92,6 +92,7 @@ impl DaemonClient for HttpDaemonClient {
                 Method::Create => http.post(&url),
                 Method::Patch | Method::BulkPatch => http.patch(&url),
                 Method::Delete => http.delete(&url),
+                Method::Upsert => http.put(&url),
             };
             for (key, value) in call.query {
                 req = req.query(key, value);

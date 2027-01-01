@@ -106,6 +106,7 @@ impl FederatedIdentity {
             username: self.to_string(),
             role: FEDERATED_ROLE.to_owned(),
             can_mutate: granted.iter().any(|s| s.verb == GrantVerb::Call),
+            tool_domain: None,
         }
     }
 }

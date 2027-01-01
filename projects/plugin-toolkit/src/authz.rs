@@ -49,6 +49,7 @@ mod tests {
             username: "op".into(),
             role: role.into(),
             can_mutate: true,
+            tool_domain: None,
         }
     }
 

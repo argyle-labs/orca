@@ -8,6 +8,7 @@ pub(crate) fn caller_ctx(role: &str, second_factor: bool) -> contract::ToolCtx {
         username: role.into(),
         role: role.into(),
         can_mutate: false,
+        tool_domain: None,
     }));
     ctx.set_second_factor(second_factor);
     ctx

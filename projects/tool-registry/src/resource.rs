@@ -378,7 +378,7 @@ macro_rules! resource_tool {
             const REQUIRED_ROLE: &'static str = match Method::$method {
                 Method::Create => R::CREATE_ROLE,
                 Method::Delete => R::DELETE_ROLE,
-                Method::Patch | Method::BulkPatch => R::WRITE_ROLE,
+                Method::Patch | Method::BulkPatch | Method::Upsert => R::WRITE_ROLE,
                 Method::List | Method::Get => R::READ_ROLE,
             };
             const DRY_RUN_AWARE: bool = Method::$method.writes();
@@ -420,6 +420,13 @@ resource_tool!(
     R::Draft,
     Mutation<R::Item>,
     |draft, ctx| R::create(draft, ctx)
+);
+resource_tool!(
+    UpsertTool,
+    Upsert,
+    R::Draft,
+    Mutation<R::Item>,
+    |draft, ctx| R::upsert(draft, ctx)
 );
 resource_tool!(
     PatchTool,
@@ -716,7 +723,12 @@ where
 {
     let follow_up = match T::METHOD {
         Method::Create => <T::Of as Resource>::CREATE_FOLLOW_UP,
-        Method::List | Method::Get | Method::Patch | Method::BulkPatch | Method::Delete => None,
+        Method::List
+        | Method::Get
+        | Method::Patch
+        | Method::BulkPatch
+        | Method::Delete
+        | Method::Upsert => None,
     };
     match follow_up {
         Some(follow_up) if ctx.peer().is_none() && !m.get_flag(contract::plan::DRY_RUN_FIELD) => {
@@ -1336,7 +1348,7 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
     }
     let request_body = if matches!(
         route.method,
-        Method::Create | Method::Patch | Method::BulkPatch
+        Method::Create | Method::Patch | Method::BulkPatch | Method::Upsert
     ) {
         Some(OpenApiBody {
             required: true,
@@ -1720,6 +1732,9 @@ macro_rules! __orca_resource {
         $crate::__orca_resource!(@submit $ty, PatchTool, concat!("/v1/", $name, "/{id}"), true);
         $crate::__orca_resource!(@submit $ty, BulkPatchTool, concat!("/v1/", $name), false);
     };
+    (@register $kind:ident $ty:ty, $name:literal, upsert) => {
+        $crate::__orca_resource!(@submit $ty, UpsertTool, concat!("/v1/", $name), false);
+    };
     (@register $kind:ident $ty:ty, $name:literal, delete) => {
         $crate::__orca_resource!(@submit $ty, DeleteTool, $crate::__orca_resource!(@path $kind $name), $crate::__orca_resource!(@item $kind));
     };
@@ -1754,6 +1769,7 @@ macro_rules! __orca_resource {
     (@method create) => { $crate::contract::resource::Method::Create };
     (@method patch) => { $crate::contract::resource::Method::Patch };
     (@method delete) => { $crate::contract::resource::Method::Delete };
+    (@method upsert) => { $crate::contract::resource::Method::Upsert };
     ($kind:ident $ty:ty = $name:literal, [$($method:ident),+ $(,)?] $(, step_up [$($up:ident),*])? $(, second_factor [$($factor:ident),*])?) => {
         $crate::__orca_resource!($kind $ty = $name, [$($method),+] $(, step_up [$($up),*])? $(, second_factor [$($factor),*])?, delete_options [$crate::contract::api::Singleton]);
     };
@@ -1793,6 +1809,10 @@ macro_rules! __orca_resource {
                     delete: $crate::contract::resource::ResourceToolName {
                         name: concat!($name, ".delete"),
                         summary: concat!("Delete ", $name, "; `dryRun` returns the plan."),
+                    },
+                    upsert: $crate::contract::resource::ResourceToolName {
+                        name: concat!($name, ".upsert"),
+                        summary: concat!("Create or replace ", $name, " by its natural key; `dryRun` returns the plan."),
                     },
                 };
         }
@@ -2062,6 +2082,7 @@ mod tests {
             username: "u1".to_owned(),
             role: "admin".to_owned(),
             can_mutate: true,
+            tool_domain: None,
         });
         let applied = <Homed as OrcaTool>::run(homed_patch("b"), &ctx)
             .await
@@ -2436,6 +2457,7 @@ mod tests {
             username: "u1".to_owned(),
             role: role.to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx.set_via_mcp(mcp);
         ctx
@@ -2469,6 +2491,7 @@ mod tests {
             username: user.to_owned(),
             role: "admin".to_owned(),
             can_mutate: true,
+            tool_domain: None,
         }));
         ctx
     }

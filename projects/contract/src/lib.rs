@@ -219,6 +219,7 @@ pub use host_facts::{HostFacts, HostFactsProvider, MountUsage};
 pub mod secret_arg;
 pub use secret_arg::{SecretRefArg, SecretRefResolver};
 pub mod secrets_backend;
+pub mod tool_domain;
 pub use secrets_backend::SecretsBackend;
 
 pub mod service_identity;
