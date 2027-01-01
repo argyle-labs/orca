@@ -1,12 +1,13 @@
 use std::path::{Path, PathBuf};
 
 use container_runtime::{ContainerMount, RuntimeKind};
+pub use container_runtime::{HardeningChange, NetworkMode, PidMode};
 use contract::diagnostics::{Finding, Severity, finding};
 use contract::{ManualSteps, Remediation};
 
 pub const HARDENING_AUDIT: &str = "container-hardening";
-pub const HARDEN_WORKLOAD_TOOL: &str = "workloads.harden";
-pub const MIGRATE_RUNTIME_TOOL: &str = "systems.migrate-runtime";
+pub const HARDEN_WORKLOAD_TOOL: &str = "workloads.harden.create";
+pub const MIGRATE_RUNTIME_TOOL: &str = "systems.migrate-runtime.create";
 
 const RUNTIME_SOCKETS: [&str; 5] = [
     "/var/run/docker.sock",
@@ -76,8 +77,9 @@ fn normalize_capability(cap: &str) -> String {
     cap.strip_prefix("CAP_").map_or(cap.clone(), str::to_owned)
 }
 
-#[orca::object(copy, eq, rename_all = "lowercase")]
+#[orca::object(args, copy, eq, default, rename_all = "lowercase")]
 pub enum ScopeLevel {
+    #[default]
     Fleet,
     Class,
     Member,
@@ -108,14 +110,6 @@ pub fn effective_policy(
 }
 
 #[orca::object(copy, eq, default, rename_all = "lowercase")]
-pub enum NetworkMode {
-    #[default]
-    Bridge,
-    Host,
-    None,
-}
-
-#[orca::object(copy, eq, default, rename_all = "lowercase")]
 pub enum WorkloadSourceKind {
     Compose,
     Quadlet,
@@ -125,6 +119,8 @@ pub enum WorkloadSourceKind {
 
 #[orca::object(eq, description = "One workload's security-relevant runtime settings, as a runtime adapter inspects them.")]
 pub struct WorkloadProfile {
+    #[orca(description = "The container id; `workloads.harden` addresses the workload by it.")]
+    pub id: String,
     pub system: String,
     pub workload: String,
     pub runtime: RuntimeKind,
@@ -145,6 +141,8 @@ pub struct WorkloadProfile {
     pub source: WorkloadSourceKind,
     #[orca(optional)]
     pub source_path: Option<PathBuf>,
+    #[orca(default, description = "The workload runs CI jobs, which execute untrusted code.")]
+    pub ci_runner: bool,
 }
 
 impl WorkloadProfile {
@@ -152,6 +150,11 @@ impl WorkloadProfile {
         self.user.as_deref().map(str::trim).is_none_or(|u| {
             u.is_empty() || u == "root" || u == "0" || u.starts_with("0:") || u.starts_with("root:")
         })
+    }
+
+    #[must_use]
+    pub fn has_socket_mount(&self) -> bool {
+        self.socket_mounts().next().is_some()
     }
 
     fn socket_mounts(&self) -> impl Iterator<Item = &ContainerMount> {
@@ -163,6 +166,8 @@ impl WorkloadProfile {
 
 #[orca::object(eq, description = "A container daemon on one system and whether it runs as root.")]
 pub struct RuntimeDaemon {
+    #[orca(default, description = "The mesh id of the system; `systems.migrate-runtime` addresses it by this.")]
+    pub system_id: String,
     pub system: String,
     pub runtime: RuntimeKind,
     pub runs_as_root: bool,
@@ -225,27 +230,22 @@ impl Violation {
     }
 }
 
-#[orca::object(copy, eq, rename_all = "kebab-case")]
-pub enum HardeningChange {
-    ConvertToRootlessPodman,
-    DropSocketMount,
-    DropPrivileged,
-    DropHostNetwork,
-    DropHostPid,
-    SetNonRootUser,
-    DropCapability,
-    MakeMountReadOnly,
+#[orca::object(args, eq, no_default, description = "One hardening change to a workload; planned with `dryRun: true`, applied only on approval.")]
+pub struct HardenWorkloadArgs {
+    #[arg(long, value_enum)]
+    pub change: HardeningChange,
+    #[arg(long)]
+    #[orca(optional, description = "The socket, capability or mount source the change applies to.")]
+    pub target: Option<String>,
+    #[arg(long)]
+    #[orca(optional, description = "The compose file or quadlet the workload is declared in.")]
+    pub source_path: Option<PathBuf>,
 }
 
-#[orca::object(eq, description = "Arguments of a workload hardening plan; planned with `dryRun: true`, applied only on approval.")]
-pub struct HardenWorkloadArgs {
-    pub system: String,
-    pub workload: String,
-    pub change: HardeningChange,
-    #[orca(optional)]
-    pub target: Option<String>,
-    #[orca(optional)]
-    pub source_path: Option<PathBuf>,
+#[orca::object(args, eq, no_default, description = "The rootful engine to migrate off; planned with `dryRun: true`, applied per host only on approval.")]
+pub struct MigrateRuntimeArgs {
+    #[arg(long, value_parser = contract::api::parse_json::<RuntimeKind>)]
+    pub runtime: RuntimeKind,
 }
 
 #[orca::object(copy, eq, rename_all = "kebab-case")]
@@ -298,7 +298,11 @@ pub fn migration_plan(daemon: &RuntimeDaemon, inventory: &WorkloadInventory) -> 
     }
 }
 
-fn automatic(tool: &str, args: serde_json::Value) -> Remediation {
+fn automatic(tool: &str, id: &str, body: &impl serde::Serialize) -> Remediation {
+    let mut args = serde_json::to_value(body).unwrap_or_default();
+    if let Some(fields) = args.as_object_mut() {
+        fields.insert("id".to_owned(), id.into());
+    }
     Remediation::Automatic {
         tool: tool.to_owned(),
         args: args.into(),
@@ -380,6 +384,7 @@ fn workload_hits(w: &WorkloadProfile, policy: &HardeningPolicy) -> Vec<Hit> {
     for m in w
         .mounts
         .iter()
+        .filter(|m| m.source_class.is_host_path())
         .filter(|m| !m.read_only && !sockets.contains(&m.source.as_path()))
         .filter(|m| !policy.writable_path_allowed(&m.source))
     {
@@ -400,8 +405,6 @@ fn workload_finding(w: &WorkloadProfile, hit: Hit) -> Finding {
         None => format!("{}/{}", w.system, w.workload),
     };
     let args = HardenWorkloadArgs {
-        system: w.system.clone(),
-        workload: w.workload.clone(),
         change: hit.change,
         target: hit.target,
         source_path: w.source_path.clone(),
@@ -413,7 +416,7 @@ fn workload_finding(w: &WorkloadProfile, hit: Hit) -> Finding {
         format!("{} on {} {}", w.workload, w.system, hit.cause),
         format!("source: {:?}", w.source),
     )
-    .fix(automatic(HARDEN_WORKLOAD_TOOL, serde_json::to_value(&args).unwrap_or_default()))
+    .fix(automatic(HARDEN_WORKLOAD_TOOL, &w.id, &args))
 }
 
 fn daemon_finding(d: &RuntimeDaemon, inventory: &WorkloadInventory) -> Finding {
@@ -438,7 +441,7 @@ fn daemon_finding(d: &RuntimeDaemon, inventory: &WorkloadInventory) -> Finding {
         format!("{} daemon on {} runs as root", d.runtime.as_str(), d.system),
         format!("{} workloads to convert", plan.steps.len().saturating_sub(2)),
     )
-    .fix(automatic(MIGRATE_RUNTIME_TOOL, serde_json::to_value(&plan).unwrap_or_default()))
+    .fix(automatic(MIGRATE_RUNTIME_TOOL, &d.system_id, &MigrateRuntimeArgs { runtime: d.runtime }))
     .fix(Remediation::Manual(manual.on(d.system.clone(), "root")))
 }
 
@@ -466,6 +469,7 @@ mod tests {
 
     fn rootless(system: &str, workload: &str) -> WorkloadProfile {
         WorkloadProfile {
+            id: format!("{system}-{workload}"),
             system: system.into(),
             workload: workload.into(),
             runtime: RuntimeKind::Podman,
@@ -478,6 +482,7 @@ mod tests {
             mounts: Vec::new(),
             source: WorkloadSourceKind::Quadlet,
             source_path: None,
+            ci_runner: false,
         }
     }
 
@@ -486,6 +491,7 @@ mod tests {
             source: source.into(),
             target: "/data".into(),
             read_only,
+            source_class: container_runtime::MountSourceClass::Bind,
         }
     }
 
@@ -498,6 +504,7 @@ mod tests {
         let inv = WorkloadInventory {
             workloads: vec![rootless("loki", "vault")],
             daemons: vec![RuntimeDaemon {
+                system_id: "loki-id".into(),
                 system: "loki".into(),
                 runtime: RuntimeKind::Podman,
                 runs_as_root: false,
@@ -582,6 +589,7 @@ mod tests {
         let mut b = a.clone();
         b.workload = "radarr".into();
         let daemon = RuntimeDaemon {
+            system_id: "baldur-id".into(),
             system: "baldur".into(),
             runtime: RuntimeKind::Docker,
             runs_as_root: true,

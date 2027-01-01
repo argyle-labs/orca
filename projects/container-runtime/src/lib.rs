@@ -92,6 +92,112 @@ pub struct ContainerMount {
     pub target: PathBuf,
     #[orca(description = "True when the mount is read-only.")]
     pub read_only: bool,
+    #[orca(default)]
+    pub source_class: MountSourceClass,
+}
+
+#[orca::object(copy, eq, default, rename_all = "kebab-case", description = "What a mount's source is on the host.")]
+pub enum MountSourceClass {
+    Bind,
+    Volume,
+    Tmpfs,
+    Device,
+    #[default]
+    #[orca(other)]
+    Unknown,
+}
+
+impl MountSourceClass {
+    #[must_use]
+    pub const fn is_host_path(self) -> bool {
+        matches!(self, Self::Bind | Self::Device | Self::Unknown)
+    }
+}
+
+#[orca::object(copy, eq, default, rename_all = "lowercase", description = "The network namespace a container joins.")]
+pub enum NetworkMode {
+    #[default]
+    Bridge,
+    Host,
+    None,
+}
+
+#[orca::object(copy, eq, default, rename_all = "lowercase", description = "The pid namespace a container joins.")]
+pub enum PidMode {
+    #[default]
+    Private,
+    Host,
+}
+
+#[orca::object(
+    aliases = snake,
+    eq,
+    default,
+    description = "A container's security-relevant settings, as its runtime reports them on inspect."
+)]
+pub struct ContainerSecurity {
+    #[orca(default)]
+    pub privileged: bool,
+    #[orca(optional, description = "Configured user; absent means the image default, treated as root.")]
+    pub user: Option<String>,
+    #[orca(default)]
+    pub cap_add: Vec<String>,
+    #[orca(default)]
+    pub network_mode: NetworkMode,
+    #[orca(default)]
+    pub pid_mode: PidMode,
+}
+
+#[orca::object(
+    aliases = snake,
+    eq,
+    default,
+    description = "Who a container engine's daemon runs as."
+)]
+pub struct DaemonSecurity {
+    pub rootless: bool,
+    #[orca(optional, description = "The daemon's user, e.g. `root` or `podman`.")]
+    pub user: Option<String>,
+}
+
+#[orca::object(
+    args,
+    copy,
+    eq,
+    rename_all = "kebab-case",
+    description = "One hardening change a runtime adapter applies to a workload or its engine."
+)]
+pub enum HardeningChange {
+    ConvertToRootlessPodman,
+    DropSocketMount,
+    DropPrivileged,
+    DropHostNetwork,
+    DropHostPid,
+    SetNonRootUser,
+    DropCapability,
+    MakeMountReadOnly,
+    StopRootDaemon,
+}
+
+#[orca::object(
+    aliases = snake,
+    eq,
+    description = "An approved hardening change for a runtime adapter to apply."
+)]
+pub struct HardenRequest {
+    #[orca(optional, description = "The container id; absent for an engine-wide change.")]
+    pub id: Option<String>,
+    pub change: HardeningChange,
+    #[orca(optional, description = "The socket, capability or mount source the change applies to.")]
+    pub target: Option<String>,
+    #[orca(optional, description = "The compose file or quadlet the workload is declared in.")]
+    pub source_path: Option<PathBuf>,
+}
+
+#[orca::object(aliases = snake, eq, default)]
+pub struct HardenOutcome {
+    pub changed: bool,
+    pub detail: String,
 }
 
 #[orca::object(
@@ -173,6 +279,8 @@ pub struct Container {
         description = "Boot-time ordering hints (LXC only today). `None` when the runtime has no ordering primitive (docker)."
     )]
     pub startup: Option<StartupOrdering>,
+    #[orca(default)]
+    pub security: ContainerSecurity,
 }
 
 impl Container {
@@ -403,6 +511,20 @@ pub trait RuntimeAdapter: Send + Sync {
         ))
     }
 
+    #[orca(proxy)]
+    async fn daemon_security(&self) -> Result<DaemonSecurity, AdapterError> {
+        Err(AdapterError::Refused(
+            "daemon security not reported by this runtime adapter".into(),
+        ))
+    }
+
+    #[orca(proxy)]
+    async fn harden(&self, _req: &HardenRequest) -> Result<HardenOutcome, AdapterError> {
+        Err(AdapterError::Refused(
+            "hardening not supported by this runtime adapter".into(),
+        ))
+    }
+
     #[orca(with = seam_proxy::supports_container_recreate)]
     fn supports_container_recreate(&self) -> bool {
         false
@@ -518,6 +640,7 @@ pub mod seam_proxy {
                 | "attempt_unwedge"
                 | "set_engine_log_policy"
                 | "recreate"
+                | "harden"
         )
     }
 
@@ -622,6 +745,11 @@ pub async fn dispatch_op(
         }
         "container_log_files" => respond(adapter.container_log_files().await),
         "recreate" => respond(adapter.recreate(&decode::<IdArg>(op, args)?.id).await),
+        "daemon_security" => respond(adapter.daemon_security().await),
+        "harden" => {
+            let req: HardenRequest = decode(op, args)?;
+            respond(adapter.harden(&req).await)
+        }
         "observe" => encode(&adapter.observe(&decode(op, args)?).await),
         "probe_liveness" => encode(&adapter.probe_liveness(&decode(op, args)?).await),
         "attempt_unwedge" => attempt_unwedge(adapter, decode(op, args)?).await,

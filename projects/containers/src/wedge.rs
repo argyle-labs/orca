@@ -710,6 +710,7 @@ mod tests {
             restart_count: 0,
             exit_code: None,
             startup: None,
+            security: Default::default(),
         }
     }
 

@@ -287,6 +287,7 @@ impl CiRunnerWorkload {
             source: PathBuf::from(&self.cache_root),
             target: PathBuf::from("/cache"),
             read_only: false,
+            source_class: container_runtime::MountSourceClass::Bind,
         }];
         mounts.extend(self.extra_mounts.iter().map(|m| {
             let mut parts = m.split(':');
@@ -296,9 +297,11 @@ impl CiRunnerWorkload {
                 source: PathBuf::from(source),
                 target: PathBuf::from(target),
                 read_only: parts.next().is_some_and(|o| o.split(',').any(|f| f == "ro")),
+                source_class: container_runtime::MountSourceClass::Bind,
             }
         }));
         WorkloadProfile {
+            id: self.name.clone(),
             system: self.host.clone(),
             workload: self.name.clone(),
             runtime: RuntimeKind::Podman,
@@ -314,6 +317,7 @@ impl CiRunnerWorkload {
                 "~{}/.config/containers/systemd/{}.container",
                 self.run_as, self.name
             ))),
+            ci_runner: true,
         }
     }
 
