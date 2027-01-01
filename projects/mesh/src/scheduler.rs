@@ -280,7 +280,6 @@ mod tests {
     fn tick_never_offers_to_discovered_peer() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
             db::pool::with_pooled_or_open(|conn| {

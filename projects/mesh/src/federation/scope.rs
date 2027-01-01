@@ -37,7 +37,7 @@ pub enum GrantVerb {
     ord,
     description = "One scope of a grant: a verb on a resource, written `verb:resource`."
 )]
-pub struct Scope {
+pub struct GrantScope {
     pub verb: GrantVerb,
     pub resource: Grantable,
 }
@@ -57,16 +57,16 @@ pub const NEVER_GRANTABLE: &[&str] = &[
     "meshes",
 ];
 
-pub const DEFAULT_SCOPES: [Scope; 3] = [
-    Scope {
+pub const DEFAULT_SCOPES: [GrantScope; 3] = [
+    GrantScope {
         verb: GrantVerb::Read,
         resource: Grantable::Workloads,
     },
-    Scope {
+    GrantScope {
         verb: GrantVerb::Read,
         resource: Grantable::Systems,
     },
-    Scope {
+    GrantScope {
         verb: GrantVerb::Read,
         resource: Grantable::Titles,
     },
@@ -106,7 +106,7 @@ impl GrantVerb {
     }
 }
 
-impl Scope {
+impl GrantScope {
     pub fn parse(spec: &str) -> Result<Self, OrcaError> {
         let (verb, resource) = spec.split_once(':').ok_or_else(|| {
             OrcaError::invalid(format!("`{spec}` is not `verb:resource`"))
@@ -120,14 +120,16 @@ impl Scope {
     }
 }
 
-pub fn parse_scope(spec: &str) -> Result<Scope, String> {
-    Scope::parse(spec).map_err(|e| e.to_string())
+pub fn parse_scope(spec: &str) -> Result<GrantScope, String> {
+    GrantScope::parse(spec).map_err(|e| e.to_string())
 }
 
-pub fn parse_scopes<'a>(specs: impl IntoIterator<Item = &'a str>) -> Result<Vec<Scope>, OrcaError> {
+pub fn parse_scopes<'a>(
+    specs: impl IntoIterator<Item = &'a str>,
+) -> Result<Vec<GrantScope>, OrcaError> {
     let mut scopes = specs
         .into_iter()
-        .map(Scope::parse)
+        .map(GrantScope::parse)
         .collect::<Result<Vec<_>, _>>()?;
     scopes.sort();
     scopes.dedup();
@@ -135,13 +137,13 @@ pub fn parse_scopes<'a>(specs: impl IntoIterator<Item = &'a str>) -> Result<Vec<
 }
 
 #[must_use]
-pub fn allows(scopes: &[Scope], resource: Grantable, verb: GrantVerb) -> bool {
+pub fn allows(scopes: &[GrantScope], resource: Grantable, verb: GrantVerb) -> bool {
     scopes
         .iter()
         .any(|s| s.resource == resource && s.verb == verb)
 }
 
-pub fn ensure_watchable(scopes: &[Scope]) -> Result<(), OrcaError> {
+pub fn ensure_watchable(scopes: &[GrantScope]) -> Result<(), OrcaError> {
     scopes
         .iter()
         .find(|s| {

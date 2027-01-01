@@ -15,7 +15,7 @@ pub struct McpDefinition {
 }
 
 #[derive(Debug)]
-pub struct McpTool {
+pub struct DocTool {
     pub name: String,
     pub source: String,
     pub operation_id: String,
@@ -23,7 +23,7 @@ pub struct McpTool {
     pub input: SpecNode,
 }
 
-impl McpTool {
+impl DocTool {
     #[must_use]
     pub fn new(definition: McpDefinition, source: String, operation_id: String) -> Self {
         Self {
@@ -37,7 +37,7 @@ impl McpTool {
 }
 
 struct Mapped<'d> {
-    tool: &'d McpTool,
+    tool: &'d DocTool,
     rest: Option<(&'d str, &'static str, &'d SpecOperation)>,
 }
 
@@ -65,7 +65,7 @@ impl Mapped<'_> {
 
 fn find_operation<'d>(
     spec: &'d SpecDocument,
-    tool: &McpTool,
+    tool: &DocTool,
 ) -> Option<(&'d str, &'static str, &'d SpecOperation)> {
     spec.paths.iter().find_map(|(path, item)| {
         item.operations()
@@ -120,9 +120,9 @@ fn tool_section(spec: &Schemas<'_>, mapped: &Mapped<'_>, lines: &mut Vec<String>
 }
 
 #[must_use]
-pub fn render(spec: &SpecDocument, tools: &[McpTool]) -> RenderedDocs {
+pub fn render(spec: &SpecDocument, tools: &[DocTool]) -> RenderedDocs {
     let schemas = Schemas::new(&spec.components.schemas);
-    let mut sorted: Vec<&McpTool> = tools.iter().collect();
+    let mut sorted: Vec<&DocTool> = tools.iter().collect();
     sorted.sort_by(|a, b| a.name.cmp(&b.name));
     let mapped: Vec<Mapped<'_>> = sorted
         .into_iter()

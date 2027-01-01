@@ -103,7 +103,7 @@ pub struct NamespaceEdit<'a> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Grant<'a> {
+pub struct NamespaceGrant<'a> {
     pub user_id: &'a str,
     pub role: Role,
 }
@@ -280,7 +280,7 @@ impl NamespaceManager {
         conn: &Connection,
         namespace_id: &str,
         requesting_user_id: &str,
-        grant: Grant<'_>,
+        grant: NamespaceGrant<'_>,
     ) -> Result<(), NamespaceError> {
         let access = self.access(conn, namespace_id, requesting_user_id)?;
         if !access.can_admin() {
@@ -511,7 +511,7 @@ mod tests {
             &conn,
             &p.id,
             "alice",
-            Grant {
+            NamespaceGrant {
                 user_id: "bob",
                 role: Role::Viewer,
             },
@@ -525,7 +525,7 @@ mod tests {
             &conn,
             &p.id,
             "alice",
-            Grant {
+            NamespaceGrant {
                 user_id: "carol",
                 role: Role::Collaborator,
             },
@@ -549,7 +549,7 @@ mod tests {
             &conn,
             &alice_p.id,
             "alice",
-            Grant {
+            NamespaceGrant {
                 user_id: "bob",
                 role: Role::Viewer,
             },
@@ -572,7 +572,7 @@ mod tests {
             &conn,
             &p.id,
             "alice",
-            Grant {
+            NamespaceGrant {
                 user_id: "bob",
                 role: Role::Collaborator,
             },
@@ -584,7 +584,7 @@ mod tests {
                 &conn,
                 &p.id,
                 "bob",
-                Grant {
+                NamespaceGrant {
                     user_id: "carol",
                     role: Role::Viewer
                 }
@@ -646,7 +646,7 @@ mod tests {
             &conn,
             &p.id,
             "alice",
-            Grant {
+            NamespaceGrant {
                 user_id: "bob",
                 role: Role::Viewer,
             },

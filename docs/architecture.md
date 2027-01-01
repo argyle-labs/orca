@@ -208,9 +208,7 @@ mTLS leaves (12 h, renewed at half-life); no asserted-role fallbacks. See
 (holds only its own plugins' secrets); promotion is relayed from a trusted member.
 
 Cross-host dispatch is opt-out via `local_only` flag. A verb's system id argument
-routes the call through the mesh to that system; verbs without one take the
-interim selector (`--peer <system-id>` on CLI, `X-Orca-Peer` header on REST)
-until they address systems by id themselves (orca#815).
+routes the call through the mesh to that system; a verb without one runs locally.
 
 Secrets never cross to non-secure hosts; sensitive operations
 delegate back to a holder via callback.

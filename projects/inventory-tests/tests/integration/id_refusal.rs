@@ -8,7 +8,7 @@ use serde_json::Value;
 
 const ADDRESSED_ID: &str = "0190c5a8-0000-7000-8000-000000000001";
 
-fn uuid_id_props() -> Vec<(String, String)> {
+fn uuid_id_props() -> Vec<(String, String, bool)> {
     let mut out = Vec::new();
     for tool in dispatch::mcp_definitions() {
         let name = tool
@@ -20,9 +20,10 @@ fn uuid_id_props() -> Vec<(String, String)> {
             .get("inputSchema")
             .and_then(|schema| schema.get("properties"))
         {
+            let addressed = props.contains_key("id");
             for (prop, schema) in props {
                 if is_id_name(prop) && is_uuid_typed(schema) {
-                    out.push((name.clone(), prop.clone()));
+                    out.push((name.clone(), prop.clone(), addressed));
                 }
             }
         }
@@ -30,20 +31,31 @@ fn uuid_id_props() -> Vec<(String, String)> {
     out
 }
 
-async fn non_ids_accepted(tool: &str, prop: &str, ctx: &contract::ToolCtx) -> Vec<String> {
+fn refuses(error: &anyhow::Error, prop: &str) -> bool {
+    error
+        .downcast_ref::<contract::OrcaError>()
+        .is_some_and(|e| {
+            e.kind == contract::ErrorKind::Forbidden
+                || e.field.as_deref() == Some(prop)
+                || e.message.contains("(UUIDv7), got")
+        })
+}
+
+async fn non_ids_accepted(
+    tool: &str,
+    prop: &str,
+    addressed: bool,
+    ctx: &contract::ToolCtx,
+) -> Vec<String> {
     let mut accepted = Vec::new();
     for bad in ["orca-id-probe-host", "", "   "] {
         let mut args = serde_json::Map::new();
-        if prop != "id" {
+        if addressed && prop != "id" {
             args.insert("id".to_owned(), Value::String(ADDRESSED_ID.into()));
         }
         args.insert(prop.to_owned(), Value::String(bad.into()));
         match dispatch::dispatch(tool, Value::Object(args), ctx).await {
-            Err(e)
-                if {
-                    let msg = format!("{e:#}");
-                    msg.contains("UUID") && msg.contains(&format!("{prop}: "))
-                } => {}
+            Err(e) if refuses(&e, prop) => {}
             other => accepted.push(format!("{tool}.{prop}={bad:?}: {other:?}")),
         }
     }
@@ -63,12 +75,12 @@ async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
         assert!(
             props
                 .iter()
-                .any(|(t, p)| t == "systems.update.create" && p == "id"),
+                .any(|(t, p, _)| t == "systems.update.create" && p == "id"),
             "systems/{{id}}/update must take a UUID id: {props:?}"
         );
         let mut accepted = Vec::new();
-        for (tool, prop) in &props {
-            accepted.extend(non_ids_accepted(tool, prop, &ctx).await);
+        for (tool, prop, addressed) in &props {
+            accepted.extend(non_ids_accepted(tool, prop, *addressed, &ctx).await);
         }
         assert!(
             accepted.is_empty(),

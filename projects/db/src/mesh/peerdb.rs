@@ -499,9 +499,7 @@ pub fn join_window_closes_at(conn: &Connection) -> Result<Option<i64>> {
 
 pub fn roster_addresses(conn: &Connection) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
-        "SELECT peer_addr FROM mesh_peers WHERE departed_at IS NULL
-         UNION
-         SELECT a.value FROM mesh_peer_addresses a
+        "SELECT DISTINCT a.value FROM mesh_peer_addresses a
          JOIN mesh_peers p ON p.peer_id = a.peer_id
          WHERE p.departed_at IS NULL",
     )?;

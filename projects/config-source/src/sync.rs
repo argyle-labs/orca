@@ -78,7 +78,7 @@ pub struct SyncReport {
 }
 
 #[derive(Debug)]
-pub struct Sync<'a> {
+pub struct SourceSync<'a> {
     pub actor: &'a str,
     pub approver: Option<Approver>,
     pub reviewed: Option<&'a str>,
@@ -101,7 +101,12 @@ pub fn pull(git: &Git<'_>, repo: &ConfigRepo, actor: &str) -> Result<String> {
     Ok(head)
 }
 
-fn request<'a>(local: &'a str, head: &'a str, repo: &ConfigRepo, sync: Sync<'a>) -> RunRequest<'a> {
+fn request<'a>(
+    local: &'a str,
+    head: &'a str,
+    repo: &ConfigRepo,
+    sync: SourceSync<'a>,
+) -> RunRequest<'a> {
     RunRequest {
         local,
         head,
@@ -118,7 +123,7 @@ pub fn run_head(
     git: &Git<'_>,
     repo: &ConfigRepo,
     head: &str,
-    sync: Sync<'_>,
+    sync: SourceSync<'_>,
 ) -> Result<RunReport> {
     let local = local_system(conn)?;
     pipeline::run(conn, git, &request(&local, head, repo, sync))
@@ -128,7 +133,7 @@ pub fn run_pooled(
     git: &Git<'_>,
     repo: &ConfigRepo,
     head: &str,
-    sync: Sync<'_>,
+    sync: SourceSync<'_>,
 ) -> Result<RunReport> {
     let db = db::pool::Db::process();
     let local = db.read(local_system)?;
@@ -173,7 +178,7 @@ pub fn sync(actor: &str, env: &OrcaEnv) -> Result<SyncReport> {
         let run = if settled {
             None
         } else {
-            let sync = Sync {
+            let sync = SourceSync {
                 actor,
                 approver: None,
                 reviewed: None,

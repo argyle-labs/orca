@@ -2,7 +2,7 @@ use anyhow::{Context, Result, anyhow, bail, ensure};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use tokio::io::AsyncRead;
-use wire::mesh_frame::{Codec, FRAME_VERSION, Kind, MAX_DEPTH};
+use wire::mesh_frame::{Codec, FRAME_VERSION, FrameKind, MAX_DEPTH};
 use zeroize::Zeroizing;
 
 pub(crate) async fn read_body<R: AsyncRead + Unpin>(r: &mut R) -> Result<Zeroizing<Vec<u8>>> {
@@ -16,7 +16,7 @@ pub(crate) fn encode_request<T: Serialize>(
     let body = match codec {
         Codec::Json => utils::secret::to_zeroizing_json(request)?,
         Codec::Binary => {
-            let mut body = Zeroizing::new(vec![Kind::Request.tag(), FRAME_VERSION]);
+            let mut body = Zeroizing::new(vec![FrameKind::Request.tag(), FRAME_VERSION]);
             ciborium::ser::into_writer(request, &mut *body)
                 .map_err(|e| anyhow!("encode mesh frame: {e:?}"))?;
             body
@@ -24,7 +24,7 @@ pub(crate) fn encode_request<T: Serialize>(
     };
     let len = u32::try_from(body.len()).context("mesh frame length overflows u32")?;
     ensure!(
-        len <= Kind::Request.cap(),
+        len <= FrameKind::Request.cap(),
         "request frame of {len} bytes exceeds its cap"
     );
     Ok(body)
@@ -38,7 +38,7 @@ pub(crate) fn decode_request<T: DeserializeOwned>(codec: Codec, body: &[u8]) -> 
                 bail!("mesh frame shorter than its header");
             };
             ensure!(
-                *tag == Kind::Request.tag() && *version == FRAME_VERSION,
+                *tag == FrameKind::Request.tag() && *version == FRAME_VERSION,
                 "expected a version {FRAME_VERSION} request frame"
             );
             let mut rest = payload;

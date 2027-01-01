@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use contract::resource::Method;
 use contract::{CallerIdentity, OrcaError};
 
-use super::scope::{GrantVerb, Grantable, Scope, allows};
+use super::scope::{GrantScope, GrantVerb, Grantable, allows};
 
 pub const FEDERATED_ROLE: &str = "federated";
 
@@ -27,7 +27,7 @@ pub struct GrantBody {
     pub link_id: String,
     pub grantor: String,
     pub grantee: String,
-    pub scopes: Vec<Scope>,
+    pub scopes: Vec<GrantScope>,
     pub issued_at: i64,
 }
 
@@ -100,7 +100,7 @@ impl std::fmt::Display for FederatedIdentity {
 
 impl FederatedIdentity {
     #[must_use]
-    pub fn caller(&self, granted: &[Scope]) -> CallerIdentity {
+    pub fn caller(&self, granted: &[GrantScope]) -> CallerIdentity {
         CallerIdentity {
             user_id: self.to_string(),
             username: self.to_string(),
@@ -138,16 +138,16 @@ impl Link {
     }
 
     #[must_use]
-    pub fn granted(&self) -> &[Scope] {
+    pub fn granted(&self) -> &[GrantScope] {
         self.outbound.as_ref().map_or(&[], |g| &g.body.scopes)
     }
 
     #[must_use]
-    pub fn received(&self) -> &[Scope] {
+    pub fn received(&self) -> &[GrantScope] {
         self.inbound.as_ref().map_or(&[], |g| &g.body.scopes)
     }
 
-    pub fn approve(&mut self, scopes: Vec<Scope>, key: &pki::BootstrapKey) -> Result<()> {
+    pub fn approve(&mut self, scopes: Vec<GrantScope>, key: &pki::BootstrapKey) -> Result<()> {
         anyhow::ensure!(!self.revoked, "link `{}` is revoked", self.id);
         let body = GrantBody {
             link_id: self.id.clone(),

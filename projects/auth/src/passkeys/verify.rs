@@ -13,7 +13,7 @@ const MAX_CREDENTIAL_ID: usize = 1023;
 const MIN_RSA_MODULUS_BITS: usize = 2048;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Refusal {
+pub enum PasskeyRefusal {
     ClientData,
     WrongType,
     WrongChallenge,
@@ -32,7 +32,7 @@ pub enum Refusal {
     CounterRollback,
 }
 
-impl std::fmt::Display for Refusal {
+impl std::fmt::Display for PasskeyRefusal {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             Self::ClientData => "the client data is not WebAuthn client data",
@@ -57,7 +57,7 @@ impl std::fmt::Display for Refusal {
     }
 }
 
-impl std::error::Error for Refusal {}
+impl std::error::Error for PasskeyRefusal {}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelyingParty {
@@ -92,23 +92,23 @@ fn curve_is(key: &CoseKey, label: i64, curve: iana::EllipticCurve) -> bool {
         == Some(curve.to_i64())
 }
 
-fn coordinate(key: &CoseKey, label: i64) -> Result<&[u8], Refusal> {
+fn coordinate(key: &CoseKey, label: i64) -> Result<&[u8], PasskeyRefusal> {
     param(key, label)
         .and_then(Value::as_bytes)
         .map(Vec::as_slice)
         .filter(|b| b.len() == 32)
-        .ok_or(Refusal::UnsupportedKey)
+        .ok_or(PasskeyRefusal::UnsupportedKey)
 }
 
-fn rsa_part(key: &CoseKey, label: iana::RsaKeyParameter) -> Result<rsa::BoxedUint, Refusal> {
+fn rsa_part(key: &CoseKey, label: iana::RsaKeyParameter) -> Result<rsa::BoxedUint, PasskeyRefusal> {
     param(key, label.to_i64())
         .and_then(Value::as_bytes)
         .map(|b| rsa::BoxedUint::from_be_slice_vartime(b))
-        .ok_or(Refusal::UnsupportedKey)
+        .ok_or(PasskeyRefusal::UnsupportedKey)
 }
 
 impl CredentialKey {
-    pub fn from_cose(key: &CoseKey) -> Result<Self, Refusal> {
+    pub fn from_cose(key: &CoseKey) -> Result<Self, PasskeyRefusal> {
         match (&key.kty, &key.alg) {
             (
                 RegisteredLabel::Assigned(iana::KeyType::EC2),
@@ -124,7 +124,7 @@ impl CredentialKey {
                 point.extend_from_slice(coordinate(key, iana::Ec2KeyParameter::Y.to_i64())?);
                 p256::ecdsa::VerifyingKey::from_sec1_bytes(&point)
                     .map(Self::Es256)
-                    .map_err(|_| Refusal::UnsupportedKey)
+                    .map_err(|_| PasskeyRefusal::UnsupportedKey)
             }
             (
                 RegisteredLabel::Assigned(iana::KeyType::OKP),
@@ -137,10 +137,10 @@ impl CredentialKey {
             {
                 let x: [u8; 32] = coordinate(key, iana::OkpKeyParameter::X.to_i64())?
                     .try_into()
-                    .map_err(|_| Refusal::UnsupportedKey)?;
+                    .map_err(|_| PasskeyRefusal::UnsupportedKey)?;
                 ed25519_dalek::VerifyingKey::from_bytes(&x)
                     .map(Self::EdDsa)
-                    .map_err(|_| Refusal::UnsupportedKey)
+                    .map_err(|_| PasskeyRefusal::UnsupportedKey)
             }
             (
                 RegisteredLabel::Assigned(iana::KeyType::RSA),
@@ -151,13 +151,13 @@ impl CredentialKey {
                 MIN_RSA_MODULUS_BITS..=rsa::PublicKey::MAX_SIZE,
             )
             .map(|k| Self::Rs256(rsa::pkcs1v15::VerifyingKey::new(k)))
-            .map_err(|_| Refusal::UnsupportedKey),
-            _ => Err(Refusal::UnsupportedKey),
+            .map_err(|_| PasskeyRefusal::UnsupportedKey),
+            _ => Err(PasskeyRefusal::UnsupportedKey),
         }
     }
 
-    pub fn decode(cose: &[u8]) -> Result<Self, Refusal> {
-        Self::from_cose(&CoseKey::from_slice(cose).map_err(|_| Refusal::UnsupportedKey)?)
+    pub fn decode(cose: &[u8]) -> Result<Self, PasskeyRefusal> {
+        Self::from_cose(&CoseKey::from_slice(cose).map_err(|_| PasskeyRefusal::UnsupportedKey)?)
     }
 
     const fn algorithm(&self) -> iana::Algorithm {
@@ -173,7 +173,7 @@ impl CredentialKey {
         auth_data: &[u8],
         client_data_json: &[u8],
         signature: &[u8],
-    ) -> Result<(), Refusal> {
+    ) -> Result<(), PasskeyRefusal> {
         let mut signed = auth_data.to_vec();
         signed.extend_from_slice(Sha256::digest(client_data_json).as_slice());
         let verified = match self {
@@ -184,7 +184,7 @@ impl CredentialKey {
             Self::Rs256(key) => rsa::pkcs1v15::Signature::try_from(signature)
                 .is_ok_and(|sig| key.verify(&signed, &sig).is_ok()),
         };
-        verified.then_some(()).ok_or(Refusal::BadSignature)
+        verified.then_some(()).ok_or(PasskeyRefusal::BadSignature)
     }
 }
 
@@ -231,25 +231,29 @@ fn fully_consumed(bytes: &[u8], flags: Flags) -> Option<()> {
     rest.is_empty().then_some(())
 }
 
-pub fn client_data(json: &[u8], ty: ClientDataType, expected: Expected<'_>) -> Result<(), Refusal> {
+pub fn client_data(
+    json: &[u8],
+    ty: ClientDataType,
+    expected: Expected<'_>,
+) -> Result<(), PasskeyRefusal> {
     if json.len() > MAX_CLIENT_DATA_JSON {
-        return Err(Refusal::ClientData);
+        return Err(PasskeyRefusal::ClientData);
     }
     let data: CollectedClientData =
-        serde_json::from_slice(json).map_err(|_| Refusal::ClientData)?;
+        serde_json::from_slice(json).map_err(|_| PasskeyRefusal::ClientData)?;
     if data.ty != ty {
-        return Err(Refusal::WrongType);
+        return Err(PasskeyRefusal::WrongType);
     }
-    let sent =
-        utils::encoding::base64url_decode(&data.challenge).map_err(|_| Refusal::WrongChallenge)?;
+    let sent = utils::encoding::base64url_decode(&data.challenge)
+        .map_err(|_| PasskeyRefusal::WrongChallenge)?;
     if !bool::from(sent.as_slice().ct_eq(expected.challenge)) {
-        return Err(Refusal::WrongChallenge);
+        return Err(PasskeyRefusal::WrongChallenge);
     }
     if !expected.rp.origins.contains(&data.origin) {
-        return Err(Refusal::WrongOrigin);
+        return Err(PasskeyRefusal::WrongOrigin);
     }
     if data.cross_origin == Some(true) {
-        return Err(Refusal::CrossOrigin);
+        return Err(PasskeyRefusal::CrossOrigin);
     }
     Ok(())
 }
@@ -276,17 +280,21 @@ pub struct Authenticated {
     pub credential: Option<NewCredential>,
 }
 
-pub fn authenticator_data(bytes: &[u8], rp: &RelyingParty) -> Result<Authenticated, Refusal> {
-    let data = AuthenticatorData::from_slice(bytes).map_err(|_| Refusal::AuthenticatorData)?;
-    fully_consumed(bytes, data.flags).ok_or(Refusal::AuthenticatorData)?;
+pub fn authenticator_data(
+    bytes: &[u8],
+    rp: &RelyingParty,
+) -> Result<Authenticated, PasskeyRefusal> {
+    let data =
+        AuthenticatorData::from_slice(bytes).map_err(|_| PasskeyRefusal::AuthenticatorData)?;
+    fully_consumed(bytes, data.flags).ok_or(PasskeyRefusal::AuthenticatorData)?;
     if data.rp_id_hash() != Sha256::digest(rp.id.as_bytes()).as_slice() {
-        return Err(Refusal::WrongRpId);
+        return Err(PasskeyRefusal::WrongRpId);
     }
     if !data.flags.contains(Flags::UP) {
-        return Err(Refusal::UserNotPresent);
+        return Err(PasskeyRefusal::UserNotPresent);
     }
     if !data.flags.contains(Flags::UV) {
-        return Err(Refusal::UserNotVerified);
+        return Err(PasskeyRefusal::UserNotVerified);
     }
     let backup = match (
         data.flags.contains(Flags::BE),
@@ -295,7 +303,7 @@ pub fn authenticator_data(bytes: &[u8], rp: &RelyingParty) -> Result<Authenticat
         (false, false) => PasskeyBackup::Ineligible,
         (true, false) => PasskeyBackup::Eligible,
         (true, true) => PasskeyBackup::BackedUp,
-        (false, true) => return Err(Refusal::AuthenticatorData),
+        (false, true) => return Err(PasskeyRefusal::AuthenticatorData),
     };
     let credential = data
         .attested_credential_data
@@ -304,7 +312,10 @@ pub fn authenticator_data(bytes: &[u8], rp: &RelyingParty) -> Result<Authenticat
                 aaguid: acd.aaguid.0,
                 id: acd.credential_id().to_vec(),
                 key: CredentialKey::from_cose(&acd.key)?,
-                cose: acd.key.to_vec().map_err(|_| Refusal::UnsupportedKey)?,
+                cose: acd
+                    .key
+                    .to_vec()
+                    .map_err(|_| PasskeyRefusal::UnsupportedKey)?,
             })
         })
         .transpose()?;
@@ -326,25 +337,25 @@ fn packed_self_attestation(
     key: &CredentialKey,
     auth_data: &[u8],
     client_data_json: &[u8],
-) -> Result<(), Refusal> {
+) -> Result<(), PasskeyRefusal> {
     if entry(statement, "x5c").is_some() || entry(statement, "ecdaaKeyId").is_some() {
-        return Err(Refusal::UnsupportedAttestation);
+        return Err(PasskeyRefusal::UnsupportedAttestation);
     }
     let alg = entry(statement, "alg")
         .and_then(Value::as_integer)
         .and_then(|a| i64::try_from(a).ok())
-        .ok_or(Refusal::AttestationObject)?;
+        .ok_or(PasskeyRefusal::AttestationObject)?;
     if alg != key.algorithm().to_i64() {
-        return Err(Refusal::AlgorithmMismatch);
+        return Err(PasskeyRefusal::AlgorithmMismatch);
     }
     let sig = entry(statement, "sig")
         .and_then(Value::as_bytes)
-        .ok_or(Refusal::AttestationObject)?;
+        .ok_or(PasskeyRefusal::AttestationObject)?;
     key.verify(auth_data, client_data_json, sig)
 }
 
 #[derive(Debug, Clone)]
-pub struct Registration {
+pub struct PasskeyRegistration {
     pub authenticated: Authenticated,
     pub credential: NewCredential,
 }
@@ -353,43 +364,43 @@ pub fn register(
     expected: Expected<'_>,
     client_data_json: &[u8],
     attestation_object: &[u8],
-) -> Result<Registration, Refusal> {
+) -> Result<PasskeyRegistration, PasskeyRefusal> {
     client_data(client_data_json, ClientDataType::Create, expected)?;
     if attestation_object.len() > MAX_ATTESTATION_OBJECT {
-        return Err(Refusal::AttestationObject);
+        return Err(PasskeyRefusal::AttestationObject);
     }
-    let object = whole_item(attestation_object).ok_or(Refusal::AttestationObject)?;
-    let object = object.as_map().ok_or(Refusal::AttestationObject)?;
+    let object = whole_item(attestation_object).ok_or(PasskeyRefusal::AttestationObject)?;
+    let object = object.as_map().ok_or(PasskeyRefusal::AttestationObject)?;
     let fmt = entry(object, "fmt")
         .and_then(Value::as_text)
-        .ok_or(Refusal::AttestationObject)?;
+        .ok_or(PasskeyRefusal::AttestationObject)?;
     let auth_data = entry(object, "authData")
         .and_then(Value::as_bytes)
-        .ok_or(Refusal::AttestationObject)?;
+        .ok_or(PasskeyRefusal::AttestationObject)?;
     let statement = entry(object, "attStmt")
         .and_then(Value::as_map)
-        .ok_or(Refusal::AttestationObject)?;
+        .ok_or(PasskeyRefusal::AttestationObject)?;
     let mut authenticated = authenticator_data(auth_data, expected.rp)?;
     let credential = authenticated
         .credential
         .take()
-        .ok_or(Refusal::NoCredential)?;
+        .ok_or(PasskeyRefusal::NoCredential)?;
     match fmt {
         "none" if statement.is_empty() => {}
         "packed" => {
             packed_self_attestation(statement, &credential.key, auth_data, client_data_json)?;
         }
-        _ => return Err(Refusal::UnsupportedAttestation),
+        _ => return Err(PasskeyRefusal::UnsupportedAttestation),
     }
-    Ok(Registration {
+    Ok(PasskeyRegistration {
         authenticated,
         credential,
     })
 }
 
-pub const fn sign_count(stored: u32, new: u32) -> Result<(), Refusal> {
+pub const fn sign_count(stored: u32, new: u32) -> Result<(), PasskeyRefusal> {
     if (stored != 0 || new != 0) && new <= stored {
-        return Err(Refusal::CounterRollback);
+        return Err(PasskeyRefusal::CounterRollback);
     }
     Ok(())
 }
@@ -406,11 +417,11 @@ pub fn assert(
     key: &CredentialKey,
     stored_count: u32,
     assertion: Assertion<'_>,
-) -> Result<Authenticated, Refusal> {
+) -> Result<Authenticated, PasskeyRefusal> {
     client_data(assertion.client_data_json, ClientDataType::Get, expected)?;
     let authenticated = authenticator_data(assertion.authenticator_data, expected.rp)?;
     if authenticated.credential.is_some() {
-        return Err(Refusal::AuthenticatorData);
+        return Err(PasskeyRefusal::AuthenticatorData);
     }
     key.verify(
         assertion.authenticator_data,

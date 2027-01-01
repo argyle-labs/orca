@@ -18,7 +18,6 @@ Errors go to stderr with a non-zero exit code.
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
 | `-o, --output` | `table \| json` | no | `table` | How to print the reply. |
-| `--peer` | `HOSTNAME` | no |  | Run this command on a remote peer over the mesh. Any tool that isn't marked local-only can be peer-dispatched; the peer enforces the same role checks as a local call. |
 | `-h, --help` | `flag` | no |  | Print help (see more with '--help') |
 | `-V, --version` | `flag` | no |  | Print version |
 
@@ -43,6 +42,7 @@ Errors go to stderr with a non-zero exit code.
 | [`orca install`](install.md) | Install orca on this host: binary, PKI, agent hosts and the daemon supervisor |
 | [`orca mcp-serve`](mcp-serve.md) | Start the MCP stdio server exposing orca tools to MCP clients |
 | [`orca mesh`](mesh.md) | Mesh networking — bootstrap, pairing, trust, peer management |
+| [`orca meshes`](meshes.md) | Manage meshes |
 | [`orca models`](models.md) | Manage models |
 | [`orca networks`](networks.md) | Manage networks |
 | [`orca openapi`](openapi.md) | Print orca's OpenAPI 3 spec to stdout as raw JSON, with no envelope |

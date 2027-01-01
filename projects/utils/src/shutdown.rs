@@ -26,15 +26,15 @@ pub fn is_shutting_down() -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[must_use]
-pub enum Wake {
+pub enum ShutdownWake {
     Elapsed,
     Shutdown,
 }
 
-pub async fn sleep_or_shutdown(d: Duration) -> Wake {
+pub async fn sleep_or_shutdown(d: Duration) -> ShutdownWake {
     tokio::select! {
-        () = tokio::time::sleep(d) => Wake::Elapsed,
-        () = token().cancelled() => Wake::Shutdown,
+        () = tokio::time::sleep(d) => ShutdownWake::Elapsed,
+        () = token().cancelled() => ShutdownWake::Shutdown,
     }
 }
 

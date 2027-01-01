@@ -7,7 +7,7 @@ use crate::spec::{SpecNode, SpecSchema, SpecType};
 const COMPONENT_PREFIXES: [&str; 2] = ["#/components/schemas/", "#/$defs/"];
 const MAX_REF_HOPS: usize = 8;
 
-pub(crate) struct Field {
+pub(crate) struct SchemaField {
     pub(crate) name: String,
     pub(crate) kind: String,
     pub(crate) required: bool,
@@ -185,7 +185,12 @@ impl<'a> Schemas<'a> {
         text
     }
 
-    fn collect(&self, node: &SpecNode, all_required: bool, fields: &mut BTreeMap<String, Field>) {
+    fn collect(
+        &self,
+        node: &SpecNode,
+        all_required: bool,
+        fields: &mut BTreeMap<String, SchemaField>,
+    ) {
         let Some(schema) = self.resolve(node) else {
             return;
         };
@@ -196,7 +201,7 @@ impl<'a> Schemas<'a> {
             .map(String::as_str)
             .collect();
         for (name, field) in schema.properties.iter().flatten() {
-            fields.entry(name.clone()).or_insert_with(|| Field {
+            fields.entry(name.clone()).or_insert_with(|| SchemaField {
                 name: name.clone(),
                 kind: Self::type_name(field),
                 required: all_required && required.contains(name.as_str()),
@@ -212,7 +217,7 @@ impl<'a> Schemas<'a> {
     }
 
     #[must_use]
-    pub(crate) fn fields(&self, node: &SpecNode) -> Vec<Field> {
+    pub(crate) fn fields(&self, node: &SpecNode) -> Vec<SchemaField> {
         let mut fields = BTreeMap::new();
         self.collect(node, true, &mut fields);
         fields.into_values().collect()

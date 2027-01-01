@@ -8,10 +8,10 @@ use contract::resource::{
 use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
 
-use super::invite::{self, Handshake, ISSUED};
+use super::invite::{self, FederationHandshake, ISSUED};
 use super::link::{Link, LinkState};
-use super::scope::{DEFAULT_SCOPES, Scope, parse_scope};
-use super::wire::{self, Frame};
+use super::scope::{DEFAULT_SCOPES, GrantScope, parse_scope};
+use super::wire::{self, FederationFrame};
 use super::{registry, rows};
 
 #[orca::object(
@@ -51,9 +51,9 @@ pub struct MeshView {
     pub link_id: Option<String>,
     pub ca_fp: String,
     #[orca(description = "What the other mesh may do here.")]
-    pub granted: Vec<Scope>,
+    pub granted: Vec<GrantScope>,
     #[orca(description = "What this mesh may do on the other mesh.")]
-    pub received: Vec<Scope>,
+    pub received: Vec<GrantScope>,
 }
 
 #[orca::object(args, no_default, description = "Address a mesh by its id.")]
@@ -90,7 +90,7 @@ pub struct MeshLinkChanges {
         optional,
         description = "Repeatable `verb:resource`, e.g. `read:workloads`."
     )]
-    pub granted: Option<Vec<Scope>>,
+    pub granted: Option<Vec<GrantScope>>,
 }
 
 #[orca::object(
@@ -128,7 +128,7 @@ pub struct InviteToken {
 pub struct GrantView {
     pub grantor: String,
     pub grantee: String,
-    pub scopes: Vec<Scope>,
+    pub scopes: Vec<GrantScope>,
     pub issued_at: i64,
 }
 
@@ -187,7 +187,7 @@ fn find(id: &str) -> Result<MeshView> {
     })
 }
 
-fn link_of(reg: &registry::Registry, mesh_id: &str) -> Result<String> {
+fn link_of(reg: &registry::FederationRegistry, mesh_id: &str) -> Result<String> {
     reg.by_mesh(mesh_id).map(|l| l.id.clone()).ok_or_else(|| {
         OrcaError::not_found(format!("no live link to mesh `{mesh_id}`"))
             .with_code("meshes.not_found")
@@ -195,7 +195,7 @@ fn link_of(reg: &registry::Registry, mesh_id: &str) -> Result<String> {
     })
 }
 
-fn approved_or_default(link: &Link) -> Vec<Scope> {
+fn approved_or_default(link: &Link) -> Vec<GrantScope> {
     if link.outbound.is_some() {
         link.granted().to_vec()
     } else {
@@ -208,11 +208,11 @@ fn planned<T>(tool: &str, id: &str, summary: String) -> Mutation<T> {
 }
 
 fn sign_and_send(
-    reg: &mut registry::Registry,
+    reg: &mut registry::FederationRegistry,
     conn: &rusqlite::Connection,
     mesh_id: &str,
-    scopes: Vec<Scope>,
-) -> Result<(super::link::TrustAnchor, Frame)> {
+    scopes: Vec<GrantScope>,
+) -> Result<(super::link::TrustAnchor, FederationFrame)> {
     super::scope::ensure_watchable(&scopes)?;
     let key = super::signing_key()?;
     let link = reg.get_mut(&link_of(reg, mesh_id)?)?;
@@ -222,7 +222,7 @@ fn sign_and_send(
         .outbound
         .clone()
         .ok_or_else(|| anyhow::anyhow!("the grant was not signed"))?;
-    Ok((link.remote.clone(), Frame::Grant(Box::new(grant))))
+    Ok((link.remote.clone(), FederationFrame::Grant(Box::new(grant))))
 }
 
 impl Watchable for MeshView {
@@ -262,7 +262,7 @@ impl Resource for MeshView {
             let own = super::local_anchor(Vec::new())?;
             anyhow::ensure!(own.mesh_id != mesh_id, "a mesh cannot link to itself");
             let link = Link::new(utils::id::new(), own.mesh_id.clone(), invite.anchor.clone());
-            let handshake = Handshake {
+            let handshake = FederationHandshake {
                 link_id: link.id.clone(),
                 nonce: invite.nonce,
                 anchor: own,
@@ -279,7 +279,11 @@ impl Resource for MeshView {
                 reg.insert(link.clone());
                 Ok(())
             })?;
-            wire::send(&invite.anchor, Frame::Handshake(Box::new(handshake))).await?;
+            wire::send(
+                &invite.anchor,
+                FederationFrame::Handshake(Box::new(handshake)),
+            )
+            .await?;
             Ok(Mutation::Applied {
                 value: find(&mesh_id)?,
             })
@@ -337,7 +341,7 @@ impl Resource for MeshView {
                 Ok((link.remote.clone(), link.id.clone()))
             })?;
             super::fill::forget(&key.id);
-            if let Err(e) = wire::send(&to, Frame::Revoke { link_id }).await {
+            if let Err(e) = wire::send(&to, FederationFrame::Revoke { link_id }).await {
                 tracing::warn!(mesh = %key.id, error = %e, "the other mesh was not told of the revocation");
             }
             Ok(Mutation::Applied { value: current })

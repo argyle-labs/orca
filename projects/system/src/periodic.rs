@@ -4,7 +4,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 use tracing::debug;
 use utils::BoxFuture;
-use utils::shutdown::{Wake, sleep_or_shutdown};
+use utils::shutdown::{ShutdownWake, sleep_or_shutdown};
 
 pub use utils::shutdown::{shutdown, token as shutdown_token};
 
@@ -96,14 +96,14 @@ pub fn spawn_stateful<S: Send + 'static>(
     };
     tokio::spawn(key.scope(async move {
         if !spec.initial_delay.is_zero()
-            && sleep_or_shutdown(spec.initial_delay).await == Wake::Shutdown
+            && sleep_or_shutdown(spec.initial_delay).await == ShutdownWake::Shutdown
         {
             return;
         }
         let mut previous = None;
         loop {
             previous = Some(run_one(spec, tick(&mut state), previous).await);
-            if sleep_or_shutdown(spec.interval).await == Wake::Shutdown {
+            if sleep_or_shutdown(spec.interval).await == ShutdownWake::Shutdown {
                 return;
             }
         }

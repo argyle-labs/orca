@@ -141,7 +141,7 @@ REST: `GET /v1/users` (`users_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_UserSortKey or null` | no |  |
 
-### Output (`Page8`)
+### Output (`Page_for_OrcaUser`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -160,13 +160,13 @@ REST: `POST /v1/users/{id}/passkeys` (`users_passkeys_create`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one. One of: `register`, `delete`. |
+| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one; `confirm` clears a `suspect` passkey after a step-up. One of: `register`, `delete`, `confirm`. |
 | `ceremony` | `string or null` | no | The ceremony `begin` returned; `finish` only. |
 | `credential` | `PasskeyCredential or null` | no | The browser's reply; `finish` only. |
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string (uuid)` | yes |  |
 | `name` | `string or null` | no | At most 64 characters; `register` `begin` only. |
-| `passkeyId` | `string or null` | no | The passkey to delete. |
+| `passkeyId` | `string or null` | no | The passkey to delete or confirm. |
 | `phase` | `PasskeyPhase or null` | no | `register` only. One of: `begin`, `finish`. |
 
 ### Output (`Mutation_for_PasskeyChange`)
@@ -191,7 +191,7 @@ REST: `GET /v1/users/{id}/passkeys` (`users_passkeys_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page7`)
+### Output (`Page_for_UserPasskey`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

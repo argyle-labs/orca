@@ -143,7 +143,7 @@ REST: `GET /v1/accounts/{id}/holders` (`accounts_holders_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page3`)
+### Output (`Page_for_AccountHolder`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -168,7 +168,7 @@ REST: `GET /v1/accounts` (`accounts_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_AccountSortKey or null` | no |  |
 
-### Output (`Page5`)
+### Output (`Page_for_Account`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -259,7 +259,7 @@ REST: `GET /v1/accounts/{id}/rotations` (`accounts_rotations_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page4`)
+### Output (`Page_for_Rotation`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

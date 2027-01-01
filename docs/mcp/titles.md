@@ -37,6 +37,7 @@ REST: `POST /v1/titles` (`titles_create`)
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `externalIds` | `ExternalId[]` | no | Repeatable: `--external-id <source>:<id>`, e.g. `tvdb:121361`. |
 | `mediaType` | `MediaType` | yes | The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`). One of: `movies`, `tv`, `music`, `podcasts`, `audiobooks`, `ebooks`, `comics`. |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `prefer` | `string[]` | no | Preferred quality or format, best first. |
 | `reject` | `string[]` | no | A quality or format never to grab. |
 | `searchNow` | `boolean` | no | Search now instead of only monitoring. |
@@ -62,6 +63,7 @@ REST: `DELETE /v1/titles/{id}` (`titles_delete`)
 |---|---|---|---|
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string (uuid)` | yes |  |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 
 ### Output (`Mutation_for_TitleItem`)
 
@@ -114,15 +116,16 @@ REST: `GET /v1/titles` (`titles_list`)
 | `cursor` | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `filter` | `TitleFilter` | no | The resource's typed filter. |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+| `mesh` | `string or null` | no | Only rows whose home is this mesh. |
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_TitleSortKey or null` | no |  |
 
-### Output (`Page27`)
+### Output (`Page_for_Tagged_for_TitleItem`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
-| `items` | `TitleItem[]` | yes | Rows for this page (already limited to the effective page size). |
+| `items` | `Tagged_for_TitleItem[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
@@ -141,6 +144,7 @@ REST: `PATCH /v1/titles/{id}` (`titles_patch`)
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string (uuid)` | yes |  |
 | `import` | `string or null` | no | Import the title's completed downloads. A token already run changes nothing. |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `metadata` | `MetadataField[]` | no | Metadata to set, e.g. `--field series_index=2`; each server maps the keys onto its own fields. |
 | `prefer` | `string[]` | no | With `wanted: true`: preferred quality or format. |
 | `reject` | `string[]` | no | With `wanted: true`: a quality or format never to grab. |

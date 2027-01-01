@@ -167,13 +167,6 @@ mod tests {
         let _ = count;
     }
 
-    #[test]
-    fn build_root_adds_global_peer_flag_even_with_empty_inventory() {
-        let cmd = build_root(Command::new("orca"));
-        let m = cmd.try_get_matches_from(["orca", "--peer", "host-e"]);
-        assert!(m.is_ok(), "global --peer must parse: {m:?}");
-    }
-
     #[tokio::test]
     async fn try_dispatch_returns_none_for_unregistered_domain() {
         let cmd = Command::new("orca").subcommand(
@@ -337,12 +330,6 @@ mod tests {
         let cfg = Arc::new(contract::config::Config::sandboxed());
         let ctx = ToolCtx::new(cfg);
         assert!(exec_remote::<T2>("h", A, &ctx).await.is_err());
-    }
-
-    #[test]
-    fn build_root_adds_global_peer_to_nested_subcommands() {
-        let cmd = build_root(Command::new("orca"));
-        assert!(cmd.try_get_matches_from(["orca", "--peer", "h"]).is_ok());
     }
 
     #[test]

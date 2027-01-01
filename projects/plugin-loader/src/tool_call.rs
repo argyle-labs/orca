@@ -687,16 +687,14 @@ mod tests {
     #[test]
     fn remote_routing_is_refused() {
         install_roles();
-        let id = "00000000-0000-7000-8000-000000000001";
-        for args in [json!({ "systemId": id }), json!({ "peer": id })] {
-            let err = refusal!(prepare(
-                call("tcall.detail", &args),
-                "mylar3",
-                Some(&executing()),
-                ctx(),
-            ));
-            assert!(err.contains("remote routing"), "{err}");
-        }
+        let args = json!({ "systemId": "00000000-0000-7000-8000-000000000001" });
+        let err = refusal!(prepare(
+            call("tcall.detail", &args),
+            "mylar3",
+            Some(&executing()),
+            ctx(),
+        ));
+        assert!(err.contains("remote routing"), "{err}");
     }
 
     #[test]
