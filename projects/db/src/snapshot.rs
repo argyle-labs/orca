@@ -6,7 +6,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-const BACKUP_BUSY_DEADLINE: Duration = Duration::from_secs(3);
+pub(crate) const BACKUP_BUSY_DEADLINE: Duration = Duration::from_secs(3);
 
 const BACKUP_BUSY_RETRY: Duration = Duration::from_millis(25);
 
@@ -55,9 +55,16 @@ pub fn classify(path: &Path) -> Result<DbFile> {
     Ok(DbFile::Other)
 }
 
-fn copy_pages(from: &Connection, to: &mut Connection, deadline: Duration) -> Result<()> {
+pub(crate) fn copy_pages(from: &Connection, to: &mut Connection, deadline: Duration) -> Result<()> {
     from.busy_timeout(Duration::ZERO)?;
     to.busy_timeout(Duration::ZERO)?;
+    let copied = step_pages(from, to, deadline);
+    from.busy_timeout(crate::BUSY_TIMEOUT)?;
+    to.busy_timeout(crate::BUSY_TIMEOUT)?;
+    copied
+}
+
+fn step_pages(from: &Connection, to: &mut Connection, deadline: Duration) -> Result<()> {
     let backup = Backup::new(from, to)?;
     let started = Instant::now();
     loop {

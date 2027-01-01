@@ -9,7 +9,6 @@ pub enum VerifyOutcome {
 }
 
 pub fn verify_credentials(
-    conn: &db::Conn,
     ip: &str,
     username: &str,
     password: &str,
@@ -18,7 +17,7 @@ pub fn verify_credentials(
         return Ok(VerifyOutcome::Throttled { retry_after_secs });
     }
 
-    let Some(row) = users::find_auth_by_username(conn, username)? else {
+    let Some(row) = users::find_auth_by_username(username)? else {
         throttle::record_failure(ip, username);
         return Ok(VerifyOutcome::Invalid);
     };

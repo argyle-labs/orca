@@ -167,6 +167,15 @@ fn parse_replicate_list(list: &syn::MetaList) -> syn::Result<ReplicateAttr> {
     builder.build()
 }
 
+pub fn serde_attrs(list: &syn::MetaList) -> syn::Result<Vec<syn::Attribute>> {
+    let crate_path = parse_replicate_list(list)?.crate_path;
+    let serde = quote!(#crate_path::serde).to_string().replace(' ', "");
+    Ok(vec![
+        syn::parse_quote!(#[derive(#crate_path::serde::Serialize, #crate_path::serde::Deserialize)]),
+        syn::parse_quote!(#[serde(crate = #serde)]),
+    ])
+}
+
 fn named_fields(input: &DeriveInput) -> syn::Result<&Punctuated<Field, Token![,]>> {
     let ty = &input.ident;
     match &input.data {

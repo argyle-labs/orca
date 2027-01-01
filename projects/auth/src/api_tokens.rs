@@ -128,21 +128,24 @@ fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<ApiToken> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use db::testing::test_conn;
+    use db::testing::test_db;
 
-    fn insert_user(conn: &Connection, id: &str) {
-        conn.execute(
-            "INSERT INTO users (id, username, username_lower, password_hash, role, created_at, password_updated_at, updated_at)
-             VALUES (?1, ?1, ?1, 'h', 'admin', 't', 't', 't')",
-            params![id],
-        )
+    fn insert_user(id: &str) {
+        identities::users::insert(&identities::users::NewUser {
+            id,
+            username: id,
+            password_hash: "h",
+            role: identities::users::UserRole::Admin,
+            now: "t",
+        })
         .unwrap();
     }
 
     #[test]
     fn insert_lookup_revoke_roundtrip() {
-        let conn = test_conn().unwrap();
-        insert_user(&conn, "u_alice");
+        let db = test_db().unwrap();
+        let conn = db.conn().unwrap();
+        insert_user("u_alice");
         let row = insert(
             &conn,
             &NewApiToken {
@@ -182,7 +185,8 @@ mod tests {
 
     #[test]
     fn unique_name_and_hash() {
-        let conn = test_conn().unwrap();
+        let db = test_db().unwrap();
+        let conn = db.conn().unwrap();
         insert(
             &conn,
             &NewApiToken {
@@ -233,8 +237,9 @@ mod tests {
 
     #[test]
     fn token_of_a_deleted_user_no_longer_resolves() {
-        let conn = test_conn().unwrap();
-        insert_user(&conn, "u_bob");
+        let db = test_db().unwrap();
+        let conn = db.conn().unwrap();
+        insert_user("u_bob");
         insert(
             &conn,
             &NewApiToken {
@@ -264,8 +269,7 @@ mod tests {
         )
         .unwrap();
         assert!(find_by_hash(&conn, "h1").unwrap().is_some());
-        conn.execute("DELETE FROM users WHERE id = 'u_bob'", [])
-            .unwrap();
+        assert!(identities::users::delete_by_id("u_bob").unwrap());
         assert!(find_by_hash(&conn, "h1").unwrap().is_none());
         assert!(find_by_hash(&conn, "h2").unwrap().is_some());
     }

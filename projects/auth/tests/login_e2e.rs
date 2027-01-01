@@ -28,20 +28,16 @@ fn fixture_home() -> anyhow::Result<Fixture> {
 }
 
 fn seed_admin(username: &str, password: &str) -> anyhow::Result<String> {
-    let conn = db::open_default()?;
     let hash = auth::password::hash_password(password)?;
     let now = utils::time::now_rfc3339();
     let id = utils::id::new();
-    identities::users::insert(
-        &conn,
-        &identities::users::NewUser {
-            id: &id,
-            username,
-            password_hash: &hash,
-            role: "admin",
-            now: &now,
-        },
-    )?;
+    identities::users::insert(&identities::users::NewUser {
+        id: &id,
+        username,
+        password_hash: &hash,
+        role: identities::users::UserRole::Admin,
+        now: &now,
+    })?;
     Ok(id)
 }
 
@@ -102,8 +98,7 @@ async fn login_then_logout_roundtrips() {
     }
 
     let sid = std::fs::read_to_string(&path).unwrap();
-    let conn = db::open_default().unwrap();
-    let row = auth::sessions::find_active(&conn, sid.trim())
+    let row = auth::sessions::find_active(sid.trim())
         .unwrap()
         .expect("session row");
     assert_eq!(row.user_id, uid);
@@ -112,9 +107,7 @@ async fn login_then_logout_roundtrips() {
     assert_eq!(out.user_id, uid, "logout returns the revoked session");
     assert!(!path.exists(), "session file should be removed");
     assert!(
-        auth::sessions::find_active(&conn, sid.trim())
-            .unwrap()
-            .is_none(),
+        auth::sessions::find_active(sid.trim()).unwrap().is_none(),
         "session row should be revoked"
     );
 }
@@ -155,13 +148,12 @@ async fn second_login_revokes_prior_session() {
     let sid2 = std::fs::read_to_string(&path).unwrap().trim().to_owned();
     assert_ne!(sid1, sid2, "second login mints a fresh sid");
 
-    let conn = db::open_default().unwrap();
     assert!(
-        auth::sessions::find_active(&conn, &sid1).unwrap().is_none(),
+        auth::sessions::find_active(&sid1).unwrap().is_none(),
         "prior session must be revoked"
     );
     assert!(
-        auth::sessions::find_active(&conn, &sid2).unwrap().is_some(),
+        auth::sessions::find_active(&sid2).unwrap().is_some(),
         "new session must be active"
     );
 }

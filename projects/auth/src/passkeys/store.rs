@@ -1,7 +1,8 @@
 use anyhow::Result;
 use contract::OrcaError;
-use db::table::Table;
-use rusqlite::{Connection, OptionalExtension, params};
+use db::table::{Table, Tx};
+use identities::users::UserRow;
+use rusqlite::Connection;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
@@ -10,22 +11,24 @@ const CEREMONY_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_OPEN_CEREMONIES: usize = 1024;
 
 #[orca::object(
-    no_schema,
-    eq,
-    verbatim,
-    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at", sealed_fields = "suspect", max = "sign_count", peer_writable = "name,sign_count,backup,last_used_at", verify = owner_is_a_local_user)
+    table = "user_passkeys",
+    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at", sealed_fields = "suspect", max = "sign_count", peer_writable = "name,sign_count,backup,last_used_at", verify = owner_is_a_local_user),
+    index(name = "user_passkeys_user", columns = ["user_id"])
 )]
-#[derive(orca::SqlRow)]
-#[sql(table = "user_passkeys", key = "id")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredPasskey {
+    #[orca(key)]
     pub id: String,
     pub user_id: String,
     pub user_handle: String,
     pub rp_id: String,
     pub name: String,
     pub public_key: String,
+    #[orca(default = 0)]
     pub sign_count: i64,
+    #[orca(default = "ineligible")]
     pub backup: super::verify::PasskeyBackup,
+    #[orca(default = false)]
     pub suspect: bool,
     pub aaguid: String,
     pub created_at: String,
@@ -39,13 +42,9 @@ pub struct StoredPasskey {
 type Passkeys = Table<StoredPasskey>;
 
 fn owner_is_a_local_user(conn: &Connection, row: &StoredPasskey) -> bool {
-    conn.query_row(
-        "SELECT 1 FROM users WHERE id = ?1",
-        params![row.user_id],
-        |_| Ok(()),
-    )
-    .optional()
-    .is_ok_and(|found| found.is_some())
+    Tx::from(conn)
+        .get::<UserRow, _>(&row.user_id)
+        .is_ok_and(|found| found.is_some())
 }
 
 #[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
@@ -187,18 +186,8 @@ pub fn delete(id: &str) -> Result<bool> {
 }
 
 pub fn user_handle(user_id: &str) -> Result<Vec<u8>> {
-    let user_id = user_id.to_owned();
-    db::pool::Db::process()
-        .read(move |conn| {
-            Ok(conn
-                .query_row(
-                    "SELECT user_handle FROM users WHERE id = ?1",
-                    params![user_id],
-                    |r| r.get::<_, Option<Vec<u8>>>(0),
-                )
-                .optional()?
-                .flatten())
-        })?
+    Table::<UserRow>::get(&user_id)?
+        .and_then(|user| user.user_handle)
         .ok_or_else(|| OrcaError::not_found("no such user").into())
 }
 

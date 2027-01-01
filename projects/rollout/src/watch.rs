@@ -306,13 +306,14 @@ pub(crate) fn current_authority()
     else {
         return Ok(None);
     };
-    let user = db::pool::Db::process()
-        .read(|conn| identities::users::find_by_id(conn, &applied.actor.user_id))
-        .map_err(|e| format!("{e:#}"))?;
+    let user =
+        identities::users::find_by_id(&applied.actor.user_id).map_err(|e| format!("{e:#}"))?;
     authorize(&Authority {
         controller: applied.policy.document().controller.clone(),
         local: system::host_identity::try_machine_id().map(str::to_owned),
-        user: user.as_ref().map(|u| (u.username.clone(), u.role.clone())),
+        user: user
+            .as_ref()
+            .map(|u| (u.username.clone(), u.role.as_str().to_owned())),
     })?;
     let Some(user) = user else {
         return Ok(None);
@@ -322,7 +323,7 @@ pub(crate) fn current_authority()
         contract::CallerIdentity {
             user_id: user.id,
             username: user.username,
-            role: user.role,
+            role: user.role.as_str().to_owned(),
             can_mutate: true,
         },
     )))

@@ -3916,6 +3916,7 @@ dependencies = [
  "orca-dev",
  "orca-dispatch",
  "orca-files",
+ "orca-identities",
  "orca-inventory",
  "orca-mcp",
  "orca-mesh",
@@ -4465,6 +4466,7 @@ dependencies = [
  "orca-contract",
  "orca-db",
  "orca-utils",
+ "serde_json",
  "tempfile",
  "tokio",
 ]

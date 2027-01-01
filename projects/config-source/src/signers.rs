@@ -49,7 +49,7 @@ pub fn bind(conn: &Connection, principal: &str, user_id: &str, by: &str) -> Resu
     ensure_principal(principal)?;
     anyhow::ensure!(utils::id::is_uuidv7(user_id), "userId must be a UUIDv7");
     anyhow::ensure!(
-        identities::users::find_by_id(conn, user_id)?.is_some(),
+        identities::users::find_by_id(user_id)?.is_some(),
         "no orca user has id {user_id}"
     );
     let previous = get(conn, principal)?.map(|b| b.user_id);
@@ -135,5 +135,5 @@ pub fn user_for(conn: &Connection, principal: &str) -> Result<Option<identities:
     let Some(binding) = get(conn, principal)? else {
         return Ok(None);
     };
-    identities::users::find_by_id(conn, &binding.user_id)
+    identities::users::find_by_id(&binding.user_id)
 }

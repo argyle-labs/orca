@@ -61,11 +61,11 @@ fn job_caller(row: &db::config_store::ConfigRow) -> Result<contract::CallerIdent
         "schedule job '{job}' is a custody tool saved over the mesh without a CA proof; re-save \
          it locally"
     );
-    let user = identities::users::find_by_id(&conn, &owner.user_id)?
+    let user = identities::users::find_by_id(&owner.user_id)?
         .with_context(|| format!("schedule owner '{}' no longer exists", owner.user_id))?;
     let rank = dispatch::tool_roles::role_rank;
-    let role = if rank(&user.role) < rank(&owner.role) {
-        user.role
+    let role = if rank(user.role.as_str()) < rank(&owner.role) {
+        user.role.as_str().to_owned()
     } else {
         owner.role
     };
@@ -258,16 +258,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("sched.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-ann",
-                    username: "ann",
-                    password_hash: "x",
-                    role: "member",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
+            identities::users::insert(&identities::users::NewUser {
+                id: "u-ann",
+                username: "ann",
+                password_hash: "x",
+                role: identities::users::UserRole::Member,
+                now: "2026-01-01T00:00:00Z",
+            })
             .unwrap();
             let json = r#"{"job":"x.y","cron":"@hourly"}"#;
 
@@ -308,8 +305,7 @@ mod tests {
                     .contains("no local owner")
             );
 
-            conn.execute("DELETE FROM users WHERE id = 'u-ann'", [])
-                .unwrap();
+            assert!(identities::users::delete_by_id("u-ann").unwrap());
             assert!(job_caller(&saved(&conn, json, "admin")).is_err());
         });
     }
@@ -319,16 +315,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("sched.db"), || {
             let conn = db::open_default().unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-ann",
-                    username: "ann",
-                    password_hash: "x",
-                    role: "admin",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
+            identities::users::insert(&identities::users::NewUser {
+                id: "u-ann",
+                username: "ann",
+                password_hash: "x",
+                role: identities::users::UserRole::Admin,
+                now: "2026-01-01T00:00:00Z",
+            })
             .unwrap();
             saved(&conn, r#"{"job":"x.y","cron":"@hourly"}"#, "admin");
             conn.execute(

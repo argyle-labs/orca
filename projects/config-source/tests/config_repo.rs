@@ -35,6 +35,7 @@ struct Harness {
     repo: ConfigRepo,
     env: Vec<(OsString, OsString)>,
     conn: Connection,
+    _db: db::testing::TestDb,
 }
 
 fn child_env() -> Vec<(OsString, OsString)> {
@@ -122,8 +123,8 @@ impl Harness {
             known_hosts: None,
             require_signed: false,
         };
-        db::set_thread_db_path(Some(&dir.path().join("orca.db").to_string_lossy()));
-        let conn = db::open_default()?;
+        let test_db = db::testing::test_db()?;
+        let conn = test_db.conn()?;
         ::settings::set(::settings::LOCAL_SYSTEM_ID, LOCAL)?;
         db::config_store::register_schema(
             &conn,
@@ -149,6 +150,7 @@ impl Harness {
             repo,
             env,
             conn,
+            _db: test_db,
         })
     }
 
@@ -268,16 +270,13 @@ impl Harness {
     }
 
     fn bind_super_admin(&self) -> anyhow::Result<()> {
-        identities::users::insert(
-            &self.conn,
-            &identities::users::NewUser {
-                id: SUPER_ADMIN_ID,
-                username: "user-1",
-                password_hash: "!",
-                role: "super-admin",
-                now: "2026-12-23T00:00:00Z",
-            },
-        )?;
+        identities::users::insert(&identities::users::NewUser {
+            id: SUPER_ADMIN_ID,
+            username: "user-1",
+            password_hash: "!",
+            role: identities::users::UserRole::SuperAdmin,
+            now: "2026-12-23T00:00:00Z",
+        })?;
         config_source::signers::bind(&self.conn, SIGNER, SUPER_ADMIN_ID, "test")?;
         Ok(())
     }

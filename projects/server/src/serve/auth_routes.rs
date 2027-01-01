@@ -288,20 +288,17 @@ mod tests {
         ConnectInfo(SocketAddr::from(([203, 0, 113, 9], 40000)))
     }
 
-    fn seed_user(conn: &db::Conn, username: &str, password: &str, role: &str) -> String {
+    fn seed_user(username: &str, password: &str, role: &str) -> String {
         let hash = auth::password::hash_password(password).expect("hash");
         let id = utils::id::new();
         let now = utils::time::now_rfc3339();
-        identities::users::insert(
-            conn,
-            &identities::users::NewUser {
-                id: &id,
-                username,
-                password_hash: &hash,
-                role,
-                now: &now,
-            },
-        )
+        identities::users::insert(&identities::users::NewUser {
+            id: &id,
+            username,
+            password_hash: &hash,
+            role: identities::users::UserRole::parse(role).unwrap(),
+            now: &now,
+        })
         .expect("insert user");
         id
     }
@@ -386,8 +383,7 @@ mod tests {
         let db_path = scratch_db_path("signin-consent");
         let cleanup = db_path.clone();
         let (allowed, denied, exchanged) = db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            let user = seed_user(&conn, "carol", "password1", "member");
+            let user = seed_user("carol", "password1", "member");
             let csrf = consent_csrf(&user).await;
             let denied = native_signin_decide(decide_request(
                 &decision(&csrf, "deny"),
@@ -437,8 +433,7 @@ mod tests {
         let db_path = scratch_db_path("signin-consent-refuse");
         let cleanup = db_path.clone();
         db::with_db_path(db_path, async move {
-            let conn = db::open_default().unwrap();
-            let user = seed_user(&conn, "carol", "password1", "member");
+            let user = seed_user("carol", "password1", "member");
             let csrf = consent_csrf(&user).await;
             let refused = |form: String, site: Option<&'static str>, who: Option<String>| async move {
                 native_signin_decide(decide_request(&form, site, who.as_deref()))

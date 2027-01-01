@@ -68,8 +68,7 @@ fn host_operator_under(orca_home: &std::path::Path) -> Option<contract::CallerId
     if sid.is_empty() {
         return None;
     }
-    let conn = db::open_default().ok()?;
-    let row = auth::sessions::find_active(&conn, sid).ok().flatten()?;
+    let row = auth::sessions::find_active(sid).ok().flatten()?;
     let now = utils::time::now();
     let exp_parsed = utils::time::Timestamp::parse_rfc3339(&row.expires_at).ok()?;
     if exp_parsed <= now {
@@ -78,11 +77,11 @@ fn host_operator_under(orca_home: &std::path::Path) -> Option<contract::CallerId
     let new_exp = now.plus(std::time::Duration::from_secs(
         ::auth::auth::CLI_SESSION_TTL_SECS,
     ));
-    auth::sessions::touch(&conn, sid, &now.to_rfc3339(), &new_exp.to_rfc3339()).ok();
+    auth::sessions::touch(sid, &now.to_rfc3339(), &new_exp.to_rfc3339()).ok();
     Some(contract::CallerIdentity {
         user_id: row.user_id,
         username: row.username,
-        role: row.role,
+        role: row.role.as_str().to_owned(),
         can_mutate: row.can_mutate,
     })
 }
@@ -942,6 +941,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("mk tmp home");
         let conn = db::open_unencrypted(&dir.join("orca.db")).expect("open isolated db");
+        db::set_thread_db_path(dir.join("orca.db").to_str());
         (conn, dir)
     }
 
@@ -950,30 +950,27 @@ mod tests {
     }
 
     fn unwire_isolated_home(dir: &std::path::Path) {
+        db::set_thread_db_path(None);
         std::fs::remove_dir_all(dir).ok();
     }
 
     #[test]
     fn resolve_host_operator_returns_identity_for_active_session() {
         let _home_guard = ORCA_HOME_LOCK.locked();
-        let (conn, dir) = wire_isolated_home("ok");
+        let (_, dir) = wire_isolated_home("ok");
         let created = utils::time::now_rfc3339();
-        identities::users::insert(
-            &conn,
-            &identities::users::NewUser {
-                id: "user-7",
-                username: "carol",
-                password_hash: "$hash$",
-                role: "admin",
-                now: &created,
-            },
-        )
+        identities::users::insert(&identities::users::NewUser {
+            id: "user-7",
+            username: "carol",
+            password_hash: "$hash$",
+            role: identities::users::UserRole::Admin,
+            now: &created,
+        })
         .expect("seed user");
         let future = utils::time::now()
             .plus(std::time::Duration::from_hours(1))
             .to_rfc3339();
-        auth::sessions::insert(&conn, "sess-abc", "user-7", &created, &future)
-            .expect("seed session");
+        auth::sessions::insert("sess-abc", "user-7", &created, &future).expect("seed session");
         std::fs::write(dir.join("session"), "sess-abc\n").expect("write session file");
 
         let id = in_isolated_db(&dir, || host_operator_under(&dir))
@@ -982,7 +979,7 @@ mod tests {
         assert_eq!(id.username, "carol");
         assert_eq!(id.role, "admin");
 
-        let row = auth::sessions::find_active(&conn, "sess-abc")
+        let row = auth::sessions::find_active("sess-abc")
             .unwrap()
             .expect("session still active");
         assert_ne!(row.expires_at, future, "touch must slide the expiry");
@@ -993,27 +990,18 @@ mod tests {
     #[test]
     fn resolve_host_operator_none_for_expired_session() {
         let _home_guard = ORCA_HOME_LOCK.locked();
-        let (conn, dir) = wire_isolated_home("expired");
+        let (_, dir) = wire_isolated_home("expired");
         let created = utils::time::now_rfc3339();
-        identities::users::insert(
-            &conn,
-            &identities::users::NewUser {
-                id: "user-9",
-                username: "dave",
-                password_hash: "$hash$",
-                role: "admin",
-                now: &created,
-            },
-        )
+        identities::users::insert(&identities::users::NewUser {
+            id: "user-9",
+            username: "dave",
+            password_hash: "$hash$",
+            role: identities::users::UserRole::Admin,
+            now: &created,
+        })
         .expect("seed user");
-        auth::sessions::insert(
-            &conn,
-            "sess-old",
-            "user-9",
-            &created,
-            "2000-01-01T00:00:00Z",
-        )
-        .expect("seed expired session");
+        auth::sessions::insert("sess-old", "user-9", &created, "2000-01-01T00:00:00Z")
+            .expect("seed expired session");
         std::fs::write(dir.join("session"), "sess-old").expect("write session file");
 
         assert!(

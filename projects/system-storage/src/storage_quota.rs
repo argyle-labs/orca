@@ -1868,7 +1868,7 @@ fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<Strin
     let (stored, ignored, legacy, runner_dir, runner_cap) =
         db::pool::with_pooled_or_open(|conn| {
             let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
-            let (stored, ignored) = trusted_by_name(rows, &local, |w| writer_is_admin(conn, w));
+            let (stored, ignored) = trusted_by_name(rows, &local, writer_is_admin);
             Ok((
                 stored,
                 ignored,
@@ -4580,33 +4580,26 @@ mod tests {
     fn writer_is_admin_checks_the_users_role() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("quota.db"), || {
-            let conn = db::open_default().unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-ann",
-                    username: "ann",
-                    password_hash: "x",
-                    role: "admin",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
+            identities::users::insert(&identities::users::NewUser {
+                id: "u-ann",
+                username: "ann",
+                password_hash: "x",
+                role: identities::users::UserRole::Admin,
+                now: "2026-01-01T00:00:00Z",
+            })
             .unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-bob",
-                    username: "bob",
-                    password_hash: "x",
-                    role: "member",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
+            identities::users::insert(&identities::users::NewUser {
+                id: "u-bob",
+                username: "bob",
+                password_hash: "x",
+                role: identities::users::UserRole::Member,
+                now: "2026-01-01T00:00:00Z",
+            })
             .unwrap();
-            assert!(writer_is_admin(&conn, "u-ann"));
-            assert!(writer_is_admin(&conn, LOCAL_WRITER));
-            assert!(!writer_is_admin(&conn, "u-bob"));
-            assert!(!writer_is_admin(&conn, "u-ghost"));
+            assert!(writer_is_admin("u-ann"));
+            assert!(writer_is_admin(LOCAL_WRITER));
+            assert!(!writer_is_admin("u-bob"));
+            assert!(!writer_is_admin("u-ghost"));
         });
     }
 

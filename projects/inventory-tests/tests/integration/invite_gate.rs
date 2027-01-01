@@ -57,14 +57,16 @@ async fn non_admins_are_refused_every_invite_verb() {
 async fn an_invited_user_holds_exactly_the_invite_grant() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
-    db::open_unencrypted(&path)
-        .unwrap()
-        .execute(
-            "INSERT INTO users (id, username, username_lower, password_hash, role, created_at, password_updated_at, updated_at)
-             VALUES ('u_admin', 'u_admin', 'u_admin', 'h', 'admin', 't', 't', 't')",
-            [],
-        )
-        .unwrap();
+    db::with_thread_db_path(&path, || {
+        identities::users::insert(&identities::users::NewUser {
+            id: "u_admin",
+            username: "u_admin",
+            password_hash: "h",
+            role: identities::users::UserRole::Admin,
+            now: "t",
+        })
+    })
+    .unwrap();
     let (created, listed) = db::with_db_path(path.clone(), async {
         let admin = ctx("u_admin", "admin");
         let created = dispatch::dispatch(
@@ -106,13 +108,13 @@ async fn an_invited_user_holds_exactly_the_invite_grant() {
         utils::time::now_millis_since_epoch(),
     )
     .unwrap();
-    assert_eq!(redeemed.user.role, "read-only");
+    assert_eq!(redeemed.user.role, identities::users::UserRole::ReadOnly);
 
     let err = db::with_db_path(path, async {
         dispatch::dispatch(
             "users.list",
             serde_json::json!({}),
-            &ctx(&redeemed.user.id, &redeemed.user.role),
+            &ctx(&redeemed.user.id, redeemed.user.role.as_str()),
         )
         .await
         .expect_err("neighbouring admin verb")

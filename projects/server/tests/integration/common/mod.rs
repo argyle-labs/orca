@@ -105,16 +105,15 @@ fn mint_token_for(
     let id = utils::id::new();
     let now = utils::time::now_rfc3339();
     let user_id = utils::id::new();
-    identities::users::insert(
-        &conn,
-        &identities::users::NewUser {
+    db::with_thread_db_path(&env.db_path, || {
+        identities::users::insert(&identities::users::NewUser {
             id: &user_id,
             username: &format!("tok-{user_id}"),
             password_hash: "x-hash",
-            role: user_role,
+            role: identities::users::UserRole::parse(user_role)?,
             now: &now,
-        },
-    )?;
+        })
+    })?;
     auth::api_tokens::insert(
         &conn,
         &auth::api_tokens::NewApiToken {

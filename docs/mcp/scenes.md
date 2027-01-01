@@ -34,7 +34,7 @@ REST: `POST /v1/scenes` (`scenes_create`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `areaId` | `string` | yes |  |
+| `areaId` | `string (uuid)` | yes |  |
 | `brightness` | `integer (uint8)` | no |  |
 | `colorTemp` | `integer or null` | no |  |
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
@@ -86,7 +86,7 @@ REST: `GET /v1/scenes/{id}` (`scenes_get`)
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `active` | `boolean` | yes |  |
-| `areaId` | `string` | yes |  |
+| `areaId` | `string (uuid)` | yes |  |
 | `brightness` | `integer (uint8)` | yes |  |
 | `colorTemp` | `integer or null` | no |  |
 | `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
@@ -131,7 +131,7 @@ REST: `PATCH /v1/scenes/{id}` (`scenes_patch`)
 | `active` | `boolean or null` | no |  |
 | `areaId` | `string or null` | no |  |
 | `brightness` | `integer or null` | no |  |
-| `colorTemp` | `integer or null` | no |  |
+| `colorTemp` | `Nullable_uint16 or null` | no | The colour temperature; `null`, or an empty value, clears it. |
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string (uuid)` | yes |  |
 | `name` | `string or null` | no |  |

@@ -2299,6 +2299,7 @@
             "x-orca-since": "0.2.28"
           },
           "areaId": {
+            "format": "uuid",
             "type": [
               "string",
               "null"
@@ -20505,6 +20506,15 @@
           }
         ]
       },
+      "Nullable_uint16": {
+        "format": "uint16",
+        "maximum": 65535,
+        "minimum": 0,
+        "type": [
+          "integer",
+          "null"
+        ]
+      },
       "OrcaCert": {
         "description": "A certificate in this host's PKI directory. Keys are never returned, only their path.",
         "properties": {
@@ -24068,6 +24078,7 @@
             "x-orca-since": "0.2.28"
           },
           "areaId": {
+            "format": "uuid",
             "type": [
               "string",
               "null"
@@ -24087,13 +24098,15 @@
             "x-orca-since": "0.2.28"
           },
           "colorTemp": {
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Nullable_uint16"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "The colour temperature; `null`, or an empty value, clears it.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -24129,6 +24142,7 @@
             "x-orca-since": "0.2.28"
           },
           "areaId": {
+            "format": "uuid",
             "type": [
               "string",
               "null"
@@ -24148,13 +24162,15 @@
             "x-orca-since": "0.2.28"
           },
           "colorTemp": {
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Nullable_uint16"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "The colour temperature; `null`, or an empty value, clears it.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -29273,6 +29289,7 @@
             "x-orca-since": "0.2.28"
           },
           "areaId": {
+            "format": "uuid",
             "type": "string",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
@@ -29336,6 +29353,7 @@
             "x-orca-since": "0.2.28"
           },
           "areaId": {
+            "format": "uuid",
             "type": [
               "string",
               "null"
@@ -29355,13 +29373,15 @@
             "x-orca-since": "0.2.28"
           },
           "colorTemp": {
-            "format": "uint16",
-            "maximum": 65535,
-            "minimum": 0,
-            "type": [
-              "integer",
-              "null"
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Nullable_uint16"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "The colour temperature; `null`, or an empty value, clears it.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -29381,6 +29401,7 @@
         "description": "A new scene.",
         "properties": {
           "areaId": {
+            "format": "uuid",
             "type": "string",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
@@ -29430,6 +29451,7 @@
             "x-orca-since": "0.2.28"
           },
           "areaId": {
+            "format": "uuid",
             "type": [
               "string",
               "null"
@@ -44195,6 +44217,7 @@
                   "x-orca-since": "0.2.28"
                 },
                 "areaId": {
+                  "format": "uuid",
                   "type": [
                     "string",
                     "null"

@@ -273,6 +273,10 @@ pub enum PasskeyBackup {
     BackedUp,
 }
 
+impl db::schema::Column for PasskeyBackup {
+    const KIND: db::schema::ColumnKind = db::schema::ColumnKind::Text;
+}
+
 #[derive(Debug, Clone)]
 pub struct Authenticated {
     pub sign_count: u32,

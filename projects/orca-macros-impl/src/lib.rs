@@ -104,6 +104,8 @@ struct CallingCrate {
     crate_name: Option<String>,
 }
 
+const _: &str = include_str!("../../../schema.lock");
+
 pub(crate) struct SchemaLock {
     pub lock: toml::Table,
 }

@@ -72,7 +72,7 @@ Set fields of scenes; `dryRun` returns the plan.
 | `--name` | `NAME` | no |  |  |
 | `--area-id` | `AREA_ID` | no |  |  |
 | `--brightness` | `BRIGHTNESS` | no |  |  |
-| `--color-temp` | `COLOR_TEMP` | no |  |  |
+| `--color-temp` | `COLOR_TEMP` | no |  | The colour temperature; `null`, or an empty value, clears it. |
 | `--active` | `true \| false` | no |  |  |
 
 ## `orca scenes watch`

@@ -856,20 +856,14 @@ fn new_user(username: &str) -> String {
 
 fn add_user(id: &str, username: &str) {
     let now = utils::time::now_rfc3339();
-    db::pool::Db::process()
-        .write(|c| {
-            identities::users::insert(
-                c,
-                &identities::users::NewUser {
-                    id,
-                    username,
-                    password_hash: identities::users::NO_LOCAL_PASSWORD,
-                    role: "member",
-                    now: &now,
-                },
-            )
-        })
-        .unwrap();
+    identities::users::insert(&identities::users::NewUser {
+        id,
+        username,
+        password_hash: identities::users::NO_LOCAL_PASSWORD,
+        role: identities::users::UserRole::Member,
+        now: &now,
+    })
+    .unwrap();
 }
 
 fn at(ago_ms: i64) -> String {
@@ -1012,7 +1006,7 @@ async fn deleting_a_user_cascades_to_their_credentials() {
                         ..Default::default()
                     },
                 )?;
-                identities::users::delete_by_id(c, &user)
+                identities::users::delete_by_id(&user)
             })
             .unwrap();
         assert!(store::get("cred").unwrap().is_none());
@@ -1211,16 +1205,8 @@ async fn only_the_registering_member_may_flag_a_passkey_and_a_peer_cannot_clear_
         pki::init_mesh_ca(foreign_pki.path(), "member-z").unwrap();
         let mut theirs = passkey("theirs", &user);
         theirs.sealed_by = "member-z".into();
-        db::pool::Db::process()
-            .write(|c| {
-                c.execute(
-                    "INSERT INTO user_passkeys (id, user_id, user_handle, rp_id, name, public_key, aaguid, created_at, updated_at, sealed_by, sealed_at, seal)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, ?9, ?8, '')",
-                    rusqlite::params![theirs.id, theirs.user_id, theirs.user_handle, theirs.rp_id, theirs.name, theirs.public_key, theirs.aaguid, theirs.created_at, theirs.sealed_by],
-                )?;
-                Ok(())
-            })
-            .unwrap();
+        theirs.seal = String::new();
+        db::table::Table::<store::StoredPasskey>::insert(&theirs).unwrap();
         assert!(store::mark_suspect("theirs").is_err());
     })
     .await;

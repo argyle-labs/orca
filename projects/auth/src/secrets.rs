@@ -460,38 +460,37 @@ fn caller_name(ctx: &ToolCtx) -> anyhow::Result<String> {
 }
 
 fn set_grants(id: &str, wanted: &Holders, by: &str) -> anyhow::Result<()> {
-    db::pool::Db::process().tx(|conn| {
-        db::table::in_transaction(|tx| {
-            let current: Vec<String> = secrets::list_grants(tx)?
-                .into_iter()
-                .filter(|g| g.secret_name == id)
-                .map(|g| g.holder)
-                .collect();
-            for holder in current.iter().filter(|h| !wanted.workloads.contains(h)) {
-                secrets::revoke(tx, holder, id)?;
+    db::table::in_transaction(|tx| {
+        let current: Vec<String> = secrets::list_grants(tx)?
+            .into_iter()
+            .filter(|g| g.secret_name == id)
+            .map(|g| g.holder)
+            .collect();
+        for holder in current.iter().filter(|h| !wanted.workloads.contains(h)) {
+            secrets::revoke(tx, holder, id)?;
+        }
+        for holder in wanted.workloads.iter().filter(|h| !current.contains(h)) {
+            secrets::grant_checked(tx, holder, id, by)?;
+        }
+        let users: Vec<String> = secrets::list_user_grants(tx)?
+            .into_iter()
+            .filter(|(_, name)| name == id)
+            .map(|(user, _)| user)
+            .collect();
+        for user in users.iter().filter(|u| !wanted.users.contains(u)) {
+            secrets::revoke_user(tx, user, id)?;
+        }
+        for user in wanted.users.iter().filter(|u| !users.contains(u)) {
+            if identities::users::find_by_id_in(tx, user)?.is_none() {
+                return Err(OrcaError::invalid_field(
+                    "grants",
+                    format!("no user has the id `{user}`"),
+                )
+                .into());
             }
-            for holder in wanted.workloads.iter().filter(|h| !current.contains(h)) {
-                secrets::grant_checked(tx, holder, id, by)?;
-            }
-            let users: Vec<String> = secrets::list_user_grants(tx)?
-                .into_iter()
-                .filter(|(_, name)| name == id)
-                .map(|(user, _)| user)
-                .collect();
-            for user in users.iter().filter(|u| !wanted.users.contains(u)) {
-                secrets::revoke_user(tx, user, id)?;
-            }
-            for user in wanted.users.iter().filter(|u| !users.contains(u)) {
-                if identities::users::find_by_id(conn, user)?.is_none() {
-                    return Err(OrcaError::invalid_field(
-                        "grants",
-                        format!("no user has the id `{user}`"),
-                    ));
-                }
-                secrets::grant_user(tx, user, id, by)?;
-            }
-            Ok(())
-        })
+            secrets::grant_user(tx, user, id, by)?;
+        }
+        Ok(())
     })?;
     tracing::info!(target: "audit", caller = %by, secret = %id, holders = ?wanted.workloads, users = ?wanted.users, "secret grants set");
     Ok(())
@@ -1415,20 +1414,14 @@ mod tests {
                 vec![grant("sonarr")]
             );
             let user = Id::mint();
-            db::pool::Db::process()
-                .write(|conn| {
-                    identities::users::insert(
-                        conn,
-                        &identities::users::NewUser {
-                            id: user.as_str(),
-                            username: "amy",
-                            password_hash: "h",
-                            role: "user",
-                            now: "t",
-                        },
-                    )
-                })
-                .unwrap();
+            identities::users::insert(&identities::users::NewUser {
+                id: user.as_str(),
+                username: "amy",
+                password_hash: "h",
+                role: identities::users::UserRole::User,
+                now: "t",
+            })
+            .unwrap();
             let amy = user_read(user);
             let both = applied(
                 OrcaSecret::patch(shared(), set(vec![grant("sonarr"), amy.clone()]), &ctx).await,

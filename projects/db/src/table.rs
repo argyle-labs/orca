@@ -207,10 +207,6 @@ fn conflict<R: TableRow>() -> String {
     }
 }
 
-fn values_of(columns: &[(&str, Value)]) -> Vec<Value> {
-    columns.iter().map(|(_, v)| v.clone()).collect()
-}
-
 impl<R: TableRow> Table<R> {
     pub fn all() -> Result<Vec<R>> {
         Self::matching(&[])
@@ -358,6 +354,12 @@ fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
 #[derive(Debug, Clone, Copy)]
 pub struct Tx<'a>(pub(crate) &'a rusqlite::Connection);
 
+impl<'a> From<&'a rusqlite::Connection> for Tx<'a> {
+    fn from(conn: &'a rusqlite::Connection) -> Self {
+        Self(conn)
+    }
+}
+
 pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().tx(|tx| f(Tx(tx)))
 }
@@ -384,9 +386,17 @@ pub async fn in_transaction_async<T: Send + 'static>(
 }
 
 impl Tx<'_> {
+    pub fn all<R: TableRow>(&self) -> Result<Vec<R>> {
+        self.matching(&[])
+    }
+
     pub fn matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Vec<R>> {
-        let sql = format!("{}{}", select::<R>(), where_clause::<R>(columns)?);
-        let values: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
+        let mut values = Vec::new();
+        let sql = format!(
+            "{}{}",
+            select::<R>(),
+            where_clause::<R>(columns, &mut values)?
+        );
         let mut stmt = self.0.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
@@ -398,14 +408,15 @@ impl Tx<'_> {
         by: &str,
         limit: usize,
     ) -> Result<Vec<R>> {
+        let mut values = Vec::new();
         let sql = format!(
             "{}{} ORDER BY {} DESC LIMIT {limit}",
             select::<R>(),
-            where_clause::<R>(columns)?,
+            where_clause::<R>(columns, &mut values)?,
             checked::<R>(by)?
         );
         let mut stmt = self.0.prepare(&sql)?;
-        let rows = stmt.query_map(params_from_iter(values_of(columns)), |r| R::read(r))?;
+        let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
@@ -427,16 +438,16 @@ impl Tx<'_> {
         column: &str,
         bound: Value,
     ) -> Result<usize> {
-        let filter = where_clause::<R>(columns)?;
+        let mut values = Vec::new();
+        let filter = where_clause::<R>(columns, &mut values)?;
         let joiner = if filter.is_empty() { " WHERE" } else { " AND" };
+        values.push(bound);
         let sql = format!(
             "DELETE FROM {}{filter}{joiner} {} <= ?{}",
             R::TABLE,
             checked::<R>(column)?,
-            columns.len() + 1
+            values.len()
         );
-        let mut values = values_of(columns);
-        values.push(bound);
         Ok(self.0.execute(&sql, params_from_iter(values))?)
     }
 
@@ -451,14 +462,15 @@ impl Tx<'_> {
     }
 
     pub fn count<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<usize> {
+        let mut values = Vec::new();
         let sql = format!(
             "SELECT COUNT(*) FROM {}{}",
             R::TABLE,
-            where_clause::<R>(columns)?
+            where_clause::<R>(columns, &mut values)?
         );
         let count: i64 = self
             .0
-            .query_row(&sql, params_from_iter(values_of(columns)), |r| r.get(0))?;
+            .query_row(&sql, params_from_iter(values), |r| r.get(0))?;
         Ok(usize::try_from(count)?)
     }
 
@@ -485,8 +497,13 @@ impl Tx<'_> {
     }
 
     pub fn delete_matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<usize> {
-        let sql = format!("DELETE FROM {}{}", R::TABLE, where_clause::<R>(columns)?);
-        Ok(self.0.execute(&sql, params_from_iter(values_of(columns)))?)
+        let mut values = Vec::new();
+        let sql = format!(
+            "DELETE FROM {}{}",
+            R::TABLE,
+            where_clause::<R>(columns, &mut values)?
+        );
+        Ok(self.0.execute(&sql, params_from_iter(values))?)
     }
 
     pub fn overwrite<R: TableRow>(&self, row: &R) -> Result<bool> {
@@ -581,31 +598,17 @@ impl Tx<'_> {
         if assigned.is_empty() {
             return self.count::<R>(columns);
         }
+        let mut values: Vec<Value> = Vec::new();
         let sets = assigned
-            .iter()
-            .enumerate()
-            .map(|(i, (c, _))| format!("{c} = ?{}", i + 1))
+            .into_iter()
+            .map(|(c, v)| {
+                values.push(v);
+                format!("{c} = ?{}", values.len())
+            })
             .collect::<Vec<_>>()
             .join(", ");
-        let filter = columns
-            .iter()
-            .enumerate()
-            .map(|(i, (c, _))| {
-                Ok(format!(
-                    "{} = ?{}",
-                    checked::<R>(c)?,
-                    assigned.len() + i + 1
-                ))
-            })
-            .collect::<Result<Vec<_>>>()?;
-        let filter = if filter.is_empty() {
-            String::new()
-        } else {
-            format!(" WHERE {}", filter.join(" AND "))
-        };
+        let filter = where_clause::<R>(columns, &mut values)?;
         let sql = format!("UPDATE {} SET {sets}{filter}", R::TABLE);
-        let mut values: Vec<Value> = assigned.into_iter().map(|(_, v)| v).collect();
-        values.extend(values_of(columns));
         Ok(self.0.execute(&sql, params_from_iter(values))?)
     }
 
@@ -615,6 +618,38 @@ impl Tx<'_> {
             .0
             .execute(&sql, params_from_iter(key_values::<R, K>(key)?))?
             > 0)
+    }
+
+    pub fn note_write(&self, entity: &str, key_col: &str, key_val: &str) -> Result<()> {
+        crate::replication_ops::note_write(
+            self.0,
+            entity,
+            key_col,
+            key_val,
+            utils::time::now_millis_since_epoch(),
+        )
+    }
+
+    pub fn note_delete(&self, entity: &str, key_col: &str, key_val: &str) -> Result<()> {
+        crate::replication_ops::note_delete(
+            self.0,
+            entity,
+            key_col,
+            key_val,
+            utils::time::now_millis_since_epoch(),
+        )
+    }
+
+    pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
+        crate::settings::secret_get(self.0, name)
+    }
+
+    pub fn secret_set(&self, name: &str, secret: &str) -> Result<()> {
+        crate::settings::secret_set(self.0, name, secret)
+    }
+
+    pub fn secret_delete(&self, name: &str) -> Result<()> {
+        crate::settings::secret_delete(self.0, name).map(drop)
     }
 }
 
@@ -858,12 +893,17 @@ fn checked<R: TableRow>(column: &str) -> Result<&'static str> {
         .ok_or_else(|| anyhow::anyhow!("`{column}` is not a column of {}", R::TABLE))
 }
 
-fn where_clause<R: TableRow>(columns: &[(&str, Value)]) -> Result<String> {
-    let clause = columns
-        .iter()
-        .enumerate()
-        .map(|(i, (col, _))| Ok(format!("{} = ?{}", checked::<R>(col)?, i + 1)))
-        .collect::<Result<Vec<_>>>()?;
+fn where_clause<R: TableRow>(columns: &[(&str, Value)], bound: &mut Vec<Value>) -> Result<String> {
+    let mut clause = Vec::with_capacity(columns.len());
+    for (col, wanted) in columns {
+        let col = checked::<R>(col)?;
+        if *wanted == Value::Null {
+            clause.push(format!("{col} IS NULL"));
+        } else {
+            bound.push(wanted.clone());
+            clause.push(format!("{col} = ?{}", bound.len()));
+        }
+    }
     Ok(if clause.is_empty() {
         String::new()
     } else {

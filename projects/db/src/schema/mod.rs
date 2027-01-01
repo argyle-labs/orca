@@ -15,6 +15,7 @@ pub enum ColumnKind {
     Text,
     Integer,
     Real,
+    Blob,
 }
 
 #[orca::object(no_schema, copy, eq, no_default, rename_all = "kebab-case")]
@@ -32,6 +33,29 @@ impl ColumnKind {
             Self::Text => "TEXT",
             Self::Integer => "INTEGER",
             Self::Real => "REAL",
+            Self::Blob => "BLOB",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ColumnCheck {
+    OneOf(&'static [&'static str]),
+    NotEmpty,
+}
+
+impl ColumnCheck {
+    #[must_use]
+    pub fn sql(self, column: &str) -> String {
+        match self {
+            Self::OneOf(values) => {
+                let quoted: Vec<String> = values
+                    .iter()
+                    .map(|v| format!("'{}'", v.replace('\'', "''")))
+                    .collect();
+                format!("{column} IN ({})", quoted.join(", "))
+            }
+            Self::NotEmpty => format!("{column} <> ''"),
         }
     }
 }
@@ -39,11 +63,13 @@ impl ColumnKind {
 pub trait Column {
     const KIND: ColumnKind;
     const NULLABLE: bool = false;
+    const CHECK: Option<ColumnCheck> = None;
 }
 
 impl<T: Column> Column for Option<T> {
     const KIND: ColumnKind = T::KIND;
     const NULLABLE: bool = true;
+    const CHECK: Option<ColumnCheck> = T::CHECK;
 }
 
 macro_rules! columns {
@@ -57,6 +83,7 @@ macro_rules! columns {
 columns!(Text: String, utils::time::Timestamp);
 columns!(Integer: bool, i8, i16, i32, i64, u8, u16, u32, u64);
 columns!(Real: f64);
+columns!(Blob: Vec<u8>);
 
 impl<R> Column for utils::id::Id<R> {
     const KIND: ColumnKind = ColumnKind::Text;
@@ -69,6 +96,8 @@ pub struct ColumnSchema {
     pub nullable: bool,
     pub constraint: Option<Constraint>,
     pub references: Option<&'static TableSchema>,
+    pub cascade: bool,
+    pub check: Option<ColumnCheck>,
     pub default: Option<&'static str>,
     pub was: Option<&'static str>,
 }

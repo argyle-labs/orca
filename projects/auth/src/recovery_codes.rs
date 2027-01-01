@@ -19,6 +19,7 @@ const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 pub struct RecoveryCodeRow {
     #[orca(key)]
     pub id: String,
+    #[orca(references = identities::users::UserRow, cascade)]
     pub user_id: String,
     pub code_hash: String,
     pub created_at: String,
@@ -146,17 +147,14 @@ impl SubResource for UserRecoveryCodes {
 mod tests {
     use super::*;
 
-    fn seed_user(conn: &db::Conn) -> String {
-        identities::users::insert(
-            conn,
-            &identities::users::NewUser {
-                id: &utils::id::new(),
-                username: "alice",
-                password_hash: "$h$",
-                role: "admin",
-                now: "2026-12-31T00:00:00Z",
-            },
-        )
+    fn seed_user() -> String {
+        identities::users::insert(&identities::users::NewUser {
+            id: &utils::id::new(),
+            username: "alice",
+            password_hash: "$h$",
+            role: identities::users::UserRole::Admin,
+            now: "2026-12-31T00:00:00Z",
+        })
         .unwrap()
         .id
     }
@@ -173,7 +171,7 @@ mod tests {
     fn a_recovery_code_works_once() {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("orca.db"), || {
-            let user_id = seed_user(&db::open_default().unwrap());
+            let user_id = seed_user();
             let codes = replace_all(&user_id).unwrap();
             assert_eq!(codes.len(), COUNT);
             assert!(redeem(&user_id, &codes[0].to_lowercase()).unwrap());

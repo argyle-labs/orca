@@ -94,6 +94,7 @@ fn emit(
         let aliases = &v.aliases;
         quote! { #name #( | #aliases )* => ::core::result::Result::Ok(Self::#variant) }
     });
+    let names = variants.iter().map(|v| &v.name);
     let subject = if ignore_case {
         quote! { s.to_ascii_lowercase().as_str() }
     } else {
@@ -101,6 +102,8 @@ fn emit(
     };
     quote! {
         impl #ident {
+            pub const VARIANTS: &'static [&'static str] = &[#( #names ),*];
+
             #[must_use]
             pub const fn as_str(#receiver) -> &'static str {
                 match self {

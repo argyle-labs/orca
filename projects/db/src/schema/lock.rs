@@ -11,6 +11,7 @@ pub struct LockedColumn {
     pub constraint: Option<Constraint>,
     pub references: Option<String>,
     pub default: Option<String>,
+    pub check: Option<String>,
 }
 
 impl LockedColumn {

@@ -1090,23 +1090,25 @@ const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time:
 }
 
 fn cmd_admin_list_users() -> Result<()> {
-    let conn = db::open_default().context("open orca.db")?;
-    let users = identities::users::list_full(&conn).context("list users")?;
-    for (id, username, role, updated_at) in &users {
-        say(format_args!("{id}\t{username}\t{role}\t{updated_at}"))?;
+    let users = identities::users::list_full().context("list users")?;
+    for user in &users {
+        say(format_args!(
+            "{}\t{}\t{}\t{}",
+            user.id, user.username, user.role, user.updated_at
+        ))?;
     }
     say(format_args!("{} user(s)", users.len()))?;
     Ok(())
 }
 
 fn cmd_admin_prune_user(id: &str, force: bool) -> Result<()> {
-    let conn = db::open_default().context("open orca.db")?;
-    let target = identities::users::find_by_id(&conn, id)
+    let target = identities::users::find_by_id(id)
         .context("lookup user")?
         .ok_or_else(|| anyhow::anyhow!("no such user id: {id}"))?;
 
-    if (target.role == "admin" || target.role == "super-admin")
-        && identities::users::count_admins(&conn).context("count admins")? <= 1
+    if (target.role == identities::users::UserRole::Admin
+        || target.role == identities::users::UserRole::SuperAdmin)
+        && identities::users::count_admins().context("count admins")? <= 1
         && !force
     {
         anyhow::bail!(
@@ -1114,14 +1116,14 @@ fn cmd_admin_prune_user(id: &str, force: bool) -> Result<()> {
              replicated admin will backfill from the mesh once the collision clears)"
         );
     }
-    if target.role == "super-admin"
-        && identities::users::count_super_admins(&conn).context("count super-admins")? <= 1
+    if target.role == identities::users::UserRole::SuperAdmin
+        && identities::users::count_super_admins().context("count super-admins")? <= 1
         && !force
     {
         anyhow::bail!("refusing to delete the last super-admin on this system without --force");
     }
 
-    let deleted = identities::users::delete_by_id(&conn, id).context("delete user")?;
+    let deleted = identities::users::delete_by_id(id).context("delete user")?;
     anyhow::ensure!(deleted, "user row vanished mid-operation");
 
     say(format_args!(
@@ -1132,12 +1134,12 @@ fn cmd_admin_prune_user(id: &str, force: bool) -> Result<()> {
 }
 
 fn cmd_admin_set_role(id: &str, role: &str) -> Result<()> {
-    let conn = db::open_default().context("open orca.db")?;
-    let target = identities::users::find_by_id(&conn, id)
+    let target = identities::users::find_by_id(id)
         .context("lookup user")?
         .ok_or_else(|| anyhow::anyhow!("no such user id: {id}"))?;
     let now = utils::time::now_rfc3339();
-    let updated = identities::users::set_role(&conn, id, role, &now).context("set role")?;
+    let updated = identities::users::set_role(id, identities::users::UserRole::parse(role)?, &now)
+        .context("set role")?;
     anyhow::ensure!(updated, "user row vanished mid-operation");
     say(format_args!(
         "set role for {id} (username={}): {} -> {role}",
@@ -1397,8 +1399,7 @@ fn cmd_admin_plugin_trust(name: &str, unsigned: bool, config: &Config) -> Result
 fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()> {
     use std::io::{IsTerminal, Read};
 
-    let conn = db::open_default().context("open orca.db")?;
-    let row = identities::users::find_auth_by_username(&conn, username)
+    let row = identities::users::find_auth_by_username(username)
         .context("lookup user")?
         .ok_or_else(|| anyhow::anyhow!("no such user: {username}"))?;
 
@@ -1421,12 +1422,12 @@ fn cmd_admin_reset_password(username: &str, revoke_sessions: bool) -> Result<()>
 
     let hash = auth::password::hash_password(&new_pw).context("hash password")?;
     let now = utils::time::now_rfc3339();
-    let updated = identities::users::set_password_hash(&conn, &row.id, &hash, &now)
-        .context("write new hash")?;
+    let updated =
+        identities::users::set_password_hash(&row.id, &hash, &now).context("write new hash")?;
     anyhow::ensure!(updated, "user row vanished mid-operation");
 
     let revoked = if revoke_sessions {
-        auth::sessions::revoke_all_for_user(&conn, &row.id, &now).context("revoke sessions")?
+        auth::sessions::revoke_all_for_user(&row.id, &now).context("revoke sessions")?
     } else {
         0
     };
@@ -1627,19 +1628,16 @@ mod tests {
         }
     }
 
-    fn seed_user(conn: &db::Conn, username: &str, role: &str) -> String {
+    fn seed_user(username: &str, role: &str) -> String {
         let id = utils::id::new();
         let now = utils::time::now_rfc3339();
-        identities::users::insert(
-            conn,
-            &identities::users::NewUser {
-                id: &id,
-                username,
-                password_hash: "x-hash",
-                role,
-                now: &now,
-            },
-        )
+        identities::users::insert(&identities::users::NewUser {
+            id: &id,
+            username,
+            password_hash: "x-hash",
+            role: identities::users::UserRole::parse(role).unwrap(),
+            now: &now,
+        })
         .unwrap();
         id
     }
@@ -1660,7 +1658,7 @@ mod tests {
         let db_path = dir.path().join("orca.db");
         db::with_thread_db_path(&db_path, || {
             let conn = db::open_default().unwrap();
-            let admin_id = seed_user(&conn, "solo-admin", "admin");
+            let admin_id = seed_user("solo-admin", "admin");
             drop(conn);
 
             let err = cmd_admin_prune_user(&admin_id, false).unwrap_err();
@@ -1669,12 +1667,7 @@ mod tests {
                     .contains("refusing to delete the last admin"),
                 "got: {err}"
             );
-            let conn = db::open_default().unwrap();
-            assert!(
-                identities::users::find_by_id(&conn, &admin_id)
-                    .unwrap()
-                    .is_some()
-            );
+            assert!(identities::users::find_by_id(&admin_id).unwrap().is_some());
         });
     }
 
@@ -1684,16 +1677,11 @@ mod tests {
         let db_path = dir.path().join("orca.db");
         db::with_thread_db_path(&db_path, || {
             let conn = db::open_default().unwrap();
-            let admin_id = seed_user(&conn, "forced-admin", "admin");
+            let admin_id = seed_user("forced-admin", "admin");
             drop(conn);
 
             cmd_admin_prune_user(&admin_id, true).unwrap();
-            let conn = db::open_default().unwrap();
-            assert!(
-                identities::users::find_by_id(&conn, &admin_id)
-                    .unwrap()
-                    .is_none()
-            );
+            assert!(identities::users::find_by_id(&admin_id).unwrap().is_none());
         });
     }
 
@@ -1703,18 +1691,13 @@ mod tests {
         let db_path = dir.path().join("orca.db");
         db::with_thread_db_path(&db_path, || {
             let conn = db::open_default().unwrap();
-            seed_user(&conn, "keep-admin", "admin");
-            let user_id = seed_user(&conn, "regular-user", "member");
+            seed_user("keep-admin", "admin");
+            let user_id = seed_user("regular-user", "member");
             drop(conn);
 
             cmd_admin_prune_user(&user_id, false).unwrap();
-            let conn = db::open_default().unwrap();
-            assert!(
-                identities::users::find_by_id(&conn, &user_id)
-                    .unwrap()
-                    .is_none()
-            );
-            assert_eq!(identities::users::count_admins(&conn).unwrap(), 1);
+            assert!(identities::users::find_by_id(&user_id).unwrap().is_none());
+            assert_eq!(identities::users::count_admins().unwrap(), 1);
         });
     }
 
@@ -1724,9 +1707,9 @@ mod tests {
         let db_path = dir.path().join("orca.db");
         db::with_thread_db_path(&db_path, || {
             let conn = db::open_default().unwrap();
-            seed_user(&conn, "alice", "admin");
-            seed_user(&conn, "bob", "member");
-            let rows = identities::users::list_full(&conn).unwrap();
+            seed_user("alice", "admin");
+            seed_user("bob", "member");
+            let rows = identities::users::list_full().unwrap();
             drop(conn);
             assert_eq!(rows.len(), 2);
             cmd_admin_list_users().unwrap();

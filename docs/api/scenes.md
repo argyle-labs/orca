@@ -57,7 +57,7 @@ Create scenes; `dryRun` returns the plan.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `areaId` | `string` | yes |  |
+| `areaId` | `string (uuid)` | yes |  |
 | `brightness` | `integer (uint8)` | no |  |
 | `colorTemp` | `integer or null` | no |  |
 | `name` | `string` | yes |  |
@@ -135,7 +135,7 @@ Read scenes.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `active` | `boolean` | yes |  |
-| `areaId` | `string` | yes |  |
+| `areaId` | `string (uuid)` | yes |  |
 | `brightness` | `integer (uint8)` | yes |  |
 | `colorTemp` | `integer or null` | no |  |
 | `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
@@ -171,7 +171,7 @@ Set fields of scenes; `dryRun` returns the plan.
 | `active` | `boolean or null` | no |  |
 | `areaId` | `string or null` | no |  |
 | `brightness` | `integer or null` | no |  |
-| `colorTemp` | `integer or null` | no |  |
+| `colorTemp` | `Nullable_uint16 or null` | no | The colour temperature; `null`, or an empty value, clears it. |
 | `name` | `string or null` | no |  |
 
 #### Response 200 (`Mutation_for_Scene`)
@@ -282,7 +282,7 @@ The scene fields to set; every omitted field is left as it is.
 | `active` | `boolean or null` | no |  |
 | `areaId` | `string or null` | no |  |
 | `brightness` | `integer or null` | no |  |
-| `colorTemp` | `integer or null` | no |  |
+| `colorTemp` | `Nullable_uint16 or null` | no | The colour temperature; `null`, or an empty value, clears it. |
 | `name` | `string or null` | no |  |
 
 ## Example

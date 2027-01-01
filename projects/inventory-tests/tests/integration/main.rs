@@ -7,6 +7,7 @@ use conversation as _;
 use db as _;
 use dev as _;
 use files as _;
+use identities as _;
 use mcp as _;
 use mesh as _;
 use model as _;
