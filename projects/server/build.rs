@@ -4,7 +4,11 @@ use environment::{EntryPoint, OrcaEnv};
 use std::path::{Path, PathBuf};
 
 fn main() -> Result<(), String> {
-    let manifest = env!("CARGO_MANIFEST_DIR");
+    let env = OrcaEnv::load(EntryPoint::Tool).map_err(|report| report.to_string())?;
+    let manifest = env
+        .cargo_manifest_dir
+        .as_deref()
+        .ok_or("CARGO_MANIFEST_DIR is unset")?;
 
     let kind = build_env::build_kind();
     let pinned_sha = build_env::build_sha();
@@ -30,11 +34,10 @@ fn main() -> Result<(), String> {
         sha.as_deref().unwrap_or("local")
     );
 
-    let env = OrcaEnv::load(EntryPoint::Tool).map_err(|report| report.to_string())?;
-    let generated = link_all::generate(Path::new(manifest))?;
+    let generated = link_all::generate(manifest)?;
     let out_dir = env.out_dir.as_ref().ok_or("OUT_DIR is unset")?;
     verify_committed(
-        &Path::new(manifest).join("src/link_all.rs"),
+        &manifest.join("src/link_all.rs"),
         &out_dir.join("link_all.rs"),
         &generated.source,
     )?;
@@ -42,6 +45,7 @@ fn main() -> Result<(), String> {
         println!("cargo:rerun-if-changed={}", path.display());
     }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-env-changed=CARGO_MANIFEST_DIR");
     println!("cargo:rerun-if-env-changed={}", build_env::BUILD_KIND);
     println!("cargo:rerun-if-env-changed={}", build_env::BUILD_SHA);
     Ok(())
@@ -62,8 +66,8 @@ fn verify_committed(committed: &Path, emitted: &Path, source: &str) -> Result<()
     ))
 }
 
-fn repo_root(manifest: &str) -> PathBuf {
-    Path::new(manifest).join("../..")
+fn repo_root(manifest: &Path) -> PathBuf {
+    manifest.join("../..")
 }
 
 fn resolve_git_dirs(repo: &Path) -> Option<(PathBuf, PathBuf)> {

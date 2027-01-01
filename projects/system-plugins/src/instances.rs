@@ -45,6 +45,7 @@ fn replicate_export(conn: &Connection) -> Result<utils::json::ReplicaJson> {
 }
 
 fn replicate_merge(conn: &Connection, rows: utils::json::ReplicaJson) -> Result<usize> {
+    let rows = surviving_claims(conn, rows)?;
     ::replicate::replicate_table::merge_table(
         conn,
         ::replicate::replicate_table::TableShape {
@@ -64,9 +65,41 @@ plugin_toolkit::inventory::submit! {
         export: replicate_export,
         merge: replicate_merge,
         keys: &["id"],
-        peer_delete: None,
+        peer_delete: Some(::replicate::allow_peer_delete),
         unhashed: &[],
     }
+}
+
+fn claim_order(row: &serde_json::Value) -> (String, String) {
+    let field = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
+    (field("created_at"), field("id"))
+}
+
+fn surviving_claims(
+    conn: &Connection,
+    rows: utils::json::ReplicaJson,
+) -> Result<utils::json::ReplicaJson> {
+    let rows: Vec<serde_json::Value> = serde_json::from_value(rows)?;
+    let mut survivors = Vec::with_capacity(rows.len());
+    for row in rows {
+        let (plugin, name) = (row["plugin"].as_str(), row["name"].as_str());
+        let held: Option<(String, String)> = conn
+            .query_row(
+                "SELECT created_at, id FROM instances WHERE plugin = ?1 AND name = ?2 AND id <> ?3",
+                params![plugin, name, row["id"].as_str()],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        match held {
+            Some(local) if local <= claim_order(&row) => continue,
+            Some((_, loser)) => {
+                conn.execute("DELETE FROM instances WHERE id = ?1", params![loser])?;
+            }
+            None => {}
+        }
+        survivors.push(row);
+    }
+    Ok(serde_json::Value::Array(survivors))
 }
 
 pub type InstanceSecrets = BTreeMap<String, SecretRefDecl>;
@@ -503,6 +536,42 @@ mod tests {
             .unwrap();
             assert_eq!(rest.items.len(), 1);
             assert!(rest.next_cursor.is_none());
+        });
+    }
+
+    fn claim(id: &str, created_at: &str) -> serde_json::Value {
+        serde_json::json!({
+            "id": id, "plugin": "alpha", "name": "shared", "config": "{}", "secrets": "{}",
+            "enabled": 1, "created_at": created_at, "updated_at": created_at,
+        })
+    }
+
+    fn holder() -> Vec<String> {
+        db::pool::Db::process()
+            .read(|conn| of_plugin(conn, Some("alpha")))
+            .unwrap()
+            .into_iter()
+            .map(|i| i.id.to_string())
+            .collect()
+    }
+
+    #[test]
+    fn two_members_claiming_one_name_keep_the_earliest_then_lowest_id() {
+        in_db(async || {
+            let merge = |rows: Vec<serde_json::Value>| {
+                db::pool::Db::process()
+                    .write(|conn| replicate_merge(conn, serde_json::Value::Array(rows)))
+                    .unwrap();
+            };
+            merge(vec![claim("m", "2027-01-01T00:00:02Z")]);
+            merge(vec![claim("z", "2027-01-01T00:00:03Z")]);
+            assert_eq!(holder(), ["m"], "a later claim loses");
+            merge(vec![claim("k", "2027-01-01T00:00:01Z")]);
+            assert_eq!(holder(), ["k"], "an earlier claim tombstones the local loser");
+            merge(vec![claim("j", "2027-01-01T00:00:01Z")]);
+            assert_eq!(holder(), ["j"], "a tie goes to the lower id");
+            merge(vec![claim("l", "2027-01-01T00:00:01Z")]);
+            assert_eq!(holder(), ["j"]);
         });
     }
 }
