@@ -79,9 +79,7 @@ pub fn mesh_client_config(bundle: &crate::NodeBundle, alpn: &[&[u8]]) -> Result<
 #[derive(Debug)]
 pub(crate) struct RevocationChecked<V: ?Sized>(pub(crate) Arc<V>);
 
-pub(crate) fn refuse_revoked(
-    end_entity: &rustls::pki_types::CertificateDer<'_>,
-) -> Result<(), rustls::Error> {
+pub(crate) fn refuse_revoked(end_entity: &CertificateDer<'_>) -> Result<(), rustls::Error> {
     if crate::revocation::is_revoked(end_entity.as_ref()) {
         return Err(rustls::Error::InvalidCertificate(
             rustls::CertificateError::Revoked,
@@ -95,8 +93,8 @@ impl<V: rustls::client::danger::ServerCertVerifier + ?Sized>
 {
     fn verify_server_cert(
         &self,
-        end_entity: &rustls::pki_types::CertificateDer<'_>,
-        intermediates: &[rustls::pki_types::CertificateDer<'_>],
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
         server_name: &rustls::pki_types::ServerName<'_>,
         ocsp_response: &[u8],
         now: rustls::pki_types::UnixTime,
@@ -115,7 +113,7 @@ impl<V: rustls::client::danger::ServerCertVerifier + ?Sized>
     fn verify_tls12_signature(
         &self,
         message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
+        cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         self.0.verify_tls12_signature(message, cert, dss)
@@ -124,7 +122,7 @@ impl<V: rustls::client::danger::ServerCertVerifier + ?Sized>
     fn verify_tls13_signature(
         &self,
         message: &[u8],
-        cert: &rustls::pki_types::CertificateDer<'_>,
+        cert: &CertificateDer<'_>,
         dss: &rustls::DigitallySignedStruct,
     ) -> Result<rustls::client::danger::HandshakeSignatureValid, rustls::Error> {
         self.0.verify_tls13_signature(message, cert, dss)
@@ -566,7 +564,7 @@ mod tests {
         tempfile::TempDir,
         HotReloadClientVerifier,
         String,
-        rustls::pki_types::CertificateDer<'static>,
+        CertificateDer<'static>,
     ) {
         let pki = tempfile::tempdir().expect("tempdir");
         crate::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
