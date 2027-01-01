@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 
 use super::store::{self, CeremonyKind, NewCeremony};
 use super::verify::{
-    self, Assertion, CredentialKey, Expected, PasskeyBackup, Refusal, RelyingParty,
+    self, Assertion, CredentialKey, Expected, PasskeyBackup, PasskeyRefusal, RelyingParty,
 };
 
 const UP: u8 = 0x01;
@@ -164,7 +164,7 @@ fn get() -> Vec<u8> {
     client_data("webauthn.get", CHALLENGE, "https://orca.example", false)
 }
 
-fn register_none(soft: &Soft) -> Result<verify::Registration, Refusal> {
+fn register_none(soft: &Soft) -> Result<verify::PasskeyRegistration, PasskeyRefusal> {
     let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
     verify::register(
         expected(&rp()),
@@ -179,7 +179,7 @@ fn assert_with(
     flags: u8,
     count: u32,
     cdj: &[u8],
-) -> Result<verify::Authenticated, Refusal> {
+) -> Result<verify::Authenticated, PasskeyRefusal> {
     let data = auth_data("orca.example", flags, count, None);
     let sig = soft.sign(&data, cdj);
     verify::assert(
@@ -238,7 +238,7 @@ fn packed_self_attestation_verifies_with_the_credential_key() {
         assert_eq!(
             verify::register(expected(&rp()), &cdj, &attestation("packed", forged, &data))
                 .unwrap_err(),
-            Refusal::BadSignature
+            PasskeyRefusal::BadSignature
         );
         let wrong_alg = statement(-258, soft.sign(&data, &cdj));
         assert_eq!(
@@ -248,7 +248,7 @@ fn packed_self_attestation_verifies_with_the_credential_key() {
                 &attestation("packed", wrong_alg, &data)
             )
             .unwrap_err(),
-            Refusal::AlgorithmMismatch
+            PasskeyRefusal::AlgorithmMismatch
         );
         let mut x5c = statement(soft.alg().to_i64(), soft.sign(&data, &cdj));
         x5c.push((
@@ -258,7 +258,7 @@ fn packed_self_attestation_verifies_with_the_credential_key() {
         assert_eq!(
             verify::register(expected(&rp()), &cdj, &attestation("packed", x5c, &data))
                 .unwrap_err(),
-            Refusal::UnsupportedAttestation
+            PasskeyRefusal::UnsupportedAttestation
         );
     }
 }
@@ -275,12 +275,12 @@ fn other_attestation_formats_are_refused() {
             &attestation("fido-u2f", Vec::new(), &data)
         )
         .unwrap_err(),
-        Refusal::UnsupportedAttestation
+        PasskeyRefusal::UnsupportedAttestation
     );
     let filled = vec![(Value::from("alg"), Value::from(-7))];
     assert_eq!(
         verify::register(expected(&rp()), &cdj, &attestation("none", filled, &data)).unwrap_err(),
-        Refusal::UnsupportedAttestation
+        PasskeyRefusal::UnsupportedAttestation
     );
 }
 
@@ -292,7 +292,7 @@ fn client_data_checks_type_challenge_origin_and_cross_origin() {
     let cases = [
         (
             client_data("webauthn.create", CHALLENGE, "https://orca.example", false),
-            Refusal::WrongType,
+            PasskeyRefusal::WrongType,
         ),
         (
             client_data(
@@ -301,17 +301,17 @@ fn client_data_checks_type_challenge_origin_and_cross_origin() {
                 "https://orca.example",
                 false,
             ),
-            Refusal::WrongChallenge,
+            PasskeyRefusal::WrongChallenge,
         ),
         (
             client_data("webauthn.get", CHALLENGE, "https://evil.example", false),
-            Refusal::WrongOrigin,
+            PasskeyRefusal::WrongOrigin,
         ),
         (
             client_data("webauthn.get", CHALLENGE, "https://orca.example", true),
-            Refusal::CrossOrigin,
+            PasskeyRefusal::CrossOrigin,
         ),
-        (b"not json".to_vec(), Refusal::ClientData),
+        (b"not json".to_vec(), PasskeyRefusal::ClientData),
     ];
     for (cdj, refusal) in cases {
         assert_eq!(
@@ -321,11 +321,14 @@ fn client_data_checks_type_challenge_origin_and_cross_origin() {
     }
     assert_eq!(
         register_none_with_origin(&soft, "https://evil.example").unwrap_err(),
-        Refusal::WrongOrigin
+        PasskeyRefusal::WrongOrigin
     );
 }
 
-fn register_none_with_origin(soft: &Soft, origin: &str) -> Result<verify::Registration, Refusal> {
+fn register_none_with_origin(
+    soft: &Soft,
+    origin: &str,
+) -> Result<verify::PasskeyRegistration, PasskeyRefusal> {
     let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
     verify::register(
         expected(&rp()),
@@ -340,15 +343,15 @@ fn authenticator_data_checks_rp_id_and_flags() {
     let cdj = get();
     assert_eq!(
         assert_with(&soft, 0, UV, 0, &cdj).unwrap_err(),
-        Refusal::UserNotPresent
+        PasskeyRefusal::UserNotPresent
     );
     assert_eq!(
         assert_with(&soft, 0, UP, 0, &cdj).unwrap_err(),
-        Refusal::UserNotVerified
+        PasskeyRefusal::UserNotVerified
     );
     assert_eq!(
         assert_with(&soft, 0, UP | UV | BS, 0, &cdj).unwrap_err(),
-        Refusal::AuthenticatorData
+        PasskeyRefusal::AuthenticatorData
     );
     let data = auth_data("evil.example", UP | UV, 0, None);
     let sig = soft.sign(&data, &cdj);
@@ -364,11 +367,11 @@ fn authenticator_data_checks_rp_id_and_flags() {
             },
         )
         .unwrap_err(),
-        Refusal::WrongRpId
+        PasskeyRefusal::WrongRpId
     );
     assert_eq!(
         verify::authenticator_data(&[0u8; 10], &rp()).unwrap_err(),
-        Refusal::AuthenticatorData
+        PasskeyRefusal::AuthenticatorData
     );
 }
 
@@ -390,7 +393,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
                 },
             )
             .unwrap_err(),
-            Refusal::BadSignature
+            PasskeyRefusal::BadSignature
         );
     }
     let other = Soft::Ed(ed25519_dalek::SigningKey::from_bytes(&[3u8; 32]));
@@ -409,7 +412,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
             },
         )
         .unwrap_err(),
-        Refusal::BadSignature
+        PasskeyRefusal::BadSignature
     );
 }
 
@@ -418,9 +421,18 @@ fn the_sign_count_must_grow_unless_both_are_zero() {
     assert!(verify::sign_count(0, 0).is_ok());
     assert!(verify::sign_count(0, 1).is_ok());
     assert!(verify::sign_count(4, 5).is_ok());
-    assert_eq!(verify::sign_count(5, 5), Err(Refusal::CounterRollback));
-    assert_eq!(verify::sign_count(5, 2), Err(Refusal::CounterRollback));
-    assert_eq!(verify::sign_count(5, 0), Err(Refusal::CounterRollback));
+    assert_eq!(
+        verify::sign_count(5, 5),
+        Err(PasskeyRefusal::CounterRollback)
+    );
+    assert_eq!(
+        verify::sign_count(5, 2),
+        Err(PasskeyRefusal::CounterRollback)
+    );
+    assert_eq!(
+        verify::sign_count(5, 0),
+        Err(PasskeyRefusal::CounterRollback)
+    );
 }
 
 #[test]
@@ -430,7 +442,7 @@ fn a_replayed_assertion_is_refused_by_its_counter() {
     let first = assert_with(&soft, 0, UP | UV, 7, &cdj).unwrap();
     assert_eq!(
         assert_with(&soft, first.sign_count, UP | UV, 7, &cdj).unwrap_err(),
-        Refusal::CounterRollback
+        PasskeyRefusal::CounterRollback
     );
 }
 
@@ -439,11 +451,11 @@ fn an_rsa_key_under_2048_bits_is_refused() {
     let short = rsa_cose(&[0xC1; 128], &[1, 0, 1]).build().to_vec().unwrap();
     assert_eq!(
         CredentialKey::decode(&short).unwrap_err(),
-        Refusal::UnsupportedKey
+        PasskeyRefusal::UnsupportedKey
     );
 }
 
-fn register_raw(data: &[u8]) -> Result<verify::Registration, Refusal> {
+fn register_raw(data: &[u8]) -> Result<verify::PasskeyRegistration, PasskeyRefusal> {
     verify::register(
         expected(&rp()),
         &create("https://orca.example"),
@@ -458,13 +470,13 @@ fn trailing_bytes_after_the_authenticator_data_are_refused() {
     attested.push(0);
     assert_eq!(
         register_raw(&attested).unwrap_err(),
-        Refusal::AuthenticatorData
+        PasskeyRefusal::AuthenticatorData
     );
     let mut bare = auth_data("orca.example", UP | UV, 0, None);
     bare.push(0);
     assert_eq!(
         verify::authenticator_data(&bare, &rp()).unwrap_err(),
-        Refusal::AuthenticatorData
+        PasskeyRefusal::AuthenticatorData
     );
 }
 
@@ -476,7 +488,10 @@ fn a_credential_id_over_1023_bytes_is_refused() {
     data.extend_from_slice(&1024u16.to_be_bytes());
     data.extend_from_slice(&[7u8; 1024]);
     data.extend_from_slice(&soft.cose());
-    assert_eq!(register_raw(&data).unwrap_err(), Refusal::AuthenticatorData);
+    assert_eq!(
+        register_raw(&data).unwrap_err(),
+        PasskeyRefusal::AuthenticatorData
+    );
 }
 
 #[test]
@@ -497,7 +512,7 @@ fn attested_credential_data_on_an_assertion_is_refused() {
             },
         )
         .unwrap_err(),
-        Refusal::AuthenticatorData
+        PasskeyRefusal::AuthenticatorData
     );
 }
 
@@ -515,7 +530,7 @@ fn a_duplicate_cbor_key_is_refused() {
     ciborium::ser::into_writer(&object, &mut encoded).unwrap();
     assert_eq!(
         verify::register(expected(&rp()), &create("https://orca.example"), &encoded).unwrap_err(),
-        Refusal::AttestationObject
+        PasskeyRefusal::AttestationObject
     );
 }
 
@@ -527,7 +542,7 @@ fn trailing_cbor_bytes_are_refused() {
     object.push(0);
     assert_eq!(
         verify::register(expected(&rp()), &create("https://orca.example"), &object).unwrap_err(),
-        Refusal::AttestationObject
+        PasskeyRefusal::AttestationObject
     );
 }
 
@@ -543,14 +558,14 @@ fn oversized_inputs_are_refused() {
             &attestation("packed", statement, &data)
         )
         .unwrap_err(),
-        Refusal::AttestationObject
+        PasskeyRefusal::AttestationObject
     );
     let mut huge = get();
     huge.truncate(huge.len() - 1);
     huge.extend_from_slice(format!(r#","pad":"{}"}}"#, "x".repeat(4 * 1024)).as_bytes());
     assert_eq!(
         assert_with(&soft, 0, UP | UV, 0, &huge).unwrap_err(),
-        Refusal::ClientData
+        PasskeyRefusal::ClientData
     );
 }
 
@@ -563,7 +578,7 @@ fn an_unsupported_key_is_refused() {
         .unwrap();
     assert_eq!(
         CredentialKey::decode(&rsa).unwrap_err(),
-        Refusal::UnsupportedKey
+        PasskeyRefusal::UnsupportedKey
     );
 }
 
@@ -760,7 +775,20 @@ fn finish(raw_id: &[u8], count: u32) -> anyhow::Result<store::StoredPasskey> {
     )
 }
 
+struct FixedSealer;
+
+impl store::RowSealer for FixedSealer {
+    fn member(&self) -> anyhow::Result<String> {
+        Ok("member-a".to_owned())
+    }
+
+    fn seal(&self, _message: &[u8]) -> anyhow::Result<String> {
+        Ok("sealed".to_owned())
+    }
+}
+
 async fn with_db(test: impl Future<Output = ()>) {
+    store::install_sealer(Box::new(FixedSealer));
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
     db::open_unencrypted(&path).unwrap();
@@ -777,19 +805,9 @@ async fn every_assertion_failure_is_the_same_refusal() {
         let unknown = finish(b"never-registered", 1).unwrap_err().to_string();
         assert_eq!(mismatch, unknown);
         assert_eq!(unknown, super::refusal().to_string());
-        assert_eq!(store::get(&other_rp.id).unwrap().unwrap().sign_count, 0);
-    })
-    .await;
-}
-
-#[tokio::test]
-async fn an_rp_id_mismatch_is_refused_before_verifying() {
-    with_db(async {
-        let mut row = stored(0);
-        row.rp_id = "other.example".into();
-        store::insert(row.clone()).unwrap();
-        assert!(finish(CRED_ID, 1).is_err());
-        assert!(store::get(&row.id).unwrap().unwrap().last_used_at.is_none());
+        let untouched = store::get(&other_rp.id).unwrap().unwrap();
+        assert_eq!(untouched.sign_count, 0);
+        assert!(untouched.last_used_at.is_none());
     })
     .await;
 }
@@ -877,7 +895,7 @@ fn passkey(id: &str, user_id: &str) -> store::StoredPasskey {
 }
 
 fn sealed(row: store::StoredPasskey, ago_ms: i64) -> store::StoredPasskey {
-    store::sealed_in(&member_pki(), row, at(ago_ms)).unwrap()
+    store::sealed_by(&store::PkiSealer(Some(member_pki())), row, at(ago_ms)).unwrap()
 }
 
 fn replicate(rows: &[store::StoredPasskey]) {
@@ -1023,8 +1041,12 @@ async fn forged_unsigned_and_foreign_passkeys_are_refused() {
         let unsigned = passkey("unsigned", &user);
         let foreign_pki = tempfile::tempdir().unwrap();
         pki::init_mesh_ca(foreign_pki.path(), "member-z").unwrap();
-        let foreign =
-            store::sealed_in(foreign_pki.path(), passkey("foreign", &user), at(0)).unwrap();
+        let foreign = store::sealed_by(
+            &store::PkiSealer(Some(foreign_pki.path().to_path_buf())),
+            passkey("foreign", &user),
+            at(0),
+        )
+        .unwrap();
         let stranger = sealed(passkey("stranger", "no-such-user"), 0);
         replicate(&[forged, unsigned, foreign, stranger]);
         for id in ["forged", "unsigned", "foreign", "stranger"] {

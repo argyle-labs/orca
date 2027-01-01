@@ -3,7 +3,8 @@ use contract::OrcaError;
 use db::table::{Table, Tx};
 use identities::users::UserRow;
 use rusqlite::Connection;
-use std::path::Path;
+use std::path::PathBuf;
+use std::sync::OnceLock;
 
 const PASSKEYS: &str = "user_passkeys";
 const CEREMONY_TTL_MS: i64 = 5 * 60 * 1000;
@@ -86,10 +87,50 @@ pub fn get(id: &str) -> Result<Option<StoredPasskey>> {
     Passkeys::get(&id)
 }
 
-pub fn sealed_in(pki: &Path, mut row: StoredPasskey, at: String) -> Result<StoredPasskey> {
-    row.sealed_by = db::mesh::row_seal::member_in(pki)?;
+pub trait RowSealer: Send + Sync {
+    fn member(&self) -> Result<String>;
+    fn seal(&self, message: &[u8]) -> Result<String>;
+}
+
+#[derive(Debug)]
+pub struct PkiSealer(pub Option<PathBuf>);
+
+impl PkiSealer {
+    fn pki(&self) -> Result<PathBuf> {
+        self.0
+            .clone()
+            .map_or_else(contract::config::paths::pki_dir, Ok)
+    }
+}
+
+impl RowSealer for PkiSealer {
+    fn member(&self) -> Result<String> {
+        db::mesh::row_seal::member_in(&self.pki()?)
+    }
+
+    fn seal(&self, message: &[u8]) -> Result<String> {
+        db::mesh::row_seal::seal_in(&self.pki()?, message)
+    }
+}
+
+static SEALER: OnceLock<Box<dyn RowSealer>> = OnceLock::new();
+
+pub fn install_sealer(sealer: Box<dyn RowSealer>) {
+    SEALER.set(sealer).ok();
+}
+
+fn sealer() -> &'static dyn RowSealer {
+    SEALER.get_or_init(|| Box::new(PkiSealer(None))).as_ref()
+}
+
+pub fn sealed_by(
+    sealer: &dyn RowSealer,
+    mut row: StoredPasskey,
+    at: String,
+) -> Result<StoredPasskey> {
+    row.sealed_by = sealer.member()?;
     row.sealed_at = at;
-    row.seal = db::mesh::row_seal::seal_in(pki, &row.replicate_seal_message()?)?;
+    row.seal = sealer.seal(&row.replicate_seal_message()?)?;
     Ok(row)
 }
 
@@ -97,11 +138,7 @@ pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
     if Passkeys::get(&row.id)?.is_some() {
         return Err(OrcaError::conflict("this passkey is already registered").into());
     }
-    let row = sealed_in(
-        &contract::config::paths::pki_dir()?,
-        row,
-        utils::time::now_rfc3339(),
-    )?;
+    let row = sealed_by(sealer(), row, utils::time::now_rfc3339())?;
     Passkeys::insert(&row)?;
     db::replicate::notify_write(PASSKEYS);
     Ok(row)
@@ -114,9 +151,8 @@ pub fn update(row: &StoredPasskey) -> Result<()> {
 }
 
 pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
-    let pki = contract::config::paths::pki_dir()?;
     let mut row = Passkeys::get(&id)?.ok_or_else(|| OrcaError::not_found("no such passkey"))?;
-    if row.sealed_by != db::mesh::row_seal::member_in(&pki)? {
+    if row.sealed_by != sealer().member()? {
         return Err(OrcaError::conflict(format!(
             "only system {}, which registered this passkey, may flag it",
             row.sealed_by
@@ -126,7 +162,7 @@ pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
     let now = utils::time::now_rfc3339();
     row.suspect = true;
     row.updated_at.clone_from(&now);
-    let row = sealed_in(&pki, row, now)?;
+    let row = sealed_by(sealer(), row, now)?;
     update(&row)?;
     Ok(row)
 }
@@ -172,7 +208,7 @@ pub fn owner_of(id: &str) -> Option<&str> {
 }
 
 pub fn open(new: NewCeremony<'_>) -> Result<String> {
-    open_as(&db::mesh::row_seal::local_member()?, new)
+    open_as(&sealer().member()?, new)
 }
 
 pub fn open_as(member: &str, new: NewCeremony<'_>) -> Result<String> {
@@ -196,7 +232,7 @@ pub fn open_as(member: &str, new: NewCeremony<'_>) -> Result<String> {
 }
 
 pub fn take(id: &str, kind: CeremonyKind, user_id: &str) -> Result<Ceremony> {
-    take_as(&db::mesh::row_seal::local_member()?, id, kind, user_id)
+    take_as(&sealer().member()?, id, kind, user_id)
 }
 
 pub fn take_as(member: &str, id: &str, kind: CeremonyKind, user_id: &str) -> Result<Ceremony> {

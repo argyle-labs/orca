@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use utils::json::JsonRpcValue;
-use utils::sync::{LockExt, Recover};
+use utils::sync::{LockExt, PoisonRecover};
 
 use anyhow::{Context, Result, anyhow, bail};
 use plugin_proto::{

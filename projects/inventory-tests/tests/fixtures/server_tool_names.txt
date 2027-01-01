@@ -39,6 +39,14 @@ devices.bulk_patch
 devices.get
 devices.list
 devices.patch
+meshes.bulk_patch
+meshes.create
+meshes.delete
+meshes.get
+meshes.grants.list
+meshes.invite.create
+meshes.list
+meshes.patch
 models.bulk_patch
 models.create
 models.delete
@@ -123,7 +131,6 @@ systems.get
 systems.grant.create
 systems.join_token.create
 systems.list
-systems.offer.create
 systems.patch
 systems.pin.create
 systems.power.list
@@ -131,10 +138,14 @@ systems.recover.create
 systems.rejoin.create
 systems.release.create
 systems.repair.create
+systems.repin.create
 systems.require_bound.create
 systems.restart.create
+systems.revoke.create
 systems.roll.create
 systems.roster.list
+systems.rotate_ca.create
+systems.rotate_identity.create
 systems.run_schedule.create
 systems.schedules.list
 systems.sleep.create

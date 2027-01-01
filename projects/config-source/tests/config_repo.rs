@@ -7,7 +7,7 @@ use config_source::git::Git;
 use config_source::pipeline::{self, ChangeAction, RunOutcome, RunReport, RunRequest};
 use config_source::repo::ConfigRepo;
 use config_source::store::{self, PipelineStep};
-use config_source::sync::{self, Sync};
+use config_source::sync::{self, SourceSync};
 use config_source::watcher::{self, AcceptedPush, Throttle, WebhookDelivery, WebhookVerdict};
 use contract::config::{EntryPoint, OrcaEnv};
 use rusqlite::Connection;
@@ -237,7 +237,7 @@ impl Harness {
             &git,
             &self.repo,
             &head,
-            Sync {
+            SourceSync {
                 actor: "test",
                 approver,
                 reviewed,
@@ -1481,7 +1481,7 @@ fn attribution_runs_git_once_per_commit_not_per_change_and_commit() {
         &git,
         &h.repo,
         &head,
-        Sync {
+        SourceSync {
             actor: "test",
             approver: None,
             reviewed: None,

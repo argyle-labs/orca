@@ -181,6 +181,11 @@ Per-slice detail (source, args, callers of every removed tool):
 | `GET /v1/users/{id}/credentials` | planned | account.credential.overview |
 | `POST /v1/users/{id}/credentials/{credential}/reveal` | planned | account.credential.reveal |
 | `POST /v1/users/{id}/credentials/{credential}/rotate` | planned | account.credential.rotate |
+| `POST /v1/users/{id}/credentials` | built |  |
+| `GET /v1/users/{id}/passkeys` | built |  |
+| `POST /v1/users/{id}/passkeys` | built |  |
+| `POST /v1/users/{id}/recovery_codes` | built |  |
+| `POST /v1/users/{id}/second_factor` | built |  |
 
 ### workloads
 
@@ -204,20 +209,63 @@ Per-slice detail (source, args, callers of every removed tool):
 | `GET /v1/workloads/{id}/cron` | planned | system.cron.list |
 | `PATCH /v1/workloads/{id}/cron` | planned | system.cron.update, system.cron.diff |
 | `POST /v1/workloads/{id}/units/{unit}/restart` | planned | system.service.restart |
+| `POST /v1/workloads/{id}/devices` | built |  |
+| `POST /v1/workloads/{id}/packages` | built |  |
 
 ### systems
 
 | Endpoint | Status | Absorbs |
 |---|---|---|
 | `POST /v1/systems/{id}/repair` | built | disk.cleanup (kind `disk_cleanup`), disk.logs.repair (kind `log_repair`) |
+| `GET /v1/systems` | built |  |
+| `POST /v1/systems` | built |  |
+| `PATCH /v1/systems` | built |  |
+| `GET /v1/systems/{id}` | built |  |
+| `PATCH /v1/systems/{id}` | built |  |
+| `DELETE /v1/systems/{id}` | built |  |
+| `POST /v1/systems/{id}/accept` | built |  |
+| `POST /v1/systems/{id}/arm` | built |  |
+| `POST /v1/systems/{id}/cancel_offer` | built |  |
+| `POST /v1/systems/{id}/cron` | built |  |
+| `POST /v1/systems/{id}/crontab` | built |  |
+| `POST /v1/systems/{id}/forget` | built |  |
+| `POST /v1/systems/{id}/forget_asleep` | built |  |
+| `POST /v1/systems/{id}/grant` | built |  |
+| `POST /v1/systems/{id}/join_token` | built |  |
+| `POST /v1/systems/{id}/pin` | built |  |
+| `GET /v1/systems/{id}/power` | built |  |
+| `POST /v1/systems/{id}/recover` | built |  |
+| `POST /v1/systems/{id}/rejoin` | built |  |
+| `POST /v1/systems/{id}/release` | built |  |
+| `POST /v1/systems/{id}/repin` | built |  |
+| `POST /v1/systems/{id}/require_bound` | built |  |
+| `POST /v1/systems/{id}/restart` | built |  |
+| `POST /v1/systems/{id}/revoke` | built |  |
+| `POST /v1/systems/{id}/roll` | built |  |
+| `GET /v1/systems/{id}/roster` | built |  |
+| `POST /v1/systems/{id}/rotate_ca` | built |  |
+| `POST /v1/systems/{id}/rotate_identity` | built |  |
+| `POST /v1/systems/{id}/run_schedule` | built |  |
+| `GET /v1/systems/{id}/schedules` | built |  |
+| `POST /v1/systems/{id}/sleep` | built |  |
+| `GET /v1/systems/{id}/status` | built |  |
+| `POST /v1/systems/{id}/sync` | built |  |
+| `POST /v1/systems/{id}/unpin` | built |  |
+| `POST /v1/systems/{id}/update` | built |  |
+| `POST /v1/systems/{id}/wake` | built |  |
 
 ### sessions
 
 | Endpoint | Status | Absorbs |
 |---|---|---|
 | `POST /v1/sessions` | built |  |
-| `DELETE /v1/sessions` | built |  |
 | `PATCH /v1/sessions` | planned | namespace.use |
+| `GET /v1/sessions/{id}` | built |  |
+| `PATCH /v1/sessions/{id}` | built |  |
+| `DELETE /v1/sessions/{id}` | built |  |
+| `POST /v1/sessions/{id}/password` | built |  |
+| `POST /v1/sessions/{id}/second_factor` | built |  |
+| `POST /v1/sessions/{id}/step_up` | built |  |
 
 ### settings
 
@@ -261,6 +309,8 @@ Per-slice detail (source, args, callers of every removed tool):
 | `POST /v1/accounts/{id}/holders` | planned | account.holder.create |
 | `DELETE /v1/accounts/{id}/holders/{holder}` | planned | account.holder.delete |
 | `GET /v1/accounts/{id}/rotations` | planned | account.rotation.list |
+| `PATCH /v1/accounts` | built |  |
+| `POST /v1/accounts/{id}/unbind` | built |  |
 
 ### profiles
 
@@ -270,6 +320,8 @@ Per-slice detail (source, args, callers of every removed tool):
 | `GET /v1/profiles/{id}` | planned | namespace.detail |
 | `POST /v1/profiles` | planned | namespace.create |
 | `DELETE /v1/profiles/{id}` | planned | namespace.delete |
+| `PATCH /v1/profiles` | built |  |
+| `PATCH /v1/profiles/{id}` | built |  |
 
 ### plugins
 
@@ -285,6 +337,8 @@ Per-slice detail (source, args, callers of every removed tool):
 | `PATCH /v1/plugins/{id}/data/{key}` | planned | plugin.data.update |
 | `DELETE /v1/plugins/{id}/data/{key}` | planned | plugin.data.delete |
 | `GET /v1/plugins/{id}/files/{path}` | planned | plugin.file_fetch, plugin.serve_asset |
+| `PATCH /v1/plugins` | built |  |
+| `POST /v1/plugins/{id}/updates` | built |  |
 
 ### rollouts
 
@@ -350,6 +404,9 @@ Per-slice detail (source, args, callers of every removed tool):
 |---|---|---|
 | `GET /v1/workloads/{id}/certs` | planned | system.certs.list, pki.list |
 | `POST /v1/workloads/{id}/certs` | planned | pki.create |
+| `GET /v1/certs` | built |  |
+| `POST /v1/certs` | built |  |
+| `GET /v1/certs/{id}` | built |  |
 
 ## Blockers
 
@@ -369,3 +426,23 @@ Kept because deleting them breaks startup, mesh join or self-update.
 | `plugin.list` | self-update per member | `plugins.list` |
 | `plugin.update` | self-update per member | `plugins.patch` (`version`) |
 | `plugin.serve_asset` | plugin installs without a GitHub token | `plugins/{id}/files` |
+
+
+### meshes
+
+| Endpoint | Status | Absorbs |
+|---|---|---|
+| `GET /v1/meshes` | built |  |
+| `POST /v1/meshes` | built |  |
+| `PATCH /v1/meshes` | built |  |
+| `GET /v1/meshes/{id}` | built |  |
+| `PATCH /v1/meshes/{id}` | built |  |
+| `DELETE /v1/meshes/{id}` | built |  |
+| `GET /v1/meshes/{id}/grants` | built |  |
+| `POST /v1/meshes/{id}/invite` | built |  |
+
+### signup
+
+| Endpoint | Status | Absorbs |
+|---|---|---|
+| `GET /v1/signup` | built |  |

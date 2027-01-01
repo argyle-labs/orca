@@ -676,7 +676,7 @@ fn cli_command() -> clap::Command {
     command
 }
 
-fn mcp_tools() -> Result<Vec<api_docs::mcp::McpTool>> {
+fn mcp_tools() -> Result<Vec<api_docs::mcp::DocTool>> {
     dispatch::mcp_definitions()
         .into_iter()
         .map(|definition| {
@@ -686,7 +686,7 @@ fn mcp_tools() -> Result<Vec<api_docs::mcp::McpTool>> {
                 definition.name = tool_registry::resource::mcp_name(&source);
             }
             let operation_id = tool_registry::resource::mcp_name(&source);
-            Ok(api_docs::mcp::McpTool::new(
+            Ok(api_docs::mcp::DocTool::new(
                 definition,
                 source,
                 operation_id,

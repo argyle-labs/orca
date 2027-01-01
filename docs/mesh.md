@@ -28,10 +28,8 @@ leave, and the security model.
 | Leave + factory-reset (everything but binary + bootstrap identity) | `orca mesh leave --wipe-all` |
 
 A `<system-id>` is the system's UUID, never its hostname or address. Look one
-up in the `id` column of `orca systems list`. To run a verb with no id argument on another system, address the call with the
-interim selector (`--peer <system-id>` on the CLI, `peer` in MCP arguments, the
-`X-Orca-Peer` header on REST) until verbs address systems by id themselves
-(orca#815).
+up in the `id` column of `orca systems list`. A verb with no id argument runs on
+the system that receives it.
 
 ## What the mesh is
 

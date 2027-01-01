@@ -83,12 +83,12 @@ REST: `GET /v1/meshes/{id}` (`meshes_get`)
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `caFp` | `string` | yes |  |
-| `granted` | `Scope[]` | yes | What the other mesh may do here. |
+| `granted` | `GrantScope[]` | yes | What the other mesh may do here. |
 | `health` | `LinkHealth` | yes | Whether a linked mesh answers over its federation routes. One of: `ok`, `pending`, `down`. |
 | `id` | `string` | yes |  |
 | `linkId` | `string or null` | no |  |
 | `name` | `string` | yes |  |
-| `received` | `Scope[]` | yes | What this mesh may do on the other mesh. |
+| `received` | `GrantScope[]` | yes | What this mesh may do on the other mesh. |
 | `state` | `LinkState` | yes | Where a link stands. `local`: this mesh. `awaiting_local`: an admin here has not approved it. `awaiting_remote`: the other mesh has not approved it. `active`: both sides signed. `revoked`: either side revoked it. One of: `local`, `awaiting_local`, `awaiting_remote`, `active`, `revoked`. |
 
 ## `meshes_grants_list`

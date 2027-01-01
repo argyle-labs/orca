@@ -1050,12 +1050,12 @@ List the roster of one of systems by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page_for_RosterEntry`)
+#### Response 200 (`Page_for_MeshRosterEntry`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
-| `items` | `RosterEntry[]` | yes | Rows for this page (already limited to the effective page size). |
+| `items` | `MeshRosterEntry[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
@@ -1643,6 +1643,38 @@ This system's mesh port: where it listens, whom it admits and whether the firewa
 | `mdns` | `boolean` | yes | Whether this system advertises itself over mDNS. |
 | `meshRoutes` | `array or null` | no | The route ids marked mesh-facing; unset binds every dialable route. |
 
+### `MeshRosterEntry`
+
+A joined member as the answering system holds it. The answering system's own row carries its `mesh` identity.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `addr` | `string` | no | Legacy single dial address. No longer serialized — every address now lives in `addresses` as an equal channel (there is no privileged "primary" address). Kept as a `serde(default)` inbound field so rosters from pre-collapse peers (which still send `addr`) still deserialize, and as an internal fallback until every peer advertises a full `addresses` snapshot. The shaping layer folds this value into `addresses` so nothing is lost when it stops being serialized. |
+| `asleep` | `boolean` | no | The system announced it is asleep. Nothing contacts it until it wakes, so `reachable` is left unset rather than reported as a failure. |
+| `channel` | `string or null` | no | Peer-reported release channel. |
+| `frontend` | `string or null` | no | Peer-reported "embedded" / "disabled" UI flag. |
+| `hostname` | `string` | yes |  |
+| `id` | `string` | yes | Aliases decode rosters from peers that still emit `peer_id`. |
+| `last_seen_at` | `integer (int64)` | yes |  |
+| `latency_ms` | `integer or null` | no | Round-trip latency of the `mesh/ping` probe, milliseconds. |
+| `local` | `boolean` | no | True for the synthetic local-host row prepended to `system.list`. Remote peers are always false. Lets UIs flag "this is me" without string matching the hostname. |
+| `mesh` | `MeshIdentity or null` | no |  |
+| `mode` | `string or null` | no | Peer-reported daemon mode: "daemon" \| "parked" \| "dev". |
+| `pinned_to` | `string or null` | no | Peer-reported version pin if set. |
+| `plugin_tools` | `PeerPluginTool[]` | no | Plugin tools loaded on this system. Only the responder's own row carries them; peers cache them so every member lists and routes them. |
+| `port` | `integer (uint16)` | yes |  |
+| `probe_error` | `string or null` | no | Error string from the probe path (ping / runtime-spec / update-check). First failure wins so the UI has one line to surface. |
+| `pubkey_fp` | `string or null` | no | Bootstrap-pubkey fingerprint of this peer, as known to the responder. Propagated through roster sync so peers learned via intermediary can transitively pin the fp instead of arriving with `None` — without this, mesh/exec from a roster-synced peer is refused with "no pinned bootstrap key" forever after. |
+| `reachable` | `boolean or null` | no | `mesh/ping` succeeded inside the fanout budget. `None` when probing was skipped (e.g. departed peers); `Some(false)` when the dial errored. |
+| `routes` | `Routes` | no | Multi-channel routes (LAN v4/v6, Tailscale, FQDN, …) as shared [`Route`]s. May be empty for peers paired before slice 4 of the host-addressing plan landed. |
+| `status` | `string` | yes | "active" \| "departed". |
+| `system` | `TopologyFacts or null` | no | Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering. `None` when the probe failed. |
+| `target` | `string or null` | no | Peer-reported build target triple. |
+| `update_available` | `boolean or null` | no | True when an update is available for the peer (and not blocked by `pinned_to`). |
+| `update_checked_secs` | `integer or null` | no | Age in seconds of the last successful `systems.update.create` dry-run probe against this peer. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row). |
+| `update_latest` | `string or null` | no | Latest release tag visible to the peer on its channel. Pulled from the peer's `systems.update.create` dry run; `None` when the probe failed or timed out. |
+| `version` | `string or null` | no | Peer-reported `system.runtime-spec.version`. |
+
 ### `MeshUpdateOutput`
 
 Tagged result of `system.mesh.update`, one variant per action.
@@ -1753,38 +1785,6 @@ The last fleet roll this system ran, read from its run record.
 | `record` | `string` | yes | Absolute path of the run record. |
 | `skipped` | `integer (uint32)` | yes | Systems the roll left alone because they are pinned or asleep. |
 | `updated` | `integer (uint32)` | yes |  |
-
-### `RosterEntry`
-
-A joined member as the answering system holds it. The answering system's own row carries its `mesh` identity.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `addr` | `string` | no | Legacy single dial address. No longer serialized — every address now lives in `addresses` as an equal channel (there is no privileged "primary" address). Kept as a `serde(default)` inbound field so rosters from pre-collapse peers (which still send `addr`) still deserialize, and as an internal fallback until every peer advertises a full `addresses` snapshot. The shaping layer folds this value into `addresses` so nothing is lost when it stops being serialized. |
-| `asleep` | `boolean` | no | The system announced it is asleep. Nothing contacts it until it wakes, so `reachable` is left unset rather than reported as a failure. |
-| `channel` | `string or null` | no | Peer-reported release channel. |
-| `frontend` | `string or null` | no | Peer-reported "embedded" / "disabled" UI flag. |
-| `hostname` | `string` | yes |  |
-| `id` | `string` | yes | Aliases decode rosters from peers that still emit `peer_id`. |
-| `last_seen_at` | `integer (int64)` | yes |  |
-| `latency_ms` | `integer or null` | no | Round-trip latency of the `mesh/ping` probe, milliseconds. |
-| `local` | `boolean` | no | True for the synthetic local-host row prepended to `system.list`. Remote peers are always false. Lets UIs flag "this is me" without string matching the hostname. |
-| `mesh` | `MeshIdentity or null` | no |  |
-| `mode` | `string or null` | no | Peer-reported daemon mode: "daemon" \| "parked" \| "dev". |
-| `pinned_to` | `string or null` | no | Peer-reported version pin if set. |
-| `plugin_tools` | `PeerPluginTool[]` | no | Plugin tools loaded on this system. Only the responder's own row carries them; peers cache them so every member lists and routes them. |
-| `port` | `integer (uint16)` | yes |  |
-| `probe_error` | `string or null` | no | Error string from the probe path (ping / runtime-spec / update-check). First failure wins so the UI has one line to surface. |
-| `pubkey_fp` | `string or null` | no | Bootstrap-pubkey fingerprint of this peer, as known to the responder. Propagated through roster sync so peers learned via intermediary can transitively pin the fp instead of arriving with `None` — without this, mesh/exec from a roster-synced peer is refused with "no pinned bootstrap key" forever after. |
-| `reachable` | `boolean or null` | no | `mesh/ping` succeeded inside the fanout budget. `None` when probing was skipped (e.g. departed peers); `Some(false)` when the dial errored. |
-| `routes` | `Routes` | no | Multi-channel routes (LAN v4/v6, Tailscale, FQDN, …) as shared [`Route`]s. May be empty for peers paired before slice 4 of the host-addressing plan landed. |
-| `status` | `string` | yes | "active" \| "departed". |
-| `system` | `TopologyFacts or null` | no | Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering. `None` when the probe failed. |
-| `target` | `string or null` | no | Peer-reported build target triple. |
-| `update_available` | `boolean or null` | no | True when an update is available for the peer (and not blocked by `pinned_to`). |
-| `update_checked_secs` | `integer or null` | no | Age in seconds of the last successful `systems.update.create` dry-run probe against this peer. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row). |
-| `update_latest` | `string or null` | no | Latest release tag visible to the peer on its channel. Pulled from the peer's `systems.update.create` dry run; `None` when the probe failed or timed out. |
-| `version` | `string or null` | no | Peer-reported `system.runtime-spec.version`. |
 
 ### `ScheduleRun`
 

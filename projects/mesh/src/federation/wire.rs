@@ -7,15 +7,15 @@ use contract::{CallerIdentity, OrcaError};
 use plugin_toolkit::tool_registry::federation::federated;
 use utils::BoxFuture;
 
-use super::invite::{Handshake, ISSUED, close_window};
+use super::invite::{FederationHandshake, ISSUED, close_window};
 use super::link::{FederatedIdentity, Link, LinkState, SignedGrant, TrustAnchor};
 use super::scope::{GrantVerb, Grantable, HomeVerb, allows};
-use super::unified::RowChange;
+use super::unified::FederatedChange;
 use super::{fill, registry, rows};
 
 #[orca::object(no_schema, rename_all = "snake_case")]
-pub enum Frame {
-    Handshake(Box<Handshake>),
+pub enum FederationFrame {
+    Handshake(Box<FederationHandshake>),
     Grant(Box<SignedGrant>),
     Revoke {
         link_id: String,
@@ -26,7 +26,7 @@ pub enum Frame {
     },
     Change {
         link_id: String,
-        change: RowChange,
+        change: FederatedChange,
     },
     Call {
         link_id: String,
@@ -37,15 +37,16 @@ pub enum Frame {
     },
 }
 
-pub type Courier = fn(TrustAnchor, Frame) -> BoxFuture<'static, Result<()>>;
+pub type Courier = fn(TrustAnchor, FederationFrame) -> BoxFuture<'static, Result<()>>;
 
 static COURIER: OnceLock<Courier> = OnceLock::new();
 
-pub type Requester = fn(TrustAnchor, Frame) -> BoxFuture<'static, Result<JsonRpcValue>>;
+pub type FederationRequester =
+    fn(TrustAnchor, FederationFrame) -> BoxFuture<'static, Result<JsonRpcValue>>;
 
-static REQUESTER: OnceLock<Requester> = OnceLock::new();
+static REQUESTER: OnceLock<FederationRequester> = OnceLock::new();
 
-pub fn set_requester(requester: Requester) {
+pub fn set_requester(requester: FederationRequester) {
     if REQUESTER.set(requester).is_err() {
         tracing::warn!("the federation requester is already set");
     }
@@ -84,7 +85,7 @@ pub fn forward(
             .with_code("federation.not_granted")
         );
         let requester = REQUESTER.get().ok_or_else(no_transport)?;
-        let frame = Frame::Call {
+        let frame = FederationFrame::Call {
             link_id: link.id.clone(),
             resource,
             verb,
@@ -108,8 +109,8 @@ pub fn admit_call(
     link.authorize(&who, resource.as_str(), verb.method())
 }
 
-pub async fn answer(frame: Frame, from_ca_fp: &str) -> Result<JsonRpcValue> {
-    let Frame::Call {
+pub async fn answer(frame: FederationFrame, from_ca_fp: &str) -> Result<JsonRpcValue> {
+    let FederationFrame::Call {
         link_id,
         resource,
         verb,
@@ -134,7 +135,7 @@ pub fn set_courier(courier: Courier) {
     }
 }
 
-pub async fn send(to: &TrustAnchor, frame: Frame) -> Result<()> {
+pub async fn send(to: &TrustAnchor, frame: FederationFrame) -> Result<()> {
     let courier = COURIER.get().ok_or_else(no_transport)?;
     courier(to.clone(), frame).await
 }
@@ -161,13 +162,13 @@ fn active_link(link_id: &str, from_ca_fp: &str) -> Result<Link> {
     Ok(link)
 }
 
-pub fn receive(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Result<()> {
+pub fn receive(frame: FederationFrame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Result<()> {
     match frame {
-        Frame::Watch { link_id, resource } => {
+        FederationFrame::Watch { link_id, resource } => {
             let link = active_link(&link_id, from_ca_fp)?;
             fill::serve(&link, resource)
         }
-        Frame::Change { link_id, change } => {
+        FederationFrame::Change { link_id, change } => {
             let link = active_link(&link_id, from_ca_fp)?;
             anyhow::ensure!(
                 allows(link.received(), change.resource, GrantVerb::Read),
@@ -180,16 +181,23 @@ pub fn receive(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Re
             fill::apply(&link.remote.mesh_id, change);
             Ok(())
         }
-        Frame::Call { .. } => Err(OrcaError::invalid("a call frame needs `answer`").into()),
-        Frame::Handshake(_) | Frame::Grant(_) | Frame::Revoke { .. } => {
-            receive_link(frame, from_ca_fp, local_mesh, now)
+        FederationFrame::Call { .. } => {
+            Err(OrcaError::invalid("a call frame needs `answer`").into())
         }
+        FederationFrame::Handshake(_)
+        | FederationFrame::Grant(_)
+        | FederationFrame::Revoke { .. } => receive_link(frame, from_ca_fp, local_mesh, now),
     }
 }
 
-fn receive_link(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> Result<()> {
+fn receive_link(
+    frame: FederationFrame,
+    from_ca_fp: &str,
+    local_mesh: &str,
+    now: i64,
+) -> Result<()> {
     registry::write(|conn, reg| match frame {
-        Frame::Handshake(h) => {
+        FederationFrame::Handshake(h) => {
             anyhow::ensure!(
                 h.anchor.ca_fp == from_ca_fp,
                 "the handshake anchor does not match its transport"
@@ -202,7 +210,7 @@ fn receive_link(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> R
                 close_window(&h.nonce);
             }
             redeemed?;
-            let Handshake {
+            let FederationHandshake {
                 link_id, anchor, ..
             } = *h;
             let link = Link::new(link_id, local_mesh.to_owned(), anchor);
@@ -210,20 +218,22 @@ fn receive_link(frame: Frame, from_ca_fp: &str, local_mesh: &str, now: i64) -> R
             reg.insert(link);
             Ok(())
         }
-        Frame::Grant(grant) => {
+        FederationFrame::Grant(grant) => {
             let link = reg.get_mut(&grant.body.link_id)?;
             sender_is(link, from_ca_fp)?;
             link.accept_inbound(*grant)?;
             registry::record_grant(conn, link, true)
         }
-        Frame::Revoke { link_id } => {
+        FederationFrame::Revoke { link_id } => {
             let link = reg.get_mut(&link_id)?;
             sender_is(link, from_ca_fp)?;
             link.revoke();
             fill::forget(&link.remote.mesh_id);
             rows::revoke(conn, &link_id)
         }
-        Frame::Watch { .. } | Frame::Change { .. } | Frame::Call { .. } => Ok(()),
+        FederationFrame::Watch { .. }
+        | FederationFrame::Change { .. }
+        | FederationFrame::Call { .. } => Ok(()),
     })
 }
 

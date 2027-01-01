@@ -8,9 +8,9 @@ Get the settings.
 
 Get the settings.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/settings` | `settings_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/settings` | `settings_get` | — |
 
 #### Response 200 (`Settings`)
 
@@ -29,9 +29,9 @@ Get the settings.
 
 Patch the settings.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/settings` | `settings_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/settings` | `settings_patch` | — |
 
 #### Request (`Settings`)
 

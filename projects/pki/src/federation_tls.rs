@@ -78,6 +78,12 @@ fn schemes() -> Vec<SignatureScheme> {
         .supported_schemes()
 }
 
+fn tls12_refused() -> Result<HandshakeSignatureValid, rustls::Error> {
+    Err(rustls::Error::General(
+        "federation speaks TLS 1.3 only".to_owned(),
+    ))
+}
+
 fn tls13(
     message: &[u8],
     cert: &CertificateDer<'_>,
@@ -123,9 +129,7 @@ impl ServerCertVerifier for PinnedServer {
         _cert: &CertificateDer<'_>,
         _dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General(
-            "federation speaks TLS 1.3 only".to_owned(),
-        ))
+        tls12_refused()
     }
 
     fn verify_tls13_signature(
@@ -148,6 +152,10 @@ struct PinnedClient {
 }
 
 impl ClientCertVerifier for PinnedClient {
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        schemes()
+    }
+
     fn root_hint_subjects(&self) -> &[DistinguishedName] {
         &[]
     }
@@ -174,9 +182,7 @@ impl ClientCertVerifier for PinnedClient {
         _cert: &CertificateDer<'_>,
         _dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        Err(rustls::Error::General(
-            "federation speaks TLS 1.3 only".to_owned(),
-        ))
+        tls12_refused()
     }
 
     fn verify_tls13_signature(
@@ -186,10 +192,6 @@ impl ClientCertVerifier for PinnedClient {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
         tls13(message, cert, dss)
-    }
-
-    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        schemes()
     }
 }
 

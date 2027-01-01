@@ -12,8 +12,8 @@ use plugin_toolkit::tool_registry::federation::federated;
 use super::link::{FederatedIdentity, Link, LinkState, TrustAnchor};
 use super::registry;
 use super::scope::{GrantVerb, Grantable};
-use super::unified::{CACHE, RowChange};
-use super::wire::{self, Frame};
+use super::unified::{CACHE, FederatedChange};
+use super::wire::{self, FederationFrame};
 
 pub const LEASE_SECS: i64 = 60;
 pub const RENEW_EVERY: Duration = Duration::from_secs(20);
@@ -21,11 +21,11 @@ pub const LEASE_CHECK: Duration = Duration::from_secs(10);
 pub const WATCH_BUFFER: usize = 256;
 pub const WATCH_USER: &str = "watch";
 
-type Lease = (String, Grantable);
+type WatchLease = (String, Grantable);
 
-static SERVING: LazyLock<Mutex<BTreeMap<Lease, i64>>> = LazyLock::new(Mutex::default);
+static SERVING: LazyLock<Mutex<BTreeMap<WatchLease, i64>>> = LazyLock::new(Mutex::default);
 
-pub fn apply(mesh: &str, change: RowChange) {
+pub fn apply(mesh: &str, change: FederatedChange) {
     if let Ok(mut cache) = CACHE.write() {
         cache.apply(mesh, change);
     }
@@ -37,7 +37,7 @@ pub fn forget(mesh: &str) {
     }
 }
 
-fn leased(lease: &Lease, now: i64) -> bool {
+fn leased(lease: &WatchLease, now: i64) -> bool {
     SERVING
         .lock()
         .is_ok_and(|serving| serving.get(lease).is_some_and(|until| *until > now))
@@ -57,7 +57,7 @@ pub fn serve(link: &Link, resource: Grantable) -> Result<()> {
         user_id: WATCH_USER.to_owned(),
     };
     let caller = link.authorize(&who, resource.as_str(), Method::List)?;
-    super::scope::ensure_watchable(&[super::scope::Scope {
+    super::scope::ensure_watchable(&[super::scope::GrantScope {
         verb: GrantVerb::Read,
         resource,
     }])?;
@@ -74,7 +74,7 @@ pub fn serve(link: &Link, resource: Grantable) -> Result<()> {
     Ok(())
 }
 
-async fn serve_watch(lease: Lease, to: TrustAnchor, caller: CallerIdentity) {
+async fn serve_watch(lease: WatchLease, to: TrustAnchor, caller: CallerIdentity) {
     let (link_id, resource) = lease.clone();
     let watch = federated(resource.as_str()).and_then(|r| r.watch);
     let (Some(watch), Some(base)) = (watch, crate::dispatcher::installed_ctx()) else {
@@ -85,9 +85,9 @@ async fn serve_watch(lease: Lease, to: TrustAnchor, caller: CallerIdentity) {
     while still_active(&link_id) && leased(&lease, utils::time::now_secs_since_epoch()) {
         match tokio::time::timeout(LEASE_CHECK, rx.next()).await {
             Ok(Some(change)) => {
-                let frame = Frame::Change {
+                let frame = FederationFrame::Change {
                     link_id: link_id.clone(),
-                    change: RowChange {
+                    change: FederatedChange {
                         resource,
                         id: change.id,
                         op: change.op,
@@ -109,7 +109,7 @@ async fn serve_watch(lease: Lease, to: TrustAnchor, caller: CallerIdentity) {
 }
 
 #[must_use]
-pub fn wanted(links: &[Link]) -> Vec<(TrustAnchor, Frame)> {
+pub fn wanted(links: &[Link]) -> Vec<(TrustAnchor, FederationFrame)> {
     links
         .iter()
         .filter(|l| l.state() == LinkState::Active)
@@ -120,7 +120,7 @@ pub fn wanted(links: &[Link]) -> Vec<(TrustAnchor, Frame)> {
                 .map(|s| {
                     (
                         l.remote.clone(),
-                        Frame::Watch {
+                        FederationFrame::Watch {
                             link_id: l.id.clone(),
                             resource: s.resource,
                         },

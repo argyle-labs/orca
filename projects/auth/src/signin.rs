@@ -1019,14 +1019,14 @@ impl Resource for OrcaSession {
 }
 
 #[derive(Debug, Default, Clone, Copy)]
-struct Freshness {
+struct FactorFreshness {
     step_up: Option<Instant>,
     second_factor: Option<Instant>,
     step_up_needs_second_factor: bool,
     marked: Option<Instant>,
 }
 
-impl Freshness {
+impl FactorFreshness {
     fn live(&self, now: Instant) -> bool {
         live(self.step_up, now) || live(self.second_factor, now)
     }
@@ -1044,7 +1044,7 @@ fn live(at: Option<Instant>, now: Instant) -> bool {
 
 #[derive(Debug)]
 struct FreshSessions {
-    sessions: Mutex<HashMap<String, Freshness>>,
+    sessions: Mutex<HashMap<String, FactorFreshness>>,
     capacity: usize,
 }
 

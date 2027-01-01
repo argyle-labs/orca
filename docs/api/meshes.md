@@ -132,12 +132,12 @@ Read meshes.
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `caFp` | `string` | yes |  |
-| `granted` | `Scope[]` | yes | What the other mesh may do here. |
+| `granted` | `GrantScope[]` | yes | What the other mesh may do here. |
 | `health` | `LinkHealth` | yes | Whether a linked mesh answers over its federation routes. One of: `ok`, `pending`, `down`. |
 | `id` | `string` | yes |  |
 | `linkId` | `string or null` | no |  |
 | `name` | `string` | yes |  |
-| `received` | `Scope[]` | yes | What this mesh may do on the other mesh. |
+| `received` | `GrantScope[]` | yes | What this mesh may do on the other mesh. |
 | `state` | `LinkState` | yes | Where a link stands. `local`: this mesh. `awaiting_local`: an admin here has not approved it. `awaiting_remote`: the other mesh has not approved it. `active`: both sides signed. `revoked`: either side revoked it. One of: `local`, `awaiting_local`, `awaiting_remote`, `active`, `revoked`. |
 
 #### Errors
@@ -338,6 +338,15 @@ Something about a resource that needs attention, with its cause and the actions 
 | `id` | `string` | yes |  |
 | `remediation` | `Remediation[]` | no |  |
 
+### `GrantScope`
+
+One scope of a grant: a verb on a resource, written `verb:resource`.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `resource` | `Grantable` | yes | A resource another mesh may be granted. Sign-in, credentials, secrets, tier and repair have no variant, so they can never be granted. One of: `workloads`, `titles`, `shares`, `systems`, `backups`. |
+| `verb` | `GrantVerb` | yes | What a grant allows: `read` lists, gets and watches; `use` mounts or consumes; `call` runs writes on the home mesh. One of: `read`, `use`, `call`. |
+
 ### `GrantView`
 
 A scoped grant on a link: who granted it, to whom, and what.
@@ -347,7 +356,7 @@ A scoped grant on a link: who granted it, to whom, and what.
 | `grantee` | `string` | yes |  |
 | `grantor` | `string` | yes |  |
 | `issuedAt` | `integer (int64)` | yes |  |
-| `scopes` | `Scope[]` | yes |  |
+| `scopes` | `GrantScope[]` | yes |  |
 
 ### `InviteToken`
 
@@ -368,15 +377,6 @@ Approve a link, or change the scopes granted to the other mesh.
 |---|---|---|---|
 | `approve` | `boolean or null` | no | `true` approves the link and signs this mesh's grant; read-only scopes when `granted` is absent. |
 | `granted` | `array or null` | no | Repeatable `verb:resource`, e.g. `read:workloads`. |
-
-### `Scope`
-
-One scope of a grant: a verb on a resource, written `verb:resource`.
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `resource` | `Grantable` | yes | A resource another mesh may be granted. Sign-in, credentials, secrets, tier and repair have no variant, so they can never be granted. One of: `workloads`, `titles`, `shares`, `systems`, `backups`. |
-| `verb` | `GrantVerb` | yes | What a grant allows: `read` lists, gets and watches; `use` mounts or consumes; `call` runs writes on the home mesh. One of: `read`, `use`, `call`. |
 
 ## Example
 

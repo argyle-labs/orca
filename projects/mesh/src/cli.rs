@@ -1504,7 +1504,7 @@ mod tests {
     ) -> (u16, Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>) {
         let acceptor = crate::mesh_listener::build_join_acceptor(&pki).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
+        let join_port = listener.local_addr().unwrap().port();
         let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
         let seen = Arc::clone(&frames);
         tokio::spawn(async move {
@@ -1544,7 +1544,7 @@ mod tests {
                     .unwrap();
             }
         });
-        (port, frames)
+        (join_port - crate::join_listener::join_port(0), frames)
     }
 
     #[serial_test::serial(env)]

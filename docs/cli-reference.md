@@ -25,9 +25,9 @@ one change per line as it happens.
 
 ## Remote dispatch
 
-`--peer <system-id>` runs a resource verb on another system over the mTLS mesh;
-that system enforces the same role checks as a local call. `watch` streams from
-the local daemon only.
+A verb that takes a system id runs on that system over the mTLS mesh; that
+system enforces the same role checks as a local call. `watch` streams from the
+local daemon only.
 
 ## Local commands
 
