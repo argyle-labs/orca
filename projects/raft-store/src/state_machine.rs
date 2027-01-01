@@ -32,10 +32,11 @@ CREATE TABLE IF NOT EXISTS raft_sessions (
 CREATE INDEX IF NOT EXISTS raft_sessions_touched ON raft_sessions (touched);
 ";
 
-const INTERNAL: [(&str, &[&str]); 3] = [
+const INTERNAL: [(&str, &[&str]); 4] = [
     ("raft_applied", &["id", "log_id", "membership"]),
     ("raft_sessions", &["client", "serial", "outcome", "touched"]),
     ("raft_imported", &["name"]),
+    ("raft_tombstones", &["name", "key"]),
 ];
 const CURRENT_SNAPSHOT: &str = "current-snapshot.json";
 const APPLY_CHUNK: usize = 256;
@@ -175,6 +176,7 @@ impl StateMachine {
         let reader = open()?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(db::consistent::IMPORTED)?;
+        conn.execute_batch(db::consistent::TOMBSTONES)?;
         let tables = Arc::new(tables);
         let (last_applied, membership) = read_applied(&conn)?;
         let current = read_json(&dir.join(CURRENT_SNAPSHOT))?;

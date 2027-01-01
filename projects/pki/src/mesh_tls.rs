@@ -35,6 +35,8 @@ fn mesh_config(pki_dir: &Path, surface: Surface, alpn: &[&[u8]]) -> Result<Serve
     let mut config = tls::server_config(tls::TlsVersions::Tls13)?
         .with_client_cert_verifier(Arc::new(verifier))
         .with_cert_resolver(Arc::new(HotReloadResolver::new(pki_dir, surface)));
+    config.session_storage = Arc::new(rustls::server::NoServerSessionStorage {});
+    config.send_tls13_tickets = 0;
     config.alpn_protocols = alpn_list(alpn);
     Ok(config)
 }

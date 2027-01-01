@@ -730,6 +730,7 @@ fn stored(sign_count: i64) -> store::StoredPasskey {
         aaguid: String::new(),
         rp_id: "orca.example".into(),
         suspect: false,
+        version: 0,
         created_at: "t0".into(),
         last_used_at: None,
         updated_at: "t0".into(),
@@ -811,8 +812,8 @@ async fn a_counter_that_does_not_grow_marks_the_passkey_suspect_until_confirmed(
         assert!(finish(CRED_ID, 6).is_err());
         assert!(super::reconfirm(Some(&id), OWNER, false).is_err());
         assert!(super::reconfirm(Some(&id), "u2", true).is_err());
-        assert!(!super::reconfirm(Some(&id), OWNER, true).unwrap().suspect);
-        assert_eq!(finish(CRED_ID, 6).unwrap().sign_count, 6);
+        assert!(super::reconfirm(Some(&id), OWNER, true).is_err());
+        assert!(store::get(&id).unwrap().unwrap().suspect);
     })
     .await;
 }
@@ -880,6 +881,7 @@ fn passkey(id: &str, user_id: &str) -> store::StoredPasskey {
         sign_count: 0,
         backup: PasskeyBackup::Ineligible,
         suspect: false,
+        version: 0,
         aaguid: String::new(),
         created_at: now.clone(),
         last_used_at: None,
@@ -1088,10 +1090,8 @@ async fn a_sign_count_out_of_range_or_jumping_is_refused_at_apply() {
         let user = new_user("alice");
         let mut row = passkey("cred", &user);
         row.sign_count = 10;
-        assert_eq!(
-            upsert(&sealed(row.clone(), 0)),
-            db::consistent::WriteOutcome::Applied
-        );
+        let row = sealed(row, 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
         for count in [i64::from(u32::MAX) + 1, -1, 10 + 1_000_001] {
             let mut bad = row.clone();
             bad.sign_count = count;
@@ -1101,11 +1101,111 @@ async fn a_sign_count_out_of_range_or_jumping_is_refused_at_apply() {
                 "sign_count {count}"
             );
         }
+        let mut row = row;
         row.sign_count = 10 + 1_000_000;
         assert_eq!(
             upsert(&sealed(row, 0)),
             db::consistent::WriteOutcome::Applied
         );
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_sign_count_rollback_is_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut row = passkey("cred", &user);
+        row.sign_count = 10;
+        let row = sealed(row, 0);
+        assert_eq!(upsert(&row), db::consistent::WriteOutcome::Applied);
+        let mut rolled_back = row.clone();
+        rolled_back.sign_count = 9;
+        assert_eq!(
+            upsert(&sealed(rolled_back, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(store::get("cred").unwrap(), Some(row));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn un_suspecting_a_passkey_is_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        store::insert(passkey("cred", &user)).unwrap();
+        let flagged = store::mark_suspect("cred").unwrap();
+        let mut cleared = flagged.clone();
+        cleared.suspect = false;
+        assert_eq!(
+            upsert(&sealed(cleared, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(store::get("cred").unwrap(), Some(flagged));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn replaying_an_older_sealed_passkey_is_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let original = store::insert(passkey("cred", &user)).unwrap();
+        let flagged = store::mark_suspect("cred").unwrap();
+        assert_eq!(upsert(&original), db::consistent::WriteOutcome::Rejected);
+        let mut same_version = original;
+        same_version.sign_count = 1;
+        same_version.version = flagged.version - 1;
+        assert_eq!(
+            upsert(&sealed(same_version, 0)),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(store::get("cred").unwrap(), Some(flagged));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn an_unsealed_passkey_delete_is_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let row = store::insert(passkey("cred", &user)).unwrap();
+        assert_eq!(
+            db::consistent::Consistent::<store::StoredPasskey>::delete(&"cred").unwrap(),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(store::get("cred").unwrap(), Some(row));
+        let forged = db::consistent::DeleteSeal {
+            sealed_by: "member-a".into(),
+            sealed_at: at(0),
+            seal: "forged".into(),
+        };
+        assert_eq!(
+            db::consistent::Consistent::<store::StoredPasskey>::sealed_delete(&"cred", forged)
+                .unwrap(),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert!(store::get("cred").unwrap().is_some());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_deleted_passkey_cannot_be_reinserted_with_another_key() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let original = store::insert(passkey("cred", &user)).unwrap();
+        assert!(store::delete("cred").unwrap());
+        let mut rekeyed = passkey("cred", &user);
+        rekeyed.public_key = utils::encoding::base64url_encode(&Soft::ed().cose());
+        assert_eq!(
+            db::consistent::Consistent::<store::StoredPasskey>::insert(&sealed(rekeyed, 0))
+                .unwrap(),
+            db::consistent::WriteOutcome::Rejected
+        );
+        assert_eq!(upsert(&original), db::consistent::WriteOutcome::Rejected);
+        assert_eq!(store::get("cred").unwrap(), None);
     })
     .await;
 }

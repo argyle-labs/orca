@@ -169,7 +169,37 @@ struct ConsistentAttr {
     mutable: Vec<String>,
     on_apply: Option<syn::Path>,
     verify: Option<syn::Path>,
+    delete: DeletePolicy,
     crate_path: syn::Path,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DeletePolicy {
+    Verified,
+    AppendOnly,
+    SealedTombstone,
+}
+
+impl DeletePolicy {
+    fn parse(value: &Expr) -> syn::Result<Self> {
+        match replicate_string(value)?.as_str() {
+            "verified" => Ok(Self::Verified),
+            "append_only" => Ok(Self::AppendOnly),
+            "sealed_tombstone" => Ok(Self::SealedTombstone),
+            other => Err(syn::Error::new_spanned(
+                value,
+                format!("unknown replicate(...) delete policy '{other}'"),
+            )),
+        }
+    }
+
+    fn variant(self) -> TokenStream2 {
+        match self {
+            Self::Verified => quote! { Verified },
+            Self::AppendOnly => quote! { AppendOnly },
+            Self::SealedTombstone => quote! { SealedTombstone },
+        }
+    }
 }
 
 fn parse_tier(list: &syn::MetaList) -> syn::Result<Option<ConsistentAttr>> {
@@ -195,6 +225,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
     let mut mutable = Vec::new();
     let mut on_apply = None;
     let mut verify = None;
+    let mut delete = DeletePolicy::Verified;
     let mut crate_path = None;
     for nv in items {
         let key = nv
@@ -207,6 +238,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
             "crate" => crate_path = Some(parse_path(&nv.value)?),
             "on_apply" => on_apply = Some(parse_path(&nv.value)?),
             "verify" => verify = Some(parse_path(&nv.value)?),
+            "delete" => delete = DeletePolicy::parse(&nv.value)?,
             "table" => table = Some(replicate_string(&nv.value)?),
             "pk" => pk = Some(replicate_string(&nv.value)?),
             "mutable" => mutable = field_list(&replicate_string(&nv.value)?),
@@ -225,6 +257,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
         mutable,
         on_apply,
         verify,
+        delete,
         crate_path: crate_path.unwrap_or_else(crate::default_crate_path),
     })
 }
@@ -243,6 +276,7 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
     let table = &cfg.table;
     let pk = &cfg.pk;
     let mutable = &cfg.mutable;
+    let delete = cfg.delete.variant();
     let on_apply = cfg.on_apply.as_ref().map_or_else(
         || quote! { ::std::option::Option::None },
         |apply| quote! { ::std::option::Option::Some(#apply) },
@@ -250,12 +284,28 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
     let (verify_fn, verify) = cfg.verify.as_ref().map_or_else(
         || (quote! {}, quote! { ::std::option::Option::None }),
         |check| {
+            let checked = if cfg.delete == DeletePolicy::Verified {
+                quote! {
+                    match row {
+                        ::std::option::Option::Some(row) => ::db::consistent::row_of::<#ty>(conn, row)
+                            .is_ok_and(|row| #check(conn, before.as_ref(), ::std::option::Option::Some(&row))),
+                        ::std::option::Option::None => #check(conn, before.as_ref(), ::std::option::Option::None),
+                    }
+                }
+            } else {
+                quote! {
+                    row.is_some_and(|row| {
+                        ::db::consistent::row_of::<#ty>(conn, row)
+                            .is_ok_and(|row| #check(conn, before.as_ref(), &row))
+                    })
+                }
+            };
             (
                 quote! {
                     fn __consistent_verify(
                         conn: &#crate_path::rusqlite::Connection,
                         before: ::std::option::Option<&[#crate_path::rusqlite::types::Value]>,
-                        row: &[#crate_path::rusqlite::types::Value],
+                        row: ::std::option::Option<&[#crate_path::rusqlite::types::Value]>,
                     ) -> bool {
                         let before = match before {
                             ::std::option::Option::Some(before) => {
@@ -266,8 +316,7 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
                             }
                             ::std::option::Option::None => ::std::option::Option::None,
                         };
-                        ::db::consistent::row_of::<#ty>(conn, row)
-                            .is_ok_and(|row| #check(conn, before.as_ref(), &row))
+                        #checked
                     }
                 },
                 quote! { ::std::option::Option::Some(__consistent_verify) },
@@ -286,6 +335,7 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
                     mutable: &[ #( #mutable ),* ],
                     on_apply: #on_apply,
                     verify: #verify,
+                    delete: #crate_path::DeletePolicy::#delete,
                 }
             }
         };

@@ -1,6 +1,6 @@
 use anyhow::Result;
 use contract::OrcaError;
-use db::consistent::{Consistent, WriteOutcome};
+use db::consistent::{Cell, Consistent, DeleteSeal, WriteOutcome};
 use db::table::Table;
 use rusqlite::{OptionalExtension, params};
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ const MAX_OPEN_CEREMONIES: usize = 1024;
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, tier = "consistent", table = "user_passkeys", mutable = "name,sign_count,backup,suspect,last_used_at,updated_at,sealed_by,sealed_at,seal", verify = seal_holds)
+    replicate(crate = ::orca, tier = "consistent", table = "user_passkeys", mutable = "name,sign_count,backup,suspect,version,last_used_at,updated_at,sealed_by,sealed_at,seal", verify = seal_holds, delete = "sealed_tombstone")
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "user_passkeys", key = "id")]
@@ -28,6 +28,7 @@ pub struct StoredPasskey {
     pub sign_count: i64,
     pub backup: super::verify::PasskeyBackup,
     pub suspect: bool,
+    pub version: i64,
     pub aaguid: String,
     pub created_at: String,
     pub last_used_at: Option<String>,
@@ -115,6 +116,7 @@ pub fn sealed_by(
 ) -> Result<StoredPasskey> {
     row.sealed_by = sealer.member()?;
     row.sealed_at = at;
+    row.version += 1;
     row.seal = sealer.seal(&row.seal_message()?)?;
     Ok(row)
 }
@@ -132,6 +134,8 @@ impl StoredPasskey {
                 ("aaguid", serde_json::to_value(&self.aaguid)?),
                 ("created_at", serde_json::to_value(&self.created_at)?),
                 ("suspect", serde_json::to_value(self.suspect)?),
+                ("sign_count", serde_json::to_value(self.sign_count)?),
+                ("version", serde_json::to_value(self.version)?),
             ],
             &self.sealed_by,
             &self.sealed_at,
@@ -146,9 +150,14 @@ fn seal_holds(
     before: Option<&StoredPasskey>,
     row: &StoredPasskey,
 ) -> bool {
-    let counted = (0..=i64::from(u32::MAX)).contains(&row.sign_count)
-        && before.is_none_or(|before| row.sign_count <= before.sign_count + MAX_SIGN_COUNT_STEP);
-    counted
+    let advanced = (0..=i64::from(u32::MAX)).contains(&row.sign_count)
+        && before.is_none_or(|before| {
+            row.version > before.version
+                && (before.sign_count..=before.sign_count + MAX_SIGN_COUNT_STEP)
+                    .contains(&row.sign_count)
+                && (!before.suspect || row.suspect)
+        });
+    advanced
         && row.seal_message().is_ok_and(|message| {
             orca::replicate_table::seal_holds(conn, &row.sealed_by, &message, &row.seal)
         })
@@ -189,7 +198,20 @@ pub fn mark_suspect(id: &str) -> Result<StoredPasskey> {
 }
 
 pub fn delete(id: &str) -> Result<bool> {
-    Ok(Passkeys::delete(&id)? == WriteOutcome::Applied)
+    let sealed_by = sealer().member()?;
+    let sealed_at = utils::time::now_rfc3339();
+    let message = db::consistent::delete_seal_message(
+        PASSKEYS,
+        &Cell::Text(id.to_owned()),
+        &sealed_by,
+        &sealed_at,
+    )?;
+    let seal = DeleteSeal {
+        seal: sealer().seal(&message)?,
+        sealed_by,
+        sealed_at,
+    };
+    Ok(Passkeys::sealed_delete(&id, seal)? == WriteOutcome::Applied)
 }
 
 pub fn user_handle(user_id: &str) -> Result<Vec<u8>> {

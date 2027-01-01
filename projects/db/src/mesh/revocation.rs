@@ -32,7 +32,8 @@ inventory::submit! {
     tier = "consistent",
     table = "mesh_revocations",
     on_apply = revocations_merged,
-    verify = ca_signed
+    verify = ca_signed,
+    delete = "append_only"
 ),
 )]
 #[derive(orca::SqlRow)]
@@ -117,23 +118,6 @@ pub fn revocation_entries(conn: &Connection) -> Result<Vec<RevocationEntry>> {
     .map_err(Into::into)
 }
 
-pub fn prune_revocations(conn: &Connection, now: i64) -> Result<usize> {
-    let expired: Vec<String> = revocation_entries(conn)?
-        .into_iter()
-        .filter(|e| e.expires_at <= now)
-        .map(|e| e.id)
-        .collect();
-    let outcomes = crate::consistent::transaction(|batch| {
-        expired
-            .iter()
-            .try_for_each(|id| batch.delete::<RevocationEntry, _>(id))
-    })?;
-    Ok(outcomes
-        .iter()
-        .filter(|o| **o == crate::consistent::WriteOutcome::Applied)
-        .count())
-}
-
 pub fn verified_revocations(
     conn: &Connection,
     pki: &Path,
@@ -195,7 +179,7 @@ mod tests {
     }
 
     #[test]
-    fn revocations_are_pruned_after_the_leaf_would_have_expired() {
+    fn a_revocation_is_never_deleted() {
         in_db(|conn| {
             for e in [entry("old", 100), entry("live", 300)] {
                 conn.execute(
@@ -205,8 +189,14 @@ mod tests {
                 )
                 .unwrap();
             }
-            assert_eq!(prune_revocations(conn, 200).unwrap(), 1);
-            assert_eq!(revocation_entries(conn).unwrap(), vec![entry("live", 300)]);
+            assert_eq!(
+                crate::consistent::Consistent::<RevocationEntry>::delete(&"old").unwrap(),
+                crate::consistent::WriteOutcome::Rejected
+            );
+            assert_eq!(
+                revocation_entries(conn).unwrap(),
+                vec![entry("old", 100), entry("live", 300)]
+            );
         });
     }
 

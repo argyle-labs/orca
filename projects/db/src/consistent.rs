@@ -6,9 +6,9 @@ use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use rusqlite::types::Value;
-use rusqlite::{Connection, ErrorCode, OptionalExtension, ToSql, params_from_iter};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, ToSql, params, params_from_iter};
 
-pub use ::replicate::ConsistentTable;
+pub use ::replicate::{ConsistentTable, DeletePolicy};
 
 use crate::table::{Table, TableRow, delete_sql, insert_sql, select_sql, upsert_sql, value};
 
@@ -64,9 +64,42 @@ pub enum RowOp {
     Delete {
         key: Cell,
     },
+    SealedDelete {
+        key: Cell,
+        seal: DeleteSeal,
+    },
     Import {
         rows: Vec<Vec<Cell>>,
     },
+}
+
+#[orca::object(no_schema, verbatim, eq)]
+pub struct DeleteSeal {
+    pub sealed_by: String,
+    pub sealed_at: String,
+    pub seal: String,
+}
+
+pub fn delete_seal_message(
+    table: &str,
+    key: &Cell,
+    sealed_by: &str,
+    sealed_at: &str,
+) -> Result<Vec<u8>> {
+    ::replicate::replicate_table::seal_message(
+        table,
+        &[("deleted", serde_json::to_value(key)?)],
+        sealed_by,
+        sealed_at,
+    )
+}
+
+impl DeleteSeal {
+    fn holds(&self, conn: &Connection, table: &str, key: &Cell) -> bool {
+        delete_seal_message(table, key, &self.sealed_by, &self.sealed_at).is_ok_and(|message| {
+            ::replicate::replicate_table::seal_holds(conn, &self.sealed_by, &message, &self.seal)
+        })
+    }
 }
 
 #[orca::object(no_schema, verbatim, eq)]
@@ -158,6 +191,16 @@ impl TableOp {
             key: value(key)?.into(),
         }))
     }
+
+    pub fn sealed_delete<R: TableRow, K: ToSql>(
+        key: &K,
+        seal: DeleteSeal,
+    ) -> rusqlite::Result<Self> {
+        Ok(op::<R>(RowOp::SealedDelete {
+            key: value(key)?.into(),
+            seal,
+        }))
+    }
 }
 
 impl RowKey {
@@ -176,6 +219,7 @@ struct TableSpec {
     mutable: &'static [&'static str],
     on_apply: Option<fn(&Connection)>,
     verify: Option<::replicate::VerifyFn>,
+    delete: DeletePolicy,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -199,6 +243,16 @@ fn changed(rows: rusqlite::Result<usize>) -> rusqlite::Result<WriteOutcome> {
 }
 
 pub const IMPORTED: &str = "CREATE TABLE IF NOT EXISTS raft_imported (name TEXT PRIMARY KEY)";
+
+pub const TOMBSTONES: &str = "CREATE TABLE IF NOT EXISTS raft_tombstones (
+    name TEXT NOT NULL,
+    key  NOT NULL,
+    PRIMARY KEY (name, key)
+)";
+
+inventory::submit! {
+    orca::SchemaFragment { name: "raft_tombstones", sql: TOMBSTONES }
+}
 
 impl TableSpec {
     fn run(conn: &Connection, sql: &str, values: Vec<Value>) -> rusqlite::Result<WriteOutcome> {
@@ -274,7 +328,7 @@ impl TableSpec {
         fixed
             && self.verify.is_none_or(|verify| {
                 let before = before.map(values);
-                verify(conn, before.as_deref(), &values(row))
+                verify(conn, before.as_deref(), Some(&values(row)))
             })
     }
 
@@ -285,12 +339,21 @@ impl TableSpec {
                 at.and_then(|at| row.get(at)).cloned()
             }
             RowOp::Update { key, .. } => Some(key.clone()),
-            RowOp::CompareDelete { .. } | RowOp::Delete { .. } | RowOp::Import { .. } => None,
+            RowOp::CompareDelete { key, .. }
+            | RowOp::Delete { key }
+            | RowOp::SealedDelete { key, .. } => return self.remove(conn, table, op, key),
+            RowOp::Import { .. } => None,
         };
         let before = match &key {
             Some(key) => self.current(conn, table, key)?,
             None => None,
         };
+        if before.is_none()
+            && let Some(key) = &key
+            && self.buried(conn, table, key)?
+        {
+            return Ok(WriteOutcome::Rejected);
+        }
         let outcome = self.apply_op(conn, table, op)?;
         if outcome == WriteOutcome::Applied
             && let Some(key) = key
@@ -298,6 +361,49 @@ impl TableSpec {
             && !self.holds(conn, before.as_deref(), &row)
         {
             return Ok(WriteOutcome::Rejected);
+        }
+        Ok(outcome)
+    }
+
+    fn buried(&self, conn: &Connection, table: &str, key: &Cell) -> rusqlite::Result<bool> {
+        if self.delete != DeletePolicy::SealedTombstone {
+            return Ok(false);
+        }
+        conn.prepare_cached("SELECT 1 FROM raft_tombstones WHERE name = ?1 AND key = ?2")?
+            .query_row(params![table, Value::from(key.clone())], |_| Ok(()))
+            .optional()
+            .map(|found| found.is_some())
+    }
+
+    fn remove(
+        &self,
+        conn: &Connection,
+        table: &str,
+        op: &RowOp,
+        key: &Cell,
+    ) -> rusqlite::Result<WriteOutcome> {
+        let admitted = match self.delete {
+            DeletePolicy::AppendOnly => false,
+            DeletePolicy::SealedTombstone => {
+                matches!(op, RowOp::SealedDelete { seal, .. } if seal.holds(conn, table, key))
+            }
+            DeletePolicy::Verified => {
+                !matches!(op, RowOp::SealedDelete { .. })
+                    && self.current(conn, table, key)?.is_none_or(|before| {
+                        self.verify
+                            .is_none_or(|verify| verify(conn, Some(&values(&before)), None))
+                    })
+            }
+        };
+        if !admitted {
+            return Ok(WriteOutcome::Rejected);
+        }
+        let outcome = self.apply_op(conn, table, op)?;
+        if outcome == WriteOutcome::Applied && self.delete == DeletePolicy::SealedTombstone {
+            conn.prepare_cached(
+                "INSERT INTO raft_tombstones (name, key) VALUES (?1, ?2) ON CONFLICT DO NOTHING",
+            )?
+            .execute(params![table, Value::from(key.clone())])?;
         }
         Ok(outcome)
     }
@@ -379,7 +485,7 @@ impl TableSpec {
                     | WriteOutcome::Rejected) => Ok(outcome),
                 }
             }
-            RowOp::Delete { key } => {
+            RowOp::Delete { key } | RowOp::SealedDelete { key, .. } => {
                 Self::run(conn, &delete_sql(table, self.key), vec![key.clone().into()])
             }
             RowOp::Import { rows } => self.import(conn, table, rows),
@@ -407,6 +513,7 @@ impl ConsistentTables {
                 mutable: table.mutable,
                 on_apply: table.on_apply,
                 verify: table.verify,
+                delete: table.delete,
             },
         );
         self
@@ -729,6 +836,11 @@ impl<R: TableRow> Consistent<R> {
         registered::<R>()?;
         write_one(TableOp::delete::<R, K>(key)?)
     }
+
+    pub fn sealed_delete<K: ToSql>(key: &K, seal: DeleteSeal) -> Result<WriteOutcome> {
+        registered::<R>()?;
+        write_one(TableOp::sealed_delete::<R, K>(key, seal)?)
+    }
 }
 
 #[derive(Debug, Default)]
@@ -823,6 +935,7 @@ mod tests {
         mutable: &["label"],
         on_apply: None,
         verify: None,
+        delete: DeletePolicy::Verified,
     };
 
     inventory::submit! { CREDENTIALS }
@@ -922,6 +1035,51 @@ mod tests {
         Ok((conn, ConsistentTables::default().with(&CREDENTIALS)))
     }
 
+    fn kept(_: &Connection, _: Option<&[Value]>, row: Option<&[Value]>) -> bool {
+        row.is_some()
+    }
+
+    #[test]
+    fn each_delete_policy_guards_its_deletes() -> Result<()> {
+        let (conn, _) = credentials()?;
+        conn.execute_batch(TOMBSTONES)?;
+        let cred = credential("ann", "laptop");
+        const POLICIES: [ConsistentTable; 3] = [
+            ConsistentTable {
+                verify: Some(kept),
+                ..CREDENTIALS
+            },
+            ConsistentTable {
+                delete: DeletePolicy::AppendOnly,
+                ..CREDENTIALS
+            },
+            ConsistentTable {
+                delete: DeletePolicy::SealedTombstone,
+                ..CREDENTIALS
+            },
+        ];
+        let policies: &'static [ConsistentTable; 3] = &POLICIES;
+        for table in policies {
+            let delete = table.delete;
+            let tables = ConsistentTables::default().with(table);
+            conn.execute_batch("DELETE FROM credentials")?;
+            tables.apply(&conn, &TableOp::insert_unique(&cred)?)?;
+            for op in [
+                TableOp::delete::<Credential, _>(&"cred")?,
+                TableOp::compare_delete(&cred)?,
+            ] {
+                assert_eq!(
+                    tables.apply(&conn, &op)?,
+                    WriteOutcome::Rejected,
+                    "{delete:?}"
+                );
+            }
+            let key = RowKey::of::<Credential, _>(&"cred")?;
+            assert!(tables.read(&conn, &key)?.is_some());
+        }
+        Ok(())
+    }
+
     #[test]
     fn a_refused_op_rolls_back_its_whole_transaction() -> Result<()> {
         let (conn, tables) = credentials()?;
@@ -946,6 +1104,7 @@ mod tests {
     fn local_rows_import_once_keyed_by_primary_key() -> Result<()> {
         let (conn, tables) = credentials()?;
         conn.execute_batch(IMPORTED)?;
+        conn.execute_batch(TOMBSTONES)?;
         conn.execute_batch("INSERT INTO credentials VALUES ('cred', 'ann', 'laptop')")?;
         let import = tables.import(&conn)?;
         assert_eq!(import.len(), 1);

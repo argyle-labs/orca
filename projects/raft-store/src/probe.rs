@@ -1,4 +1,4 @@
-use db::consistent::ConsistentTable;
+use db::consistent::{ConsistentTable, DeletePolicy};
 use db::table::{SqlRow, SqlValue, TableRow, value};
 
 pub const SCHEMA: &str =
@@ -11,6 +11,7 @@ pub const PROBE: ConsistentTable = ConsistentTable {
     mutable: &["value"],
     on_apply: None,
     verify: None,
+    delete: DeletePolicy::Verified,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -150,9 +150,6 @@ async fn tick(backoff: &RenewalBackoff, policy: DialPolicy) -> Result<()> {
 fn sync_revocations(pki_d: &std::path::Path) -> Result<()> {
     db::pool::with_pooled_or_open(|conn| {
         pki::leaf::set_current(crate::trust_registry::leaf_lifetime(conn, pki_d));
-        if let Err(e) = pdb::prune_revocations(conn, now_secs()) {
-            tracing::debug!("[mesh] expired revocations not pruned: {e:#}");
-        }
         pdb::apply_revocations(conn, pki_d, now_secs())
     })
 }

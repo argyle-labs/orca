@@ -591,6 +591,7 @@ fn finish_register(
         sign_count: i64::from(registration.authenticated.sign_count),
         backup: registration.authenticated.backup,
         suspect: false,
+        version: 0,
         aaguid: utils::encoding::base64url_encode(&registration.credential.aaguid),
         created_at: now.clone(),
         last_used_at: None,
@@ -742,11 +743,13 @@ fn reconfirm(
     if !stepped_up {
         return Err(OrcaError::forbidden("confirming a passkey needs a fresh step-up").into());
     }
-    let mut row = own(passkey_id, user_id)?;
-    row.suspect = false;
-    row.updated_at = utils::time::now_rfc3339();
-    store::update(&row)?;
-    tracing::info!(target: "audit", user_id = %user_id, passkey_id = %row.id, "suspect passkey confirmed");
+    let row = own(passkey_id, user_id)?;
+    if row.suspect {
+        return Err(OrcaError::conflict(
+            "a suspect passkey stays suspect; delete it and register a new one",
+        )
+        .into());
+    }
     Ok(row.into())
 }
 
