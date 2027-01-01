@@ -5,9 +5,7 @@ mod openapi_emit_tests {
     use utils::json::OpenApiDoc;
 
     const COMMITTED: &str = include_str!("../../../../openapi.json");
-    const ENDPOINT_TABLE: &str = include_str!("../../../../docs/dev/api-cutover-gaps/README.md");
     const REGENERATE: &str = "orca openapi emit > openapi.json";
-    const METHODS: &[&str] = &["get", "post", "put", "patch", "delete"];
     const NON_RESOURCE_ROUTES: &[&str] = &[
         "/api/health",
         "/api/hooks/config-source",
@@ -65,53 +63,6 @@ mod openapi_emit_tests {
         assert_eq!(
             outside, allowed,
             "every non-/v1 path must be in NON_RESOURCE_ROUTES; run `{REGENERATE}` after removing one"
-        );
-    }
-
-    fn table_rows() -> Vec<(String, &'static str)> {
-        ENDPOINT_TABLE
-            .lines()
-            .filter_map(|line| {
-                let mut cells = line.split('|').map(str::trim).skip(1);
-                let endpoint = cells.next()?.strip_prefix('`')?.strip_suffix('`')?;
-                let status = cells.next()?;
-                let (method, path) = endpoint.split_once(' ')?;
-                let path = path.split_once('?').map_or(path, |(bare, _)| bare);
-                Some((format!("{} {path}", method.to_lowercase()), status))
-            })
-            .collect()
-    }
-
-    fn spec_endpoints() -> BTreeSet<String> {
-        let spec = committed();
-        spec["paths"]
-            .as_object()
-            .expect("paths")
-            .iter()
-            .filter(|(path, _)| path.starts_with("/v1/"))
-            .flat_map(|(path, item)| {
-                METHODS
-                    .iter()
-                    .filter(|method| item.get(**method).is_some())
-                    .map(move |method| format!("{method} {path}"))
-            })
-            .collect()
-    }
-
-    #[test]
-    fn the_endpoint_table_matches_the_committed_spec() {
-        let rows = table_rows();
-        let spec = spec_endpoints();
-        let built_but_absent: Vec<&String> = rows
-            .iter()
-            .filter(|(endpoint, status)| *status == "built" && !spec.contains(endpoint))
-            .map(|(endpoint, _)| endpoint)
-            .collect();
-        let listed: BTreeSet<&String> = rows.iter().map(|(endpoint, _)| endpoint).collect();
-        let unlisted: Vec<&String> = spec.iter().filter(|e| !listed.contains(e)).collect();
-        assert!(
-            built_but_absent.is_empty() && unlisted.is_empty(),
-            "docs/dev/api-cutover-gaps/README.md drifted from openapi.json\nbuilt but absent: {built_but_absent:?}\nmissing rows: {unlisted:?}"
         );
     }
 }

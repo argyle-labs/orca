@@ -241,7 +241,9 @@ enum OpenapiAction {
 
 #[derive(Subcommand)]
 enum DocsAction {
-    #[command(about = "Write docs/api, docs/mcp, docs/cli and docs/seams from the registrations")]
+    #[command(
+        about = "Write the REST, MCP, CLI, seam and cutover references from the registrations"
+    )]
     Generate {
         #[arg(
             long,
@@ -252,7 +254,7 @@ enum DocsAction {
         #[arg(
             long,
             default_value = "docs",
-            help = "The directory that holds the four reference trees"
+            help = "The directory that holds the reference trees"
         )]
         out: std::path::PathBuf,
     },
@@ -695,7 +697,7 @@ fn mcp_tools() -> Result<Vec<api_docs::mcp::DocTool>> {
         .collect()
 }
 
-fn docs_tree(api_spec: &str) -> Result<api_docs::DocTree> {
+fn docs_tree(api_spec: &str, legacy_spec: &str) -> Result<api_docs::DocTree> {
     let live_spec = api_docs::parse_spec(&serve::openapi::committed_spec()?)?;
     let mcp_tools = mcp_tools()?;
     let seams = contract::seam::seam_docs()
@@ -703,6 +705,7 @@ fn docs_tree(api_spec: &str) -> Result<api_docs::DocTree> {
         .collect::<Result<Vec<_>>>()?;
     api_docs::render_tree(&api_docs::Sources {
         api_spec,
+        legacy_spec,
         live_spec: &live_spec,
         mcp_tools: &mcp_tools,
         cli: &cli_command(),
@@ -711,8 +714,13 @@ fn docs_tree(api_spec: &str) -> Result<api_docs::DocTree> {
 }
 
 fn cmd_docs_generate(spec: &std::path::Path, out: &std::path::Path) -> Result<()> {
-    let text = std::fs::read_to_string(spec).with_context(|| format!("read {}", spec.display()))?;
-    api_docs::write_tree(out, &docs_tree(&text)?)
+    let read = |path: &std::path::Path| {
+        std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
+    };
+    let legacy = out
+        .join(api_docs::CUTOVER_DIR)
+        .join(api_docs::cutover::LEGACY_SPEC_FILE);
+    api_docs::write_tree(out, &docs_tree(&read(spec)?, &read(&legacy)?)?)
 }
 
 fn cmd_openapi_emit() -> Result<()> {
@@ -1494,16 +1502,50 @@ mod tests {
     use contract::config::{Config, DevMode, Model, Ports};
     use std::path::PathBuf;
 
+    const COMMITTED_DOCS: [(&str, include_dir::Dir<'static>); 5] = [
+        (
+            api_docs::API_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/api"),
+        ),
+        (
+            api_docs::MCP_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/mcp"),
+        ),
+        (
+            api_docs::CLI_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/cli"),
+        ),
+        (
+            api_docs::SEAMS_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/seams"),
+        ),
+        (
+            api_docs::CUTOVER_DIR,
+            include_dir::include_dir!("$CARGO_MANIFEST_DIR/../../docs/dev/api-cutover-gaps"),
+        ),
+    ];
+
     #[test]
     fn committed_docs_match_the_registrations() {
         dispatch::init().unwrap();
-        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
-        let spec = std::fs::read_to_string(root.join("openapi.json")).unwrap();
-        let rendered = docs_tree(&spec).unwrap();
-        let committed = api_docs::read_tree(&root.join("docs")).unwrap();
-        for dir in api_docs::DOC_DIRS {
+        let rendered = docs_tree(
+            include_str!("../../../openapi.json"),
+            include_str!("../../../docs/dev/api-cutover-gaps/legacy-openapi.json"),
+        )
+        .unwrap();
+        for (dir, committed) in &COMMITTED_DOCS {
+            let committed: api_docs::RenderedDocs = committed
+                .files()
+                .filter(|file| file.path().extension().is_some_and(|ext| ext == "md"))
+                .filter_map(|file| {
+                    Some((
+                        file.path().file_name()?.to_str()?.to_owned(),
+                        file.contents_utf8()?.to_owned(),
+                    ))
+                })
+                .collect();
             assert!(
-                rendered.get(dir) == committed.get(dir),
+                rendered.get(dir) == Some(&committed),
                 "docs/{dir} is out of date with the registrations; run `orca docs generate`"
             );
         }

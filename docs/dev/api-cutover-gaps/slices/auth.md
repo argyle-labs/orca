@@ -266,7 +266,7 @@ These are kept for the owner of the named crate.
 - **`account` overview view:** `views/src/overviews.rs:797`. It calls the deleted `account.list` tool. Status: replaced-by `accounts.list` (`GET /v1/accounts`); the view still has to move onto it.
 - **`secret` overview view:** `views/src/overviews.rs:849`. Status: gap -> `secrets.list`.
 - **`identity.privilege.*`:** `system-lifecycle/src/privilege_tools.rs:426`. Status: gap -> `users` (privilege grants).
-- **`/api/auth/web/*`, `/api/auth/native/token` and `/api/auth/bootstrap`:** `server/src/serve/auth_routes.rs`. Status: replaced-by `POST /v1/sessions` (`kind` web, client, native, code or host), `GET`/`PATCH`/`DELETE /v1/sessions/current`, the `step_up`, `second_factor` and `password` actions, `POST /v1/users` with no caller (first user, public sign-up or invite) and `GET /v1/signup`. See [`../../auth.md`](../../auth.md).
+- **`/api/auth/web/*`, `/api/auth/native/token` and `/api/auth/bootstrap`:** `server/src/serve/auth_routes.rs`. Status: replaced-by `POST /v1/sessions` (`kind` web, client, native, code or host), `GET`/`PATCH`/`DELETE /v1/sessions/current`, the `step_up`, `second_factor` and `password` actions, `POST /v1/users` with no caller (first user, public sign-up or invite) and `GET /v1/signup`. See [`../../auth.md`](../../../auth.md).
 - **`AuthErrorResponse`:** `server/src/serve/{auth_routes,discovery_routes,openapi}.rs`. Status: replaced-by the `Error` component (`contract::api::ApiError`). Every auth and discovery failure answers `{code, message, remediation}`; a 429 keeps its `Retry-After` header and answers `code: rate_limited`.
 
 ## Replicated credential tables

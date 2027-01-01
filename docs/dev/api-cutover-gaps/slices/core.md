@@ -2,7 +2,7 @@
 
 Everything this slice removed, so it can be added back. Recover any source with
 `git show f16fb2ebb:<file>`. Exact arg and output schemas for every tool that
-had a REST path are in [legacy-openapi.json](legacy-openapi.json) (root
+had a REST path are in [legacy-openapi.json](../legacy-openapi.json) (root
 `openapi.json` at f16fb2ebb), under `paths["/api/v1/<tool>"]`.
 
 Status values: `replaced-by <resource.verb>`, `gap -> <what should absorb it>`,

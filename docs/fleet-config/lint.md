@@ -6,7 +6,7 @@ Status: Proposal.
 
 ## Running it
 
-The lint runs offline against a checkout. No command runs it today; see the [config gaps](../dev/api-cutover-gaps/config.md#configlint). In the design it runs in the config repo's pre-commit hook and CI, and a PR that fails it cannot merge. Every problem is reported at once. Each rule has its own test in orca.
+The lint runs offline against a checkout. No command runs it today; see the [config gaps](../dev/api-cutover-gaps/slices/config.md#configlint). In the design it runs in the config repo's pre-commit hook and CI, and a PR that fails it cannot merge. Every problem is reported at once. Each rule has its own test in orca.
 
 ## Rules by area
 

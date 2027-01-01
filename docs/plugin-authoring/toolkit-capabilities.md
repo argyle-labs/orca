@@ -74,7 +74,7 @@ The called tool sees the chain of plugins that led to it in `ctx.call_chain()`
 (empty for a direct call), so it can return less to a plugin than to a direct
 admin caller.
 
-A security scanner reads the fleet tree through `GET /v1/workloads`. Guest package reads have no resource yet (see `docs/dev/api-cutover-gaps/system.md`).
+A security scanner reads the fleet tree through `GET /v1/workloads`. Guest package reads have no resource yet (see `docs/dev/api-cutover-gaps/slices/system.md`).
 
 ## The prelude
 

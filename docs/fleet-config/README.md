@@ -2,7 +2,7 @@
 
 This is the operator and contributor reference for your fleet config repo: the git repository that declares a whole fleet as one typed tree. orca lints it, plans changes from it, and reconciles the fleet to it.
 
-Status: Proposal. These pages describe the adopted design. Wherever the design and the tree disagree, the code is the source of truth. The lint, export, anonymize and secret-migration operations have no command yet; see [`../dev/api-cutover-gaps/config.md`](../dev/api-cutover-gaps/config.md).
+Status: Proposal. These pages describe the adopted design. Wherever the design and the tree disagree, the code is the source of truth. The lint, export, anonymize and secret-migration operations have no command yet; see [`../dev/api-cutover-gaps/slices/config.md`](../dev/api-cutover-gaps/slices/config.md).
 
 Concrete files live in the public example repo [meerkat](https://github.com/argyle-labs/meerkat). meerkat is an anonymized example config repo, produced from a working fleet. These pages link to its files and do not inline examples.
 
