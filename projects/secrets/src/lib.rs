@@ -198,12 +198,15 @@ pub fn assign_missing_ids(tx: Tx<'_>) -> Result<usize> {
     Ok(missing.len())
 }
 
-pub fn name_of(tx: Tx<'_>, id: &str) -> Result<Option<String>> {
+pub fn by_id(tx: Tx<'_>, id: &str) -> Result<Option<SecretRecord>> {
     Ok(tx
         .matching::<SecretRecord>(&[("id", text(id))])?
         .into_iter()
-        .next()
-        .map(|record| record.name))
+        .next())
+}
+
+pub fn name_of(tx: Tx<'_>, id: &str) -> Result<Option<String>> {
+    Ok(by_id(tx, id)?.map(|record| record.name))
 }
 
 pub fn id_of(tx: Tx<'_>, name: &str) -> Result<Option<utils::id::Id>> {

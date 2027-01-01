@@ -498,45 +498,63 @@ fn set_grants(id: &str, wanted: &Holders, by: &str) -> anyhow::Result<()> {
 }
 
 fn load_all() -> anyhow::Result<Vec<OrcaSecret>> {
-    let (rows, mut ids) = db::table::reading(|tx| Ok((secrets::list(tx)?, secrets::ids(tx)?)))?;
-    if rows.iter().any(|row| !ids.contains_key(&row.name)) {
-        ids = db::table::in_transaction(|tx| {
-            secrets::assign_missing_ids(tx)?;
-            secrets::ids(tx)
-        })?;
+    let (rows, grants, user_grants) = db::table::reading(|tx| {
+        Ok((
+            secrets::list(tx)?,
+            secrets::list_grants(tx)?,
+            secrets::list_user_grants(tx)?,
+        ))
+    })?;
+    if rows.iter().any(|row| row.id.is_none()) {
+        db::table::in_transaction(secrets::assign_missing_ids)?;
+        return load_all();
     }
-    let grants = db::table::reading(secrets::list_grants)?;
-    let user_grants = db::table::reading(secrets::list_user_grants)?;
     rows.into_iter()
-        .map(|row| {
-            Ok(OrcaSecret {
-                id: ids.remove(&row.name).ok_or_else(|| not_found(&row.name))?,
-                grants: grants
-                    .iter()
-                    .filter(|g| g.secret_name == row.name)
-                    .map(|g| workload_read(g.holder.clone()))
-                    .chain(
-                        user_grants
-                            .iter()
-                            .filter(|(_, name)| *name == row.name)
-                            .filter_map(|(user, _)| user.parse().ok().map(user_read)),
-                    )
-                    .collect(),
-                name: row.name,
-                source: row.backend,
-                path: row.ref_path,
-                description: row.description,
-                updated_at: row.updated_at,
-            })
-        })
+        .map(|row| secret_view(row, &grants, &user_grants))
         .collect()
 }
 
+fn secret_view(
+    row: secrets::SecretRecord,
+    grants: &[secrets::SecretGrant],
+    user_grants: &[(String, String)],
+) -> anyhow::Result<OrcaSecret> {
+    Ok(OrcaSecret {
+        id: row
+            .id
+            .as_deref()
+            .ok_or_else(|| not_found(&row.name))?
+            .parse()?,
+        grants: grants
+            .iter()
+            .filter(|g| g.secret_name == row.name)
+            .map(|g| workload_read(g.holder.clone()))
+            .chain(
+                user_grants
+                    .iter()
+                    .filter(|(_, name)| *name == row.name)
+                    .filter_map(|(user, _)| user.parse().ok().map(user_read)),
+            )
+            .collect(),
+        name: row.name,
+        source: row.backend,
+        path: row.ref_path,
+        description: row.description,
+        updated_at: row.updated_at,
+    })
+}
+
 fn load(id: &Id) -> anyhow::Result<OrcaSecret> {
-    load_all()?
-        .into_iter()
-        .find(|secret| secret.id == *id)
-        .ok_or_else(|| not_found(id))
+    let id = id.to_string();
+    let (row, grants, user_grants) = db::table::reading(|tx| {
+        let row = secrets::by_id(tx, &id)?.ok_or_else(|| not_found(&id))?;
+        Ok((
+            row,
+            secrets::list_grants(tx)?,
+            secrets::list_user_grants(tx)?,
+        ))
+    })?;
+    secret_view(row, &grants, &user_grants)
 }
 
 fn load_named(name: &str) -> anyhow::Result<OrcaSecret> {
