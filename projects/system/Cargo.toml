@@ -35,7 +35,6 @@ db = { workspace = true, default-features = true }
 hosts = { workspace = true }
 identities = { workspace = true }
 secrets = { workspace = true }
-rusqlite = { workspace = true }
 anyhow = { workspace = true }
 async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "rt", "time", "process"] }
