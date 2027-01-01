@@ -469,7 +469,7 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: cargo-deny
         id: deny-run
-        if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deny-pass.outputs.hit != 'true' }}
+        if: ${{ !cancelled() }}
         uses: argyle-labs/.github/.github/actions/job-lint-deny@main
       - name: Unused dependencies (cargo-machete)
         id: machete-run

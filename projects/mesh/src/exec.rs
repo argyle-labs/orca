@@ -2834,9 +2834,14 @@ mod tests {
     }
 
     async fn settle_listed_refresh() {
-        while LISTED_REFRESH.in_flight() {
-            tokio::task::yield_now().await;
-        }
+        let settled = async {
+            while LISTED_REFRESH.in_flight() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(10), settled)
+            .await
+            .expect("the listed roster refresh never settled");
     }
 
     fn lists_host(roster: &ListedRoster, n: usize) -> bool {
@@ -2940,8 +2945,15 @@ mod tests {
         .await;
     }
 
+    fn roster_page(listed: crate::MeshListResult) -> crate::MeshListOutput {
+        let crate::MeshListResult::List(page) = listed else {
+            panic!("system.list answered with something other than the roster page");
+        };
+        page
+    }
+
     #[tokio::test]
-    async fn the_warm_listed_roster_answers_within_the_latency_budget() {
+    async fn perf_system_list_answers_within_the_latency_budget() {
         const PEERS: usize = 50;
         const SAMPLES: usize = 400;
         const BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
@@ -2954,14 +2966,20 @@ mod tests {
             }
             drop(conn);
             refresh_listed_roster().await.unwrap();
-            settle_listed_refresh().await;
+            let ctx =
+                contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
+            let limit = Some(u32::try_from(PEERS).unwrap());
 
             let mut samples = Vec::with_capacity(SAMPLES);
             for _ in 0..SAMPLES {
+                let args = crate::MeshListArgs {
+                    limit,
+                    ..crate::MeshListArgs::default()
+                };
                 let started = Instant::now();
-                let roster = list_lite().await.unwrap();
+                let listed = crate::mesh_list(args, &ctx).await.unwrap();
                 samples.push(started.elapsed());
-                assert!(roster.rows.len() >= PEERS);
+                assert!(roster_page(listed).members.len() >= PEERS);
             }
 
             samples.sort();

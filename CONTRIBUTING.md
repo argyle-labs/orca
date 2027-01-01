@@ -39,7 +39,7 @@ crate hits the cache from any worktree. Target dirs stay per worktree: path
 crates with the same name in two worktrees would overwrite each other's
 fingerprints in a shared one.
 
-The pre-commit hook runs no Rust and no advisory check; PR CI runs cargo-deny.
+The pre-commit hook runs no Rust and no advisory check; PR CI runs cargo-deny on every PR, uncached, so new advisories block at PR time.
 
 ## Before you open a PR
 
@@ -86,6 +86,9 @@ owning a changed file plus their reverse deps, from `cargo metadata`. The
 pre-push hook, PR CI lint/build/test and `make test-changed` (nextest on that
 set, via `cargo-slot`) all use it; CI reuses a crate's result while its input
 hash is unchanged. Only toolchain, cargo config or profile changes select all.
+`make test-changed` also counts uncommitted and untracked files, and passes
+`ARGS` straight to nextest (filters or nextest flags only). Without a sibling
+`argyle-labs/.github` checkout the selector clones it into `~/.cache/orca/`.
 
 ## Acceptance criteria
 

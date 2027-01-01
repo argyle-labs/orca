@@ -19,6 +19,12 @@ final-status-level = "fail"
 
 [test-groups]
 raft-store-tls-trial = { max-threads = 1 }
+perf = { max-threads = 1 }
+
+[[profile.default.overrides]]
+filter = 'test(/::perf_/)'
+test-group = 'perf'
+threads-required = 'num-test-threads'
 
 [[profile.default.overrides]]
 filter = 'package(orca-raft-store) & binary(trial) & test(/^tls_/)'

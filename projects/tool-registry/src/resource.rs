@@ -968,15 +968,15 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
 pub const SINCE_EXTENSION: &str = "x-orca-since";
 pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
 const COMPONENTS: &str = "#/components/schemas/";
-include!(concat!(env!("OUT_DIR"), "/since_files.rs"));
+include!(concat!(env!("OUT_DIR"), "/since_entries.rs"));
 
 pub type SinceBaseline = BTreeMap<String, String>;
 
 #[must_use]
 pub fn recorded_since() -> SinceBaseline {
-    SINCE_FILES
+    SINCE_ENTRIES
         .iter()
-        .flat_map(|file| serde_json::from_str::<SinceBaseline>(file).unwrap_or_default())
+        .map(|&(path, since)| (path.to_owned(), since.to_owned()))
         .collect()
 }
 

@@ -204,9 +204,14 @@ mod tests {
             tokio::spawn(serve(listener, acceptor, shutdown.clone(), tracker.clone()));
 
         let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
-        while tracker.is_empty() {
-            tokio::task::yield_now().await;
-        }
+        let accepted = async {
+            while tracker.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(10), accepted)
+            .await
+            .expect("the listener never tracked the connection");
 
         shutdown.cancel();
         tokio::time::timeout(Duration::from_secs(2), serve_handle)
