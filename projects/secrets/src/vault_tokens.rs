@@ -36,7 +36,10 @@ mod tests {
             assert!(store(&media, "baldur", "ops_token").is_err());
             holders::attest("baldur", false, "privileged container").unwrap();
             assert!(store(&media, "baldur", "ops_token").is_err());
-            assert_eq!(settings::secret::get("vault-token.orca-media").unwrap(), None);
+            assert_eq!(
+                settings::secret::get("vault-token.orca-media").unwrap(),
+                None
+            );
             holders::attest("loki", true, "unprivileged LXC").unwrap();
             holders::declare(&media, "onepassword", "loki").unwrap();
             store(&media, "loki", "ops_token").unwrap();

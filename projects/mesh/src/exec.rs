@@ -225,7 +225,9 @@ pub async fn call_member(
         let member = pdb::list_peers(conn)?
             .into_iter()
             .find(|m| m.peer_id == peer_id && m.departed_at.is_none())
-            .ok_or_else(|| anyhow::anyhow!("system '{peer_id}' is not an active member of this mesh"))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("system '{peer_id}' is not an active member of this mesh")
+            })?;
         Ok((member.peer_port, dial_targets(conn, &member)))
     })?;
     notify_targets(peer_id, &targets, port, method, params).await

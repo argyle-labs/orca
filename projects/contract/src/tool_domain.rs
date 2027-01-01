@@ -69,4 +69,3 @@ validated_name!(
     "A vault a secrets source serves, the first segment of its refs.",
     |c| c != '/' && !c.is_whitespace()
 );
-

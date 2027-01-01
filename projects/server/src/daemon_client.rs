@@ -66,7 +66,12 @@ fn resolve_credential(
 ) -> Option<(&'static str, String)> {
     dir.and_then(read_session_id)
         .map(|sid| ("cookie", format!("orca_session={sid}")))
-        .or_else(|| env_token.map(str::trim).filter(|t| !t.is_empty()).map(bearer))
+        .or_else(|| {
+            env_token
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(bearer)
+        })
         .or_else(|| dir.and_then(read_loopback_token).map(|tok| bearer(&tok)))
 }
 

@@ -96,7 +96,13 @@ pub struct ContainerMount {
     pub source_class: MountSourceClass,
 }
 
-#[orca::object(copy, eq, default, rename_all = "kebab-case", description = "What a mount's source is on the host.")]
+#[orca::object(
+    copy,
+    eq,
+    default,
+    rename_all = "kebab-case",
+    description = "What a mount's source is on the host."
+)]
 pub enum MountSourceClass {
     Bind,
     Volume,
@@ -114,7 +120,13 @@ impl MountSourceClass {
     }
 }
 
-#[orca::object(copy, eq, default, rename_all = "lowercase", description = "The network namespace a container joins.")]
+#[orca::object(
+    copy,
+    eq,
+    default,
+    rename_all = "lowercase",
+    description = "The network namespace a container joins."
+)]
 pub enum NetworkMode {
     #[default]
     Bridge,
@@ -122,7 +134,13 @@ pub enum NetworkMode {
     None,
 }
 
-#[orca::object(copy, eq, default, rename_all = "lowercase", description = "The pid namespace a container joins.")]
+#[orca::object(
+    copy,
+    eq,
+    default,
+    rename_all = "lowercase",
+    description = "The pid namespace a container joins."
+)]
 pub enum PidMode {
     #[default]
     Private,
@@ -138,7 +156,10 @@ pub enum PidMode {
 pub struct ContainerSecurity {
     #[orca(default)]
     pub privileged: bool,
-    #[orca(optional, description = "Configured user; absent means the image default, treated as root.")]
+    #[orca(
+        optional,
+        description = "Configured user; absent means the image default, treated as root."
+    )]
     pub user: Option<String>,
     #[orca(default)]
     pub cap_add: Vec<String>,
@@ -185,12 +206,21 @@ pub enum HardeningChange {
     description = "An approved hardening change for a runtime adapter to apply."
 )]
 pub struct HardenRequest {
-    #[orca(optional, description = "The container id; absent for an engine-wide change.")]
+    #[orca(
+        optional,
+        description = "The container id; absent for an engine-wide change."
+    )]
     pub id: Option<String>,
     pub change: HardeningChange,
-    #[orca(optional, description = "The socket, capability or mount source the change applies to.")]
+    #[orca(
+        optional,
+        description = "The socket, capability or mount source the change applies to."
+    )]
     pub target: Option<String>,
-    #[orca(optional, description = "The compose file or quadlet the workload is declared in.")]
+    #[orca(
+        optional,
+        description = "The compose file or quadlet the workload is declared in."
+    )]
     pub source_path: Option<PathBuf>,
 }
 

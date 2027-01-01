@@ -22,17 +22,27 @@ pub struct SecretHolderView {
     #[orca(filter, sort, search)]
     pub system_id: String,
     pub declared_at: String,
-    #[orca(description = "Whether the system's latest hardening audit still attests it isolated; a holder that is not serves no reads.")]
+    #[orca(
+        description = "Whether the system's latest hardening audit still attests it isolated; a holder that is not serves no reads."
+    )]
     pub isolated: bool,
 }
 
-#[orca::object(args, no_default, description = "Address a secret holder by `<vault>@<system>`.")]
+#[orca::object(
+    args,
+    no_default,
+    description = "Address a secret holder by `<vault>@<system>`."
+)]
 pub struct SecretHolderKey {
     #[arg(long)]
     pub id: String,
 }
 
-#[orca::object(args, no_default, description = "Declare a system a holder of one vault.")]
+#[orca::object(
+    args,
+    no_default,
+    description = "Declare a system a holder of one vault."
+)]
 pub struct SecretHolderDraft {
     #[arg(long)]
     pub vault: String,
@@ -110,11 +120,16 @@ impl Resource for SecretHolderView {
             }
             let holder = holders::declare(&vault, &draft.backend, &draft.system_id)?;
             tracing::info!(target: "audit", caller = %ctx.audit_actor(), holder = %holder.id, "secret holder declared");
-            Ok(Mutation::Applied { value: view(holder) })
+            Ok(Mutation::Applied {
+                value: view(holder),
+            })
         })
     }
 
-    fn delete(key: SecretHolderKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+    fn delete(
+        key: SecretHolderKey,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let current = find(&key.id)?;
             let vault = vault(&current.vault)?;
@@ -143,11 +158,9 @@ pub async fn serve_forwarded(
     })?;
     let local = holders::local_system_id()?;
     if request.id != holders::holder_id(&vault, &local) {
-        return Err(OrcaError::forbidden(format!(
-            "this system is not holder `{}`",
-            request.id
-        ))
-        .into());
+        return Err(
+            OrcaError::forbidden(format!("this system is not holder `{}`", request.id)).into(),
+        );
     }
     holders::ensure_holder(&vault, &local)?;
     let caller = request
@@ -200,7 +213,10 @@ mod tests {
             tool_domain: Some("sonarr".to_owned()),
         };
         let wire = serde_json::to_string(&request).expect("encode");
-        assert!(wire.contains("\"refPath\"") && wire.contains("\"toolDomain\""), "{wire}");
+        assert!(
+            wire.contains("\"refPath\"") && wire.contains("\"toolDomain\""),
+            "{wire}"
+        );
         let back: HolderResolveRequest = serde_json::from_str(&wire).expect("decode");
         assert_eq!(back.ref_path, request.ref_path);
     }

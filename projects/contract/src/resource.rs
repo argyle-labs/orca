@@ -157,9 +157,7 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
             | Method::Create
             | Method::Patch
             | Method::Delete
-            | Method::Upsert => {
-                Self::METHODS.contains(&method)
-            }
+            | Method::Upsert => Self::METHODS.contains(&method),
         }
     }
 
