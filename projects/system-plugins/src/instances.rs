@@ -65,9 +65,22 @@ plugin_toolkit::inventory::submit! {
         export: replicate_export,
         merge: replicate_merge,
         keys: &["id"],
-        peer_delete: Some(::replicate::allow_peer_delete),
+        peer_delete: Some(loses_its_claim),
         unhashed: &[],
     }
+}
+
+fn loses_its_claim(conn: &Connection, id: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM instances loser JOIN instances winner
+             ON winner.plugin = loser.plugin AND winner.name = loser.name AND winner.id <> loser.id
+         WHERE loser.id = ?1
+           AND (winner.created_at < loser.created_at
+                OR (winner.created_at = loser.created_at AND winner.id < loser.id)))",
+        params![id],
+        |r| r.get(0),
+    )
+    .unwrap_or(false)
 }
 
 fn claim_order(row: &serde_json::Value) -> (String, String) {
@@ -567,11 +580,33 @@ mod tests {
             merge(vec![claim("z", "2027-01-01T00:00:03Z")]);
             assert_eq!(holder(), ["m"], "a later claim loses");
             merge(vec![claim("k", "2027-01-01T00:00:01Z")]);
-            assert_eq!(holder(), ["k"], "an earlier claim tombstones the local loser");
+            assert_eq!(
+                holder(),
+                ["k"],
+                "an earlier claim tombstones the local loser"
+            );
             merge(vec![claim("j", "2027-01-01T00:00:01Z")]);
             assert_eq!(holder(), ["j"], "a tie goes to the lower id");
             merge(vec![claim("l", "2027-01-01T00:00:01Z")]);
             assert_eq!(holder(), ["j"]);
+            db::pool::Db::process()
+                .write(|conn| {
+                    assert!(
+                        !loses_its_claim(conn, "j"),
+                        "the surviving claim cannot be peer-deleted"
+                    );
+                    conn.execute(
+                        "INSERT INTO instances (id, plugin, name, created_at, updated_at)
+                         VALUES ('y', 'alpha', 'other', 'x', 'x')",
+                        [],
+                    )?;
+                    assert!(
+                        !loses_its_claim(conn, "y"),
+                        "an unclaimed name cannot be peer-deleted"
+                    );
+                    Ok(())
+                })
+                .unwrap();
         });
     }
 }
