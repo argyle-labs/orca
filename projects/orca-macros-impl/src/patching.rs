@@ -240,20 +240,21 @@ impl PatchTarget<'_> {
         optional: bool,
     ) -> TokenStream2 {
         let (ident, vis, ty) = (&field.ident, self.vis, &field.ty);
+        let krate = &self.krate;
         let nulled = optional && options.blank == BlankValue::Null;
-        let ty: Type = if nulled || (optional && !field.optional) {
-            parse_quote! { Option<#ty> }
-        } else {
-            ty.clone()
+        let ty: Type = match option_inner(ty).filter(|_| nulled) {
+            Some(inner) => parse_quote! { Option<#krate::patch::Cleared<#inner>> },
+            None if optional && !field.optional => parse_quote! { Option<#ty> },
+            None => ty.clone(),
         };
-        let present = nulled.then(|| {
-            let present = format!("{}::patch::present", self.krate).replace(' ', "");
-            quote! { #[serde(deserialize_with = #present)] }
-        });
         let arg = options.arg();
         let mut orca: Vec<TokenStream2> = Vec::new();
         if optional {
             orca.push(quote! { optional });
+        }
+        if nulled {
+            let present = format!("{krate}::patch::present").replace(' ', "");
+            orca.push(quote! { deserialize_with = #present });
         }
         orca.extend(
             options
@@ -265,7 +266,6 @@ impl PatchTarget<'_> {
         quote! {
             #arg
             #orca_attr
-            #present
             #vis #ident: #ty
         }
     }
@@ -290,7 +290,8 @@ impl PatchTarget<'_> {
                 }
             },
             (true, BlankValue::Keep) => quote! { ::core::option::Option::Some(#value) },
-            (_, BlankValue::Null) | (false, BlankValue::Keep | BlankValue::Clear) => value,
+            (_, BlankValue::Null) => quote! { #krate::patch::Cleared::into_option(value) },
+            (false, BlankValue::Keep | BlankValue::Clear) => value,
         };
         quote! {
             if let ::core::option::Option::Some(value) = self.#ident {
@@ -543,10 +544,7 @@ mod tests {
             },
         );
         assert!(!out.contains("compile_error"), "{out}");
-        assert!(
-            out.contains("pub note : Option < Option < u16 > >"),
-            "{out}"
-        );
+        assert!(out.contains("patch :: Cleared < u16 > >"), "{out}");
         assert!(out.contains("patch::present"), "{out}");
     }
 

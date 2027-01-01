@@ -1,6 +1,7 @@
 use anyhow::Result;
 use contract::api::Mutation;
 use contract::paging::Page;
+use contract::patch::Cleared;
 use contract::resource::{
     ChangeFeed, Listed, Query, Resource, ResourceDecl, ResourceStore, Watchable,
 };
@@ -75,10 +76,10 @@ pub struct SceneChanges {
     #[arg(long)]
     #[orca(
         optional,
-        description = "The colour temperature; `null`, or the bare flag, clears it."
+        deserialize_with = "contract::patch::present",
+        description = "The colour temperature; `null`, or an empty value, clears it."
     )]
-    #[serde(deserialize_with = "contract::patch::present")]
-    pub color_temp: Option<Option<u16>>,
+    pub color_temp: Option<Cleared<u16>>,
     #[arg(long)]
     #[orca(optional)]
     pub active: Option<bool>,
@@ -136,7 +137,7 @@ fn row_changes(changes: &SceneChanges) -> Result<SceneRowChanges> {
         name: changes.name.as_deref().map(named).transpose()?,
         area_id: changes.area_id.clone(),
         brightness: changes.brightness.map(checked_brightness).transpose()?,
-        color_temp: changes.color_temp,
+        color_temp: changes.color_temp.map(Cleared::into_option),
         active: changes.active,
         created_at: None,
     })
@@ -356,7 +357,7 @@ mod tests {
             };
             let changes = SceneChanges {
                 brightness: Some(40),
-                color_temp: Some(Some(2700)),
+                color_temp: Some(Cleared::Set(2700)),
                 active: Some(true),
                 ..SceneChanges::default()
             };
