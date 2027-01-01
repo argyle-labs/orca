@@ -292,8 +292,8 @@ pub fn consume_promotion_grant(grant: NewPromotionGrant<'_>, now: i64) -> Result
     })
 }
 
-fn member_tier() -> Result<secrets::MemberTier> {
-    Ok(match own_row()? {
+fn member_tier(tx: Tx<'_>) -> Result<secrets::MemberTier> {
+    Ok(match tx.get::<MeshSelfRecord, _>(&SELF_ROW)? {
         None => secrets::MemberTier::Unjoined,
         Some(row) if row.secure => secrets::MemberTier::Secure,
         Some(_) => secrets::MemberTier::Insecure,

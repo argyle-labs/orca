@@ -155,20 +155,17 @@ pub fn upsert_peer_address(peer_id: &str, kind: &str, value: &str, source: &str)
     PeerAddresses::upsert(&address_record(peer_id, kind, value, source))
 }
 
-pub fn list_peers() -> Result<Vec<PeerRow>> {
+fn peer_rows(
+    mut peers: Vec<PeerRecord>,
+    addresses: &[PeerAddressRecord],
+    discovery: &[DiscoveryRecord],
+) -> Vec<PeerRow> {
     let mesh_port = db::ports::mesh_port();
-    let (mut peers, addresses, discovery) = db::table::reading(|tx| {
-        Ok((
-            tx.matching::<PeerRecord>(&[])?,
-            tx.matching::<PeerAddressRecord>(&[])?,
-            tx.matching::<DiscoveryRecord>(&[])?,
-        ))
-    })?;
     newest_first(&mut peers);
-    Ok(peers
+    peers
         .into_iter()
         .map(|p| {
-            let addr = primary_address(&addresses, &p.peer_id).map(|a| a.value.clone());
+            let addr = primary_address(addresses, &p.peer_id).map(|a| a.value.clone());
             let discovered = addr
                 .as_deref()
                 .and_then(|addr| discovery.iter().find(|d| d.addr == addr));
@@ -182,6 +179,38 @@ pub fn list_peers() -> Result<Vec<PeerRow>> {
                 departed_at: p.departed_at,
                 peer_id: p.peer_id,
             }
+        })
+        .collect()
+}
+
+type Roster = (
+    Vec<PeerRecord>,
+    Vec<PeerAddressRecord>,
+    Vec<DiscoveryRecord>,
+);
+
+fn read_roster() -> Result<Roster> {
+    db::table::reading(|tx| {
+        Ok((
+            tx.matching::<PeerRecord>(&[])?,
+            tx.matching::<PeerAddressRecord>(&[])?,
+            tx.matching::<DiscoveryRecord>(&[])?,
+        ))
+    })
+}
+
+pub fn list_peers() -> Result<Vec<PeerRow>> {
+    let (peers, addresses, discovery) = read_roster()?;
+    Ok(peer_rows(peers, &addresses, &discovery))
+}
+
+pub(crate) fn peers_with_routes() -> Result<Vec<(PeerRow, Routes)>> {
+    let (peers, addresses, discovery) = read_roster()?;
+    Ok(peer_rows(peers, &addresses, &discovery)
+        .into_iter()
+        .map(|p| {
+            let routes = routes_of(&addresses, &p.peer_id);
+            (p, routes)
         })
         .collect())
 }

@@ -15,23 +15,20 @@ pub use reenroll::*;
 pub use registry::*;
 
 fn roster() -> anyhow::Result<system::mesh_status::Roster> {
-    let members = list_peers()?
+    let members = peers::peers_with_routes()?
         .into_iter()
-        .map(|p| {
-            let mut addresses: Vec<String> = peer_addresses(&p.peer_id)?
-                .iter()
-                .map(|r| r.value.clone())
-                .collect();
+        .map(|(p, routes)| {
+            let mut addresses: Vec<String> = routes.iter().map(|r| r.value.clone()).collect();
             addresses.push(p.peer_addr);
-            Ok(system::mesh_status::RosterMember {
+            system::mesh_status::RosterMember {
                 id: p.peer_id,
                 hostname: p.peer_hostname,
                 addresses,
                 last_seen_at: p.last_seen_at,
                 active: p.departed_at.is_none(),
-            })
+            }
         })
-        .collect::<anyhow::Result<_>>()?;
+        .collect();
     Ok(system::mesh_status::Roster {
         members,
         secure: get_secure()?,

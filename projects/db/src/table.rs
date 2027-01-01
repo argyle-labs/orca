@@ -351,6 +351,13 @@ pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().tx(|tx| f(Tx(tx)))
 }
 
+pub fn on_connection<T>(
+    conn: &rusqlite::Connection,
+    f: impl FnOnce(Tx<'_>) -> Result<T>,
+) -> Result<T> {
+    f(Tx(conn))
+}
+
 pub fn writing_tables<T>(
     tables: &[&'static str],
     f: impl FnOnce(Tx<'_>) -> Result<T>,

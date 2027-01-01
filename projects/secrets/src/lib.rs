@@ -62,7 +62,7 @@ pub fn get(conn: &Connection, name: &str) -> Result<Option<SecretRecord>> {
 }
 
 pub fn ensure_write_allowed(conn: &Connection, name: &str) -> Result<()> {
-    match member_tier::member_tier()? {
+    match member_tier::member_tier(conn)? {
         MemberTier::Unjoined | MemberTier::Secure => Ok(()),
         MemberTier::Insecure
             if owned_by_this_member(conn, name, installed_plugins_dir().as_deref())? =>
