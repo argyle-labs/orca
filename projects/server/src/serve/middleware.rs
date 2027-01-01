@@ -798,7 +798,7 @@ pub(crate) fn requirement_allows(
         dispatch::tool_roles::authorize_call(
             "",
             dispatch::tool_roles::CallNeeds::role(required.role, required.data_mutation),
-            &dispatch::tool_roles::Caller::with_role(caller_role, can_mutate),
+            &dispatch::tool_roles::CallerView::with_role(caller_role, can_mutate),
         )
         .is_ok()
     })

@@ -291,7 +291,7 @@ pub fn is_custody(tool: &str) -> bool {
 pub use contract::roles::{effective_role, role_rank, satisfies};
 
 pub use tool_registry::{
-    CallNeeds, Caller, CallerGrant, ToolRequirement, authorize, authorize_call, missing_factor,
+    CallNeeds, CallerGrant, CallerView, ToolRequirement, authorize, authorize_call, missing_factor,
 };
 
 #[cfg(test)]

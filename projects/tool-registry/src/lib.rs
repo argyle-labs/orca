@@ -70,17 +70,17 @@ impl Needs {
 
 #[must_use]
 pub fn missing_factor(needs: Needs, ctx: &contract::ToolCtx) -> Option<&'static str> {
-    Caller::of(ctx).missing_factor(needs)
+    CallerView::of(ctx).missing_factor(needs)
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct Caller {
+pub struct CallerView {
     pub identity: Option<contract::CallerIdentity>,
     pub owner_cli: bool,
     pub fresh: Needs,
 }
 
-impl Caller {
+impl CallerView {
     #[must_use]
     pub fn of(ctx: &contract::ToolCtx) -> Self {
         let bound = !ctx.has_no_role();
@@ -156,7 +156,7 @@ impl<'a> CallNeeds<'a> {
     }
 }
 
-pub fn authorize_call(name: &str, needs: CallNeeds<'_>, caller: &Caller) -> anyhow::Result<()> {
+pub fn authorize_call(name: &str, needs: CallNeeds<'_>, caller: &CallerView) -> anyhow::Result<()> {
     if needs.role != "any" {
         match &caller.identity {
             None if !caller.owner_cli => {

@@ -525,7 +525,7 @@ fn authorize_fallback(name: &str, ctx: &ToolCtx) -> Result<()> {
             crate::tool_roles::is_data_mutation(name),
         )
     };
-    tool_registry::authorize_call(name, needs, &tool_registry::Caller::of(ctx))
+    tool_registry::authorize_call(name, needs, &tool_registry::CallerView::of(ctx))
 }
 
 async fn forward_unknown_to_peer(name: &str, args: Value, ctx: &ToolCtx) -> Result<Value> {
