@@ -254,6 +254,7 @@ fn the_spec_names_the_settings_schemas() {
 
 #[test]
 fn every_spec_field_is_recorded_in_the_since_baseline() {
+    utils::build_info::set_version(env!("ORCA_VERSION"));
     let recorded = tool_registry::resource::recorded_since();
     let fields = tool_registry::resource::field_paths(&openapi());
     let missing: Vec<&String> = fields

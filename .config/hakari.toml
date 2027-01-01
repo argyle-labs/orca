@@ -46,6 +46,7 @@ workspace-members = [
     "orca-utils",
     "orca-wire",
     "orca-wol",
+    "orca-wol-helper",
 ]
 
 [traversal-excludes]

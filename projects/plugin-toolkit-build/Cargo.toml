@@ -1,6 +1,6 @@
 [package]
 name = "orca-plugin-toolkit-build"
-version.workspace = true
+version = "0.0.0"
 publish = false
 edition.workspace = true
 license.workspace = true
@@ -29,7 +29,7 @@ quote = { workspace = true }
 plugin-proto = { workspace = true }
 heck = "0.5"
 unicode-ident = "1"
-typify-impl = "0.6"
+typify-impl = "0.8"
 
 [dev-dependencies]
 dispatch = { workspace = true }

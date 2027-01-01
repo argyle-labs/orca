@@ -1,6 +1,6 @@
 [package]
 name = "orca-pki"
-version.workspace = true
+version = "0.0.0"
 publish = false
 edition.workspace = true
 license.workspace = true
@@ -23,7 +23,7 @@ base64 = { workspace = true }
 rand = { workspace = true }
 time = { workspace = true, features = ["formatting", "parsing", "large-dates"] }
 rustls = { workspace = true, features = ["std", "tls12"] }
-rustls-pemfile = { workspace = true }
+rustls-pki-types = { workspace = true }
 rcgen = { workspace = true }
 aws-lc-rs = { workspace = true }
 pem = { workspace = true }
