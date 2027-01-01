@@ -66,6 +66,7 @@ async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
     db::with_db_path(cfg.db_path.clone(), async move {
         let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(cfg));
         ctx.set_second_factor(true);
+        ctx.set_step_up(true);
 
         let props = uuid_id_props();
         assert!(

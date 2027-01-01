@@ -16,6 +16,10 @@ pub fn deserialize_flattened<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     })
 }
 
+pub fn clear_flattened() {
+    FLATTENED.with_borrow_mut(|slot| *slot = None);
+}
+
 #[must_use]
 pub fn take_flattened() -> Option<String> {
     FLATTENED.with_borrow_mut(Option::take)
@@ -54,20 +58,23 @@ mod tests {
         _changes: Changes,
     }
 
-    fn failing_field(args: serde_json::Value) -> Option<String> {
-        take_flattened();
-        let err = serde_path_to_error::deserialize::<_, Args>(args).expect_err("invalid");
+    fn failing_field(args: &str) -> Option<String> {
+        clear_flattened();
+        let err = serde_path_to_error::deserialize::<_, Args>(
+            &mut serde_json::Deserializer::from_str(args),
+        )
+        .expect_err("invalid");
         join(&err.path().to_string(), take_flattened())
     }
 
     #[test]
     fn a_flattened_field_keeps_its_name() {
         assert_eq!(
-            failing_field(serde_json::json!({"id": "x", "name": 1})).as_deref(),
+            failing_field(r#"{"id": "x", "name": 1}"#).as_deref(),
             Some("id")
         );
         assert_eq!(
-            failing_field(serde_json::json!({"id": 1, "name": "y"})).as_deref(),
+            failing_field(r#"{"id": 1, "name": "y"}"#).as_deref(),
             Some("name")
         );
     }

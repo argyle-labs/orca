@@ -665,12 +665,15 @@ fn track_flattened_paths(attr: &PluginStructAttr, item: &mut DeriveInput) {
         return;
     };
     let utils = dependency_path(attr, "utils").path;
+    let serde = dependency_path(attr, "serde").path;
     let with = format!("{utils}::field_path::deserialize_flattened").replace(' ', "");
     for field in &mut s.fields {
         if field.attrs.iter().any(|a| serde_names(a, "flatten")) {
-            field
-                .attrs
-                .push(parse_quote! { #[serde(deserialize_with = #with)] });
+            let ty = &field.ty;
+            let bound = quote!(#ty: #serde::Deserialize<'de>).to_string();
+            field.attrs.push(
+                parse_quote! { #[serde(deserialize_with = #with, bound(deserialize = #bound))] },
+            );
         }
     }
 }

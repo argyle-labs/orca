@@ -153,7 +153,7 @@ fn with_refusal_hint(err: anyhow::Error, ctx: &ToolCtx) -> anyhow::Error {
 }
 
 pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value) -> Result<A> {
-    utils::field_path::take_flattened();
+    utils::field_path::clear_flattened();
     serde_path_to_error::deserialize(args).map_err(|e| {
         let field =
             utils::field_path::join(&e.path().to_string(), utils::field_path::take_flattened());
