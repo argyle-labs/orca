@@ -65,7 +65,7 @@ pub struct RunRecord<'a> {
     pub duration_ms: i64,
 }
 
-type Runs = Table<SchedulerRunRow>;
+type RunsTable = Table<SchedulerRunRow>;
 
 #[must_use]
 pub fn retain_per_job() -> i64 {
@@ -84,7 +84,7 @@ fn of_job(job_name: &str) -> [(&'static str, SqlValue); 1] {
 }
 
 pub fn record(run: RunRecord<'_>) -> Result<()> {
-    Runs::insert(&SchedulerRunRow {
+    RunsTable::insert(&SchedulerRunRow {
         id: 0,
         job_name: run.job_name.to_owned(),
         started_at: run.started_at.to_owned(),
@@ -95,10 +95,10 @@ pub fn record(run: RunRecord<'_>) -> Result<()> {
         uuidv7: None,
     })?;
     let kept = usize::try_from(retain_per_job()).unwrap_or(usize::MAX);
-    if let Some(oldest_kept) = Runs::latest(&of_job(run.job_name), "id", kept)?.last()
+    if let Some(oldest_kept) = RunsTable::latest(&of_job(run.job_name), "id", kept)?.last()
         && let Some(bound) = oldest_kept.id.checked_sub(1)
     {
-        Runs::delete_below_matching(&of_job(run.job_name), "id", SqlValue::Integer(bound))?;
+        RunsTable::delete_below_matching(&of_job(run.job_name), "id", SqlValue::Integer(bound))?;
     }
     Ok(())
 }
@@ -108,14 +108,14 @@ pub fn last(job_name: &str) -> Result<Option<SchedulerRun>> {
 }
 
 pub fn recent(job_name: &str, limit: usize) -> Result<Vec<SchedulerRun>> {
-    Ok(Runs::latest(&of_job(job_name), "id", limit)?
+    Ok(RunsTable::latest(&of_job(job_name), "id", limit)?
         .into_iter()
         .map(SchedulerRun::from)
         .collect())
 }
 
 pub fn last_per_job() -> Result<Vec<SchedulerRun>> {
-    Ok(Runs::latest_per("job_name", "id")?
+    Ok(RunsTable::latest_per("job_name", "id")?
         .into_iter()
         .map(SchedulerRun::from)
         .collect())

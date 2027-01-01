@@ -20,7 +20,7 @@ pub struct SettingRow {
     pub uuidv7: Option<String>,
 }
 
-type Settings = Table<SettingRow>;
+type SettingsTable = Table<SettingRow>;
 
 fn row(key: &str, value: &str) -> SettingRow {
     SettingRow {
@@ -40,15 +40,15 @@ fn changed(value: &str) -> SettingRowChanges {
 }
 
 pub fn get(key: &str) -> Result<Option<String>> {
-    Ok(Settings::get(&key)?.map(|row| row.value))
+    Ok(SettingsTable::get(&key)?.map(|row| row.value))
 }
 
 pub fn set(key: &str, value: &str) -> Result<()> {
-    Settings::writing(|tx| set_in(tx, key, value))
+    SettingsTable::writing(|tx| set_in(tx, key, value))
 }
 
 pub fn delete(key: &str) -> Result<bool> {
-    Settings::delete(&key)
+    SettingsTable::delete(&key)
 }
 
 pub fn list_prefix(prefix: &str) -> Result<Vec<(String, String)>> {

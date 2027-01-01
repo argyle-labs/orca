@@ -21,13 +21,13 @@ pub struct FeatureFlagRow {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Flag {
+pub enum FeatureFlag {
     UiEnabled,
     PublicSignup,
     UnrestrictedFiles,
 }
 
-impl Flag {
+impl FeatureFlag {
     #[must_use]
     pub const fn name(self) -> &'static str {
         match self {
@@ -45,14 +45,14 @@ impl Flag {
 type Flags = Table<FeatureFlagRow>;
 
 #[must_use]
-pub fn enabled(flag: Flag) -> bool {
+pub fn enabled(flag: FeatureFlag) -> bool {
     Flags::get(&flag.name())
         .ok()
         .flatten()
         .map_or_else(|| flag.unset(), |row| row.enabled)
 }
 
-pub fn set(flag: Flag, enabled: bool) -> Result<()> {
+pub fn set(flag: FeatureFlag, enabled: bool) -> Result<()> {
     let changes = FeatureFlagRowChanges {
         enabled: Some(enabled),
         updated_at: Some(utils::time::now()),
@@ -83,13 +83,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("orca.db"), || {
             drop(db::open_default().unwrap());
-            assert!(enabled(Flag::UiEnabled));
-            assert!(!enabled(Flag::PublicSignup));
-            assert!(!enabled(Flag::UnrestrictedFiles));
-            set(Flag::UnrestrictedFiles, true).unwrap();
-            assert!(enabled(Flag::UnrestrictedFiles));
-            set(Flag::UnrestrictedFiles, false).unwrap();
-            assert!(!enabled(Flag::UnrestrictedFiles));
+            assert!(enabled(FeatureFlag::UiEnabled));
+            assert!(!enabled(FeatureFlag::PublicSignup));
+            assert!(!enabled(FeatureFlag::UnrestrictedFiles));
+            set(FeatureFlag::UnrestrictedFiles, true).unwrap();
+            assert!(enabled(FeatureFlag::UnrestrictedFiles));
+            set(FeatureFlag::UnrestrictedFiles, false).unwrap();
+            assert!(!enabled(FeatureFlag::UnrestrictedFiles));
         });
     }
 }
