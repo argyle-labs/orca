@@ -87,6 +87,7 @@ impl From<&TableSchema> for TableDeclaration {
 }
 
 const IRREVERSIBLE: &str = "-- irreversible";
+pub const BACKED_UP_FIRST: &str = "orca:irreversible";
 
 pub fn plan(declared: &[TableDeclaration], lock: &Lock) -> Result<MigrationPlan> {
     let mut up = Vec::new();
@@ -112,6 +113,9 @@ pub fn plan(declared: &[TableDeclaration], lock: &Lock) -> Result<MigrationPlan>
         }
     }
     down.reverse();
+    if !irreversible.is_empty() {
+        up.insert(0, format!("-- {BACKED_UP_FIRST}\n"));
+    }
     let down = if irreversible.is_empty() {
         down.concat()
     } else {

@@ -92,7 +92,8 @@ fn a_nullability_change_rebuilds_the_table_and_cannot_go_down() {
     let v3 = plan(&declared::<WidgetV3>(), &v2).unwrap();
     assert_eq!(
         v3.up,
-        "CREATE TABLE widgets__rebuild (\n    id TEXT PRIMARY KEY,\n    title TEXT NOT NULL,\n    count INTEGER DEFAULT 0\n);\n\
+        "-- orca:irreversible\n\
+         CREATE TABLE widgets__rebuild (\n    id TEXT PRIMARY KEY,\n    title TEXT NOT NULL,\n    count INTEGER DEFAULT 0\n);\n\
          INSERT INTO widgets__rebuild (id, title, count) SELECT id, title, count FROM widgets;\n\
          DROP TABLE widgets;\n\
          ALTER TABLE widgets__rebuild RENAME TO widgets;\n\

@@ -706,6 +706,9 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
                     )
                     .map(drop)
                 };
+                if declares(&m.up, schema::BACKED_UP_FIRST) {
+                    back_up_before(conn, m)?;
+                }
                 let tolerance = Tolerance::declared_by(&m.up).map_err(|refusal| {
                     anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug)
                 })?;
@@ -762,6 +765,19 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
     }
 
     schema_version(conn)
+}
+
+fn back_up_before(conn: &Connection, m: &Migration) -> Result<()> {
+    let Some(db) = conn.path().filter(|p| !p.is_empty()) else {
+        return Ok(());
+    };
+    let backup = format!("{db}.before-{}-{}", m.version, m.slug);
+    conn.execute("VACUUM INTO ?1", [&backup])?;
+    tracing::info!(
+        "backed up {db} to {backup} before irreversible migration {}",
+        m.version
+    );
+    Ok(())
 }
 
 const TRANSACTION_CONTROL: &[&str] = &[
@@ -2239,6 +2255,28 @@ mod registry_tests {
         assert_eq!(carried_minted_at, 0, "minted_at survives the round trip");
         migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
         assert_eq!(candidate_ids(&conn), ids);
+    }
+
+    #[test]
+    fn an_irreversible_migration_backs_the_database_up_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch("CREATE TABLE kept (x); INSERT INTO kept VALUES (7);")
+            .unwrap();
+        let rebuild = Migration {
+            version: 42,
+            slug: "kept_rebuild".to_owned(),
+            up: format!("-- {}\nSELECT 1;\n", schema::BACKED_UP_FIRST),
+            down: None,
+        };
+        assert!(declares(&rebuild.up, schema::BACKED_UP_FIRST));
+        back_up_before(&conn, &rebuild).unwrap();
+        let copy = Connection::open(dir.path().join("orca.db.before-42-kept_rebuild")).unwrap();
+        let kept: i64 = copy
+            .query_row("SELECT x FROM kept", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 7);
     }
 
     #[test]

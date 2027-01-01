@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 pub use inventory;
 pub use lock::{Lock, LockedColumn, LockedIndex, LockedTable, LockedTrigger};
-pub use plan::{MigrationPlan, TableDeclaration, plan};
+pub use plan::{BACKED_UP_FIRST, MigrationPlan, TableDeclaration, plan};
 
 pub const NOW: &str = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))";
 
