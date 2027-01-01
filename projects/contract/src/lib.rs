@@ -113,6 +113,7 @@ pub use remediation::{
 };
 pub mod plan;
 pub mod risk;
+pub mod rules;
 pub use risk::Risk;
 
 pub use utils::extension::*;

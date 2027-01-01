@@ -3601,6 +3601,7 @@ dependencies = [
  "orca-plugin-abi",
  "orca-scrub",
  "orca-utils",
+ "regex-lite",
  "schemars 1.2.1",
  "serde",
  "serde_json",

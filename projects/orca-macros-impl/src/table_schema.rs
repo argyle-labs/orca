@@ -673,6 +673,17 @@ fn ephemeral_cap(args: &[&Expr]) -> syn::Result<TokenStream2> {
 }
 
 pub(crate) fn parse_store(value: &Expr) -> syn::Result<StoreKind> {
+    if let Expr::Array(kinds) = value {
+        let mut kinds = kinds.elems.iter();
+        return match (kinds.next(), kinds.next()) {
+            (Some(only), None) => parse_store(only),
+            (_, Some(extra)) => Err(syn::Error::new_spanned(
+                extra,
+                "db::store keeps one kind per type; a second kind needs db::store to expose it",
+            )),
+            (None, None) => Err(syn::Error::new_spanned(value, STORE)),
+        };
+    }
     let (kind, args) = kind_of(value)?;
     if kind.is_ident("persistent") && args.is_empty() {
         return Ok(StoreKind::Persistent);
@@ -722,12 +733,17 @@ fn stored(
         StoreKind::Ephemeral(cap) => (quote!(Ephemeral), cap.clone()),
         StoreKind::Replicated { .. } => (quote!(Replicated), quote!(0)),
     };
+    let contract = crate::crate_path("contract");
     quote! {
         impl #db::store::Stored for #ident {
             type Kind = #db::store::#kind;
             const TABLES: &'static [&'static str] = &[#table];
             const SEARCH: &'static [&'static str] = &[#(#searched),*];
             const CAP: usize = #cap;
+
+            fn validate(&self) -> ::core::result::Result<(), ::std::string::String> {
+                #contract::rules::Validate::validate(self).map_err(|e| e.to_string())
+            }
         }
     }
 }

@@ -17,6 +17,7 @@ in-process = ["dep:tokio", "dep:inventory", "dep:plugin-abi", "utils/reactor"]
 testing = []
 
 [dependencies]
+regex-lite = { workspace = true }
 utils = { workspace = true }
 scrub = { workspace = true }
 environment = { workspace = true }

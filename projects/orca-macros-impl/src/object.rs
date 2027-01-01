@@ -62,6 +62,7 @@ struct ObjectAttr {
     table_key: Option<Expr>,
     delete_options: Option<Expr>,
     store: Option<Expr>,
+    rules: Vec<MetaList>,
 }
 
 struct Parent {
@@ -125,6 +126,7 @@ impl ObjectAttr {
                     out.body = ObjectKind::Table(l.clone());
                 }
                 Meta::List(l) if l.path.is_ident("verbs") => out.parse_verbs(l)?,
+                Meta::List(l) if l.path.is_ident("rules") => out.rules.push(l.clone()),
                 Meta::Path(p) if p.is_ident("federated") => out.federated = true,
                 Meta::List(l)
                     if l.path.is_ident("sub")
@@ -299,6 +301,13 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
     if let Some(case) = attr.aliases {
         input = syn::parse2(crate::snake_aliases::expand(input, case))?;
     }
+    if attr.store.is_some() {
+        crate::inference::infer(&mut input, attr.table_key.is_some())?;
+    }
+    let validated = !matches!(attr.body, ObjectKind::Error)
+        && (attr.store.is_some() || !attr.rules.is_empty() || declares_rules(&input));
+    let declared = crate::rules::take(&mut input, &attr.rules)?;
+    let validate = validated.then(|| crate::rules::validate_impl(&input, &declared));
     let replicated = attr
         .replicate
         .as_ref()
@@ -345,6 +354,7 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
         .transpose()?;
     Ok(quote! {
         #body
+        #validate
         #replicated
         #registry
         #parent
@@ -428,5 +438,19 @@ fn parent_registration(
         quote!(#registry::__orca_sublist!(#ty = #of / #sub);)
     } else {
         quote!(#registry::__orca_subresource!(#ty = #of / #sub, step_up = #step_up, second_factor = #second_factor);)
+    })
+}
+
+fn declares_rules(input: &DeriveInput) -> bool {
+    let syn::Data::Struct(data) = &input.data else {
+        return false;
+    };
+    data.fields.iter().flat_map(|f| &f.attrs).any(|a| {
+        crate::plugin_struct::is_orca_field_attr(a)
+            && a.meta
+                .require_list()
+                .ok()
+                .and_then(|l| crate::listing::nested(l).ok())
+                .is_some_and(|m| m.iter().any(|m| m.path().is_ident("rules")))
     })
 }
