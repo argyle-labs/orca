@@ -127,6 +127,7 @@ impl NodeConfig {
             heartbeat_interval: 100,
             election_timeout_min: 300,
             election_timeout_max: 600,
+            install_snapshot_timeout: 2_000,
             snapshot_policy: SnapshotPolicy::LogsSinceLast(self.snapshot_every),
             max_in_snapshot_log_to_keep: self.keep_logs,
             ..Config::default()
