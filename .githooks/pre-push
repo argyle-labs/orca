@@ -70,10 +70,7 @@ mkdir -p "$ORCA_HOME" "$GATE_DIR/stamps"
 export ORCA_TEST_FAST_KDF=1
 export LMSTUDIO_URL="http://127.0.0.1:1"
 export OLLAMA_URL="http://127.0.0.1:1"
-command -v cargo-slot >/dev/null 2>&1 || {
-  echo "error: cargo-slot is required; the gate compiles only through it" >&2
-  exit 1
-}
+command -v cargo-slot >/dev/null 2>&1 || echo "==> cargo-slot is not on PATH; the gate runs plain cargo outside the machine-wide limit"
 
 snapshot_git() {
   env GIT_DIR="$GIT_COMMON" GIT_WORK_TREE="$SRC" GIT_INDEX_FILE="$GATE_DIR/index" "$@"
@@ -143,8 +140,8 @@ check_data_derives() { snapshot_git node --experimental-strip-types --no-warning
 check_test_scope() { snapshot_git ./scripts/check-no-test-scope.sh; }
 check_migration_order() { snapshot_git ./scripts/check-migration-order.sh origin/main "$gate_sha"; }
 check_workspace_hack() {
-  cargo hakari generate --diff >/dev/null || { echo "workspace-hack is stale: run cargo hakari generate && cargo hakari manage-deps" >&2; return 1; }
-  cargo hakari manage-deps --dry-run >/dev/null || { echo "workspace-hack deps are stale: run cargo hakari manage-deps" >&2; return 1; }
+  gate_cargo hakari generate --diff >/dev/null || { echo "workspace-hack is stale: run cargo hakari generate && cargo hakari manage-deps" >&2; return 1; }
+  gate_cargo hakari manage-deps --dry-run >/dev/null || { echo "workspace-hack deps are stale: run cargo hakari manage-deps" >&2; return 1; }
 }
 
 selected_crates() { awk -v want="for=$1" '$1 == "crate" && $3 == want { print $2 }' <<<"$scope"; }
@@ -159,7 +156,7 @@ check_clippy() {
     ratchet+=(--crate "$name")
   done < <(selected_crates clippy)
   [ "${#ratchet[@]}" -gt 0 ] || return 0
-  CARGO_TARGET_DIR="$GATE_DIR/tools" cargo-slot build --locked -q -p orca-lint-ratchet
+  CARGO_TARGET_DIR="$GATE_DIR/tools" gate_cargo build --locked -q -p orca-lint-ratchet
   "$GATE_DIR/tools/debug/lint-ratchet" check --root . --baseline .config/lint-baseline.json "${ratchet[@]}" --exact
 }
 
@@ -169,7 +166,7 @@ check_tests() {
   while read -r name; do packages+=(-p "$name"); done < <(selected_crates test)
   [ "${#packages[@]}" -gt 0 ] || return 0
   echo "    tests: ${packages[*]} (features unify across the selected crates only; PR CI unifies across the workspace)"
-  cargo-slot nextest run --locked --all-features --no-fail-fast --no-tests=pass "${packages[@]}"
+  gate_cargo nextest run --locked --all-features --no-fail-fast --no-tests=pass "${packages[@]}"
 }
 
 check_crates() {

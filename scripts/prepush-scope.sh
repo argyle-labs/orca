@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+. "$(dirname "${BASH_SOURCE[0]}")/prepush-gate-lib.sh"
+
 base="$1"
 sha="$2"
 actions_dir="${ORCA_ACTIONS_DIR:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")/../.github}"
@@ -58,10 +60,12 @@ if [ -z "$toolchain" ] && [ -f rust-toolchain.toml ]; then
 fi
 
 resolved_graph() {
-  local meta errors toolchain_env=()
-  [ -z "$toolchain" ] || toolchain_env=(RUSTUP_TOOLCHAIN="$toolchain")
+  local meta errors
   errors="$(mktemp)"
-  meta="$(env "${toolchain_env[@]}" cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>"$errors")" || {
+  meta="$(
+    [ -z "$toolchain" ] || export RUSTUP_TOOLCHAIN="$toolchain"
+    gate_cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>"$errors"
+  )" || {
     printf 'cargo metadata failed at %s: %s\n' "$2" "$(tail -1 "$errors")" >&2
     rm -f "$errors"
     return 1
@@ -116,7 +120,7 @@ if grep -qE '^Cargo\.(toml|lock)$' <<<"$changed"; then
   fi
 fi
 
-meta="$(cargo metadata --no-deps --format-version 1 --locked)"
+meta="$(gate_cargo metadata --no-deps --format-version 1 --locked)"
 embeds="$(scope_jq -r --arg root "$PWD/" members_tsv <<<"$meta" | bash "$embeds_script")"
 selection="$(printf '%s\n' "$meta" | scope_jq -r --arg root "$PWD/" --arg files "$changed" --argjson graph "$graph_changed" --arg embeds "$embeds" \
   --arg every_clippy "$every_clippy" --arg every_crate "$every_crate" selection)"
