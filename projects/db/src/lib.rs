@@ -3,6 +3,7 @@ pub mod approvals;
 pub mod bulk_plans;
 pub mod cache;
 pub mod config_store;
+pub mod consistent;
 pub mod endpoints_replication;
 pub mod feature_flags;
 pub mod host_addressing;

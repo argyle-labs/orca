@@ -1,6 +1,7 @@
 use crate::types::{
-    Applied, LogId, MeshNode, NodeId, SnapshotMeta, StoreCommand, TypeConfig, Vote,
+    Applied, LogId, MeshNode, NodeId, SnapshotMeta, StoreCommand, TypeConfig, Unavailable, Vote,
 };
+use db::consistent::{Cell, RowKey};
 use openraft::raft::{
     AppendEntriesRequest, AppendError, AppendResult, ConflictHint, SnapshotResponse, VoteRequest,
     VoteResponse,
@@ -25,7 +26,7 @@ pub(crate) enum RaftRequest {
     },
     Lead(LeaderOp),
     AtLeader(LeaderOp),
-    Read(String),
+    Read(RowKey),
     Initialize(BTreeMap<NodeId, MeshNode>),
     Status,
 }
@@ -33,7 +34,7 @@ pub(crate) enum RaftRequest {
 #[orca_macros::object(no_schema, verbatim)]
 pub(crate) enum LeaderOp {
     Write(StoreCommand),
-    Read(String),
+    Read(RowKey),
     AddLearner { id: NodeId, node: MeshNode },
     ChangeMembership(BTreeSet<NodeId>),
 }
@@ -44,9 +45,10 @@ pub(crate) enum RaftResponse {
     Voted(VoteResponse<TypeConfig>),
     Installed(SnapshotResponse<TypeConfig>),
     Written(Applied),
-    Value(Option<String>),
+    Value(Option<Vec<Cell>>),
     Status(NodeStatus),
     Done,
+    Unavailable(Unavailable),
     Failed(String),
 }
 
@@ -64,12 +66,16 @@ pub struct NodeStatus {
 
 impl RaftResponse {
     pub(crate) fn expect<T>(self, pick: impl FnOnce(Self) -> Picked<T>) -> anyhow::Result<T> {
-        pick(self).map_err(|other| {
-            if let Self::Failed(error) = *other {
-                anyhow::anyhow!(error)
-            } else {
-                anyhow::anyhow!("unexpected response {other:?}")
-            }
+        pick(self).map_err(|other| match *other {
+            Self::Failed(error) => anyhow::anyhow!(error),
+            Self::Unavailable(unavailable) => unavailable.into(),
+            other @ (Self::Appended(_)
+            | Self::Voted(_)
+            | Self::Installed(_)
+            | Self::Written(_)
+            | Self::Value(_)
+            | Self::Status(_)
+            | Self::Done) => anyhow::anyhow!("unexpected response {other:?}"),
         })
     }
 }
@@ -108,7 +114,7 @@ pub(crate) fn written(response: RaftResponse) -> Picked<Applied> {
     }
 }
 
-pub(crate) fn value(response: RaftResponse) -> Picked<Option<String>> {
+pub(crate) fn value(response: RaftResponse) -> Picked<Option<Vec<Cell>>> {
     if let RaftResponse::Value(value) = response {
         Ok(value)
     } else {

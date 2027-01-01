@@ -3,7 +3,8 @@ use crate::protocol::{LeaderOp, NodeStatus, RaftRequest, RaftResponse};
 use crate::state_machine::StateMachine;
 use crate::transport::{CALL_TIMEOUT, Conn, RaftTransport};
 use crate::types::{
-    LogId, MeshNode, NodeId, Raft, RaftSnapshot, SnapshotFile, SnapshotMeta, TypeConfig, Vote,
+    LogId, MeshNode, NodeId, Raft, RaftSnapshot, SnapshotFile, SnapshotMeta, TypeConfig,
+    Unavailable, Vote,
 };
 use anyhow::Context;
 use openraft::ReadPolicy;
@@ -75,7 +76,7 @@ struct SnapshotUpload {
 
 pub(crate) struct RaftHandler {
     pub(crate) raft: Raft,
-    state: StateMachine,
+    pub(crate) state: StateMachine,
     transport: RaftTransport,
     incoming_path: PathBuf,
     max_snapshot_bytes: u64,
@@ -108,7 +109,10 @@ impl RaftHandler {
             Ok(()) => self.dispatch(caller, request).await,
             Err(refused) => Err(refused),
         };
-        handled.unwrap_or_else(|error| RaftResponse::Failed(format!("{error:#}")))
+        handled.unwrap_or_else(|error| match error.downcast::<Unavailable>() {
+            Ok(unavailable) => RaftResponse::Unavailable(unavailable),
+            Err(error) => RaftResponse::Failed(format!("{error:#}")),
+        })
     }
 
     fn authorize(&self, caller: &Caller, request: &RaftRequest) -> anyhow::Result<()> {
@@ -197,7 +201,7 @@ impl RaftHandler {
             Err(forward) => forward
                 .leader_node
                 .map(|node| Some(node.addr))
-                .context("no leader elected"),
+                .ok_or_else(|| Unavailable::new("no leader elected").into()),
         }
     }
 
@@ -210,7 +214,8 @@ impl RaftHandler {
         let (_, conn) = leader.as_mut().context("leader connection missing")?;
         let response = conn.call(RaftRequest::AtLeader(op)).await;
         drop(leader);
-        let response = response?;
+        let response =
+            response.map_err(|error| Unavailable::new(format!("leader unreachable: {error:#}")))?;
         if let RaftResponse::Failed(error) = response {
             anyhow::bail!(error);
         }
@@ -226,7 +231,7 @@ impl RaftHandler {
         };
         tokio::time::timeout_at(deadline, attempt)
             .await
-            .map_err(|_| anyhow::anyhow!("leader op timed out after {CALL_TIMEOUT:?}"))?
+            .map_err(|_| Unavailable::new(format!("no quorum committed within {CALL_TIMEOUT:?}")))?
     }
 
     async fn lead(&self, op: LeaderOp) -> anyhow::Result<RaftResponse> {

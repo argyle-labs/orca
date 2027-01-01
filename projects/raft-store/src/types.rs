@@ -1,3 +1,4 @@
+use db::consistent::{Outcome, TableOp};
 use std::fmt;
 
 #[orca_macros::object(no_schema, verbatim, copy, eq)]
@@ -7,39 +8,74 @@ pub(crate) struct RequestId {
 }
 
 #[orca_macros::object(no_schema, verbatim, eq)]
-pub enum StoreOp {
-    Put { key: String, value: String },
-    Delete { key: String },
-}
-
-#[orca_macros::object(no_schema, verbatim, eq)]
 pub(crate) struct StoreCommand {
     pub(crate) request: RequestId,
-    pub(crate) op: StoreOp,
+    pub(crate) op: TableOp,
 }
 
 impl fmt::Display for StoreCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let RequestId { client, serial } = self.request;
-        match &self.op {
-            StoreOp::Put { key, .. } => write!(f, "put {key} ({client}/{serial})"),
-            StoreOp::Delete { key } => write!(f, "delete {key} ({client}/{serial})"),
-        }
+        write!(f, "{} ({client}/{serial})", self.op.table)
     }
 }
 
 #[orca_macros::object(no_schema, verbatim, copy, eq)]
 pub enum Written {
-    Applied { index: u64 },
-    Duplicate { index: u64 },
+    Applied { index: u64, outcome: Outcome },
+    Duplicate { index: u64, outcome: Outcome },
 }
 
 impl Written {
     #[must_use]
     pub const fn index(self) -> u64 {
         match self {
-            Self::Applied { index } | Self::Duplicate { index } => index,
+            Self::Applied { index, .. } | Self::Duplicate { index, .. } => index,
         }
+    }
+
+    #[must_use]
+    pub const fn outcome(self) -> Outcome {
+        match self {
+            Self::Applied { outcome, .. } | Self::Duplicate { outcome, .. } => outcome,
+        }
+    }
+}
+
+#[orca_macros::object(no_schema, verbatim, eq)]
+pub struct Unavailable {
+    pub reason: String,
+}
+
+impl Unavailable {
+    pub(crate) fn new(reason: impl Into<String>) -> Self {
+        Self {
+            reason: reason.into(),
+        }
+    }
+}
+
+impl fmt::Display for Unavailable {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "consistent store unavailable: {}", self.reason)
+    }
+}
+
+impl std::error::Error for Unavailable {}
+
+impl From<Unavailable> for contract::OrcaError {
+    fn from(unavailable: Unavailable) -> Self {
+        Self::unavailable(unavailable.to_string()).with_remediation(
+            contract::ManualSteps::new("a write needs a quorum of raft voters")
+                .step(
+                    "Bring voters back online",
+                    "start orca on enough voter systems to form a majority",
+                )
+                .step(
+                    "Retry the write",
+                    "the write was not applied; the store never falls back to last-writer-wins",
+                ),
+        )
     }
 }
 
