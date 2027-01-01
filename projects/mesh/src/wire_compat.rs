@@ -6,7 +6,7 @@
 use anyhow::{Context, Result, bail};
 
 pub const RENAMED_ARGS: &[(&str, &[&str])] = &[
-    ("pki.create", &["pluginId"]),
+    ("certs.create", &["pluginId"]),
     ("plugins.data.list", &["dataKey"]),
     (
         "system.build",
@@ -112,7 +112,7 @@ mod tests {
     #[test]
     fn renamed_args_to_a_pre_cutover_peer_are_refused() {
         let args = json!({ "name": "ci", "pluginId": "p1" });
-        let why = incompatibility("node-14", "pki.create", &args, Ok(false)).expect("refused");
+        let why = incompatibility("node-14", "certs.create", &args, Ok(false)).expect("refused");
         assert!(why.contains("node-14") && why.contains("pluginId"), "{why}");
         assert!(why.contains("Update that host first"), "{why}");
     }
@@ -120,21 +120,21 @@ mod tests {
     #[test]
     fn nested_renamed_keys_count() {
         let args = json!({ "outer": { "pluginId": "x" } });
-        assert!(incompatibility("p", "pki.create", &args, Ok(false)).is_some());
+        assert!(incompatibility("p", "certs.create", &args, Ok(false)).is_some());
     }
 
     #[test]
     fn a_failed_ping_fails_closed() {
         let args = json!({ "pluginId": "p1" });
         let why =
-            incompatibility("p", "pki.create", &args, Err("timed out".into())).expect("refused");
+            incompatibility("p", "certs.create", &args, Err("timed out".into())).expect("refused");
         assert!(why.contains("timed out"), "{why}");
     }
 
     #[test]
     fn camel_wire_peers_pass() {
         let args = json!({ "pluginId": "p1" });
-        assert!(incompatibility("p", "pki.create", &args, Ok(true)).is_none());
+        assert!(incompatibility("p", "certs.create", &args, Ok(true)).is_none());
     }
 
     #[test]
@@ -168,7 +168,7 @@ mod tests {
     #[test]
     fn null_renamed_keys_pass() {
         let args = json!({ "name": "ci", "pluginId": null });
-        assert!(incompatibility("p", "pki.create", &args, Ok(false)).is_none());
+        assert!(incompatibility("p", "certs.create", &args, Ok(false)).is_none());
     }
 
     #[test]

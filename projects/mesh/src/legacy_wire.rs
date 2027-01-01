@@ -47,6 +47,56 @@ const fn legacy(
 
 const LEGACY: &[Legacy] = &[
     legacy(
+        "pki.create",
+        None,
+        "certs.create",
+        Args::Keyless,
+        Reply::Applied,
+    ),
+    legacy("pki.list", None, "certs.list", Args::Keyless, Reply::AsIs),
+    legacy(
+        "plugin.list",
+        None,
+        "plugins.list",
+        Args::Keyless,
+        Reply::AsIs,
+    ),
+    legacy(
+        "plugin.update",
+        None,
+        "plugins.updates.create",
+        Args::Keyless,
+        Reply::Applied,
+    ),
+    legacy(
+        "plugin.data.detail",
+        None,
+        "plugins.data.list",
+        Args::Keyless,
+        Reply::AsIs,
+    ),
+    legacy(
+        "namespace.use",
+        None,
+        "sessions.patch",
+        Args::Keyless,
+        Reply::Applied,
+    ),
+    legacy(
+        "account.credential.reveal",
+        None,
+        "users.credentials.list",
+        Args::Pass,
+        Reply::AsIs,
+    ),
+    legacy(
+        "account.credential.rotate",
+        None,
+        "users.credentials.create",
+        Args::Pass,
+        Reply::Applied,
+    ),
+    legacy(
         "system.list",
         None,
         "systems.roster.list",
@@ -272,6 +322,8 @@ mod tests {
             "plugin.list",
             "plugin.update",
             "plugin.data.detail",
+            "pki.create",
+            "pki.list",
         ] {
             assert!(translate(name, &json!({ "id": "x" })).is_some(), "{name}");
         }
