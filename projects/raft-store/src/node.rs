@@ -817,4 +817,23 @@ mod tests {
         learner.shutdown().await?;
         voter.shutdown().await
     }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_peer_sees_a_coarse_error_not_its_chain() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (voter, learner) = voter_and_learner(root.path()).await?;
+        let response = learner
+            .handler
+            .handle(
+                &Caller::Peer(system(1)),
+                RaftRequest::AtLeader(LeaderOp::Barrier),
+            )
+            .await;
+        assert!(
+            matches!(&response, RaftResponse::Failed(error) if error == "request failed"),
+            "{response:?}"
+        );
+        learner.shutdown().await?;
+        voter.shutdown().await
+    }
 }

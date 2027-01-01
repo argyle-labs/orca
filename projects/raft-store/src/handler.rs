@@ -143,6 +143,23 @@ impl PeerAccess {
 }
 
 #[derive(Debug)]
+struct Refused(String);
+
+impl Refused {
+    fn invalid(error: &anyhow::Error) -> anyhow::Error {
+        Self(format!("invalid write: {error}")).into()
+    }
+}
+
+impl fmt::Display for Refused {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "refused: {}", self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+#[derive(Debug)]
 struct SnapshotUpload {
     sender: Caller,
     transfer: u64,
@@ -194,8 +211,19 @@ impl RaftHandler {
         };
         handled.unwrap_or_else(|error| match error.downcast::<Unavailable>() {
             Ok(unavailable) => RaftResponse::Unavailable(unavailable),
-            Err(error) => RaftResponse::Failed(format!("{error:#}")),
+            Err(error) => RaftResponse::Failed(Self::reported(caller, &error)),
         })
+    }
+
+    fn reported(caller: &Caller, error: &anyhow::Error) -> String {
+        match (caller, error.downcast_ref::<Refused>()) {
+            (Caller::Peer(_), Some(refused)) => refused.to_string(),
+            (Caller::Peer(system), None) => {
+                tracing::debug!(error = %format!("{error:#}"), %system, "[raft] peer request failed");
+                "request failed".to_owned()
+            }
+            (Caller::Node | Caller::Operator, _) => format!("{error:#}"),
+        }
     }
 
     fn authorize(&self, caller: &Caller, request: &RaftRequest) -> anyhow::Result<()> {
@@ -250,8 +278,11 @@ impl RaftHandler {
             }
         };
         drop(watched);
-        anyhow::ensure!(allowed, "peer {system} lacks {access:?} access");
-        Ok(())
+        if allowed {
+            Ok(())
+        } else {
+            Err(Refused(format!("peer {system} lacks {access:?} access")).into())
+        }
     }
 
     async fn dispatch(
@@ -291,10 +322,11 @@ impl RaftHandler {
             RaftRequest::AtLeader(LeaderOp::Write(command))
                 if *caller != Caller::Node && command.request.via != Self::owner_of(caller) =>
             {
-                anyhow::bail!(
+                return Err(Refused(format!(
                     "client {} is not owned by the caller",
                     command.request.client
-                )
+                ))
+                .into());
             }
             RaftRequest::AtLeader(op) => self.at_leader(op).await?,
             RaftRequest::Read(key) => RaftResponse::Value(self.state.read(&key).await?),
@@ -353,8 +385,10 @@ impl RaftHandler {
         let (_, conn) = leader.as_mut().context("leader connection missing")?;
         let response = conn.call(RaftRequest::AtLeader(op)).await;
         drop(leader);
-        let response =
-            response.map_err(|error| Unavailable::new(format!("leader unreachable: {error:#}")))?;
+        let response = response.map_err(|error| {
+            tracing::debug!(error = %format!("{error:#}"), "[raft] leader unreachable");
+            Unavailable::new("leader unreachable")
+        })?;
         if let RaftResponse::Failed(error) = response {
             anyhow::bail!(error);
         }
@@ -391,10 +425,13 @@ impl RaftHandler {
     async fn at_leader(&self, op: LeaderOp) -> anyhow::Result<RaftResponse> {
         Ok(match op {
             LeaderOp::Write(command) => {
-                within_caps(&command)?;
+                within_caps(&command).map_err(|error| Refused::invalid(&error))?;
                 self.writes
                     .admit((command.request.via, command.request.owner))?;
-                self.state.validate(&command).await?;
+                self.state
+                    .validate(&command)
+                    .await
+                    .map_err(|error| Refused::invalid(&error))?;
                 RaftResponse::Written(self.raft.client_write(command).await?.data)
             }
             LeaderOp::Barrier => RaftResponse::Index(
