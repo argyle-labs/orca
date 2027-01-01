@@ -208,9 +208,7 @@ Creating a title requests it: every acquirer of its media type is asked to
 want it (`externalIds` or `title`, `prefer`, `reject`, `searchNow`). Deleting a
 title stops every acquirer wanting it; held copies are kept.
 
-A patch takes:
-
-A failed request carries `titles.request_failed`.
+A patch's fields are in the [reference](api/titles.md#titles_patch). A failed request carries `titles.request_failed`.
 
 ## Activity
 
@@ -320,12 +318,10 @@ loopback caller may mint the first one.
 
 Fields, verbs and filters: [`sessions`](api/sessions.md). Any caller may use them.
 
-Create takes `username` and a write-only `password` (or `--password-stdin`),
-signs the operator in on this host and keeps the session at
-`$ORCA_HOME/session`, revoking the one it replaces. Delete signs it out and
-removes the file. Credentials for providers such as Anthropic, GitHub and
-Atlassian are secrets: create one as a secret and grant it to a
-user with a `user` grant.
+Sign-in kinds, sign-out, step-up and second factor are in
+[Authentication](auth.md). Credentials for providers such as Anthropic, GitHub
+and Atlassian are secrets: create one as a secret and grant it to a user with a
+`user` grant.
 
 ## Device
 
@@ -354,6 +350,13 @@ Areas are read from every area provider (such as Home Assistant's floors and
 areas) every minute into a cache, so a list does no provider I/O. A write is
 kept as desired state and applied through every provider. An area holding
 others is not deleted.
+
+## Other resources
+
+Fields, verbs and filters: [`accounts`](api/accounts.md),
+[`certs`](api/certs.md), [`plugins`](api/plugins.md),
+[`profiles`](api/profiles.md), [`signup`](api/signup.md),
+[`systems`](api/systems.md).
 
 ## Seams
 

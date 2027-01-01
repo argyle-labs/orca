@@ -65,19 +65,6 @@ The steps are `contract::ManualSteps` (re-exported by
   orca records the item and stamps `actionId` on the error's `remediation`.
 - **Success with follow-up**: put the steps under `actionRequired` in the
   output (or in a unit item's `payload`).
-- **api-surface ops** (the generated `<plugin>.<op>` tools run by core): add a
-  read-only `#[orca::tool(domain = "<plugin>", verb = "upstream_remediation")]`
-  taking `{tool, status, body, args}` and returning `{action: null}` or
-  `{action: {code, detail, steps, stripArgs?, replaceArgs?, retry?}}`. Core
-  calls it on any non-2xx upstream reply (with sensitive args redacted) and
-  sets `completion.retry` to the original call itself, replacing any the hook
-  set; every sensitive argument, at any depth, is left out of the stored call
-  and asked for again as a secret input bound to its path. With `stripArgs` or
-  `replaceArgs` (only for keys the plugin lists as safe to apply after a
-  create) core reruns the op and returns `{result, actionRequired}`; it never
-  does so for a call that starts the guest or touches `unprivileged`,
-  `firewall`, `protection`, `hookscript` or a routing argument.
-  `proxmox.upstream_remediation` is the reference.
 - **Commands are validated.** A plugin builds a command only from values that
   pass strict checks (numeric ids, `[a-z0-9_]` keys, plain paths), shell-quotes
   every value and never embeds a sensitive one; otherwise the step carries no
@@ -88,11 +75,9 @@ The steps are `contract::ManualSteps` (re-exported by
 An item is kept only when its completion stays inside the tool that raised
 it: `retry.tool` is that tool, `check.tool` and every `saveTo` name are in
 its plugin's namespace (`proxmox.…`), and the check only reads (neither a
-data mutation nor `core_planned`). For
-api-surface ops core drops the hook's check. The item records the caller and
+data mutation nor `core_planned`). The item records the caller and
 role of the blocked call; completing it needs at least that role, and that
-role must be enough for the retried tool. An api-surface op's output is the
-upstream's reply, so its `actionRequired` counts only when core built it.
+role must be enough for the retried tool.
 Other steps are returned without their completion and are not kept.
 
 ## Lifecycle

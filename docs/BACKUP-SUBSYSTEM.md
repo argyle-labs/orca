@@ -54,8 +54,9 @@ The mesh CA and the rest of `pki/` are captured, and the leaves re-derive from
 them on restore.
 
 Adding a KIND is: implement `BackupProvider`, `register_provider(...)` at plugin
-load. It then appears on CLI/REST/MCP automatically and participates in
-`orca backup` fan-out and retention. A plugin's own docs describe the kinds it
+load. It then participates in backup fan-out and retention. Running a backup
+has no `/v1` operation yet; it is the planned `POST /v1/activities` in
+[`dev/api-cutover-gaps/README.md`](dev/api-cutover-gaps/README.md#activities). A plugin's own docs describe the kinds it
 registers.
 
 ## Axis 2 — TARGET (where it goes)

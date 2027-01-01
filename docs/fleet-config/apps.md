@@ -13,7 +13,7 @@ Status: Proposal.
 
 Example: [`apps/example-app/app.toml`](https://github.com/argyle-labs/meerkat/blob/main/apps/example-app/app.toml).
 
-**The app owns its workloads.** `apps/<app>/` declares only the app (plugin, source or repo, channel, environments, budgets) and each environment's target, routes, secrets and data policy. The app's plugin publishes its stack (services, images, internal networks, the mounts it needs) from the app's own repo, and orca imports it into the target at deploy time. The config repo never lists an app's containers, networks or images, and no system folder holds a workload file for them. `orca config export` folds such running containers into their app instead of writing them as workloads.
+**The app owns its workloads.** `apps/<app>/` declares only the app (plugin, source or repo, channel, environments, budgets) and each environment's target, routes, secrets and data policy. The app's plugin publishes its stack (services, images, internal networks, the mounts it needs) from the app's own repo, and orca imports it into the target at deploy time. The config repo never lists an app's containers, networks or images, and no system folder holds a workload file for them. A config export folds such running containers into their app instead of writing them as workloads.
 
 **Small by declaration.** orca fails a plugin release that would exceed `max_workloads`. It reports and removes any workload of the app that is not part of a declared environment.
 

@@ -1,9 +1,10 @@
-# Registering tools
+# Plugin tools
 
-A tool is an `async fn` under `#[orca::tool]`. Its **first** parameter is a typed
-args struct, its **second** is `&ToolCtx`, and it returns **`anyhow::Result<T>`**
-— a plugin never names a bespoke error type. (The prelude re-exports
-`anyhow::Result`; there is no `OrcaError` in the authoring surface.)
+A plugin tool is a verb core calls, such as an access coverage check
+([action items](action-required.md)). It is never a `/v1` operation. A tool is
+an `async fn` under `#[orca::tool]`. Its **first** parameter is a typed
+args struct, its **second** is `&ToolCtx`, and it returns `anyhow::Result<T>`
+(the prelude's `Result`).
 
 ```rust
 use plugin_toolkit::prelude::*;
@@ -26,14 +27,13 @@ pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Resul
 comment on the fn, is a compile error.
 
 `id` is optional. It defaults to `orca_macros_impl::derived_tool_id` of
-`<domain>.<verb>`, the same id generated tools (GraphQL and OpenAPI surfaces,
-`#[orca::object(table(...))]` CRUD) carry. Set `id = "..."` only to keep an
+`<domain>.<verb>`. Set `id = "..."` only to keep an
 existing id after a rename. Describe args and output fields the same way:
 an `#[orca::object]` type takes `description = "..."` in its one
 `#[orca::object(...)]` line, and its fields and variants take
-`#[orca(description = "...")]`; both feed the JSON schema and the clap `--help`.
+`#[orca(description = "...")]`; both feed the JSON schema.
 A doc comment on an `#[orca::object]` item is a compile error. `#[orca::object(args)]`
-structs refuse unknown fields; see [data types](../dev/02-patterns.md#8-data-types-orca::object).
+structs refuse unknown fields; see [data types](../dev/02-patterns.md#8-data-types-orcaobject).
 
 The macro emits an `OrcaTool` impl and an `inventory::submit!` registration named
 `jellyfin.server_info`. That signature is compile-pinned by the
@@ -48,14 +48,11 @@ CLI tree and OpenAPI, and calling it returns `unknown tool`. The gate is applied
 once, where the registry builds the tool set; see
 [Dev mode](../dev/06-dev-mode.md).
 
-## Three surfaces, three mechanisms — do not conflate them
+## Which mechanism
 
-| You want… | Use | Page |
+| You want... | Use | Page |
 |---|---|---|
-| Ad-hoc typed tools (calls, actions, queries) | `#[orca::tool]` (above) | this page |
-| A stored `{list,detail,create,update,delete}` resource | `#[orca::object(table(...))]` | [CRUD resources](endpoint-resource-crud.md) |
-| A unit-shaped resource (`orca <kind> <verb>`: containers, VMs) | `contract::unit::UnitProvider` | [Unit-shaped resources](unit-provider.md) |
-| A typed backend (secrets/service/storage/backup) | a `BackendDef` + serve macro | [Backend plugins](backends.md) |
-
-CRUD and unit-shaped are **separate surfaces** — `#[orca::object(table(...))]` is not
-for containers/VMs, and unit-shaped resources are not `#[orca::object(table(...))]`.
+| To feed a v1 resource | a seam facet on the `Plugin` builder | [Backend plugins](backends.md) |
+| Containers or VMs as workloads | `contract::unit::UnitProvider` | [Unit-shaped resources](unit-provider.md) |
+| Stored config rows | `#[orca::object(table(...))]` | [Plugin config tables](endpoint-resource-crud.md) |
+| A verb core calls back | `#[orca::tool]` | this page |

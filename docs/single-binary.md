@@ -40,7 +40,7 @@ binary builds on its own.
 In dev mode the Rust server binds REST/HTTP on `:12000`. peacock
 runs its own Vite dev server, which it declares to orca as the web
 provider's `dev_upstream`; orca proxies unmatched `/` requests to
-that upstream so the browser gets Vite HMR while `/api/*` is served
+that upstream so the browser gets Vite HMR while `/v1/*` and `/api/*` are served
 by the Rust server directly.
 
 Per-host dev mode runs a peer on HEAD on its own host.

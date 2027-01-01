@@ -55,11 +55,11 @@ exists:
 > ❌ Agents are not baked into the binary; core embeds no roster — `orca install`
 >    no longer writes them.
 > ✅ The agent roster is supplied by plugins over the `agents.register`
->    capability; `orca agents install` materializes it into `~/.claude/agents/`.
+>    capability.
 
 > ❌ Dispatch is no longer a hand-written match in `mcp/handlers.rs`.
-> ✅ Each `#[orca::tool]` function is projected to CLI, HTTP, and MCP by
->    [`dispatch`](../projects/dispatch).
+> ✅ Each `#[orca::object(resource = ...)]` declaration is projected to CLI,
+>    HTTP, and MCP by [`dispatch`](../projects/dispatch).
 
 The rare exception is a doc whose *subject* is a migration (a design RFC's
 "Motivation", a `Status: Snapshot` record) — there, past state is the content

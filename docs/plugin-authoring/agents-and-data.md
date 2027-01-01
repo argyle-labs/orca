@@ -4,8 +4,7 @@
 
 Agent registration is one plugin capability among many (`agents.register`,
 alongside `db.op` / `secret.op` / `http.request`). The core agents domain
-(`projects/agents`) holds the registry and surfacing tools; plugins supply the
-content — agents, hooks, skills, slash commands, and CLAUDE.md fragments. See
+(`projects/agents`) holds the registry; plugins supply the content: agents, hooks, skills, slash commands, and CLAUDE.md fragments. See
 [`../CAPABILITY-REGISTRIES.md`](../CAPABILITY-REGISTRIES.md).
 
 A native plugin registers by calling `plugin_toolkit::agents::register` with an
@@ -26,23 +25,16 @@ register(AgentRegistration {
 ```
 
 This sends the `agents.register` capability; the host routes it into the core
-agents domain — the same seam pattern as `db.op` / `secret.op`. Agents surface
-through `agent.{list,get,run}` and `orca agents`.
+agents domain.
 
 Agent registration flows through the native `agents.register` capability. The
 orca runtime's `orca-plugin.toml` parser (`PluginSection` in
 `projects/db/src/plugin_manifest.rs`) has no agents key, so a **manifest plugin**
-cannot register agents through the manifest — it contributes per-plugin content
-over the REST/data surface below.
+cannot register agents.
 
 ## Per-plugin data (`plugin_data`)
 
-Both plugin types can store encrypted per-plugin key/value data — native plugins
-via the `db.op` capability, manifest plugins via the REST surface:
-
-```
-GET    /api/plugins/{id}/data           → list all entries
-GET    /api/plugins/{id}/data/{key}     → get one
-PUT    /api/plugins/{id}/data/{key}     → set { "value": "..." }
-DELETE /api/plugins/{id}/data/{key}     → delete
-```
+Both plugin types can store encrypted per-plugin key/value data: native plugins
+through the `db.op` capability, anyone else through the
+[`plugins/{id}/data`](../api/plugins.md#plugins_data_list) sub-resource
+(`GET` lists, `POST` writes).

@@ -29,7 +29,7 @@ Proxmox, or Syncthing specifics.
 ### Surface
 A capability a host exposes that can *host / realize* a kind of deployable. A
 host advertises zero or more surfaces in the existing capability registry
-(`system.detail view=capabilities`). Surfaces are the extension point — every
+(`systems/{id}/update` `enable_cap` / `disable_cap` / `recheck_cap`). Surfaces are the extension point — every
 new backend is "a plugin that advertises a surface + exposes `deploy`/`adopt`
 for the kinds it hosts."
 

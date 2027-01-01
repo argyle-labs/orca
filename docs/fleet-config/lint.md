@@ -1,12 +1,12 @@
 # Lint
 
-This page explains `orca config lint`, the stage 1 checker for a fleet config repo, and indexes every rule by area.
+This page explains the config lint, the stage 1 checker for a fleet config repo, and indexes every rule by area.
 
 Status: Proposal.
 
 ## Running it
 
-`orca config lint` runs offline against a checkout. It runs in the config repo's pre-commit hook and in its CI, and a PR that fails it cannot merge. Every problem is reported at once. Each rule has its own test in orca.
+The lint runs offline against a checkout. No command runs it today; see the [config gaps](../dev/api-cutover-gaps/config.md#configlint). In the design it runs in the config repo's pre-commit hook and CI, and a PR that fails it cannot merge. Every problem is reported at once. Each rule has its own test in orca.
 
 ## Rules by area
 

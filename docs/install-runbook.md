@@ -101,7 +101,7 @@ Verify the service user came up:
 ```sh
 ssh "orca@$HOST" 'whoami'
 ssh "orca@$HOST" '~/.local/bin/orca --version'
-ssh "orca@$HOST" '~/.local/bin/orca systems status list --id <its-id>'   # version, uptime, pending_restart
+ssh "orca@$HOST" '~/.local/bin/orca systems status list --id <its-id>'   # health and remedies
 ```
 
 ### Privileged helper
@@ -311,4 +311,4 @@ binary handles systemd, OpenRC, and Unraid rc scripts.
   identity collapse + re-pair.
 - [`planned/`](planned/README.md) — install/lifecycle scope (§1.8 host lifecycle).
 
-Every operation named here is generated: see [`docs/api/`](api/) and [`docs/cli/`](cli/).
+Every operation named here is generated: see [`docs/api/`](api/index.md) and [`docs/cli/`](cli/index.md).

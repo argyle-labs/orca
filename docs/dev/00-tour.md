@@ -11,9 +11,9 @@ containers, storage, services, networks, backups, model backends, and agents —
 is a domain surfaced through one uniform tool interface, and out-of-process
 plugins contribute most concrete functionality. It:
 
-- Exposes a uniform **tool surface** across CLI, HTTP, and MCP — every
-  `#[orca::tool]` verb (e.g. `config_detail`, `inventory_tree`) is
-  projected to all three at once (see [`dispatch`](../../projects/dispatch)).
+- Exposes a small set of typed **v1 resources** across CLI, HTTP, and MCP: each
+  `#[orca::object(resource = ...)]` declaration (e.g. `settings`, `workloads`)
+  is projected to all three at once (see [API v1](../api-v1.md)).
 - Serves a **web dashboard** for docs, logs, health checks, and API specs (the
   UI itself is the external `peacock` plugin).
 - Runs **interactive sessions**; plugins supply both the model backends and the
@@ -43,7 +43,7 @@ the [CLI reference](../cli/index.md) lists them.
 
 ### 2. Web Server (axum)
 `orca serve` calls `serve::run()` in `projects/server/src/serve/mod.rs`. It builds an axum `Router`, binds a TCP listener, and serves:
-- `/api/*` — JSON REST endpoints for all registered features
+- `/v1/*`: the v1 resources ([REST reference](../api/index.md)); `/api/health`, `/api/mcp`, `/api/discovery` are fixed routes
 - `/docs` — Scalar API reference (sign-in shell); `/docs.json` — the OpenAPI spec (auth required)
 - `/*` — proxied to the web UI, served by the out-of-process `peacock`
   plugin (repo [argyle-labs/peacock](https://github.com/argyle-labs/peacock)),
@@ -66,11 +66,11 @@ touch most often:
 | Crate | Path | Purpose |
 |---|---|---|
 | `server` (binary `orca`) | `projects/server/` | CLI entry, HTTP/HTTPS + MCP-stdio server, `ToolCtx` wiring, daemon supervisor |
-| `derive` / `dispatch` | `projects/derive`, `projects/dispatch` | `#[orca::tool]` proc-macro + the runtime that routes tool calls to all surfaces |
+| `orca-macros-impl` / `dispatch` | `projects/orca-macros-impl`, `projects/dispatch` | the `orca::object`/`tool`/`seam`/`route` macros + the runtime that projects them to every surface |
 | `contract` | `projects/contract/` | Stable tool/metadata types (`ToolCtx`, `OrcaTool`, `OrcaError`) |
 | `db` | `projects/db/` | Encrypted SQLite: config rows, migrations, registries, `orca-plugin.toml` parser |
 | `model` | `projects/model/` | Model registry + provider backends — Claude / Ollama / LM Studio (`model.*`) (core) |
-| _(agents)_ | `~/.claude/agents/` | Agent prompts live as `.md` files (YAML frontmatter + prompt body) under `~/.claude/agents/`. `orca agents install` (a verb the external `argyle-labs/agents` plugin provides) materializes the registered roster there. |
+| _(agents)_ | `~/.claude/agents/` | Agent prompts live as `.md` files (YAML frontmatter + prompt body) under `~/.claude/agents/`. The external `argyle-labs/agents` plugin materializes the registered roster there. |
 | `conversation` | `projects/conversation/` | agent session state + background agent jobs (`agent.run`) |
 | `utils` | `projects/utils/` | Shared helpers: ids/time, hashing, pki, jsonrpc, framing, git |
 
@@ -116,7 +116,7 @@ cargo run -- mcp-serve
 | Add a tool (CLI + REST + MCP at once) | Add an `#[orca::tool]` fn in the owning domain crate (see `CRATE_RESPONSIBILITIES.md`). No per-surface wiring. |
 | Add a built-in CLI subcommand (non-tool) | `projects/server/src/main.rs` (add a variant to the `Command` enum) |
 | Wire a service into the shared context | `build_tool_ctx` in `projects/server/` |
-| Add a new agent | Register it in a plugin's agent registry (via the `agents.register` capability), then run `orca agents install` (re-materializes `~/.claude/agents/` from the registered roster) |
+| Add a new agent | Register it in a plugin's agent registry (via the `agents.register` capability), and the agents plugin re-materializes `~/.claude/agents/` from the registered roster |
 | Add a doc page | `docs/` (any `.md` file is auto-embedded) |
 | Change model backend logic | `projects/model/` |
 | Change config fields | `projects/contract/src/config/mod.rs` (the `Config` type) |
@@ -139,7 +139,7 @@ projects/server/src/
     middleware.rs       ← request middleware
 
 projects/model/src/      ← model registry + backends (Claude / Ollama / LM Studio)
-~/.claude/agents/         ← agent .md files materialized by `orca agents install`
+~/.claude/agents/         ← agent .md files materialized by the agents plugin
                             (the external agents plugin's verb)
 projects/files/src/
   embedded.rs           ← OrcaDocs: list()/read()/tree()/search() over embedded docs
@@ -156,8 +156,8 @@ materialized to the filesystem at runtime. The web UI is served separately by
 the peacock plugin (see below):
 
 1. **Agent prompts** — plugins register agents at runtime over the
-   `agents.register` capability. `orca agents install` (the external
-   `argyle-labs/agents` plugin's verb) materializes the registered roster into
+   `agents.register` capability. The external `argyle-labs/agents` plugin
+   materializes the registered roster into
    `~/.claude/agents/` as file-based `.md` agents, so the roster lives on the
    filesystem and refreshes whenever a plugin's registration changes.
 

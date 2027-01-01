@@ -23,42 +23,42 @@ number, so orca uses `statvfs`. Guest volumes use the same thresholds from
 
 ## The `disk.low` problem
 
-A volume below the warn floor raises a `disk.low` remedy on `system.detail`,
+A volume below the warn floor raises a `disk.low` remedy on the system's
+[`status`](api/systems.md#systems_status_list),
 titled `Disk low on <host>: <N> GB free`. Its cause names the volume, its free
 space and the thresholds. Its actions, best first:
 
-1. `disk.cleanup` for the safe classes (every class but `worktrees`), offered
-   as a plan: it runs as a dry run, and only `activities.patch` deletes;
-2. `system.disk_usage` on the volume;
-3. manual steps.
+1. a `disk_cleanup` repair ([`POST /v1/systems/{id}/repair`](api/systems.md#systems_repair_create)) for the safe classes (every
+   class but `worktrees`), offered as a plan: it runs as a dry run, and only
+   applying the plan through `activities` deletes;
+2. manual steps.
 
 The remedy clears on the first sample above the warn floor.
 
 The last level per volume is kept in memory as well as in the database, so a
 failed write never repeats a push. On each level change the monitor raises or
 updates the actionable notification
-`disk.low:<mount>` (`fix.action = disk.cleanup`), and pushes one event to the
+`disk.low:<mount>`, and pushes one event to the
 notification backends when the level rises or recovers. A drop from critical
 to warn updates the row without a push. Recovery dismisses the row.
 
-The fullest volume, with `availGb`, travels to every member in
-`system.detail`'s `disk`.
+The fullest volume, with `availGb`, travels to every member in the system's
+`disk`.
 
 ## Growth prediction
 
 Each sample also tracks how fast a volume loses free space (an average over
 the recent samples). A volume that would fill within `fillHorizonHours` raises
 the `disk.filling` remedy and the notification `disk.filling:<mount>`, before
-it reaches the warn floor. Its actions are `disk.logs.repair` and
-`system.disk_usage`.
+it reaches the warn floor. Its action is a `log_repair` repair.
 
 ## Runaway logs
 
 On Linux, `system.maintenance.logs` surveys runaway logs every 10 minutes, and the `disk-logs` audit raises each finding as an alert.
 The survey runs as root through `orca admin storage-apply` and changes nothing.
-Each finding is a `disk.logs.<kind>` remedy on `system.detail` with its cause
+Each finding is a `disk.logs.<kind>` remedy on the system's `status` with its cause
 and the repairs that fix it, and the actionable notification
-`disk.logs.<kind>:<subject>` (`fix.action = disk.logs.repair`). A new finding
+`disk.logs.<kind>:<subject>`. A new finding
 pushes one event; a finding that clears dismisses its notification.
 
 | Kind | Found when | Repairs |
@@ -73,10 +73,10 @@ pushes one event; a finding that clears dismisses its notification.
 | `deleted-open-files` | a process holds over 1 GB of deleted files open: space `df` counts and `du` does not | restart the CI runner unit, only while no `GITEA-ACTIONS-TASK-*` container runs |
 | `act-cache-stale` | act_runner cache files older than `actCacheMaxAgeHours` (the index `*.db` stays) | prune by age |
 
-### `disk.logs.repair`
+### Log repair
 
-A dry run audits and returns a plan that pins every repair. Completing the
-plan with `activities.patch` replays exactly those, in order:
+A `log_repair` repair ([`POST /v1/systems/{id}/repair`](api/systems.md#systems_repair_create)) run as a dry run audits and returns a
+plan that pins every repair. Applying the plan through `activities` replays exactly those, in order:
 engine defaults and the journal cap, the engine restart, then truncation,
 vacuum, logrotate, cache pruning and app levels, then container recreates,
 and the idle runner restart last. Root re-checks each one: a truncate must
@@ -109,14 +109,14 @@ The systemd units set `Restart=always`, `RestartSec=5` and
 `StartLimitIntervalSec=0`, so systemd never stops retrying: a daemon that
 exits on a full disk starts again once space is free.
 
-## `disk.cleanup`
+## Cleanup
 
-`disk.cleanup` never deletes without a pinned plan:
+A `disk_cleanup` repair ([`POST /v1/systems/{id}/repair`](api/systems.md#systems_repair_create)) never deletes without a pinned plan:
 
 1. A dry run (or the "Free up space…" offer) surveys and returns a plan. Each item is pinned with its class, kind, path, size and
    last use, and for a worktree its repository, branch and head SHA. Without
-   pinned items the verb only plans.
-2. Completing the plan with `activities.patch` replays exactly the pinned items. Each one
+   pinned items the repair only plans.
+2. Applying the plan through `activities` replays exactly the pinned items. Each one
    is checked again first: it still exists and is still a directory; a build
    output is still eligible, unlocked and not used since the plan; a cache is
    still the configured cache directory; a worktree still passes every
@@ -145,8 +145,8 @@ such as a runner's dedicated cache volume. Each is refused when it is, contains
 or lies under a system directory (`/`, `/etc`, `/usr`, `/var`, `/boot`, ...).
 Jobs create those slots setgid and group-writable for orca's group
 (`cargo-target-cache` `cache-gid`), so orca prunes them as its own user. Anything under `.lima`, `.colima`,
-`.docker`, `.orbstack` or `.vagrant.d` is never considered. The verb refuses to
-run as root.
+`.docker`, `.orbstack` or `.vagrant.d` is never considered. The cleanup refuses
+to run as root.
 
 ### Automatic cleanup
 
@@ -191,11 +191,8 @@ the most specific row applies whole. Every field is optional:
 
 ## API
 
-The v1 API has no disk guard operations yet. Each is a gap:
-
-| Operation | Gap |
-| --- | --- |
-| cleanup | [disk.cleanup](dev/api-cutover-gaps/storage.md#diskcleanup) |
-| log repair | [disk.logs.repair](dev/api-cutover-gaps/storage.md#disklogsrepair) |
-| config | [disk.guard.config.upsert](dev/api-cutover-gaps/storage.md#diskguardconfigupsert) |
-| disk usage | [system.disk_usage](dev/api-cutover-gaps/storage.md#systemdisk_usage) |
+Cleanup and log repair are [`POST /v1/systems/{id}/repair`](api/systems.md#systems_repair_create) with `kind` `disk_cleanup` or
+`log_repair`. Editing the `disk.guard` config and a disk usage report have no
+`/v1` operation yet:
+[disk.guard.config.upsert](dev/api-cutover-gaps/storage.md#diskguardconfigupsert),
+[system.disk_usage](dev/api-cutover-gaps/storage.md#systemdisk_usage).

@@ -55,7 +55,7 @@ A noun is declared by registering its schema with `db::config_store::register_sc
 
 ## Pipeline
 
-1. **Trigger.** A Gitea or GitHub push webhook at `POST /api/hooks/config-source` wakes the watcher. Polling is the fallback, and a config repo sync does the same on demand.
+1. **Trigger.** A Gitea or GitHub push webhook at `POST /api/hooks/config-source` wakes the watcher. Polling is the fallback.
    - The delivery is checked on a read path before anything is written: HMAC-SHA256 over the body with a cached key, a delivery id, the sending repository (it must match the configured URL), and the branch.
    - Each client may make 30 deliveries a minute, and at most 4096 clients are tracked at once. The client is the connecting address, or the `X-Forwarded-For` hop a proxy in `settings.trustedProxies` reports; IPv6 is counted per /64.
    - Deliveries that pass that check and the HMAC check count toward 300 a minute for the whole webhook, so one client's refused deliveries never spend anyone else's budget.
@@ -125,20 +125,22 @@ Every step is recorded with its commit and actor: webhook, pull, plan, reject, h
 
 ## Proposing a change
 
-The `config-repo.propose` settings action (admin, `dryRun` plans) writes to the config repo
+A proposal (admin, `dryRun` plans) writes to the config repo
 without ever holding admin signing authority. It takes a fleet `document`
 under `config/_fleet/`, the whole new `text`, the `base` commit the edit was
 made against and a `title`. It validates the text against the document's typed
 schema, commits it on a new `orca/propose/<id>` branch from `base` as
 `orca <orca+<system-id>@orca.invalid>`, unsigned, pushes that branch (never the
 applied branch) and opens a change request through the registered
-`change_host` backend. A forge plugin provides that backend with two ops,
+`change_host` backend. No `/v1` operation proposes yet; it is the planned
+`POST /v1/settings/config-repo/propose` in
+[`dev/api-cutover-gaps/README.md`](dev/api-cutover-gaps/README.md#settings). A forge plugin provides that backend with two ops,
 `open` (`ChangeProposal` to `ChangeRequest`) and `status` (`ChangeRef` to
 `ChangeRequest`), so core knows no forge. Open proposals are rechecked through
 `status`.
 
 The config repo must require signed commits; with `allow_unsigned` set,
-`config-repo.propose` refuses. `setting` and `value`, when given, must name a
+a proposal is refused. `setting` and `value`, when given, must name a
 setting declared for that document and one of its choices.
 
 ### Merging a proposal
@@ -154,5 +156,5 @@ Merge a proposal with a **merge commit** (no fast-forward, squash or rebase)
   has one parent and changes exactly one known `config/_fleet/` document;
   otherwise the merge carries no authority and is held.
 
-Merges of other unsigned commits are judged exactly as before.
+Merges of other unsigned commits are judged by the rules above.
 

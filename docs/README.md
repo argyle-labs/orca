@@ -32,7 +32,6 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`CAPABILITY-REGISTRIES.md`](CAPABILITY-REGISTRIES.md) — canonical repo-wide capability-registry architecture.
 - [`MANAGED-UNIT.md`](MANAGED-UNIT.md) — the universal `contract::unit` capability surface.
 - [`auth.md`](auth.md) — sessions, API tokens, native client sign-in.
-- [`quick-view.md`](quick-view.md) — retired; see the cutover gaps.
 - [`disk-guard.md`](disk-guard.md) — the low-disk monitor and the cleanup plan.
 - [`host-reclaim.md`](host-reclaim.md) — reclaiming engine disk: inventory, policy, plan, apply and monitor.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.
@@ -53,6 +52,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`dev/05-how-to-recipes.md`](dev/05-how-to-recipes.md) — step-by-step recipes for common tasks.
 - [`dev/01-primer/00-overview.md`](dev/01-primer/00-overview.md) — Rust primer index (ownership, enums, traits, async, errors, modules — files `01`–`06`).
 - [`learn/frontend-guide.md`](learn/frontend-guide.md) — where the web dashboard lives (the external **peacock** plugin) and how orca serves and exposes tools to it.
+- [`orca-macros.md`](orca-macros.md) — implementing with `#[orca::object]`, `#[orca::tool]`, `#[orca::seam]`, `#[orca::route]` and `orca::prelude`.
 - [`cli-reference.md`](cli-reference.md) — the `orca` command-line surface.
 - [`api/`](api/index.md) — the HTTP API reference, generated from `openapi.json`.
 - [`mcp/`](mcp/index.md) — the MCP tool reference, generated from the registered tools.

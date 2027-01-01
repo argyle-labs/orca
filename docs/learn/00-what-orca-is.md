@@ -26,16 +26,17 @@ See [`../single-binary.md`](../single-binary.md).
 
 ## Claim 2 — One verb, three surfaces
 
-A domain crate declares a verb once, with the `#[orca::tool]` macro. That one
-declaration emits:
+A domain crate declares a resource once, with `#[orca::object(resource = ...)]`
+([the orca macros](../orca-macros.md)). That one declaration emits:
 
 | Surface | What you get |
 |---|---|
-| CLI | `orca <noun> <verb>` as a clap subcommand |
-| REST | `/api/v1/<tool>` on `:12000` / `:12443`, and an OpenAPI entry |
+| CLI | `orca <resource> <verb>` as a clap subcommand |
+| REST | `/v1/<resource>` on `:12000` / `:12443`, and an OpenAPI entry |
 | MCP | a JSON-RPC tool an agentic client can call |
 
-The macro is the *sole* emitter of the OpenAPI path entries, which is why the
+Plugins add no surface: they implement seams that feed these resources. The
+macro is the sole emitter of the OpenAPI path entries, which is why the
 spec is never hand-maintained and never drifts from the code.
 
 This is the single most important structural fact about the codebase. It means

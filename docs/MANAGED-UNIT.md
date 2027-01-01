@@ -1,8 +1,7 @@
 # Managed Unit — the universal capability surface
 
-> Status: `contract::unit` is live. Its `<kind>.<verb>` tool surface
-> (MCP, CLI, REST, `/api/catalog`) is removed; units reach clients through the
-> core `workloads` resource. Companion:
+> `contract::unit` is a seam: units reach clients only through the
+> [`workloads`](api/workloads.md) resource. Companion:
 > [`CAPABILITY-REGISTRIES.md`](./CAPABILITY-REGISTRIES.md).
 
 ## Why

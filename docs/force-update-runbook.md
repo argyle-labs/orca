@@ -2,70 +2,62 @@
 
 When a host is stuck on the wrong version, wedged mid-update, or otherwise
 misbehaving, escalate through these levels **in order**. Each level is more
-invasive than the last; stop as soon as the host reports the target version and
-`pending_restart == null`. The default path is always the **encrypted
+invasive than the last; stop as soon as the host reports the target version. The default path is always the **encrypted
 mesh** — SSH is the last resort (see [Mesh-first policy](#mesh-first-policy)).
 
 Throughout, target the host by its **system id**, a UUID shown in the `id`
-column of `orca systems list`. Verbs that take `--id` route the call to that
-system themselves; `--id` takes a UUID only and refuses a hostname. A verb with
-no `--id` of its own reports on the system the
-call is addressed to: address it to the host's id with the ambient selector
-(`--peer <id>` on the CLI, `peer` in MCP arguments, the `X-Orca-Peer` header on
-REST). That selector is interim, in place until verbs address systems by id
-themselves (orca#815).
+column of `orca systems list`. Every `systems/{id}/...` call routes to that
+system itself; `--id` takes a UUID only and refuses a hostname. The calls are in
+the [systems reference](api/systems.md).
 
 ## Level 0 — Diagnose before you touch anything
 
 Read-only probes:
 
-- `system_update(id=<id>)` — omit all other args. Reports `current_version`,
-  `channel`, `pinned_to`, `update_available`, `pending_restart`. A
-  `-dev+g<hash>` or `-dev+local` version means a local build, not a release; only release
-  builds (CI / `release-lib.sh`) carry a clean release version.
+- `orca systems get --id <id>`: `version`, `update_available`,
+  `update_latest`, reachability. A `-dev+g<hash>` or `-dev+local` version means
+  a local build, not a release; only release builds (CI / `release-lib.sh`)
+  carry a clean release version.
+- `orca systems status list --id <id>`: health and remedies.
+- `orca systems update create --id <id> --dry-run`: what an update would do,
+  changing nothing.
 - Cert expiry has no v1 operation yet
   ([system.certs.list](dev/api-cutover-gaps/storage.md#systemcertslist)).
   A leaf at `0` days is the cert-expiry deadlock (mesh handshakes fail; see [self-heal](#appendix-cert-expiry-deadlock)).
-- `systems.list` / `systems.get --id <id>` — reachability,
-  `local_secure`/`peer_secure`.
-- Log scan on the host: `database is locked` (identity convergence failing),
-  `certificate expired`, `TLS accept failed`.
+- Log scan on the host (`workloads/{id}/logs` of its workload) for
+  `database is locked` (identity convergence failing), `certificate expired`,
+  `TLS accept failed`.
 
 ## Level 1 — Normal mesh self-update
 
 ```
-system_update(id=<id>, channel=beta)     # applies the channel's latest release
+orca systems update create --id <id> --channel beta   # applies the channel's latest release
 ```
 
 The host downloads its own target-triple asset over the mesh, sha256-verifies,
-installs, and restarts. Verify: re-probe → `current_version == latest`,
-`pending_restart == null`.
+installs, and restarts. Verify: re-probe → `version == update_latest`.
 
-## Level 2 — Force a specific version (dirty / dev / pinned / stuck)
+## Level 2 — A specific version (dirty / dev / stuck)
 
-Symptom: host is on a `…-dev+…` build, is pinned, or `update_available` is
-`false` while running the wrong version.
+Symptom: host is on a `…-dev+…` build, or `update_available` is `false` while
+running the wrong version.
 
 ```
-system_update(id=<id>, version=<tag>)    # e.g. 0.2.11
+POST /v1/systems/<id>/update   {"version": "<tag>"}   # e.g. 0.2.11; MCP: systems_update_create
 ```
 
-Passing an explicit `version` **clears any pin and applies that exact release** —
-this is the lever that un-sticks a host from a hand-built/dirty binary. (A
-token-less host is served the asset automatically by a token-holding peer via
-`system_serve_release`.)
+The CLI has no `--version` flag for this.
 
-> Real example: a host was stuck on `0.1.1-rc.17-dev+gb012fb7.dirty` (a
-> manually-scp'd binary). `system_update(id=<id>, version=0.1.1-rc.18)`
-> returned `applied: 0.1.1-rc.18`, notes `["pin cleared", "applied ..."]`, and
-> the supervisor auto-restarted onto the release. No SSH needed.
+An explicit `version` applies that exact release once; it neither sets nor
+clears a pin. A pinned host is released with `orca systems unpin create --id <id>`
+first. A token-less host is served the asset by a token-holding peer.
 
 ## Level 3 — Nudge the daemon if the restart didn't fire
 
-If `pending_restart` persists (new binary staged but old one still running):
+If the new binary is staged but the old one still runs:
 
 ```
-system_update(id=<id>, daemon=reclaim)     # or "stop" / "park"
+orca systems update create --id <id> --daemon reclaim   # or stop / park
 ```
 
 This cycles the supervised daemon onto the staged binary. Re-probe to confirm.
@@ -110,16 +102,13 @@ can't reach hosts your key isn't on, and is easy to get wrong (wrong libc).
 
 ## Verification (run after every level)
 
-- `system_update(id=<id>)` → `current_version == target`, `pending_restart == null`.
-- `systems.get --id <id>` / `systems.list` → reachable, mutual-secure.
+- `orca systems get --id <id>` → `version` is the target, reachable.
 - Host log tail is clean (no lock / cert / handshake errors).
 
 ## Appendix: cert-expiry deadlock
 
 A non-secure host whose mesh **leaf** cert expired can't mTLS-authenticate the
-very refresh call that would renew it. rc.18+ self-heals via a bootstrap-channel
-refresh (daily rotation tick). If a host is already deadlocked on an older
-build, get the fixed binary onto it (Level 5 if the mesh can't reach it), then a
-restart triggers the bootstrap refresh and the leaf renews.
+very refresh call that would renew it. The daily rotation tick renews it over
+the bootstrap channel instead, and a restart triggers the same refresh.
 
-Every operation named here is generated: see [`docs/api/`](api/) and [`docs/cli/`](cli/).
+Every operation named here is generated: see [`docs/api/`](api/index.md) and [`docs/cli/`](cli/index.md).

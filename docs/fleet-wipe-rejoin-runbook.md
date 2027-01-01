@@ -79,14 +79,13 @@ on Linux service installs; the logs show the resolved path).
 
 ## Verification (whole fleet)
 
-- `systems.list` on any host: every `id` is a
-  bare dashed UUIDv7 — no `system:` / `local:` / `peer.` prefixes, no bare-hex.
-- `workloads.list` / `network_topology_view`: every node id (peers **and** claim
-  children) is a bare UUIDv7; parent↔child is walkable purely by id.
-- Pick a claim node id from the tree and resolve it via the level-specific
-  detail verb (`system.detail` / `service.status`) — round-trippable selector.
-- Targeting works by id: `system_update(id=<uuidv7>)` resolves on every host.
-- No ghost rows: `systems.list` shows no `departed`/stale duplicates.
+- `orca systems list` on any host: every `id` is a bare dashed UUIDv7, with no
+  `system:` / `local:` / `peer.` prefixes and no bare hex.
+- `orca workloads list`: every workload id (systems and their children) is a
+  bare UUIDv7; parent↔child is walkable purely by `parent`.
+- `orca workloads get --id <id>` resolves any of those ids.
+- Targeting works by id: `orca systems get --id <uuidv7>` resolves on every host.
+- No ghost rows: `orca systems list` shows no `departed`/stale duplicates.
 
 ## Restore / resiliency notes
 
@@ -100,4 +99,4 @@ on Linux service installs; the logs show the resolved path).
   the natural attributes). Wiping the DB re-mints them — expected during a
   collapse, since we backfill fresh and drop the old `claim:` ids.
 
-Every operation named here is generated: see [`docs/api/`](api/) and [`docs/cli/`](cli/).
+Every operation named here is generated: see [`docs/api/`](api/index.md) and [`docs/cli/`](cli/index.md).

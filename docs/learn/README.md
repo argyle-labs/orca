@@ -13,7 +13,7 @@ doc disagree, the reference doc wins — and the lesson is a bug.
 ## Track 1 — The shape of the system
 
 - [`00-what-orca-is.md`](00-what-orca-is.md) — one binary, three surfaces, a mesh of peers. The mental model everything else hangs on.
-- `01-the-tool-macro.md` — how `#[orca::tool]` becomes a CLI subcommand, a REST route, and an MCP tool at once.
+- [`orca-macros.md`](../orca-macros.md) — how one `#[orca::object(resource = ...)]` declaration becomes a REST route, an MCP tool and a CLI command.
 - `02-crates-and-the-spine.md` — the domain-crate model and the acyclic dependency spine.
 - `03-state-config-secrets.md` — what lives in the encrypted DB, what is read live from the host, and where secrets come from.
 - `04-the-mesh.md` — identity, pairing, mTLS, and how a verb issued here executes there.
@@ -23,7 +23,7 @@ doc disagree, the reference doc wins — and the lesson is a bug.
 - `05-why-plugins.md` — thin plugin / maximal core, and why vendor integrations are never core.
 - `06-anatomy-of-a-plugin.md` — walking one real first-party plugin end to end.
 - `07-capabilities-and-seams.md` — how a plugin reaches db, secrets, storage, http without owning them.
-- `08-writing-a-plugin.md` — build one from empty directory to registered tool.
+- `08-writing-a-plugin.md` — build one from an empty directory to a registered seam provider.
 
 ## Track 3 — Operating the thing
 

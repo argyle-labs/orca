@@ -2,6 +2,8 @@
 
 `orca-raft-store` replicates a SQLite key/value state machine with openraft over the mesh mTLS transport.
 
+It is the consistent tier, step 1 of 6 toward openraft + SQLite as the authoritative store. No other crate uses it yet; shared tables still sync through [table replication](replication.md).
+
 ## Client sessions and retried writes
 
 Each `RaftClient` is a session with a random id and a serial that increases by one per write. The state machine records the last applied serial per session and answers every write with `Written::Applied { index }` or `Written::Duplicate { index }`, so a retried write is never mistaken for a fresh one.
