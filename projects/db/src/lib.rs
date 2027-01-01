@@ -1366,21 +1366,27 @@ pub mod testing {
         super::open_encrypted(path)
     }
 
-    #[must_use]
-    pub fn mesh_row_update<'a>(
-        payload_json: &'a str,
-        updated_at: &'a str,
-        updated_by: &'a str,
-        origin: &'a str,
-    ) -> crate::config_store::MeshRowUpdate<'a> {
-        crate::config_store::MeshRowUpdate {
-            payload_json,
-            updated_at,
-            updated_by,
-            is_replica: true,
-            uuidv7: "",
-            version: crate::config_store::RowVersion::from_updated_at(updated_at, origin),
-        }
+    pub fn replicated_config_row(
+        conn: &Connection,
+        key: crate::config_store::RowKey<'_>,
+        json: &str,
+        updated_at: &str,
+    ) -> Result<()> {
+        conn.execute(
+            "INSERT INTO config_rows (id, host_owner, noun, name, json, updated_at, updated_by)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?2)
+             ON CONFLICT(noun, name, host_owner) DO UPDATE SET
+                 json = excluded.json, updated_at = excluded.updated_at",
+            rusqlite::params![
+                utils::id::new(),
+                key.host_owner,
+                key.noun,
+                key.name,
+                json,
+                updated_at
+            ],
+        )?;
+        Ok(())
     }
 
     pub fn test_conn() -> Result<Connection> {

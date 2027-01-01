@@ -323,7 +323,8 @@ mod tests {
                 },
                 forged,
                 &forged_at,
-            );
+            )
+            .unwrap();
             let row = db::config_store::get(conn, "schedule", "nightly")
                 .unwrap()
                 .unwrap();

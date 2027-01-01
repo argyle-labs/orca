@@ -227,24 +227,20 @@ mod tests {
 
     fn write_row(owner: &str, tick: i64, version: Option<&str>) {
         let json = serde_json::json!({ "version": version }).to_string();
-        let at = utils::time::now().to_rfc3339();
-        let base = db::testing::mesh_row_update(&json, &at, owner, owner);
+        let at = utils::time::Timestamp::from_unix_seconds(1_900_000_000 + tick)
+            .map(|t| t.to_rfc3339())
+            .unwrap_or_default();
         db::pool::Db::process()
             .write(|c| {
-                db::config_store::upsert_mesh_row(
+                db::testing::replicated_config_row(
                     c,
                     db::config_store::RowKey {
                         host_owner: owner,
                         noun: SYSTEM_PINS.noun,
                         name: FLEET_SCOPE,
                     },
-                    db::config_store::MeshRowUpdate {
-                        version: db::config_store::RowVersion {
-                            stamp: base.version.stamp + tick,
-                            origin: owner,
-                        },
-                        ..base
-                    },
+                    &json,
+                    &at,
                 )
             })
             .expect("write pin row");

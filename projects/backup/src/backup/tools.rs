@@ -727,20 +727,16 @@ mod tests {
     fn another_hosts_target_row_is_never_used() {
         with_db("replica_targets.db", || {
             db::pool::Db::process()
-                .read(|conn| {
-                    db::config_store::upsert_mesh_row(
+                .write(|conn| {
+                    db::testing::replicated_config_row(
                         conn,
                         db::config_store::RowKey {
                             host_owner: "brisk",
                             noun: "backup",
                             name: "targets",
                         },
-                        db::testing::mesh_row_update(
-                            r#"{"targets":[{"kind":"smb","name":"saves"}]}"#,
-                            "2026-01-01T00:00:00Z",
-                            "brisk",
-                            "brisk",
-                        ),
+                        r#"{"targets":[{"kind":"smb","name":"saves"}]}"#,
+                        "2026-01-01T00:00:00Z",
                     )
                 })
                 .expect("seed replica");

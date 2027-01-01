@@ -1312,9 +1312,6 @@ fn apply_or_fail(
 ) -> Result<RunOutcome> {
     match apply(conn, plan, req.local, approver) {
         Ok(()) => {
-            if !plan.changes.is_empty() {
-                db::config_store::announce_rows_changed();
-            }
             let by = approver.map_or_else(String::new, |a| format!("; approved by {}", a.username));
             store::record(
                 conn,
@@ -1376,42 +1373,47 @@ fn apply(
     local: &str,
     approver: Option<&Approver>,
 ) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
     for change in plan.changes.iter().filter(|c| !is_fleet(&c.key)) {
-        unchanged_since_plan(&tx, change)?;
+        unchanged_since_plan(conn, change)?;
     }
+    let updated_by = format!("config.source@{}", plan.commit);
+    let changed: BTreeSet<&ObjectKey> = plan.changes.iter().map(|c| &c.key).collect();
+    let bodies: Vec<(&ObjectKey, String)> = plan
+        .desired
+        .iter()
+        .filter(|o| changed.contains(&o.key))
+        .map(|o| (&o.key, o.body.to_string()))
+        .collect();
+    let rows: Vec<db::config_store::Change<'_>> = bodies
+        .iter()
+        .map(|(key, body)| db::config_store::Change::Set {
+            key: row_key(key),
+            payload_json: body,
+        })
+        .chain(
+            plan.changes
+                .iter()
+                .filter(|c| c.action == ChangeAction::Delete && !is_fleet(&c.key))
+                .map(|c| db::config_store::Change::Delete {
+                    key: row_key(&c.key),
+                }),
+        )
+        .collect();
+    db::config_store::apply(conn, local, &rows, &updated_by)?;
+    let tx = conn.unchecked_transaction()?;
     if let Some(approver) = approver {
         for (commit, level) in &plan.approvals {
             store::approve(&tx, commit, approver, *level)?;
         }
     }
-    let updated_by = format!("config.source@{}", plan.commit);
-    let changed: BTreeSet<&ObjectKey> = plan.changes.iter().map(|c| &c.key).collect();
     let sources: BTreeMap<ObjectKey, String> = store::objects(&tx)?
         .into_iter()
         .map(|o| (o.key, o.path))
         .collect();
     for object in &plan.desired {
-        let is_changed = changed.contains(&object.key);
-        if is_changed {
-            db::config_store::set_unannounced(
-                &tx,
-                local,
-                row_key(&object.key),
-                &object.body.to_string(),
-                &updated_by,
-            )?;
-        }
-        if is_changed || sources.get(&object.key) != Some(&object.path) {
+        if changed.contains(&object.key) || sources.get(&object.key) != Some(&object.path) {
             store::set_object(&tx, &object.key, &object.path, &plan.commit)?;
         }
-    }
-    for c in plan
-        .changes
-        .iter()
-        .filter(|c| c.action == ChangeAction::Delete && !is_fleet(&c.key))
-    {
-        db::config_store::delete_unannounced(&tx, local, row_key(&c.key), &updated_by)?;
     }
     let declared: BTreeSet<&ObjectKey> = plan.desired.iter().map(|o| &o.key).collect();
     for key in sources
