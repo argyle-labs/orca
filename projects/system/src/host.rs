@@ -3,7 +3,7 @@ pub struct HostChannel {
     pub kind: String,
     pub value: String,
     pub source: String,
-    pub last_seen_at: i64,
+    pub last_seen_at: utils::time::Timestamp,
 }
 
 impl From<db::host_addressing::HostAddressingRow> for HostChannel {
@@ -12,7 +12,7 @@ impl From<db::host_addressing::HostAddressingRow> for HostChannel {
             kind: r.kind,
             value: r.value,
             source: r.source,
-            last_seen_at: r.last_seen_at,
+            last_seen_at: utils::time::Timestamp::at_unix_seconds(r.last_seen_at),
         }
     }
 }
@@ -114,7 +114,7 @@ mod tests {
         assert_eq!(ch.kind, "lan_v4");
         assert_eq!(ch.value, "10.0.0.1");
         assert_eq!(ch.source, "manual");
-        assert_eq!(ch.last_seen_at, 42);
+        assert_eq!(ch.last_seen_at.unix_seconds(), 42);
     }
 
     #[test]

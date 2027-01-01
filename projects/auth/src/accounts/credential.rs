@@ -261,8 +261,8 @@ mod tests {
             enabled: true,
             state: AccountState::Active,
             tags: Vec::new(),
-            created_at: 0,
-            updated_at: 0,
+            created_at: utils::time::Timestamp::at_unix_millis(0),
+            updated_at: utils::time::Timestamp::at_unix_millis(0),
             owner_user_id: owner.cloned(),
         }
     }

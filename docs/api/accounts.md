@@ -138,7 +138,7 @@ Read accounts.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `createdAt` | `integer (int64)` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `enabled` | `boolean` | yes |  |
 | `id` | `string (uuid)` | yes |  |
 | `kind` | `AccountKind` | yes | One of: `os_user`, `app_user`, `api_key`, `service_token`, `ssh_key`, `unknown`. |
@@ -151,7 +151,7 @@ Read accounts.
 | `state` | `AccountState` | yes | One of: `pending`, `active`. |
 | `tags` | `string[]` | yes |  |
 | `unitId` | `string (uuid)` | yes |  |
-| `updatedAt` | `integer (int64)` | yes |  |
+| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 
 #### Errors
 
@@ -502,7 +502,7 @@ The account fields to set; every omitted field is left as it is.
 |---|---|---|---|
 | `accountId` | `string (uuid)` | yes |  |
 | `consumerUnitId` | `string (uuid)` | yes |  |
-| `createdAt` | `integer (int64)` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `provider` | `string` | yes |  |
 | `setting` | `string` | yes |  |
 
@@ -596,10 +596,10 @@ Something about a resource that needs attention, with its cause and the actions 
 | `error` | `string or null` | no |  |
 | `id` | `string (uuid)` | yes |  |
 | `secretRef` | `string` | yes |  |
-| `startedAt` | `integer (int64)` | yes |  |
+| `startedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `status` | `JournalStatus` | yes | One of: `running`, `rotated`, `failed`, `rolled_back`, `rollback_incomplete`, `recovered`. |
 | `step` | `JournalStep` | yes | One of: `started`, `stored`, `applied`, `verified`, `rolling_back`, `done`. |
-| `updatedAt` | `integer (int64)` | yes |  |
+| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 
 ## Example
 

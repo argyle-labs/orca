@@ -355,7 +355,7 @@ A scoped grant on a link: who granted it, to whom, and what.
 |---|---|---|---|
 | `grantee` | `string` | yes |  |
 | `grantor` | `string` | yes |  |
-| `issuedAt` | `integer (int64)` | yes |  |
+| `issuedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `scopes` | `GrantScope[]` | yes |  |
 
 ### `InviteToken`
@@ -364,7 +364,7 @@ A one-time link invite. Hand it to an admin of the other mesh.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `expiresAt` | `integer (int64)` | yes |  |
+| `expiresAt` | `Timestamp or null` | no | Absent on a revoked invite. |
 | `nonce` | `string` | yes |  |
 | `revoked` | `boolean` | yes |  |
 | `token` | `string` | yes |  |

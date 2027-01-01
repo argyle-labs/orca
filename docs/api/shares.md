@@ -316,7 +316,7 @@ One reachable path to an addressable thing. The URL is reconstructed at resolve 
 | `enabled` | `boolean` | no | When `false`, resolvers skip this entry without probing. |
 | `kind` | `string` | yes | Network-path label driving priority + operator intent: `lan_v4` \| `lan_v6` \| `tailscale_v4` \| `tailscale_v6` \| `fqdn` \| `unix`. |
 | `kindLabel` | `string or null` | no | Human display label for the path, when the mesh has one. |
-| `lastSeenAt` | `integer or null` | no | Epoch-millis this route was last observed reachable, when tracked. |
+| `lastSeenAt` | `Timestamp or null` | no | When this route was last observed reachable, when tracked. |
 | `path` | `string or null` | no | Export / share path on the server, for a route that addresses a mount source rather than an HTTP endpoint. An NFS `host:/export` source folds to `value = host`, `path = "/export"`; an SMB `//server/share` to `value = server`, `path = "/share"`. `None` for endpoint/mesh routes, which have no export path. |
 | `port` | `integer or null` | no | Port, when applicable. `None` for schemeless mesh entries that carry the port elsewhere, or for unix sockets. |
 | `register` | `boolean` | no | Desired-state intent: when `true`, orca should *realize* this route in the world via the route-realization capability — fanning it out to every registered realizer that handles its kind (an `fqdn` to Caddy + AdGuard + Tailscale DNS; an ip/address to an OPNsense static route). A descriptive route (a learned peer/topology address) leaves this `false` and is never registered; only a route a consumer explicitly asks to register sets it. |

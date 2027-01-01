@@ -153,8 +153,8 @@ fn insert_foreign_holder(c: &db::Conn, holder: &AccountHolder) -> Result<()> {
     store::insert_holder(c, holder)
 }
 
-fn now() -> i64 {
-    utils::time::now_millis_since_epoch()
+fn now() -> utils::time::Timestamp {
+    utils::time::now()
 }
 
 pub(crate) fn audit_failure<T>(
