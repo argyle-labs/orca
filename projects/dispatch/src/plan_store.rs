@@ -155,7 +155,7 @@ pub(crate) fn record(tool: &str, args: &Value, ctx: &ToolCtx, result: Value) -> 
     });
     if let Some((id, expires_at_ms)) = plan_id {
         plan.plan_id = Some(id);
-        plan.expires_at_ms = Some(expires_at_ms);
+        plan.expires_at = Some(utils::time::Timestamp::at_unix_millis(expires_at_ms));
     }
     serde_json::to_value(&plan).unwrap_or(result)
 }
@@ -385,7 +385,9 @@ mod tests {
         );
         assert_eq!(out["risk"], "medium");
         assert_eq!(out["confirmation"], json!({ "kind": "click" }));
-        assert!(out["expiresAtMs"].as_i64().unwrap() > utils::time::now_millis_since_epoch());
+        let expires: utils::time::Timestamp =
+            serde_json::from_value(out["expiresAt"].clone()).expect("expiresAt");
+        assert!(expires > utils::time::now());
         let id: Id = serde_json::from_value(out["planId"].clone()).expect("planId");
         let recorded = plans().remove(&id).expect("recorded");
         assert_eq!(recorded.args, json!({ "x": 1 }));

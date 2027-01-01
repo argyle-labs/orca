@@ -8427,13 +8427,16 @@
             "x-orca-sensitive": false,
             "x-orca-since": "v1"
           },
-          "expiresAtMs": {
-            "description": "Unix milliseconds after which `activities.patch` answers `plan_expired`.",
-            "format": "int64",
-            "type": [
-              "integer",
-              "null"
+          "expiresAt": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
             ],
+            "description": "When `activities.patch` starts answering `plan_expired`.",
             "x-orca-sensitive": false,
             "x-orca-since": "v1"
           },
@@ -10472,11 +10475,15 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
-          "realtimeUsec": {
-            "description": "Microseconds since the Unix epoch.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer",
+          "realtime": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -10491,7 +10498,6 @@
           }
         },
         "required": [
-          "realtimeUsec",
           "message"
         ],
         "type": "object"
@@ -11978,11 +11984,16 @@
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
-          "idleSinceHintUsec": {
-            "description": "Microseconds since the Unix epoch; 0 when never idle.",
-            "format": "uint64",
-            "minimum": 0,
-            "type": "integer",
+          "idleSinceHint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Absent when never idle.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.28"
           },
@@ -12000,7 +12011,6 @@
           "blockInhibited",
           "delayInhibited",
           "idleHint",
-          "idleSinceHintUsec",
           "idleAction",
           "idleActionUsec"
         ],

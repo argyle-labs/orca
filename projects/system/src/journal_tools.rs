@@ -71,8 +71,8 @@ pub struct JournalReadArgs {
 
 #[orca::object(eq)]
 pub struct JournalEntry {
-    #[orca(description = "Microseconds since the Unix epoch.")]
-    pub realtime_usec: u64,
+    #[orca(optional)]
+    pub realtime: Option<utils::time::Timestamp>,
     pub priority: Option<Priority>,
     pub unit: Option<String>,
     pub identifier: Option<String>,
@@ -206,10 +206,10 @@ pub fn parse_export(stdout: &[u8], cap: usize) -> Vec<JournalEntry> {
         .lines()
         .filter_map(|line| serde_json::from_str::<ExportRecord>(line).ok())
         .map(|record| JournalEntry {
-            realtime_usec: record
+            realtime: record
                 .realtime
                 .and_then(|t| t.parse().ok())
-                .unwrap_or_default(),
+                .and_then(utils::time::Timestamp::from_unix_micros),
             priority: record.priority.as_deref().and_then(Priority::from_level),
             unit: record.unit,
             identifier: record.identifier,
@@ -401,7 +401,10 @@ mod tests {
         );
         let entries = parse_export(stdout.as_bytes(), MAX_LINES);
         assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0].realtime_usec, 1_764_800_000_000_000);
+        assert_eq!(
+            entries[0].realtime,
+            utils::time::Timestamp::from_unix_micros(1_764_800_000_000_000)
+        );
         assert_eq!(entries[0].priority, Some(Priority::Info));
         assert_eq!(entries[0].unit.as_deref(), Some("systemd-logind.service"));
         assert_eq!(entries[0].message, "The system will suspend now!");
