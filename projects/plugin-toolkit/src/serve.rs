@@ -288,7 +288,8 @@ impl<S: Read + Write + 'static> DaemonLink<S> {
                     caller,
                     call_chain,
                 } => {
-                    let ctx = invoke_ctx(&self.base_ctx, caller, call_chain);
+                    let mut ctx = invoke_ctx(&self.base_ctx, caller, call_chain);
+                    ctx.set_plugin_principal(self.spec.name.clone());
                     self.invoke(id, &tool, args, &ctx)?;
                 }
                 Frame::SurfaceGet { id, name } => {

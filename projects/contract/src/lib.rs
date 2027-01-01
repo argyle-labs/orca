@@ -204,7 +204,7 @@ pub mod roles;
 mod tool;
 
 pub use cluster_roster::{AggregateClusterRoster, ClusterEntry, ClusterNode, ClusterRoster};
-pub use ctx::{Outgoing, ToolCtx};
+pub use ctx::{Outgoing, PluginPrincipal, ToolCtx};
 pub use remote::{CallerIdentity, InPersonSession, PeerRef, RemoteCallOrigin, RemoteExec};
 pub use tool::OrcaTool;
 

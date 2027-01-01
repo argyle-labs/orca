@@ -5,7 +5,8 @@ use fleet_config::common::SecretRefDecl;
 use serde::de::DeserializeOwned;
 
 use crate::abi::{DbOp, DbRow};
-use crate::runtime::{db_op, field_from_row};
+use crate::contract::{OrcaError, ToolCtx};
+use crate::runtime::{db_op_as, field_from_row};
 
 pub trait InstanceConfig: DeserializeOwned + schemars::JsonSchema {
     const PLUGIN: &'static str;
@@ -20,13 +21,26 @@ pub struct Instance<T> {
     pub enabled: bool,
 }
 
-pub fn instances<T: InstanceConfig>() -> Result<Vec<Instance<T>>> {
-    let reply = db_op(&DbOp::Get {
-        namespace: String::new(),
-        table: "instances".to_owned(),
-        key_col: "plugin".to_owned(),
-        key: T::PLUGIN.to_owned(),
-    })?;
+pub fn instances<T: InstanceConfig>(ctx: &ToolCtx) -> Result<Vec<Instance<T>>> {
+    let plugin = ctx
+        .plugin_principal()
+        .ok_or_else(|| OrcaError::forbidden("instances are read only by a dispatched plugin"))?;
+    if plugin != T::PLUGIN {
+        return Err(OrcaError::forbidden(format!(
+            "plugin `{plugin}` cannot read the instances of `{}`",
+            T::PLUGIN
+        ))
+        .into());
+    }
+    let reply = db_op_as(
+        &DbOp::Get {
+            namespace: String::new(),
+            table: "instances".to_owned(),
+            key_col: "plugin".to_owned(),
+            key: plugin.clone(),
+        },
+        &plugin,
+    )?;
     reply.rows.iter().map(typed).collect()
 }
 
