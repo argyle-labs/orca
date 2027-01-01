@@ -82,12 +82,13 @@ After this:
 mDNS is link-local. If the joiner is on a different subnet, blocked by a
 firewall, or you just want to be explicit:
 
-* On the joiner: `orca systems create --addr <ip[:port]> --token <token>` — asks the addressed host
-  whether there's an offer for this joiner.
-* On the inviter: `orca systems offer create --id <candidate-id>` — pushes an offer to a
-  specific address.
+* On the inviter: `orca systems join_token create --id <inviter-id>` — issues a
+  one-time token and opens the inviter's join window.
+* On the joiner: `orca systems create --addr <ip[:port]> --token <token>` — pulls the
+  offer from the inviter's join listener and completes pairing.
 
-Both commands take `host`, `ip`, `host:port`, `ip:port`, or
+The joiner never listens: a joiner has no mesh CA and so no port, and the inviter
+never pushes to it. `--addr` takes `host`, `ip`, `host:port`, `ip:port`, or
 `[ipv6]:port` — the default port is the orca plugin port (12002 on
 default installs).
 
@@ -443,25 +444,32 @@ Cert expiry and rotation status have no v1 operation yet; see
 - **Mesh port** (`mesh.orca.local`, the configured mesh port). mTLS is
   mandatory: a peer without a mesh-CA-signed client cert fails the
   handshake. A node without a mesh CA has no mesh port.
-- **Join listener** (`mesh-bootstrap.orca.local`, mesh port + 1). Open only
-  while a join token or an outbound offer is outstanding; it closes when the
-  last one is used or expires. It serves only `mesh/ca-attest`,
-  `mesh/request-offer` and `mesh/join-confirm`, authenticated by the
-  one-time token and the pinned inviter fingerprint, with its own per-source
-  and global rate limit. A joiner tries the join port first and falls back to
-  the mesh port only when the join port refuses the connection (an older
-  inviter).
+- **Join listener** (`mesh-bootstrap.orca.local`, mesh port + 1). Always bound
+  to the mesh-facing routes, with its own per-source and global rate limit.
+  Roster sources may always call `mesh/re-enroll`, so a member offline longer
+  than its leaf rejoins on its own. The join exchange (`mesh/ca-attest`,
+  `mesh/request-offer`, `mesh/join-confirm`) is served only while a join token
+  or an outbound offer is outstanding, authenticated by the one-time token and
+  the pinned inviter fingerprint; with no window open, a non-roster source is
+  dropped before TLS. A joiner tries the join port first and falls back to the
+  mesh port only when the join port refuses the connection (an older inviter).
+- **Federation invite listener** (mesh port + 2). Open only while a
+  `meshes/{id}/invite` window is outstanding, pinned to the invite's expected
+  remote CA fingerprint; it takes only the first handshake and closes on redeem
+  or expiry. Linked meshes then use the mesh port.
 - `mesh/exec` dispatches in-process through the shared `ToolCtx` the daemon
   installs at startup. There is no loopback HTTP hop and no token
   impersonation; authorization is the caller's role, not the relaying peer's.
 
 ### Binding and admission
 
-- The mesh port binds only to this system's routes whose kind is mesh-facing
-  (`systems.patch` `mesh_routes`, default `lan_v4`, `lan_v6`, `tailscale_v4`,
-  `tailscale_v6`), and rebinds within 30 s when routes change. With no
-  mesh-facing route it binds nothing, never `0.0.0.0`, and raises the
-  `mesh-transport/no-mesh-route` finding with its remediation.
+- The mesh port binds only to the routes marked mesh-facing by route id
+  (`systems.patch` `mesh_routes`, ids such as `lan_v4:10.0.20.5` from
+  `transport.dialable_routes`), and rebinds when routes change. Unmarked, it
+  binds every dialable LAN and tailnet route and raises the
+  `mesh-transport/mesh-routes-unnarrowed` finding suggesting the mesh VLAN or
+  tailnet. With no mesh-facing route it binds nothing, never `0.0.0.0`, and
+  raises `mesh-transport/no-mesh-route` with its remediation.
 - Every accepted TCP connection is checked against `admission::admitted_peers()`
   (roster addresses plus linked meshes' routes) and dropped before TLS when the
   source is not in it. At most four handshakes per source run at once, each
@@ -472,7 +480,9 @@ Cert expiry and rotation status have no v1 operation yet; see
 - The reconcile loop keeps a firewall in step with the roster: an allow and a
   deny rule through every registered `rules` provider (the router), and the
   `inet orca_mesh` nftables table through the root helper
-  `orca admin mesh-firewall-apply`, which takes a `MeshFirewallIntent`.
+  `orca admin mesh-firewall-apply`, which takes a `MeshFirewallIntent`. The
+  router rules rely on providers applying the allow before the deny; the
+  OPNsense order is verified during its plugin cutover.
 - `systems.get` on the answering system carries `transport`: listener state,
   bound routes, whether the join listener is open, the admitted-peer count,
   firewall sync state, the mDNS setting and the mesh route kinds.
@@ -506,8 +516,7 @@ name `orca-<first 8 of pubkey_fp>`. The TXT carries only:
 | `mesh_id` | the mesh's UUIDv7 (members only) |
 
 Readers accept both `unjoined` and the older `unclaimed`. Discovery rows only
-resolve targets for an operator-pushed `orca mesh offer`; discovery never
-admits a peer.
+resolve candidates for an operator; discovery never admits a peer.
 
 ### Mesh identity
 
@@ -662,20 +671,11 @@ work ends; concurrent work for one member shares one wake.
 
 ## Troubleshooting
 
-**`mesh pending` is empty even though I started the daemon.**
-Verify the daemon log says `[mesh] mDNS responder + discoverer up` and
-`[mesh] auto-offer scheduler armed`. If mDNS is blocked on your LAN
-(some "guest" VLANs do this), use `orca systems offer create --id <candidate-id>` from a
-secure peer.
-
-**`systems accept create --code <code>` says "no pending offer matches".**
-* Code typo? Codes are case-sensitive and use Crockford-style
-  base32 (no I/L/O/U).
-* Code expired? Default TTL is 10 minutes; rerun the discovery cycle
-  by toggling state with `mesh discover`. (A new offer will be pushed on
-  the next scheduler tick.)
-* Inviter restarted? A daemon restart drops in-memory offer state but
-  not DB rows; check `mesh pending` is still showing the offer.
+**`systems create --token` cannot reach the inviter.**
+The inviter's join exchange is open only while a token is outstanding, on its
+mesh-facing routes at the mesh port + 1. Check the inviter's `transport` on
+`systems.get` for `join_open` and `bound_routes`, and issue a fresh token if the
+old one expired (default TTL 10 minutes).
 
 **pairing succeeds but `system health --id <id>` fails.**
 Almost always a clock skew issue — the certs have `not_before` set to
@@ -687,6 +687,5 @@ mDNS TXT carries the actual port the peer is listening on; commands
 that take `<addr>` accept `host:port` so you can override the default.
 
 **Different subnets?**
-Use `systems offer create --id <candidate-id>` from the inviter side. Cross-subnet
-auto-discovery is on the roadmap (will gossip offers between
-already-paired peers).
+Issue a join token on the inviter and dial it from the joiner with
+`systems create --addr <addr> --token <token>`.

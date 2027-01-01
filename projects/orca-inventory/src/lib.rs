@@ -1113,6 +1113,11 @@ mod tests {
             alerts: None,
             running: None,
             uptime_secs: None,
+            asleep_since: None,
+            wake_macs: vec![],
+            remediation: None,
+            last_roll: None,
+            transport: None,
         }
     }
 

@@ -33,16 +33,15 @@ pub fn federation_server_config(
     admitted: AdmittedCaPins,
     alpn: &[&[u8]],
 ) -> Result<ServerConfig> {
-    let cert = std::fs::read_to_string(crate::mesh_server_cert_path(pki_dir))
-        .context("read mesh server cert")?;
-    let ca = std::fs::read_to_string(crate::mesh_ca_cert_path(pki_dir))
-        .context("this node holds no mesh CA, so it has no mesh port")?;
-    let key = crate::read_key_file(crate::mesh_server_key_path(pki_dir))
-        .context("read mesh server key")?;
-    let certified = crate::certified_key(&format!("{cert}\n{ca}"), &key)?;
+    anyhow::ensure!(
+        crate::mesh_ca_cert_path(pki_dir).exists(),
+        "this node holds no mesh CA, so it has no mesh port"
+    );
+    let resolver =
+        crate::mesh_tls::HotReloadResolver::new(pki_dir, crate::mesh_tls::Surface::Federation);
     let mut config = tls::server_config(tls::TlsVersions::Tls13)?
         .with_client_cert_verifier(Arc::new(PinnedClient { admitted }))
-        .with_cert_resolver(Arc::new(rustls::sign::SingleCertAndKey::from(certified)));
+        .with_cert_resolver(Arc::new(resolver));
     config.alpn_protocols = crate::mesh_tls::alpn_list(alpn);
     Ok(config)
 }

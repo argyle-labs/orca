@@ -180,14 +180,6 @@ enum MeshAction {
     },
     #[command(about = "Issue a single-use, short-lived join token for one joiner")]
     Token,
-    #[command(
-        about = "Manually push an offer to a known address (inviter side, when mDNS doesn't see the joiner)"
-    )]
-    Offer { addr: String },
-    #[command(
-        about = "One-shot inviter flow: push an offer to `addr`, print the pairing code, and block until the joiner accepts (or the offer expires). Wraps `orca mesh offer` + the wait the operator would otherwise do manually."
-    )]
-    Pair { addr: String },
     #[command(about = "List known peers")]
     List,
     #[command(about = "Show days-remaining + rotation status for every cert on this host")]
@@ -565,8 +557,6 @@ async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
                 out.expires_at
             ))
         }
-        MeshAction::Offer { addr } => mesh::cli::cmd_mesh_offer(&addr).await,
-        MeshAction::Pair { addr } => mesh::cli::cmd_mesh_pair(&addr).await,
         MeshAction::List => mesh::cli::cmd_mesh_list(),
         MeshAction::CertStatus => mesh::cli::cmd_mesh_cert_status(),
         MeshAction::CaRotate { overlap_days } => mesh::cli::cmd_mesh_ca_rotate(overlap_days).await,
@@ -607,8 +597,7 @@ fn cmd_mesh_init() -> Result<()> {
     say("  tier: secure (may hold other members' secrets)")?;
     say(
         "  next: start the daemon, then admit a host with `orca mesh token` here + \
-         `orca mesh join <this-host> --token <token>` on the joiner, or \
-         `orca mesh offer <addr>` here + `orca mesh accept <code>` there.",
+         `orca mesh join <this-host> --token <token>` on the joiner.",
     )
 }
 

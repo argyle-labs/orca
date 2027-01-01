@@ -72,11 +72,8 @@ on Linux service installs; the logs show the resolved path).
    ```
 5. **Re-pair.** Bring up the seed host first, then pair each other host to it via
    the bootstrap offer/accept flow (see [`mesh.md`](mesh.md) for the full model):
-   - On a shared LAN the seed auto-offers to each mDNS-discovered joiner and
-     prints a 6-char code in its daemon log; across subnets push it explicitly
-     with `orca systems offer create --id <candidate-id>`.
-   - Joiner: `orca systems accept create --id <this-id> --code <code>`. (For an explicit dial by address instead,
-     `orca systems create --addr <seed-addr> --token <token>`.)
+   - Seed: issue a join token with `orca systems join_token create --id <seed-id>`.
+   - Joiner: `orca systems create --addr <seed-addr> --token <token>`.
    The joiner's CSR CN is now its full UUIDv7; the inviter signs it and writes
    the `mesh_peers` row keyed by that UUIDv7.
 

@@ -40,10 +40,11 @@ fn mesh_config(pki_dir: &Path, surface: Surface, alpn: &[&[u8]]) -> Result<Serve
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Surface {
+pub(crate) enum Surface {
     Mesh,
     CertlessRoster,
     Join,
+    Federation,
 }
 
 impl Surface {
@@ -134,11 +135,12 @@ impl<V: rustls::client::danger::ServerCertVerifier> rustls::client::danger::Serv
 }
 
 #[derive(Debug)]
-struct HotReloadResolver {
+pub(crate) struct HotReloadResolver {
     pki_dir: PathBuf,
     surface: Surface,
     mesh_server: CachedKey,
     bootstrap: CachedKey,
+    federation: CachedKey,
 }
 
 type FileStamp = Option<(std::time::SystemTime, u64)>;
@@ -179,12 +181,13 @@ impl CachedKey {
 }
 
 impl HotReloadResolver {
-    fn new(pki_dir: &Path, surface: Surface) -> Self {
+    pub(crate) fn new(pki_dir: &Path, surface: Surface) -> Self {
         Self {
             pki_dir: pki_dir.to_path_buf(),
             surface,
             mesh_server: CachedKey::default(),
             bootstrap: CachedKey::default(),
+            federation: CachedKey::default(),
         }
     }
 
@@ -201,15 +204,35 @@ impl HotReloadResolver {
     }
 
     fn load_bootstrap_ck(&self) -> Result<Arc<rustls::sign::CertifiedKey>> {
-        let cert_path = crate::bootstrap_cert_path(&self.pki_dir);
-        let key_path = crate::bootstrap_key_path(&self.pki_dir);
+        self.load_with_ca(
+            &self.bootstrap,
+            crate::bootstrap_cert_path(&self.pki_dir),
+            crate::bootstrap_key_path(&self.pki_dir),
+        )
+    }
+
+    fn load_federation_ck(&self) -> Result<Arc<rustls::sign::CertifiedKey>> {
+        self.load_with_ca(
+            &self.federation,
+            crate::mesh_server_cert_path(&self.pki_dir),
+            crate::mesh_server_key_path(&self.pki_dir),
+        )
+    }
+
+    fn load_with_ca(
+        &self,
+        cache: &CachedKey,
+        cert_path: PathBuf,
+        key_path: PathBuf,
+    ) -> Result<Arc<rustls::sign::CertifiedKey>> {
         let ca_path = crate::mesh_ca_cert_path(&self.pki_dir);
-        self.bootstrap.get_or_load(
+        cache.get_or_load(
             &[cert_path.clone(), key_path.clone(), ca_path.clone()],
             || {
-                let mut cert_pem =
-                    std::fs::read_to_string(&cert_path).context("read bootstrap cert")?;
-                let key_pem = crate::read_key_file(&key_path).context("read bootstrap key")?;
+                let mut cert_pem = std::fs::read_to_string(&cert_path)
+                    .with_context(|| format!("read {}", cert_path.display()))?;
+                let key_pem = crate::read_key_file(&key_path)
+                    .with_context(|| format!("read {}", key_path.display()))?;
                 if let Ok(ca_pem) = std::fs::read_to_string(&ca_path) {
                     cert_pem.push('\n');
                     cert_pem.push_str(&ca_pem);
@@ -227,6 +250,11 @@ impl rustls::server::ResolvesServerCert for HotReloadResolver {
     ) -> Option<Arc<rustls::sign::CertifiedKey>> {
         let sni = client_hello.server_name()?;
         match sni {
+            s if self.surface == Surface::Federation
+                && crate::mesh_compat::accepts_server_sni(s) =>
+            {
+                self.load_federation_ck().ok()
+            }
             s if self.surface.serves_mesh() && crate::mesh_compat::accepts_server_sni(s) => {
                 self.load_mesh_server_ck().ok()
             }
@@ -423,6 +451,19 @@ mod tests {
             crate::mesh_ca_pin_der(boot_ck.cert[1].as_ref()),
             crate::mesh_ca_pin(&ca_pem).unwrap()
         );
+    }
+
+    #[test]
+    fn the_federation_resolver_chains_the_mesh_ca_and_follows_rotation() {
+        tls::ensure_crypto_provider();
+        let pki = tempfile::tempdir().expect("tempdir");
+        crate::init_mesh_ca(pki.path(), "test-host").expect("init mesh ca");
+        let resolver = HotReloadResolver::new(pki.path(), Surface::Federation);
+        let first = resolver.load_federation_ck().expect("federation ck");
+        assert_eq!(first.cert.len(), 2);
+        crate::reissue_mesh_server_cert(pki.path(), "test-host").expect("reissue");
+        let rotated = resolver.load_federation_ck().expect("federation ck");
+        assert_ne!(first.cert, rotated.cert);
     }
 
     #[test]

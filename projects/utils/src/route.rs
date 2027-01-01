@@ -119,6 +119,11 @@ impl Route {
     }
 
     #[must_use]
+    pub fn id(&self) -> String {
+        format!("{}:{}", self.kind, self.value)
+    }
+
+    #[must_use]
     pub fn route_kind(&self) -> Option<RouteKind> {
         RouteKind::parse(&self.kind).ok()
     }

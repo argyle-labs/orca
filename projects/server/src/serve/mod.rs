@@ -1201,6 +1201,7 @@ async fn spawn_mesh_runtime(pki_dir: &std::path::Path, env: &contract::config::O
         db::ports::mesh_port()
     );
     drop(mesh::join_listener::spawn(pki_dir));
+    drop(mesh::federation_transport::spawn_invite_listener(pki_dir));
 
     drop(mesh::cert_rotation::spawn());
     info!("[mesh] cert-rotation scheduler armed (daily)");

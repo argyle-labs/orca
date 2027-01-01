@@ -23,7 +23,7 @@ use crate::bootstrap::BootstrapSurface;
 const TLS_CLOSE_TIMEOUT: Duration = Duration::from_secs(3);
 const REBIND_EVERY: Duration = Duration::from_secs(30);
 pub const MESH_ROUTES_SETTING: &str = "mesh.routes";
-const DEFAULT_MESH_ROUTE_KINDS: [RouteKind; 4] = [
+const DIALABLE_ROUTE_KINDS: [RouteKind; 4] = [
     RouteKind::LanV4,
     RouteKind::LanV6,
     RouteKind::TailscaleV4,
@@ -68,15 +68,39 @@ pub enum FirewallSync {
 pub struct MeshPortStatus {
     pub listener: ListenerState,
     #[orca(description = "The mesh-facing routes the mesh port is bound to.")]
-    pub bound_routes: Vec<Route>,
+    pub bound_routes: Vec<MeshRoute>,
+    #[orca(description = "Every dialable route of this system, by the id `mesh_routes` takes.")]
+    pub dialable_routes: Vec<MeshRoute>,
     #[orca(description = "Whether the join listener is open for an outstanding join token.")]
     pub join_open: bool,
     pub admitted_peers: u32,
     pub firewall: FirewallSync,
     #[orca(description = "Whether this system advertises itself over mDNS.")]
     pub mdns: bool,
-    #[orca(description = "The route kinds the mesh port binds.")]
-    pub mesh_routes: Vec<RouteKind>,
+    #[orca(
+        optional,
+        description = "The route ids marked mesh-facing; unset binds every dialable route."
+    )]
+    pub mesh_routes: Option<Vec<String>>,
+}
+
+#[orca::object(
+    eq,
+    description = "A route of this system and the id that marks it mesh-facing."
+)]
+pub struct MeshRoute {
+    pub id: String,
+    #[orca(flatten)]
+    pub route: Route,
+}
+
+impl From<Route> for MeshRoute {
+    fn from(route: Route) -> Self {
+        Self {
+            id: route.id(),
+            route,
+        }
+    }
 }
 
 static STATUS: RwLock<Option<MeshPortStatus>> = RwLock::new(None);
@@ -109,39 +133,71 @@ pub fn bound_addrs() -> Vec<IpAddr> {
     status()
         .bound_routes
         .iter()
-        .filter_map(|r| r.value.parse().ok())
+        .filter_map(|r| r.route.value.parse().ok())
         .collect()
 }
 
-pub fn mesh_route_kinds(conn: &rusqlite::Connection) -> Result<Vec<RouteKind>> {
-    db::settings::get(conn, MESH_ROUTES_SETTING)?.map_or_else(
-        || Ok(DEFAULT_MESH_ROUTE_KINDS.to_vec()),
-        |raw| serde_json::from_str(&raw).context("parse the mesh route kinds"),
-    )
+pub fn marked_mesh_routes(conn: &rusqlite::Connection) -> Result<Option<Vec<String>>> {
+    db::settings::get(conn, MESH_ROUTES_SETTING)?
+        .map(|raw| serde_json::from_str(&raw).context("parse the mesh route ids"))
+        .transpose()
 }
 
-pub fn set_mesh_route_kinds(conn: &rusqlite::Connection, kinds: &[RouteKind]) -> Result<()> {
-    db::settings::set(conn, MESH_ROUTES_SETTING, &serde_json::to_string(kinds)?)
+pub fn set_marked_mesh_routes(conn: &rusqlite::Connection, ids: &[String]) -> Result<()> {
+    let dialable = dialable_routes(&local_routes(conn)?);
+    if let Some(unknown) = ids
+        .iter()
+        .find(|id| !dialable.iter().any(|r| &r.id() == *id))
+    {
+        return Err(contract::OrcaError::invalid_field(
+            "mesh_routes",
+            format!("`{unknown}` is not a dialable route of this system"),
+        ));
+    }
+    db::settings::set(conn, MESH_ROUTES_SETTING, &serde_json::to_string(ids)?)
 }
 
 #[must_use]
-pub fn mesh_routes(routes: &[Route], kinds: &[RouteKind]) -> Vec<Route> {
+pub fn dialable_routes(routes: &[Route]) -> Vec<Route> {
     routes
         .iter()
         .filter(|r| r.enabled)
-        .filter(|r| r.route_kind().is_some_and(|k| kinds.contains(&k)))
+        .filter(|r| {
+            r.route_kind()
+                .is_some_and(|k| DIALABLE_ROUTE_KINDS.contains(&k))
+        })
         .filter(|r| r.value.parse::<IpAddr>().is_ok())
         .cloned()
         .collect()
 }
 
-fn local_mesh_routes() -> Result<Vec<Route>> {
+#[must_use]
+pub fn mesh_routes(dialable: &[Route], marked: Option<&[String]>) -> Vec<Route> {
+    dialable
+        .iter()
+        .filter(|r| marked.is_none_or(|ids| ids.contains(&r.id())))
+        .cloned()
+        .collect()
+}
+
+fn local_routes(conn: &rusqlite::Connection) -> Result<Vec<Route>> {
+    Ok(db::host_addressing::list_host_addressing(conn)?
+        .iter()
+        .map(Route::from)
+        .collect())
+}
+
+struct LocalRoutes {
+    dialable: Vec<Route>,
+    marked: Option<Vec<String>>,
+}
+
+fn read_local_routes() -> Result<LocalRoutes> {
     db::pool::with_read_pooled_or_open(|conn| {
-        let routes: Vec<Route> = db::host_addressing::list_host_addressing(conn)?
-            .iter()
-            .map(Route::from)
-            .collect();
-        Ok(mesh_routes(&routes, &mesh_route_kinds(conn)?))
+        Ok(LocalRoutes {
+            dialable: dialable_routes(&local_routes(conn)?),
+            marked: marked_mesh_routes(conn)?,
+        })
     })
 }
 
@@ -263,6 +319,7 @@ impl Binder {
 pub fn spawn(pki_dir: &Path) -> tokio::task::JoinHandle<()> {
     contract::diagnostics::register_audit(AUDIT, audit);
     crate::federation::wire::set_courier(crate::federation_transport::courier);
+    crate::federation::wire::set_requester(crate::federation_transport::requester);
     let pki_dir = pki_dir.to_path_buf();
     let binder = Binder::new(
         db::ports::mesh_port(),
@@ -286,9 +343,13 @@ async fn supervise(pki_dir: PathBuf, mut binder: Binder) {
 
 async fn rebind(pki_dir: &Path, binder: &mut Binder, acceptors: &mut Option<Acceptors>) {
     let has_ca = pki::mesh_ca_cert_path(pki_dir).exists();
-    let routes = local_mesh_routes()
+    let local = read_local_routes()
         .inspect_err(|e| warn!("[mesh] mesh routes unreadable: {e:#}"))
-        .unwrap_or_default();
+        .unwrap_or(LocalRoutes {
+            dialable: Vec::new(),
+            marked: None,
+        });
+    let routes = mesh_routes(&local.dialable, local.marked.as_deref());
     let mut state = listener_state(has_ca, &routes);
     if state == ListenerState::Listening && acceptors.is_none() {
         match Acceptors::build(pki_dir) {
@@ -313,16 +374,14 @@ async fn rebind(pki_dir: &Path, binder: &mut Binder, acceptors: &mut Option<Acce
     }
     system::mesh_status::set_listening(!bound_routes.is_empty());
     let admitted = u32::try_from(admitted_peers().len()).unwrap_or(u32::MAX);
-    let (mdns, kinds) = db::pool::with_read_pooled_or_open(|conn| {
-        Ok((crate::mdns::enabled(conn)?, mesh_route_kinds(conn)?))
-    })
-    .unwrap_or_default();
+    let mdns = db::pool::with_read_pooled_or_open(crate::mdns::enabled).unwrap_or_default();
     update_status(|s| {
         s.listener = state;
-        s.bound_routes = bound_routes;
+        s.bound_routes = bound_routes.into_iter().map(MeshRoute::from).collect();
+        s.dialable_routes = local.dialable.into_iter().map(MeshRoute::from).collect();
         s.admitted_peers = admitted;
         s.mdns = mdns;
-        s.mesh_routes = kinds;
+        s.mesh_routes = local.marked;
     });
 }
 
@@ -331,23 +390,38 @@ fn audit() -> utils::BoxFuture<'static, Result<Vec<contract::diagnostics::Findin
 }
 
 fn findings(status: &MeshPortStatus) -> Vec<contract::diagnostics::Finding> {
-    if status.listener != ListenerState::NoMeshRoute {
-        return Vec::new();
-    }
-    let mut finding = contract::diagnostics::finding(
-        AUDIT,
-        "no-mesh-route",
-        contract::diagnostics::Severity::Crit,
-        "No route is mesh-facing, so the mesh port is closed",
-        "orca binds the mesh port only to mesh-facing routes and never to every interface. \
-         This system has no route of the kinds marked mesh-facing.",
-    );
+    let ids: Vec<&str> = status
+        .dialable_routes
+        .iter()
+        .map(|r| r.id.as_str())
+        .collect();
+    let example = ids.first().copied().unwrap_or("tailscale_v4:100.64.0.1");
+    let (id, severity, title, detail) = match status.listener {
+        ListenerState::NoMeshRoute => (
+            "no-mesh-route",
+            contract::diagnostics::Severity::Crit,
+            "No route is mesh-facing, so the mesh port is closed",
+            "orca binds the mesh port only to mesh-facing routes and never to every interface. \
+             None of this system's routes is marked mesh-facing.",
+        ),
+        ListenerState::Listening if status.mesh_routes.is_none() => (
+            "mesh-routes-unnarrowed",
+            contract::diagnostics::Severity::Info,
+            "The mesh port listens on every dialable route",
+            "No route is marked mesh-facing yet, so the mesh port binds every LAN and tailnet \
+             address. Narrow it to the mesh VLAN or the tailnet.",
+        ),
+        _ => return Vec::new(),
+    };
+    let mut finding = contract::diagnostics::finding(AUDIT, id, severity, title, detail);
     finding.repair = Some(contract::diagnostics::RepairSpec {
         id: "mark-mesh-route".to_owned(),
-        description: "Mark the route kind of the mesh VLAN or the tailnet as mesh-facing with \
-                      `systems.patch` and `mesh_routes`, e.g. `[\"tailscale_v4\"]`; the mesh \
-                      port binds to it within a minute."
-            .to_owned(),
+        description: format!(
+            "Mark the mesh VLAN or tailnet route as mesh-facing with `systems.patch` and \
+             `mesh_routes`, e.g. `[\"{example}\"]`, from this system's routes ({}); the mesh \
+             port rebinds to it at once.",
+            ids.join(", ")
+        ),
         automatic: false,
         privileged: false,
         delegate: None,
@@ -537,21 +611,26 @@ mod tests {
     }
 
     #[test]
-    fn only_mesh_facing_ip_routes_are_bound() {
+    fn only_marked_routes_are_bound_and_two_lan_routes_are_told_apart() {
         let routes = vec![
             route("lan_v4", "10.0.20.5"),
+            route("lan_v4", "10.0.30.5"),
             route("tailscale_v4", "100.64.0.9"),
             route("fqdn", "nas.example"),
         ];
-        let bound = mesh_routes(&routes, &[RouteKind::TailscaleV4]);
-        assert_eq!(bound, vec![route("tailscale_v4", "100.64.0.9")]);
+        let dialable = dialable_routes(&routes);
+        assert_eq!(dialable.len(), 3);
+        assert_eq!(mesh_routes(&dialable, None), dialable);
+        let marked = vec!["lan_v4:10.0.30.5".to_owned()];
+        let bound = mesh_routes(&dialable, Some(&marked));
+        assert_eq!(bound, vec![route("lan_v4", "10.0.30.5")]);
         assert_eq!(listener_state(true, &bound), ListenerState::Listening);
     }
 
     #[test]
     fn no_mesh_route_means_no_bind_and_a_finding() {
         let routes = vec![route("fqdn", "nas.example")];
-        let bound = mesh_routes(&routes, &DEFAULT_MESH_ROUTE_KINDS);
+        let bound = mesh_routes(&dialable_routes(&routes), None);
         assert!(bound.is_empty());
         assert_eq!(listener_state(true, &bound), ListenerState::NoMeshRoute);
         assert_eq!(listener_state(false, &bound), ListenerState::NoMeshCa);
@@ -563,6 +642,17 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(found[0].repair.is_some());
         assert!(findings(&MeshPortStatus::default()).is_empty());
+        let unnarrowed = MeshPortStatus {
+            listener: ListenerState::Listening,
+            ..MeshPortStatus::default()
+        };
+        assert_eq!(findings(&unnarrowed)[0].id, "mesh-routes-unnarrowed");
+        let narrowed = MeshPortStatus {
+            listener: ListenerState::Listening,
+            mesh_routes: Some(vec!["tailscale_v4:100.64.0.9".to_owned()]),
+            ..MeshPortStatus::default()
+        };
+        assert!(findings(&narrowed).is_empty());
     }
 
     fn acceptors_for(pki: &Path) -> Acceptors {
@@ -609,6 +699,61 @@ mod tests {
         binder.clear();
         assert!(binder.routes().is_empty());
         shutdown.cancel();
+    }
+
+    #[tokio::test]
+    async fn in_flight_connection_drains_through_tracker() {
+        tls::ensure_crypto_provider();
+        let tmp = tempfile::NamedTempFile::new().expect("db");
+        db::with_db_path(tmp.path().to_path_buf(), async {
+            let conn = db::open_default().expect("open db");
+            db::mesh::upsert_peer(
+                &conn,
+                db::mesh::PeerEndpoint {
+                    peer_id: &utils::id::new(),
+                    hostname: "member",
+                    addr: "127.0.0.1",
+                    port: 12000,
+                },
+                Some("fp-member"),
+                "",
+            )
+            .expect("seed roster");
+            let pki = tempfile::tempdir().expect("tempdir");
+            let acceptors = acceptors_for(pki.path());
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let addr = listener.local_addr().expect("addr");
+
+            let shutdown = CancellationToken::new();
+            let tracker = TaskTracker::new();
+            let serve_handle = tokio::spawn(db::with_db_path(
+                tmp.path().to_path_buf(),
+                serve(listener, acceptors, shutdown.clone(), tracker.clone()),
+            ));
+
+            let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+
+            shutdown.cancel();
+            tokio::time::timeout(Duration::from_secs(2), serve_handle)
+                .await
+                .expect("accept loop returns on cancel")
+                .expect("serve task joins");
+
+            tracker.close();
+            let early = tokio::time::timeout(Duration::from_millis(200), tracker.wait()).await;
+            assert!(
+                early.is_err(),
+                "tracker.wait() must block while the roster member's handshake is in flight"
+            );
+
+            client.shutdown().await.ok();
+            drop(client);
+            tokio::time::timeout(Duration::from_secs(5), tracker.wait())
+                .await
+                .expect("tracker drains once the in-flight connection completes");
+        })
+        .await;
     }
 
     #[tokio::test]
