@@ -217,7 +217,9 @@ pub fn is_release_version(version: &str) -> bool {
         .split_once('-')
         .map_or_else(|| version.trim().trim_start_matches('v'), |(core, _)| core);
     let parts: Vec<&str> = core.split('.').collect();
-    parts.len() == 3
+    let bare_zero = version.trim().trim_start_matches('v') == "0.0.0";
+    !bare_zero
+        && parts.len() == 3
         && parts
             .iter()
             .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
@@ -255,6 +257,9 @@ mod tests {
     #[test]
     fn unparseable_and_bare_zero_versions_are_not_releases() {
         assert!(!is_release_version("0"));
+        assert!(!is_release_version("0.0.0"));
+        assert!(!is_release_version("v0.0.0"));
+        assert!(is_release_version("0.0.0-dev"));
         assert!(!is_release_version(""));
         assert!(!is_release_version("0.1"));
         assert!(!is_release_version("dev"));

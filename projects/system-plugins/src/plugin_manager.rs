@@ -1991,10 +1991,9 @@ pub struct PluginUpdateOutput {
 
 #[must_use]
 pub fn plugin_update_available(installed: Option<&str>, target: &str) -> bool {
-    installed.is_none_or(|cur| {
-        install_guard::is_release_version(cur)
-            && system::update_state::is_update_available(cur, target)
-    })
+    installed
+        .filter(|cur| install_guard::is_release_version(cur))
+        .is_none_or(|cur| system::update_state::is_update_available(cur, target))
 }
 
 fn plugin_update_skip(installed: Option<&str>, target: &str, pinned: bool) -> Option<String> {
@@ -2595,8 +2594,9 @@ mod tests {
         assert!(plugin_update_available(Some("0.1.0"), "0.1.1"));
         assert!(!plugin_update_available(Some("0.1.1"), "0.1.1"));
         assert!(!plugin_update_available(Some("0.2.0"), "0.1.9"));
-        assert!(!plugin_update_available(Some("0"), "0.3.0"));
-        assert!(!plugin_update_available(Some("garbage"), "0.3.0"));
+        assert!(plugin_update_available(Some("0"), "0.3.0"));
+        assert!(plugin_update_available(Some("0.0.0"), "0.3.0"));
+        assert!(plugin_update_available(Some("garbage"), "0.3.0"));
     }
 
     #[test]
@@ -2615,9 +2615,12 @@ mod tests {
     }
 
     #[test]
-    fn a_zero_version_plugin_never_skips_to_a_version_driven_update() {
-        assert!(!plugin_update_available(Some("0"), "0.3.0"));
-        assert_eq!(plugin_update_skip(Some("0"), "0.3.0", false), None);
+    fn an_unknown_installed_version_always_offers_the_newest_release() {
+        for unknown in ["0", "0.0.0", "v0.0.0", "", "garbage", "0.1"] {
+            assert!(plugin_update_available(Some(unknown), "0.3.0"), "{unknown}");
+            assert_eq!(plugin_update_skip(Some(unknown), "0.3.0", false), None, "{unknown}");
+            assert_eq!(plugin_update_skip(Some(unknown), "0.0.1", false), None, "{unknown}");
+        }
     }
 
     #[test]
