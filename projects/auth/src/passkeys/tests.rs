@@ -2,6 +2,8 @@ use ciborium::Value;
 use coset::iana::{self, EnumI64};
 use coset::{CborSerializable, CoseKeyBuilder};
 use p256::ecdsa::signature::Signer;
+use rsa::pkcs1::DecodeRsaPrivateKey;
+use rsa::traits::PublicKeyParts;
 use sha2::{Digest, Sha256};
 
 use super::store::{self, CeremonyKind, NewCeremony};
@@ -25,6 +27,7 @@ fn rp() -> RelyingParty {
 enum Soft {
     P256(p256::ecdsa::SigningKey),
     Ed(ed25519_dalek::SigningKey),
+    Rsa(rsa::pkcs1v15::SigningKey<Sha256>),
 }
 
 impl Soft {
@@ -36,10 +39,17 @@ impl Soft {
         Self::Ed(ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]))
     }
 
+    fn rsa() -> Self {
+        Self::Rsa(rsa::pkcs1v15::SigningKey::new(
+            rsa::PrivateKey::from_pkcs1_der(include_bytes!("rs256_test_key.der")).unwrap(),
+        ))
+    }
+
     const fn alg(&self) -> iana::Algorithm {
         match self {
             Self::P256(_) => iana::Algorithm::ES256,
             Self::Ed(_) => iana::Algorithm::EdDSA,
+            Self::Rsa(_) => iana::Algorithm::RS256,
         }
     }
 
@@ -67,6 +77,10 @@ impl Soft {
                 )
                 .algorithm(iana::Algorithm::EdDSA)
                 .build(),
+            Self::Rsa(k) => {
+                let public = k.as_ref().to_public_key();
+                rsa_cose(&public.n_bytes(), &public.e_bytes()).build()
+            }
         }
         .to_vec()
         .unwrap()
@@ -81,12 +95,24 @@ impl Soft {
                 sig.to_der().as_bytes().to_vec()
             }
             Self::Ed(k) => k.sign(&signed).to_bytes().to_vec(),
+            Self::Rsa(k) => {
+                let sig: rsa::pkcs1v15::Signature = k.sign(&signed);
+                Box::<[u8]>::from(sig).into_vec()
+            }
         }
     }
 
     fn key(&self) -> CredentialKey {
         CredentialKey::decode(&self.cose()).unwrap()
     }
+}
+
+fn rsa_cose(n: &[u8], e: &[u8]) -> CoseKeyBuilder {
+    CoseKeyBuilder::new()
+        .key_type(iana::KeyType::RSA)
+        .param(iana::RsaKeyParameter::N.to_i64(), Value::Bytes(n.to_vec()))
+        .param(iana::RsaKeyParameter::E.to_i64(), Value::Bytes(e.to_vec()))
+        .algorithm(iana::Algorithm::RS256)
 }
 
 fn client_data(ty: &str, challenge: &[u8], origin: &str, cross_origin: bool) -> Vec<u8> {
@@ -168,7 +194,7 @@ fn assert_with(
 
 #[test]
 fn a_p256_and_an_ed25519_passkey_register_then_assert() {
-    for soft in [Soft::p256(), Soft::ed()] {
+    for soft in [Soft::p256(), Soft::ed(), Soft::rsa()] {
         let registration = register_none(&soft).unwrap();
         assert_eq!(registration.credential.id, CRED_ID);
         let key = CredentialKey::decode(&registration.credential.cose).unwrap();
@@ -193,7 +219,7 @@ fn a_p256_and_an_ed25519_passkey_register_then_assert() {
 
 #[test]
 fn packed_self_attestation_verifies_with_the_credential_key() {
-    for soft in [Soft::p256(), Soft::ed()] {
+    for soft in [Soft::p256(), Soft::ed(), Soft::rsa()] {
         let cdj = create("https://orca.example");
         let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
         let statement = |alg: i64, sig: Vec<u8>| {
@@ -212,7 +238,7 @@ fn packed_self_attestation_verifies_with_the_credential_key() {
                 .unwrap_err(),
             Refusal::BadSignature
         );
-        let wrong_alg = statement(-257, soft.sign(&data, &cdj));
+        let wrong_alg = statement(-258, soft.sign(&data, &cdj));
         assert_eq!(
             verify::register(
                 expected(&rp()),
@@ -346,7 +372,7 @@ fn authenticator_data_checks_rp_id_and_flags() {
 
 #[test]
 fn a_bad_signature_is_refused_for_both_algorithms() {
-    for soft in [Soft::p256(), Soft::ed()] {
+    for soft in [Soft::p256(), Soft::ed(), Soft::rsa()] {
         let cdj = get();
         let data = auth_data("orca.example", UP | UV, 0, None);
         let sig = soft.sign(&data, b"something else");
@@ -403,6 +429,126 @@ fn a_replayed_assertion_is_refused_by_its_counter() {
     assert_eq!(
         assert_with(&soft, first.sign_count, UP | UV, 7, &cdj).unwrap_err(),
         Refusal::CounterRollback
+    );
+}
+
+#[test]
+fn an_rsa_key_under_2048_bits_is_refused() {
+    let short = rsa_cose(&[0xC1; 128], &[1, 0, 1]).build().to_vec().unwrap();
+    assert_eq!(
+        CredentialKey::decode(&short).unwrap_err(),
+        Refusal::UnsupportedKey
+    );
+}
+
+fn register_raw(data: &[u8]) -> Result<verify::Registration, Refusal> {
+    verify::register(
+        expected(&rp()),
+        &create("https://orca.example"),
+        &attestation("none", Vec::new(), data),
+    )
+}
+
+#[test]
+fn trailing_bytes_after_the_authenticator_data_are_refused() {
+    let soft = Soft::p256();
+    let mut attested = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
+    attested.push(0);
+    assert_eq!(
+        register_raw(&attested).unwrap_err(),
+        Refusal::AuthenticatorData
+    );
+    let mut bare = auth_data("orca.example", UP | UV, 0, None);
+    bare.push(0);
+    assert_eq!(
+        verify::authenticator_data(&bare, &rp()).unwrap_err(),
+        Refusal::AuthenticatorData
+    );
+}
+
+#[test]
+fn a_credential_id_over_1023_bytes_is_refused() {
+    let soft = Soft::p256();
+    let mut data = auth_data("orca.example", UP | UV | AT, 0, None);
+    data.extend_from_slice(&[0u8; 16]);
+    data.extend_from_slice(&1024u16.to_be_bytes());
+    data.extend_from_slice(&[7u8; 1024]);
+    data.extend_from_slice(&soft.cose());
+    assert_eq!(register_raw(&data).unwrap_err(), Refusal::AuthenticatorData);
+}
+
+#[test]
+fn attested_credential_data_on_an_assertion_is_refused() {
+    let soft = Soft::p256();
+    let cdj = get();
+    let data = auth_data("orca.example", UP | UV, 1, Some(&soft.cose()));
+    let sig = soft.sign(&data, &cdj);
+    assert_eq!(
+        verify::assert(
+            expected(&rp()),
+            &soft.key(),
+            0,
+            Assertion {
+                client_data_json: &cdj,
+                authenticator_data: &data,
+                signature: &sig,
+            },
+        )
+        .unwrap_err(),
+        Refusal::AuthenticatorData
+    );
+}
+
+#[test]
+fn a_duplicate_cbor_key_is_refused() {
+    let soft = Soft::p256();
+    let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
+    let object = Value::Map(vec![
+        (Value::from("fmt"), Value::from("none")),
+        (Value::from("fmt"), Value::from("none")),
+        (Value::from("attStmt"), Value::Map(Vec::new())),
+        (Value::from("authData"), Value::Bytes(data)),
+    ]);
+    let mut encoded = Vec::new();
+    ciborium::ser::into_writer(&object, &mut encoded).unwrap();
+    assert_eq!(
+        verify::register(expected(&rp()), &create("https://orca.example"), &encoded).unwrap_err(),
+        Refusal::AttestationObject
+    );
+}
+
+#[test]
+fn trailing_cbor_bytes_are_refused() {
+    let soft = Soft::p256();
+    let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
+    let mut object = attestation("none", Vec::new(), &data);
+    object.push(0);
+    assert_eq!(
+        verify::register(expected(&rp()), &create("https://orca.example"), &object).unwrap_err(),
+        Refusal::AttestationObject
+    );
+}
+
+#[test]
+fn oversized_inputs_are_refused() {
+    let soft = Soft::p256();
+    let data = auth_data("orca.example", UP | UV, 0, Some(&soft.cose()));
+    let statement = vec![(Value::from("pad"), Value::Bytes(vec![0; 16 * 1024]))];
+    assert_eq!(
+        verify::register(
+            expected(&rp()),
+            &create("https://orca.example"),
+            &attestation("packed", statement, &data)
+        )
+        .unwrap_err(),
+        Refusal::AttestationObject
+    );
+    let mut huge = get();
+    huge.truncate(huge.len() - 1);
+    huge.extend_from_slice(format!(r#","pad":"{}"}}"#, "x".repeat(4 * 1024)).as_bytes());
+    assert_eq!(
+        assert_with(&soft, 0, UP | UV, 0, &huge).unwrap_err(),
+        Refusal::ClientData
     );
 }
 

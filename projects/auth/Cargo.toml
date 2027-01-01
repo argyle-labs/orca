@@ -41,6 +41,7 @@ ed25519-dalek = { workspace = true }
 passkey-types = { workspace = true }
 coset = { workspace = true }
 ciborium = { workspace = true }
+rsa = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
@@ -52,6 +53,7 @@ async-trait = { workspace = true }
 tokio = { workspace = true, features = ["macros", "io-util"] }
 model = { workspace = true }
 tool-registry = { workspace = true, features = ["testing"] }
+rsa = { workspace = true, features = ["encoding"] }
 
 [lints]
 workspace = true

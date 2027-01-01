@@ -425,7 +425,7 @@ fn begin_register(
                 name: caller.username.clone(),
                 display_name: caller.username.clone(),
             }),
-            pub_key_cred_params: [-7, -8]
+            pub_key_cred_params: [-7, -8, -257]
                 .into_iter()
                 .map(|alg| PasskeyAlgorithm {
                     kind: CredentialType::PublicKey,

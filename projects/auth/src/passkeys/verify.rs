@@ -7,6 +7,11 @@ use passkey_types::webauthn::{ClientDataType, CollectedClientData};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+const MAX_CLIENT_DATA_JSON: usize = 4 * 1024;
+const MAX_ATTESTATION_OBJECT: usize = 16 * 1024;
+const MAX_CREDENTIAL_ID: usize = 1023;
+const MIN_RSA_MODULUS_BITS: usize = 2048;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Refusal {
     ClientData,
@@ -40,7 +45,7 @@ impl std::fmt::Display for Refusal {
             Self::UserNotPresent => "the user was not present",
             Self::UserNotVerified => "the user was not verified",
             Self::NoCredential => "the authenticator returned no credential",
-            Self::UnsupportedKey => "the credential key is not ES256 or EdDSA",
+            Self::UnsupportedKey => "the credential key is not ES256, EdDSA or RS256",
             Self::AttestationObject => "the attestation object is malformed",
             Self::UnsupportedAttestation => {
                 "only `none` and `packed` self-attestation are accepted"
@@ -66,10 +71,11 @@ pub struct Expected<'a> {
     pub challenge: &'a [u8],
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub enum CredentialKey {
     Es256(p256::ecdsa::VerifyingKey),
     EdDsa(ed25519_dalek::VerifyingKey),
+    Rs256(rsa::pkcs1v15::VerifyingKey<Sha256>),
 }
 
 fn param(key: &CoseKey, label: i64) -> Option<&Value> {
@@ -91,6 +97,13 @@ fn coordinate(key: &CoseKey, label: i64) -> Result<&[u8], Refusal> {
         .and_then(Value::as_bytes)
         .map(Vec::as_slice)
         .filter(|b| b.len() == 32)
+        .ok_or(Refusal::UnsupportedKey)
+}
+
+fn rsa_part(key: &CoseKey, label: iana::RsaKeyParameter) -> Result<rsa::BoxedUint, Refusal> {
+    param(key, label.to_i64())
+        .and_then(Value::as_bytes)
+        .map(|b| rsa::BoxedUint::from_be_slice_vartime(b))
         .ok_or(Refusal::UnsupportedKey)
 }
 
@@ -129,6 +142,16 @@ impl CredentialKey {
                     .map(Self::EdDsa)
                     .map_err(|_| Refusal::UnsupportedKey)
             }
+            (
+                RegisteredLabel::Assigned(iana::KeyType::RSA),
+                Some(RegisteredLabelWithPrivate::Assigned(iana::Algorithm::RS256)),
+            ) => rsa::PublicKey::new_with_size_limits(
+                rsa_part(key, iana::RsaKeyParameter::N)?,
+                rsa_part(key, iana::RsaKeyParameter::E)?,
+                MIN_RSA_MODULUS_BITS..=rsa::PublicKey::MAX_SIZE,
+            )
+            .map(|k| Self::Rs256(rsa::pkcs1v15::VerifyingKey::new(k)))
+            .map_err(|_| Refusal::UnsupportedKey),
             _ => Err(Refusal::UnsupportedKey),
         }
     }
@@ -141,6 +164,7 @@ impl CredentialKey {
         match self {
             Self::Es256(_) => iana::Algorithm::ES256,
             Self::EdDsa(_) => iana::Algorithm::EdDSA,
+            Self::Rs256(_) => iana::Algorithm::RS256,
         }
     }
 
@@ -157,12 +181,57 @@ impl CredentialKey {
                 .is_ok_and(|sig| key.verify(&signed, &sig).is_ok()),
             Self::EdDsa(key) => ed25519_dalek::Signature::from_slice(signature)
                 .is_ok_and(|sig| key.verify_strict(&signed, &sig).is_ok()),
+            Self::Rs256(key) => rsa::pkcs1v15::Signature::try_from(signature)
+                .is_ok_and(|sig| key.verify(&signed, &sig).is_ok()),
         };
         verified.then_some(()).ok_or(Refusal::BadSignature)
     }
 }
 
+fn unique_keys(value: &Value) -> bool {
+    if let Some(entries) = value.as_map() {
+        entries.iter().enumerate().all(|(i, (k, v))| {
+            !entries.iter().take(i).any(|(seen, _)| seen == k) && unique_keys(k) && unique_keys(v)
+        })
+    } else if let Some(items) = value.as_array() {
+        items.iter().all(unique_keys)
+    } else if let Some((_, inner)) = value.as_tag() {
+        unique_keys(inner)
+    } else {
+        true
+    }
+}
+
+fn next_item(bytes: &mut &[u8]) -> Option<Value> {
+    ciborium::de::from_reader::<Value, _>(bytes)
+        .ok()
+        .filter(unique_keys)
+}
+
+fn whole_item(mut bytes: &[u8]) -> Option<Value> {
+    next_item(&mut bytes).filter(|_| bytes.is_empty())
+}
+
+fn fully_consumed(bytes: &[u8], flags: Flags) -> Option<()> {
+    let mut rest = bytes.get(37..)?;
+    if flags.contains(Flags::AT) {
+        let id_len = usize::from(u16::from_be_bytes(rest.get(16..18)?.try_into().ok()?));
+        if id_len > MAX_CREDENTIAL_ID {
+            return None;
+        }
+        rest = rest.get(18 + id_len..)?;
+        next_item(&mut rest)?;
+    }
+    if flags.contains(Flags::ED) {
+        next_item(&mut rest)?;
+    }
+    rest.is_empty().then_some(())
+}
+
 pub fn client_data(json: &[u8], ty: ClientDataType, expected: Expected<'_>) -> Result<(), Refusal> {
+    if json.len() > MAX_CLIENT_DATA_JSON {
+        return Err(Refusal::ClientData);
+    }
     let data: CollectedClientData =
         serde_json::from_slice(json).map_err(|_| Refusal::ClientData)?;
     if data.ty != ty {
@@ -200,6 +269,7 @@ pub struct Authenticated {
 
 pub fn authenticator_data(bytes: &[u8], rp: &RelyingParty) -> Result<Authenticated, Refusal> {
     let data = AuthenticatorData::from_slice(bytes).map_err(|_| Refusal::AuthenticatorData)?;
+    fully_consumed(bytes, data.flags).ok_or(Refusal::AuthenticatorData)?;
     if data.rp_id_hash() != Sha256::digest(rp.id.as_bytes()).as_slice() {
         return Err(Refusal::WrongRpId);
     }
@@ -273,8 +343,10 @@ pub fn register(
     attestation_object: &[u8],
 ) -> Result<Registration, Refusal> {
     client_data(client_data_json, ClientDataType::Create, expected)?;
-    let object: Value =
-        ciborium::de::from_reader(attestation_object).map_err(|_| Refusal::AttestationObject)?;
+    if attestation_object.len() > MAX_ATTESTATION_OBJECT {
+        return Err(Refusal::AttestationObject);
+    }
+    let object = whole_item(attestation_object).ok_or(Refusal::AttestationObject)?;
     let object = object.as_map().ok_or(Refusal::AttestationObject)?;
     let fmt = entry(object, "fmt")
         .and_then(Value::as_text)
@@ -325,6 +397,9 @@ pub fn assert(
 ) -> Result<Authenticated, Refusal> {
     client_data(assertion.client_data_json, ClientDataType::Get, expected)?;
     let authenticated = authenticator_data(assertion.authenticator_data, expected.rp)?;
+    if authenticated.credential.is_some() {
+        return Err(Refusal::AuthenticatorData);
+    }
     key.verify(
         assertion.authenticator_data,
         assertion.client_data_json,

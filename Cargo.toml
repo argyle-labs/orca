@@ -80,6 +80,7 @@ p256 = { version = "0.14", default-features = false, features = ["ecdsa", "pkcs8
 passkey-types = { version = "0.6.1", default-features = false }
 coset = "0.4.2"
 ciborium = "0.2"
+rsa = { version = "0.10", default-features = false, features = ["std", "pkcs1v15"] }
 
 rustyline = "18"
 
