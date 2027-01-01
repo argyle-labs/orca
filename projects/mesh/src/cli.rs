@@ -602,6 +602,7 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
     if wipe == LeaveWipe::All {
         for tbl in [
             "plugin_data",
+            "plugin_settings",
             "plugin_credentials",
             "oauth_tokens",
             "profile_credentials",
@@ -610,7 +611,7 @@ pub async fn cmd_mesh_leave(wipe: LeaveWipe) -> Result<()> {
         }
         writeln!(
             std::io::stdout().lock(),
-            "✓ wiped plugin_data, plugin_credentials, oauth_tokens, profile_credentials"
+            "✓ wiped plugin_data, plugin_settings, plugin_credentials, oauth_tokens, profile_credentials"
         )?;
     }
 

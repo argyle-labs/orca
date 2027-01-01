@@ -12,12 +12,12 @@ pub mod metrics;
 pub mod openapi_specs;
 #[cfg(feature = "http")]
 pub mod openapi_specs_registry;
-#[cfg(feature = "http")]
-pub mod plugin_data;
 pub mod plugin_db_policy;
 pub mod plugin_installs;
 #[cfg(feature = "config")]
 pub mod plugin_manifest;
+#[cfg(feature = "http")]
+pub mod plugin_store;
 pub mod plugin_tables;
 pub mod plugin_tools;
 pub mod plugin_types;

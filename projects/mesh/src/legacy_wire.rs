@@ -97,13 +97,6 @@ const LEGACY: &[Legacy] = &[
         Reply::Applied,
     ),
     legacy(
-        "plugin.data.detail",
-        None,
-        "plugins.data.list",
-        LegacyArgs::Keyless,
-        Reply::AsIs,
-    ),
-    legacy(
         "namespace.use",
         None,
         "sessions.patch",
