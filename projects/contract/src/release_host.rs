@@ -67,11 +67,12 @@ impl ReleaseState {
     }
 }
 
-#[derive(Clone, Copy)]
-pub struct ApprovalFlow {
-    pub lookup: fn(&str) -> Result<Option<ApprovalRequest>>,
-    pub consume: fn(&str, &str) -> Result<ApprovalRequest>,
+pub trait ApprovalStore: Send + Sync {
+    fn lookup(&self, id: &str) -> Result<Option<ApprovalRequest>>;
+    fn consume(&self, id: &str, args_hash: &str) -> Result<ApprovalRequest>;
 }
+
+pub struct ApprovalFlow(pub Arc<dyn ApprovalStore>);
 
 static APPROVALS: OnceLock<ApprovalFlow> = OnceLock::new();
 
@@ -116,13 +117,14 @@ fn approval_refusal(host: &str, promotion: &ReleasePromotion) -> Option<String> 
         ));
     };
     let args_hash = promotion_args_hash(host, &promotion.release);
-    let refusal = match (flow.lookup)(id) {
+    let refusal = match flow.0.lookup(id) {
         Err(e) => Some(format!("approval {id} could not be read: {e:#}")),
         Ok(None) => Some(format!("approval {id} does not exist")),
         Ok(Some(approval)) => granted_refusal(&approval, tag, &args_hash),
     };
     refusal.or_else(|| {
-        (flow.consume)(id, &args_hash)
+        flow.0
+            .consume(id, &args_hash)
             .err()
             .map(|e| format!("approval {id} could not be used for release {tag}: {e:#}"))
     })
@@ -313,82 +315,43 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
     struct Approvals {
         consumed: std::sync::Mutex<Vec<String>>,
     }
 
-    static APPROVALS_DOUBLE: Approvals = Approvals {
-        consumed: std::sync::Mutex::new(Vec::new()),
-    };
+    impl ApprovalStore for Approvals {
+        fn lookup(&self, id: &str) -> Result<Option<ApprovalRequest>> {
+            let later = i64::MAX;
+            let consumed = self.consumed.lock().unwrap().iter().any(|c| c == id);
+            let found = |tool: &str, state: ApprovalState, expires_at: i64| {
+                Some(approval(id, tool, state, expires_at))
+            };
+            let promote = ReleaseHostSeam::PROMOTE;
+            Ok(match id {
+                "granted" if consumed => found(promote, ApprovalState::Executed, later),
+                "granted" | "other-tag" => found(promote, ApprovalState::Approved, later),
+                "pending" => found(promote, ApprovalState::Pending, later),
+                "denied" => found(promote, ApprovalState::Denied, later),
+                "used" => found(promote, ApprovalState::Executed, later),
+                "expired" => found(promote, ApprovalState::Approved, 1),
+                "elsewhere" => found("system.reboot", ApprovalState::Approved, later),
+                _ => None,
+            })
+        }
 
-    fn approvals(id: &str) -> Result<Option<ApprovalRequest>> {
-        let later = i64::MAX;
-        let consumed = APPROVALS_DOUBLE
-            .consumed
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|c| c == id);
-        Ok(match id {
-            "granted" if consumed => Some(approval(
-                id,
-                ReleaseHostSeam::PROMOTE,
-                ApprovalState::Executed,
-                later,
-            )),
-            "granted" | "other-tag" => Some(approval(
-                id,
-                ReleaseHostSeam::PROMOTE,
-                ApprovalState::Approved,
-                later,
-            )),
-            "pending" => Some(approval(
-                id,
-                ReleaseHostSeam::PROMOTE,
-                ApprovalState::Pending,
-                later,
-            )),
-            "denied" => Some(approval(
-                id,
-                ReleaseHostSeam::PROMOTE,
-                ApprovalState::Denied,
-                later,
-            )),
-            "used" => Some(approval(
-                id,
-                ReleaseHostSeam::PROMOTE,
-                ApprovalState::Executed,
-                later,
-            )),
-            "expired" => Some(approval(
-                id,
-                ReleaseHostSeam::PROMOTE,
-                ApprovalState::Approved,
-                1,
-            )),
-            "elsewhere" => Some(approval(
-                id,
-                "system.reboot",
-                ApprovalState::Approved,
-                later,
-            )),
-            _ => None,
-        })
-    }
-
-    fn consume(id: &str, args_hash: &str) -> Result<ApprovalRequest> {
-        let granted = approvals(id)?.ok_or_else(|| anyhow::anyhow!("no approval {id}"))?;
-        let state = crate::approval::transition(
-            &granted,
-            &crate::approval::ApprovalEvent::Execute { args_hash },
-            0,
-        )?;
-        APPROVALS_DOUBLE
-            .consumed
-            .lock()
-            .unwrap()
-            .push(id.to_owned());
-        Ok(ApprovalRequest { state, ..granted })
+        fn consume(&self, id: &str, args_hash: &str) -> Result<ApprovalRequest> {
+            let granted = self
+                .lookup(id)?
+                .ok_or_else(|| anyhow::anyhow!("no approval {id}"))?;
+            let state = crate::approval::transition(
+                &granted,
+                &crate::approval::ApprovalEvent::Execute { args_hash },
+                0,
+            )?;
+            self.consumed.lock().unwrap().push(id.to_owned());
+            Ok(ApprovalRequest { state, ..granted })
+        }
     }
 
     fn to_stable(approval_id: Option<&str>) -> ReleasePromotion {
@@ -401,10 +364,7 @@ mod tests {
 
     #[tokio::test]
     async fn core_publishes_stable_only_on_an_approval_granted_through_the_approval_flow() {
-        set_approval_flow(ApprovalFlow {
-            lookup: approvals,
-            consume,
-        });
+        set_approval_flow(ApprovalFlow(Arc::new(Approvals::default())));
         let host = Fixed(HOST);
         assert!(promote(&host, to_stable(None)).await.is_err());
         for refused in [

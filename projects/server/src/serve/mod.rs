@@ -427,10 +427,9 @@ async fn serve_until_parked(
         "[orca] daemon listening on http://localhost:{} + https://localhost:{}",
         listen.port, listen.https_port
     );
-    contract::release_host::set_approval_flow(contract::release_host::ApprovalFlow {
-        lookup: release_approval,
-        consume: consume_release_approval,
-    });
+    contract::release_host::set_approval_flow(contract::release_host::ApprovalFlow(
+        std::sync::Arc::new(DbReleaseApprovals),
+    ));
     if let Err(e) = utils::state::set_mode(DaemonMode::Daemon) {
         tracing::warn!("failed to set daemon mode: {e}");
     }
@@ -3272,14 +3271,15 @@ mod tests {
     }
 }
 
-fn release_approval(id: &str) -> Result<Option<contract::approval::ApprovalRequest>> {
-    db::pool::Db::process().read(|conn| db::approvals::get(conn, id))
-}
+struct DbReleaseApprovals;
 
-fn consume_release_approval(
-    id: &str,
-    args_hash: &str,
-) -> Result<contract::approval::ApprovalRequest> {
-    let now = utils::time::now_millis_since_epoch();
-    db::pool::Db::process().write(|conn| db::approvals::mark_executed(conn, id, args_hash, now))
+impl contract::release_host::ApprovalStore for DbReleaseApprovals {
+    fn lookup(&self, id: &str) -> Result<Option<contract::approval::ApprovalRequest>> {
+        db::pool::Db::process().read(|conn| db::approvals::get(conn, id))
+    }
+
+    fn consume(&self, id: &str, args_hash: &str) -> Result<contract::approval::ApprovalRequest> {
+        let now = utils::time::now_millis_since_epoch();
+        db::pool::Db::process().write(|conn| db::approvals::mark_executed(conn, id, args_hash, now))
+    }
 }
