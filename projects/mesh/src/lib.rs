@@ -38,7 +38,8 @@ impl Default for MemberTrustWire {
 }
 
 #[orca::object(aliases = camel, verbatim)]
-pub struct MeshPeerDto {
+#[schemars(rename = "MeshPeerDto")]
+pub struct MeshPeerDto<At = Timestamp> {
     #[orca(
         rename = "id",
         alias = "peer_id",
@@ -54,7 +55,7 @@ pub struct MeshPeerDto {
     #[orca(skip_serializing)]
     pub addr: String,
     pub port: u16,
-    pub last_seen_at: Timestamp,
+    pub last_seen_at: At,
     #[orca(flatten)]
     #[orca(skip_deserializing)]
     pub trust_wire: Option<MemberTrustWire>,
@@ -117,7 +118,7 @@ pub struct MeshPeerDto {
         optional,
         description = "When the last successful `systems.update.create` dry-run probe against this peer ran. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row)."
     )]
-    pub update_checked_at: Option<Timestamp>,
+    pub update_checked_at: Option<At>,
     #[orca(
         optional,
         description = "Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering. `None` when the probe failed."
@@ -164,25 +165,78 @@ pub enum MeshMember {
     Discovered(MeshDiscoveryRowDto),
 }
 
-trait LegacyPeerId: Serialize {
+trait LegacyPeerId {
+    type Wire<'a>: Serialize
+    where
+        Self: 'a;
+
     fn legacy_peer_id(&self) -> Option<&str>;
+
+    fn wire(&self) -> Self::Wire<'_>;
 }
 
 impl LegacyPeerId for MeshPeerDto {
+    type Wire<'a> = MeshPeerDto<i64>;
+
     fn legacy_peer_id(&self) -> Option<&str> {
         Some(&self.peer_id)
+    }
+
+    fn wire(&self) -> MeshPeerDto<i64> {
+        MeshPeerDto {
+            peer_id: self.peer_id.clone(),
+            hostname: self.hostname.clone(),
+            addr: self.addr.clone(),
+            port: self.port,
+            last_seen_at: self.last_seen_at.unix_seconds(),
+            trust_wire: self.trust_wire,
+            status: self.status.clone(),
+            routes: self.routes.clone(),
+            local: self.local,
+            reachable: self.reachable,
+            latency_ms: self.latency_ms,
+            probe_error: self.probe_error.clone(),
+            version: self.version.clone(),
+            target: self.target.clone(),
+            frontend: self.frontend.clone(),
+            mode: self.mode.clone(),
+            channel: self.channel.clone(),
+            pinned_to: self.pinned_to.clone(),
+            update_latest: self.update_latest.clone(),
+            update_available: self.update_available,
+            update_checked_at: self.update_checked_at.map(|at| at.unix_seconds()),
+            system: self.system.clone(),
+            pubkey_fp: self.pubkey_fp.clone(),
+            asleep: self.asleep,
+            plugin_tools: self.plugin_tools.clone(),
+        }
     }
 }
 
 impl<T: LegacyPeerId> LegacyPeerId for Box<T> {
+    type Wire<'a>
+        = T::Wire<'a>
+    where
+        T: 'a;
+
     fn legacy_peer_id(&self) -> Option<&str> {
         (**self).legacy_peer_id()
+    }
+
+    fn wire(&self) -> T::Wire<'_> {
+        (**self).wire()
     }
 }
 
 impl LegacyPeerId for MeshDiscoveryRowDto {
+    type Wire<'a> = &'a Self;
+
     fn legacy_peer_id(&self) -> Option<&str> {
         self.peer_id.as_deref()
+    }
+
+    fn wire(&self) -> &Self {
+        self
     }
 }
 
@@ -196,14 +250,14 @@ mod legacy_id {
         S: serde::Serializer,
     {
         #[orca::object(omit_empty, serialize_only, no_schema, verbatim, no_debug)]
-        struct WithLegacyId<'a, T> {
+        struct WithLegacyId<'a, W> {
             peer_id: Option<&'a str>,
             #[orca(flatten)]
-            row: &'a T,
+            row: W,
         }
         WithLegacyId {
             peer_id: row.legacy_peer_id(),
-            row,
+            row: row.wire(),
         }
         .serialize(serializer)
     }
@@ -5838,6 +5892,54 @@ mod rc14_roster_compat_tests {
         assert_eq!(members[1]["peer_id"], DISCOVERED);
         assert!(members[2].get("id").is_none());
         assert!(members[2].get("peer_id").is_none());
+    }
+
+    #[test]
+    fn rc14_decodes_the_current_roster() {
+        let wire = serde_json::to_value(roster()).unwrap();
+        let old: rc14::MeshListOutput = serde_json::from_value(wire).unwrap();
+        let ids: Vec<Option<String>> = old
+            .members
+            .into_iter()
+            .map(|m| match m {
+                rc14::MeshMember::Joined(p) => Some(p.peer_id),
+                rc14::MeshMember::Discovered(d) => d.peer_id,
+                rc14::MeshMember::Handshaking(_) => panic!("roster carries no handshaking rows"),
+            })
+            .collect();
+        assert_eq!(
+            ids,
+            vec![Some(JOINED.to_owned()), Some(DISCOVERED.to_owned()), None]
+        );
+    }
+
+    #[test]
+    fn the_current_build_decodes_an_rc14_roster() {
+        let wire = serde_json::json!({
+            "members": [{
+                "state": "joined",
+                "peer_id": JOINED,
+                "hostname": "harlo",
+                "port": 7777,
+                "last_seen_at": 1_700_000_000,
+                "local_secure": true,
+                "peer_secure": true,
+                "status": "active",
+                "update_checked_secs": 30,
+            }],
+        });
+        let list: MeshListOutput = serde_json::from_value(wire).unwrap();
+        let MeshMember::Joined(peer) = &list.members[0] else {
+            panic!("an rc14 joined row decodes as joined");
+        };
+        assert_eq!(peer.peer_id, JOINED);
+        assert_eq!(peer.last_seen_at, Timestamp::at_unix_seconds(1_700_000_000));
+    }
+
+    #[test]
+    fn the_roster_wire_keeps_last_seen_at_in_unix_seconds() {
+        let wire = serde_json::to_value(roster()).unwrap();
+        assert_eq!(wire["members"][0]["last_seen_at"], 1);
     }
 
     #[test]

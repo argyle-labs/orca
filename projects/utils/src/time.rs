@@ -44,6 +44,12 @@ pub fn now() -> Timestamp {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Timestamp(OffsetDateTime);
 
+impl Default for Timestamp {
+    fn default() -> Self {
+        Self(OffsetDateTime::UNIX_EPOCH)
+    }
+}
+
 impl Timestamp {
     #[must_use]
     pub fn now() -> Self {
@@ -130,6 +136,11 @@ impl Timestamp {
     #[must_use]
     pub fn from_unix_millis(millis: i64) -> Option<Self> {
         Self::from_unix_nanos(i128::from(millis) * 1_000_000)
+    }
+
+    #[must_use]
+    pub fn from_unix_micros(micros: u64) -> Option<Self> {
+        Self::from_unix_nanos(i128::from(micros) * 1_000)
     }
 
     #[must_use]
@@ -490,6 +501,10 @@ mod tests {
         assert!(Timestamp::at_unix_seconds(i64::MAX) > Timestamp::at_unix_seconds(1 << 40));
         assert!(Timestamp::at_unix_seconds(i64::MIN) < Timestamp::at_unix_seconds(-(1 << 40)));
         assert_eq!(Timestamp::at_unix_millis(5_000).unix_seconds(), 5);
+        assert_eq!(
+            Timestamp::from_unix_micros(5_000_000).map(|t| t.unix_seconds()),
+            Some(5)
+        );
         assert!(Timestamp::at_unix_millis(i64::MAX) > Timestamp::at_unix_millis(1 << 50));
     }
 
