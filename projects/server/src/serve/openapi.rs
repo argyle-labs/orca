@@ -53,6 +53,27 @@ pub async fn openapi_handler() -> axum::Json<OpenApiDoc> {
     axum::Json(orca_spec_json())
 }
 
+#[must_use]
+pub fn views_document() -> contract::view::ViewsDocument {
+    tool_registry::views::views(&dispatch::v1::document())
+}
+
+pub fn committed_views() -> serde_json::Result<String> {
+    serde_json::to_string_pretty(&views_document())
+}
+
+pub fn views_json_schema() -> serde_json::Result<String> {
+    serde_json::to_string_pretty(&contract::view::json_schema())
+}
+
+#[orca::route("/v1/views", auth = Session)]
+pub async fn views_handler(
+    auth: Option<axum::Extension<super::middleware::AuthIdentity>>,
+) -> axum::Json<contract::view::ViewsDocument> {
+    let (role, _) = caller_of(auth.as_deref());
+    axum::Json(views_document().for_role(role.unwrap_or_default()))
+}
+
 fn caller_of(auth: Option<&super::middleware::AuthIdentity>) -> (Option<&str>, bool) {
     (
         auth.map(|a| a.role.as_str()),
@@ -125,6 +146,19 @@ pub(super) fn json_body(body: String) -> axum::response::Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn views_cover_every_documented_resource_and_filter_by_role() {
+        let document = views_document();
+        assert_eq!(document.version, contract::view::VIEWS_SCHEMA_VERSION);
+        assert!(!document.views.is_empty());
+        let nav: usize = document.nav.iter().map(|g| g.resources.len()).sum();
+        assert_eq!(nav, document.views.len());
+        let anonymous = document.clone().for_role("");
+        let admin = document.for_role("super-admin");
+        assert!(anonymous.views.len() <= admin.views.len());
+        assert!(anonymous.views.values().all(|v| v.verbs.values().all(|a| contract::roles::satisfies("", &a.role))));
+    }
     use dispatch::tool_roles::{PluginToolPolicy, ToolRole};
     use serde_json::json;
 

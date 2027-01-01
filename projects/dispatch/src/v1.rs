@@ -310,6 +310,7 @@ pub fn document() -> OpenApiDocument {
     document.tags.push(OpenApiTag {
         name: DECLARED_TAG.to_owned(),
         description: None,
+        view: None,
     });
     for entry in crate::routes::entries().filter(|entry| entry.mount.documented()) {
         document

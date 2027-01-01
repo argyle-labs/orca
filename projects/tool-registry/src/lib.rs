@@ -5,6 +5,7 @@ pub mod secret_args;
 pub mod cli;
 pub mod federation;
 pub mod resource;
+pub mod views;
 
 pub use ::contract;
 pub use ::inventory;

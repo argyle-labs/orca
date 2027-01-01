@@ -8,4 +8,5 @@ mod llm_integration;
 mod lmstudio_smoke;
 mod member_session;
 mod openapi_emit;
+mod views_emit;
 mod tools_test;
