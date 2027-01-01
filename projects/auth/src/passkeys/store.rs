@@ -55,10 +55,17 @@ pub enum CeremonyKind {
     SignIn,
 }
 
-#[orca::object(no_schema, eq, verbatim)]
-#[derive(orca::SqlRow)]
-#[sql(table = "webauthn_ceremonies", key = "id")]
+impl db::schema::Column for CeremonyKind {
+    const KIND: db::schema::ColumnKind = db::schema::ColumnKind::Text;
+}
+
+#[orca::object(
+    table = "webauthn_ceremonies",
+    index(name = "webauthn_ceremonies_expiry", columns = ["expires_at"])
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ceremony {
+    #[orca(key)]
     pub id: String,
     pub kind: CeremonyKind,
     pub user_id: String,

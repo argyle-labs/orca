@@ -42,6 +42,7 @@ system-services = { workspace = true }
 backup = { workspace = true }
 system-lifecycle = { workspace = true }
 notifications = { workspace = true, default-features = true }
+scenes = { workspace = true }
 files = { workspace = true }
 orca-inventory = { workspace = true }
 db = { workspace = true, default-features = true }

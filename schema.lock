@@ -78,3 +78,125 @@ unique = true
 [[table.models.triggers]]
 name = "models_uuidv7_autofill"
 sql = "CREATE TRIGGER models_uuidv7_autofill AFTER INSERT ON models WHEN NEW.uuidv7 IS NULL BEGIN UPDATE models SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
+[table.scenes]
+indexes = []
+triggers = []
+
+[[table.scenes.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.scenes.columns]]
+name = "name"
+type = "text"
+nullable = false
+constraint = "unique"
+
+[[table.scenes.columns]]
+name = "area_id"
+type = "text"
+nullable = false
+constraint = "index"
+
+[[table.scenes.columns]]
+name = "brightness"
+type = "integer"
+nullable = false
+default = "100"
+
+[[table.scenes.columns]]
+name = "color_temp"
+type = "integer"
+nullable = true
+
+[[table.scenes.columns]]
+name = "active"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.scenes.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+
+[table.user_recovery_codes]
+triggers = []
+
+[[table.user_recovery_codes.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.user_recovery_codes.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+
+[[table.user_recovery_codes.columns]]
+name = "code_hash"
+type = "text"
+nullable = false
+
+[[table.user_recovery_codes.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+
+[[table.user_recovery_codes.indexes]]
+name = "user_recovery_codes_user"
+columns = ["user_id"]
+unique = false
+
+[table.webauthn_ceremonies]
+triggers = []
+
+[[table.webauthn_ceremonies.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.webauthn_ceremonies.columns]]
+name = "kind"
+type = "text"
+nullable = false
+
+[[table.webauthn_ceremonies.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+
+[[table.webauthn_ceremonies.columns]]
+name = "challenge"
+type = "text"
+nullable = false
+
+[[table.webauthn_ceremonies.columns]]
+name = "rp_id"
+type = "text"
+nullable = false
+
+[[table.webauthn_ceremonies.columns]]
+name = "origins"
+type = "text"
+nullable = false
+
+[[table.webauthn_ceremonies.columns]]
+name = "name"
+type = "text"
+nullable = false
+
+[[table.webauthn_ceremonies.columns]]
+name = "expires_at"
+type = "integer"
+nullable = false
+
+[[table.webauthn_ceremonies.indexes]]
+name = "webauthn_ceremonies_expiry"
+columns = ["expires_at"]
+unique = false

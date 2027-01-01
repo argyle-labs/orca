@@ -184,6 +184,7 @@ media = { path = "projects/media", package = "orca-media", default-features = fa
 model = { path = "projects/model", package = "orca-model" }
 namespace = { path = "projects/namespace", package = "orca-namespace" }
 notifications = { path = "projects/notifications", package = "orca-notifications", default-features = false }
+scenes = { path = "projects/scenes", package = "orca-scenes" }
 openapi = { path = "projects/openapi", package = "orca-openapi" }
 orca-inventory = { path = "projects/orca-inventory", package = "orca-inventory" }
 plugin-abi = { path = "projects/plugin-abi", package = "orca-plugin-abi" }
@@ -243,6 +244,7 @@ members = [
     "projects/mcp",
     "projects/namespace",
     "projects/notifications",
+    "projects/scenes",
     "projects/storage",
     "projects/media",
     "projects/acquisition",
@@ -305,6 +307,7 @@ default-members = [
     "projects/mcp",
     "projects/namespace",
     "projects/notifications",
+    "projects/scenes",
     "projects/storage",
     "projects/media",
     "projects/service",

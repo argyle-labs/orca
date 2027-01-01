@@ -11,9 +11,13 @@ const COUNT: usize = 10;
 const HALF: usize = 5;
 const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-#[derive(Debug, Clone, orca::SqlRow)]
-#[sql(table = "user_recovery_codes", key = "id")]
+#[orca::object(
+    table = "user_recovery_codes",
+    index(name = "user_recovery_codes_user", columns = ["user_id"])
+)]
+#[derive(Debug, Clone)]
 pub struct RecoveryCodeRow {
+    #[orca(key)]
     pub id: String,
     pub user_id: String,
     pub code_hash: String,
@@ -180,5 +184,10 @@ mod tests {
             assert!(!redeem(&user_id, &codes[1]).unwrap());
             assert!(redeem(&user_id, &fresh[1]).unwrap());
         });
+    }
+
+    #[test]
+    fn schema_lock_matches_the_declared_tables() {
+        db::schema::check_drift(include_str!("../../../schema.lock")).unwrap();
     }
 }

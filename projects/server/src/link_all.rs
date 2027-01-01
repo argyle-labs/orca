@@ -33,6 +33,7 @@ use ::plugin_proto as _;
 use ::plugin_toolkit as _;
 use ::replicate as _;
 use ::rollout as _;
+use ::scenes as _;
 use ::secrets as _;
 use ::service as _;
 use ::spec as _;

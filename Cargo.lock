@@ -3922,6 +3922,7 @@ dependencies = [
  "orca-plugin-toolkit",
  "orca-plugins",
  "orca-rollout",
+ "orca-scenes",
  "orca-server",
  "orca-spec",
  "orca-system",
@@ -4447,6 +4448,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "orca-scenes"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "orca",
+ "orca-contract",
+ "orca-db",
+ "orca-utils",
+ "orca-workspace-hack",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "orca-scrub"
 version = "0.0.0"
 dependencies = [
@@ -4531,6 +4547,7 @@ dependencies = [
  "orca-plugin-toolkit",
  "orca-replicate",
  "orca-rollout",
+ "orca-scenes",
  "orca-scrub",
  "orca-secrets",
  "orca-service",

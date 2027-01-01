@@ -18,6 +18,7 @@ use orca_server as _;
 use plugin_toolkit as _;
 use plugins as _;
 use rollout as _;
+use scenes as _;
 use serde as _;
 use spec as _;
 use system as _;
