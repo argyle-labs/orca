@@ -399,7 +399,9 @@ impl TableSpec {
             && let Some(column) = self.expires
         {
             (
-                format!("DELETE FROM {table} WHERE {column} < ?1"),
+                format!(
+                    "DELETE FROM {table} WHERE CASE typeof({column}) WHEN 'text' THEN unixepoch({column}) ELSE {column} END < ?1"
+                ),
                 vec![before.into()],
             )
         } else if matches!(op, RowOp::PruneTombstones { .. })
@@ -628,6 +630,14 @@ impl DeclaredColumn {
     }
 }
 
+fn not_ahead_of_the_clock(before: i64) -> Result<()> {
+    anyhow::ensure!(
+        before <= utils::time::now_secs_since_epoch(),
+        "a prune before {before} is ahead of the leader's clock"
+    );
+    Ok(())
+}
+
 impl ConsistentTables {
     pub fn validate(&self, conn: &Connection, op: &TableOp) -> Result<()> {
         let (table, spec) = self
@@ -679,16 +689,16 @@ impl ConsistentTables {
             }
             RowOp::Delete { key: at } | RowOp::SealedDelete { key: at, .. } => key(at),
             RowOp::Import { rows } => rows.iter().try_for_each(|cells| row(cells)),
-            RowOp::PruneExpired { .. } => {
+            RowOp::PruneExpired { before } => {
                 anyhow::ensure!(spec.expires.is_some(), "`{table}` rows never expire");
-                Ok(())
+                not_ahead_of_the_clock(*before)
             }
-            RowOp::PruneTombstones { .. } => {
+            RowOp::PruneTombstones { before } => {
                 anyhow::ensure!(
                     spec.delete == DeletePolicy::SealedTombstone,
                     "`{table}` keeps no tombstones"
                 );
-                Ok(())
+                not_ahead_of_the_clock(*before)
             }
         }
     }
@@ -962,12 +972,26 @@ pub fn leads() -> bool {
     CONSENSUS.get().is_some_and(|consensus| consensus.leads())
 }
 
+pub fn prune_expired(before: i64) -> Result<Vec<WriteOutcome>> {
+    prune_each(
+        |table| table.expires.is_some(),
+        RowOp::PruneExpired { before },
+    )
+}
+
 pub fn prune_tombstones(before: i64) -> Result<Vec<WriteOutcome>> {
+    prune_each(
+        |table| table.delete == DeletePolicy::SealedTombstone,
+        RowOp::PruneTombstones { before },
+    )
+}
+
+fn prune_each(keeps: fn(&ConsistentTable) -> bool, op: RowOp) -> Result<Vec<WriteOutcome>> {
     let ops: Vec<TableOp> = ::inventory::iter::<ConsistentTable>()
-        .filter(|table| table.delete == DeletePolicy::SealedTombstone)
+        .filter(|table| keeps(table))
         .map(|table| TableOp {
             table: table.table.to_owned(),
-            op: RowOp::PruneTombstones { before },
+            op: op.clone(),
         })
         .collect();
     if ops.is_empty() {

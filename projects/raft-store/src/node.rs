@@ -845,6 +845,41 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_forged_future_prune_from_a_peer_or_follower_is_refused() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (voter, learner) = voter_and_learner(root.path()).await?;
+        let mut forged = probe_command(1, RowOp::PruneTombstones { before: i64::MAX });
+        let peer = Caller::Peer(system(2));
+        for via in [system(1), system(2)] {
+            forged.request.via = crate::store::node_id(&via);
+            let refused = voter
+                .handler
+                .handle(
+                    &peer,
+                    RaftRequest::AtLeader(LeaderOp::Write(forged.clone())),
+                )
+                .await;
+            assert!(
+                matches!(&refused, RaftResponse::Failed(error) if error.contains("not owned") || error.contains("only the leader")),
+                "{refused:?}"
+            );
+        }
+        let forwarded = learner
+            .client()
+            .write(TableOp {
+                table: "probe_entries".to_owned(),
+                op: RowOp::PruneExpired { before: i64::MAX },
+            })
+            .await
+            .err()
+            .map(|error| format!("{error:#}"))
+            .unwrap_or_default();
+        assert!(forwarded.contains("only the leader"), "{forwarded}");
+        learner.shutdown().await?;
+        voter.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_totp_step_claimed_once_is_refused_when_claimed_again_via_another_node()
     -> anyhow::Result<()> {
         use crate::types::Written;

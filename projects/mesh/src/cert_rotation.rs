@@ -160,8 +160,8 @@ fn sync_revocations(pki_d: &std::path::Path) -> Result<()> {
 }
 
 fn prune_as_leader(conn: &rusqlite::Connection, pki_d: &std::path::Path) {
-    if let Err(e) = pdb::prune_revocations(now_secs()) {
-        tracing::debug!("[mesh] expired revocations not pruned: {e:#}");
+    if let Err(e) = db::consistent::prune_expired(now_secs()) {
+        tracing::debug!("[mesh] expired rows not pruned: {e:#}");
     }
     let offline = crate::trust_registry::max_offline(conn, pki_d).days();
     if let Err(e) =

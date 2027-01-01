@@ -6,7 +6,7 @@ use db::consistent::{Consistent, WriteOutcome};
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, tier = "consistent", table = "sessions", mutable = "last_used_at,expires_at,revoked_at,sealed_by,sealed_at,seal", verify = session_sealed, delete = "append_only", node_only_read = true)
+    replicate(crate = ::orca, tier = "consistent", table = "sessions", mutable = "last_used_at,expires_at,revoked_at,sealed_by,sealed_at,seal", verify = session_sealed, delete = "append_only", expires = "expires_at", node_only_read = true)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "sessions", key = "id")]
@@ -274,6 +274,30 @@ mod tests {
                 })
                 .unwrap();
             test("u1");
+        });
+    }
+
+    #[test]
+    fn pruning_removes_only_expired_sessions() {
+        in_db(|uid| {
+            insert(
+                "old",
+                uid,
+                "2026-05-15T00:00:00Z",
+                "2026-05-15T01:00:00.000Z",
+            )
+            .unwrap();
+            insert(
+                "live",
+                uid,
+                "2026-05-15T00:00:00Z",
+                "2099-01-01T00:00:00.000Z",
+            )
+            .unwrap();
+            let now = utils::time::now_secs_since_epoch();
+            db::consistent::prune_expired(now).unwrap();
+            assert!(find_active("old").unwrap().is_none());
+            assert!(find_active("live").unwrap().is_some());
         });
     }
 

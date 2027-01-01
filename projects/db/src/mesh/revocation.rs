@@ -226,6 +226,19 @@ mod tests {
     }
 
     #[test]
+    fn the_leader_refuses_a_prune_ahead_of_its_clock() {
+        let conn = crate::testing::test_conn().unwrap();
+        let tables = crate::consistent::ConsistentTables::registered();
+        let prune = |before: i64| crate::consistent::TableOp {
+            table: "mesh_revocations".to_owned(),
+            op: crate::consistent::RowOp::PruneExpired { before },
+        };
+        let now = utils::time::now_secs_since_epoch();
+        assert!(tables.validate(&conn, &prune(now - 1)).is_ok());
+        assert!(tables.validate(&conn, &prune(now + 3_600)).is_err());
+    }
+
+    #[test]
     fn a_revocation_without_a_ca_signature_is_refused_at_apply() {
         in_db(|conn| {
             assert!(insert_revocation(&entry("r", 100)).is_err());

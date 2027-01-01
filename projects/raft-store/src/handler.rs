@@ -28,6 +28,15 @@ const MAX_COMMAND_BYTES: usize = 8 << 20;
 const WRITE_BURST: u64 = 2_000;
 const WRITERS_TRACKED: usize = 1_024;
 
+fn proposes_a_prune(command: &StoreCommand) -> bool {
+    command.ops.iter().any(|op| {
+        matches!(
+            op.op,
+            RowOp::PruneExpired { .. } | RowOp::PruneTombstones { .. }
+        )
+    })
+}
+
 fn within_caps(command: &StoreCommand) -> anyhow::Result<()> {
     anyhow::ensure!(
         command.ops.len() <= MAX_OPS,
@@ -348,6 +357,11 @@ impl RaftHandler {
         })
     }
 
+    fn proposed_here(&self, command: &StoreCommand) -> bool {
+        command.request.via == crate::store::node_id(&self.system)
+            && command.request.owner == Self::owner_of(&Caller::Node)
+    }
+
     fn owner_of(caller: &Caller) -> u64 {
         match caller {
             Caller::Node => 0,
@@ -428,6 +442,9 @@ impl RaftHandler {
         Ok(match op {
             LeaderOp::Write(command) => {
                 within_caps(&command).map_err(|error| Refused::invalid(&error))?;
+                if proposes_a_prune(&command) && !self.proposed_here(&command) {
+                    return Err(Refused("only the leader may propose a prune".to_owned()).into());
+                }
                 self.writes
                     .admit((command.request.via, command.request.owner))?;
                 self.state

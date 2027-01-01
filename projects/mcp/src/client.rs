@@ -236,6 +236,12 @@ impl McpClient {
     }
 
     async fn connect_stdio(cfg: &McpServerConfig, launch: &Launch) -> Result<Self> {
+        let mut client = Self::spawn_stdio(cfg, launch)?;
+        client.handshake().await?;
+        Ok(client)
+    }
+
+    fn spawn_stdio(cfg: &McpServerConfig, launch: &Launch) -> Result<Self> {
         let resolved = resolve_command(&cfg.command, launch);
         let mut cmd = tokio::process::Command::from(utils::command::new(&resolved));
         cmd.args(&cfg.args)
@@ -265,7 +271,7 @@ impl McpClient {
                 .context("MCP child process missing stdout pipe")?,
         );
 
-        let mut client = Self {
+        Ok(Self {
             transport: Transport::Stdio {
                 stdin: Mutex::new(stdin),
                 stdout: Mutex::new(stdout),
@@ -274,10 +280,7 @@ impl McpClient {
             request_lock: Mutex::new(()),
             next_id: Mutex::new(0),
             tools: vec![],
-        };
-
-        client.handshake().await?;
-        Ok(client)
+        })
     }
 
     async fn connect_sse(cfg: &McpServerConfig) -> Result<Self> {
@@ -1307,25 +1310,14 @@ def handshake(msg, mid, method):
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_times_out_when_server_silent() {
-        let body = HANDSHAKE_PREAMBLE.to_owned()
-            + r#"
-for line in sys.stdin:
-    line = line.strip()
-    if not line:
-        continue
-    msg = json.loads(line)
-    mid = msg.get("id")
-    method = msg.get("method")
-    if mid is None:
-        continue
-    if handshake(msg, mid, method):
-        continue
-    # Any other request: read but never respond.
-"#;
-        let script = write_script(&body);
-        let client = McpClient::connect(&cfg_for(&script), &Launch::default())
-            .await
-            .expect("connect");
+        let silent = McpServerConfig {
+            command: "sh".to_owned(),
+            args: vec!["-c".to_owned(), "cat > /dev/null".to_owned()],
+            env: HashMap::new(),
+            token: None,
+            fallback_urls: vec![],
+        };
+        let client = McpClient::spawn_stdio(&silent, &Launch::default()).expect("spawn");
         let err = client
             .request_timeout("tools/call", json!({ "name": "x", "arguments": {} }), 1)
             .await
@@ -1335,7 +1327,6 @@ for line in sys.stdin:
             "unexpected error: {err}"
         );
         drop(client);
-        drop(std::fs::remove_file(&script));
     }
 
     #[cfg(unix)]
