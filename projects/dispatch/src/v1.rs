@@ -10,6 +10,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{MethodRouter, on};
 use contract::ToolCtx;
 use contract::resource::Method;
+use contract::transport::{CallerTransport, ReplyHeaders};
 use schemars::Schema;
 use tool_registry::resource::{
     ERROR_COMPONENT, FrameSink, OpenApiDocument, OpenApiOperation, OpenApiResponse, OpenApiTag,
@@ -95,6 +96,9 @@ struct V1Request {
     caller: Option<Extension<contract::CallerIdentity>>,
     in_person: Option<Extension<contract::InPersonSession>>,
     unbound: Option<Extension<UnboundCaller>>,
+    peer: Option<Extension<axum::extract::ConnectInfo<std::net::SocketAddr>>>,
+    tls: Option<Extension<contract::transport::TlsTransport>>,
+    session: Option<Extension<contract::transport::CallerSession>>,
     headers: HeaderMap,
     query: Query<Vec<(String, String)>>,
 }
@@ -128,7 +132,18 @@ fn error_reply(err: &anyhow::Error, ctx: &ToolCtx) -> Response {
     json_reply(status, serde_json::to_vec(&body).unwrap_or_default())
 }
 
-fn request_ctx(state: &V1State, request: V1Request) -> (ToolCtx, Vec<(String, String)>) {
+fn forwarded_for(headers: &HeaderMap) -> Vec<String> {
+    headers
+        .get_all("x-forwarded-for")
+        .iter()
+        .filter_map(|v| v.to_str().ok().map(str::to_owned))
+        .collect()
+}
+
+fn request_ctx(
+    state: &V1State,
+    request: V1Request,
+) -> (ToolCtx, Vec<(String, String)>, ReplyHeaders) {
     let correlation_id = request
         .headers
         .get("x-correlation-id")
@@ -136,7 +151,7 @@ fn request_ctx(state: &V1State, request: V1Request) -> (ToolCtx, Vec<(String, St
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(String::from);
-    let ctx = http_caller_ctx(
+    let mut ctx = http_caller_ctx(
         &state.ctx,
         HttpCaller {
             caller: request.caller.map(|Extension(c)| c),
@@ -145,8 +160,33 @@ fn request_ctx(state: &V1State, request: V1Request) -> (ToolCtx, Vec<(String, St
             correlation_id,
         },
     );
+    let session_id = request.session.map(|Extension(s)| s.0);
+    if let Some(session_id) = &session_id {
+        let fresh = contract::transport::fresh_factors(session_id);
+        ctx.set_step_up(fresh.step_up);
+        ctx.set_second_factor(fresh.second_factor);
+    }
+    if let Some(Extension(axum::extract::ConnectInfo(peer))) = request.peer {
+        ctx.register_service(CallerTransport {
+            peer,
+            tls: request.tls.is_some(),
+            forwarded_for: forwarded_for(&request.headers),
+            session_id,
+        });
+    }
+    let reply = ReplyHeaders::default();
+    ctx.register_service(reply.clone());
     let Query(query) = request.query;
-    (ctx, query)
+    (ctx, query, reply)
+}
+
+fn with_reply_headers(mut reply: Response, headers: &ReplyHeaders) -> Response {
+    for (name, value) in headers.take() {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            reply.headers_mut().append(name, value);
+        }
+    }
+    reply
 }
 
 async fn serve(
@@ -156,16 +196,17 @@ async fn serve(
     request: V1Request,
     body: Bytes,
 ) -> Response {
-    let (ctx, query) = request_ctx(&state, request);
+    let (ctx, query, headers) = request_ctx(&state, request);
     let call = RestRequest {
         id,
         query,
         body: body.to_vec(),
     };
-    let mut reply = match (route.call)(call, &ctx, &crate::DISPATCHER).await {
+    let reply = match (route.call)(call, &ctx, &crate::DISPATCHER).await {
         Ok(out) => json_reply(StatusCode::OK, out),
         Err(e) => error_reply(&e, &ctx),
     };
+    let mut reply = with_reply_headers(reply, &headers);
     if route.sensitive {
         reply.headers_mut().insert(
             header::CACHE_CONTROL,
@@ -205,7 +246,7 @@ async fn serve_or_watch(
         return serve(route, state, None, v1, body).await;
     }
     let headers = v1.headers.clone();
-    let (ctx, mut query) = request_ctx(&state, v1);
+    let (ctx, mut query, _) = request_ctx(&state, v1);
     query.retain(|(key, _)| key != WATCH_FIELD);
     let request = RestRequest {
         id: None,

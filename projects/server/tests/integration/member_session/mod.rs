@@ -27,13 +27,13 @@ pub(crate) async fn mint_member_session_cookie(env: &IsolatedEnv) -> anyhow::Res
     let peer: SocketAddr = "127.0.0.1:9999".parse()?;
     let req = Request::builder()
         .method("POST")
-        .uri("/api/auth/web/signin")
+        .uri("/v1/sessions")
         .header(
             axum::http::header::CONTENT_TYPE,
             utils::mime::ContentType::Json.as_str(),
         )
         .body(Body::from(serde_json::to_vec(
-            &serde_json::json!({"username": username, "password": password}),
+            &serde_json::json!({"kind": "web", "username": username, "password": password}),
         )?))?;
     let mut req = req;
     req.extensions_mut().insert(ConnectInfo(peer));

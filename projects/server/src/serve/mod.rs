@@ -602,11 +602,6 @@ fn rest_server_config(pki_dir: &std::path::Path) -> Result<rustls::ServerConfig>
 }
 
 #[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
-struct BootstrapStatus {
-    available: bool,
-}
-
-#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct Health {
     ok: bool,
 }
@@ -709,18 +704,6 @@ async fn mcp_jsonrpc_handler(
     )
 }
 
-#[orca::route("/api/auth/bootstrap", auth = Public)]
-async fn bootstrap_status_handler(
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<SocketAddr>,
-) -> axum::Json<BootstrapStatus> {
-    let loopback = peer.ip().is_loopback();
-    let no_tokens =
-        db::open_default().is_ok_and(|conn| auth::api_tokens::count(&conn).is_ok_and(|n| n == 0));
-    axum::Json(BootstrapStatus {
-        available: loopback && no_tokens,
-    })
-}
-
 #[orca::route("/docs", auth = Public)]
 async fn docs_handler() -> axum::response::Response {
     render_scalar("/docs.json", "API Reference")
@@ -755,7 +738,7 @@ const DOCS_AUTH_JS: &str = r"    (function () {
       };
       const checkMe = async () => {
         try {
-          const r = await fetch('/api/auth/web/me', {
+          const r = await fetch('/v1/sessions/current', {
             credentials: 'include',
             headers: { 'Accept': 'application/json' },
           });
@@ -778,11 +761,11 @@ const DOCS_AUTH_JS: &str = r"    (function () {
         if (!username || !password) { setStatus('need username + password', 'err'); return; }
         setStatus('signing in…');
         try {
-          const r = await fetch('/api/auth/web/signin', {
+          const r = await fetch('/v1/sessions', {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ username, password }),
+            body: JSON.stringify({ kind: 'web', username, password }),
           });
           if (r.ok) {
             location.reload();
@@ -794,7 +777,7 @@ const DOCS_AUTH_JS: &str = r"    (function () {
       });
       document.getElementById('orca-signout').addEventListener('click', async () => {
         try {
-          await fetch('/api/auth/web/signout', { method: 'POST', credentials: 'include' });
+          await fetch('/v1/sessions/current', { method: 'DELETE', credentials: 'include' });
         } catch (_e) {}
         location.reload();
       });
@@ -1838,7 +1821,6 @@ const EXPECTED_ROUTES: &[(&str, HttpMethod)] = &[
     ("/api/mcp", HttpMethod::Post),
     ("/docs", HttpMethod::Get),
     ("/docs/auth.js", HttpMethod::Get),
-    ("/api/auth/bootstrap", HttpMethod::Get),
     ("/api/hooks/config-source", HttpMethod::Post),
     ("/storybook", HttpMethod::Any),
     ("/storybook/{*path}", HttpMethod::Any),
@@ -1961,9 +1943,6 @@ fn assemble_router(
     };
     Ok(api
         .layer(axum::extract::DefaultBodyLimit::max(4 * 1024 * 1024))
-        .layer(axum::Extension(Arc::new(
-            auth::throttle::InviteThrottle::default(),
-        )))
         .layer(axum::middleware::from_fn(middleware::require_tool_role))
         .layer(axum::middleware::from_fn(middleware::require_auth))
         .layer(axum::middleware::from_fn(middleware::log_requests))
@@ -2159,14 +2138,6 @@ mod tests {
         assert_eq!(json, r#"{"ok":true}"#);
     }
 
-    #[test]
-    fn bootstrap_status_serializes_available_flag() {
-        let yes = serde_json::to_string(&BootstrapStatus { available: true }).unwrap();
-        let no = serde_json::to_string(&BootstrapStatus { available: false }).unwrap();
-        assert_eq!(yes, r#"{"available":true}"#);
-        assert_eq!(no, r#"{"available":false}"#);
-    }
-
     #[tokio::test]
     async fn ping_handler_returns_ok_true_json() {
         let axum::Json(health) = ping_handler().await;
@@ -2216,7 +2187,7 @@ mod tests {
             .await
             .unwrap();
         let js = String::from_utf8(bytes.to_vec()).unwrap();
-        assert!(js.contains("/api/auth/web/signin"));
+        assert!(js.contains("/v1/sessions"));
         assert!(!js.contains("{{"));
     }
 

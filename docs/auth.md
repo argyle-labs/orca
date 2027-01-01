@@ -1,8 +1,8 @@
 # Authentication
 
 How callers prove who they are to an orca daemon. Authorization (roles) is
-enforced only in core, by `require_auth` and `require_tool_role` in
-`projects/server/src/serve/middleware.rs`.
+enforced only in core: `require_auth` in
+`projects/server/src/serve/middleware.rs` and each resource's declared roles.
 
 ## Credentials
 
@@ -20,39 +20,69 @@ or by 12 hours for a session flagged `insecure`.
 Client sessions count as in-person, like browser sessions: both come from a
 person signing in with their password.
 
-Each client gets its own session row. Signing out (`POST
-/api/auth/web/signout`, with the cookie or the Bearer session) revokes only
-that row. The CLI's session lives in `$ORCA_HOME/session` and is written only
-by a browser sign-in from loopback; client sign-ins never write or revoke it.
+Each client gets its own session row. Signing out (`DELETE
+/v1/sessions/current`, with the cookie or the Bearer session) revokes only
+that row and clears the cookie. The CLI's session lives in
+`$ORCA_HOME/session`; a `host` sign-in writes it, and so does a `web` sign-in
+from loopback.
 
-## Native client login
+Every request and reply shape is in the generated reference, [`api/`](api/).
 
-A native app signs in with username and password through the existing login
-endpoint and receives a session bound to the app.
+## Signing in
 
-```
-POST /api/auth/web/signin
-{"username": "...", "password": "...", "client": "Keelhaven"}
+Every sign-in is `POST /v1/sessions`, chosen by `kind`:
 
-200 {"session_token": "...", "token_type": "Bearer", "expires_at": "...",
-     "client": "Keelhaven", "client_verified": false,
-     "client_label": "Keelhaven (unverified)", "insecure": false,
-     "user_id": "...", "username": "...", "role": "..."}
-```
+| `kind` | Takes | Returns |
+| --- | --- | --- |
+| `web` | `username`, `password` | the session; sets the `orca_session` cookie |
+| `client` | `username`, `password`, `client` | the session with its Bearer `token`; no cookie |
+| `native` | `username`, `password` and the PKCE request | the `redirect` with a one-time code |
+| `code` | `code`, `codeVerifier`, `redirectUri` | the session with its Bearer `token` |
+| `host` | `username`, `password` | the session; writes `$ORCA_HOME/session`. Loopback only, unless `auth.local_login_enabled=false` |
 
-* `client` is 1-64 characters of `[A-Za-z0-9._-]` and is recorded on the
-  session row. It is informational: anyone can send any name. A name that
-  came through the code + PKCE hand-off is `client_verified`; any other shows
-  as `<name> (unverified)`. No cookie is set.
+`GET /v1/sessions/current` reads the caller's session. `PATCH
+/v1/sessions/current` sets the active `profile`.
+
+* The cookie is `HttpOnly; SameSite=Lax; Path=/`. It lives 30 days, or 12
+  hours for a session flagged `insecure`.
+* `client` is 1-64 characters of `[A-Za-z0-9._-]` and is informational. A
+  name that came through the code + PKCE hand-off is `clientVerified`.
 * Failed attempts are throttled per address, per username and per pair (8 in
-  15 minutes). A throttled attempt gets `429` with `Retry-After`.
+  15 minutes). A throttled attempt gets `429` with `Retry-After` and the
+  `rate_limited` error code.
 * https and loopback are always accepted. Over plain http from any other
   address, sign-in is refused (`403`) unless the request carries
-  `"insecure_ok": true` or an admin has set `auth.insecure_login_enabled=true`.
-  A client sends `insecure_ok` only after the person acknowledges a warning
-  that the password and session cross the network unencrypted.
-* A session minted over plain http is flagged `insecure` and lives 12 hours
-  (cookie `Max-Age` included) instead of 30 days.
+  `"insecureOk": true` or an admin has set `auth.insecure_login_enabled=true`.
+  A session minted over plain http is flagged `insecure`.
+* The client address is the peer, or the `X-Forwarded-For` hop a proxy in
+  `settings.trustedProxies` reports.
+
+## Signing up
+
+`POST /v1/users` with no signed-in caller signs up and sets the session
+cookie:
+
+* While no user exists, it makes the first user, a `super-admin`.
+* With `invite`, it redeems the invite; the reply carries `provisioning`.
+  Unusable invites all get the same `403`, and failures are throttled per
+  address.
+* Otherwise it needs `auth.public_signup_enabled`, and makes a `member`.
+
+`GET /v1/signup` (with `?invite=` to check one) says whether sign-up is open.
+
+## Step-up and second factor
+
+`POST /v1/sessions/current/step_up` re-proves the password;
+`POST /v1/sessions/current/second_factor` proves a TOTP code.
+
+A user manages their own TOTP with `POST /v1/users/{id}/second_factor`
+after a step-up: `enroll` returns the `otpauth://` URI once (HMAC-SHA256, 6
+digits, 30 seconds), `confirm` finishes it with a code, and `delete` removes
+it with a code. A code is accepted one step either side of now, and never
+twice. Each stays fresh on that session for 5 minutes. A
+sub-resource declared `step_up(...)` or `second_factor(...)` refuses with
+`403` without it; `users/{id}/credentials` needs both.
+`POST /v1/sessions/current/password` changes the password.
 
 ## Browser hand-off (code + PKCE)
 
@@ -64,49 +94,31 @@ GET /signin?client=native&code_challenge=<S256>&code_challenge_method=S256&state
 ```
 
 * Parameters that fail the checks below answer `400` and redirect nowhere.
-* A browser already signed in (session cookie) gets a confirmation page,
-  "Sign in to <client> as <user>?", naming the client and `redirect_uri`. This
-  GET never issues a code. Its Allow and Deny buttons post the parameters and
-  a CSRF token, bound to the session and to every parameter, to `POST /signin`.
-  That POST must carry `Sec-Fetch-Site: same-origin` or `none` and a session.
-  Allow answers `303` to `redirect_uri?code=<code>&state=<state>`; Deny
-  answers `303` to `redirect_uri?error=access_denied&state=<state>`. A missing
-  or wrong token is refused with `403`.
-* Otherwise the sign-in page is served. It posts the credentials with those
-  parameters and follows the `redirect` it gets back:
-
-```
-POST /api/auth/web/signin
-{"username": "...", "password": "...",
- "native": {"redirect_uri": "keelhaven://signin", "state": "...",
-            "code_challenge": "...", "code_challenge_method": "S256"}}
-
-200 {..., "redirect": "keelhaven://signin?code=<code>&state=<state>"}
-```
-
+* A browser already signed in gets a confirmation page, "Sign in to <client>
+  as <user>?". This GET never issues a code. Its Allow and Deny buttons post
+  the parameters and a CSRF token, bound to the session and to every
+  parameter, to `POST /signin`. That POST must carry `Sec-Fetch-Site:
+  same-origin` or `none` and a session. Allow answers `303` to
+  `redirect_uri?code=<code>&state=<state>`; Deny answers `303` to
+  `redirect_uri?error=access_denied&state=<state>`. A missing or wrong token
+  is refused with `403`.
+* Otherwise the sign-in page signs in with `kind: native` and follows the
+  `redirect` it gets back.
 * `redirect_uri` must match the allowlist exactly. The default is
-  `keelhaven://signin`; set `auth.native_redirect_uris` to a comma-separated
-  list to change it. The client name defaults to `Keelhaven` for the default
-  URI, otherwise to the URI's scheme, unless `native.client` names one.
+  `keelhaven://signin`; set `auth.native_redirect_uris` to change it. It may
+  never use the `http`, `https`, `javascript` or `data` schemes.
 * `state` is 1-256 URL-unreserved characters; `code_challenge` is the
   43-character base64url S256 digest. Only `S256` is accepted.
-* `redirect_uri` may never use the `http`, `https`, `javascript` or `data`
-  schemes, even when listed.
-* No browser session is created. The code is valid for 60 seconds and once;
-  one user holds at most 5 pending codes.
-* The token exchange takes `insecure_ok` the same way. The session is
+* The code is valid for 60 seconds and once; one user holds at most 5 pending
+  codes. The client redeems it with `kind: code`. A wrong verifier burns the
+  code, and failed exchanges are throttled per address. The session is
   `insecure` if either the sign-in or the exchange crossed plain http.
 
-The client then exchanges the code:
+## Certificates
 
-```
-POST /api/auth/native/token
-{"code": "...", "code_verifier": "...", "redirect_uri": "keelhaven://signin"}
-
-200 the same body as a native client login
-```
-
-A wrong verifier burns the code. Failed exchanges are throttled per address.
+`GET /v1/certs` lists the CA and the plugin certificates in this host's PKI
+directory (admin). `POST /v1/certs` with `kind: ca` initializes the CA, and
+with `kind: plugin` and `pluginId` issues a plugin certificate (super-admin).
 
 ## Discovery
 

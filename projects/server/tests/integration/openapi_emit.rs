@@ -9,7 +9,6 @@ mod openapi_emit_tests {
     const REGENERATE: &str = "orca openapi emit > openapi.json";
     const METHODS: &[&str] = &["get", "post", "put", "patch", "delete"];
     const NON_RESOURCE_ROUTES: &[&str] = &[
-        "/api/auth/bootstrap",
         "/api/health",
         "/api/hooks/config-source",
         "/api/mcp",

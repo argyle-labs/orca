@@ -40,30 +40,30 @@ async fn mcp_catalog_has_version_and_tools() -> anyhow::Result<()> {
 }
 
 #[tokio::test]
-async fn bootstrap_status_available_on_loopback_with_no_tokens() {
-    let env = with_isolated_env().unwrap();
-    let (status, body) = oneshot_json(
-        env.router().unwrap(),
-        "GET",
-        "/api/auth/bootstrap",
-        None,
-        None,
-    )
-    .await
-    .unwrap();
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["available"], serde_json::json!(true));
-    drop(env);
-}
-
-#[tokio::test]
-async fn bootstrap_status_unavailable_once_a_token_exists() -> anyhow::Result<()> {
+async fn signup_is_open_to_the_first_user_who_becomes_super_admin() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
-    let _tok = common::mint_admin_token(&env)?;
-    let (status, body) =
-        oneshot_json(env.router()?, "GET", "/api/auth/bootstrap", None, None).await?;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(body["available"], serde_json::json!(false));
+    let router = env.router()?;
+    let (status, body) = oneshot_json(router.clone(), "GET", "/v1/signup", None, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reason"], "first_user", "{body}");
+    let (status, body) = oneshot_json(
+        router.clone(),
+        "POST",
+        "/v1/users",
+        None,
+        Some(serde_json::json!({
+            "role": "super-admin",
+            "username": "root",
+            "password": "correct horse battery",
+        })),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let (status, body) = oneshot_json(router.clone(), "GET", "/v1/signup", None, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reason"], "closed", "{body}");
+    let (status, _) = oneshot_json(router, "GET", "/v1/users", None, None).await?;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     drop(env);
     Ok(())
 }
@@ -134,8 +134,8 @@ async fn prefix_confusion_paths_are_not_public() -> anyhow::Result<()> {
         "/api/healthX",
         "/api/health/x",
         "/api/health/../v1/users.list",
-        "/api/auth/web/signinX",
-        "/api/auth/bootstrap/x",
+        "/v1/sessionsX",
+        "/v1/signup/x",
         "/docs.jsonX",
         "/docsX",
         "/docs.json/x",
@@ -186,7 +186,7 @@ async fn docs_auth_script_is_served() {
         .await
         .unwrap();
     assert_eq!(status, StatusCode::OK);
-    assert!(String::from_utf8_lossy(&bytes).contains("/api/auth/web/signin"));
+    assert!(String::from_utf8_lossy(&bytes).contains("/v1/sessions"));
     drop(env);
 }
 
@@ -315,15 +315,15 @@ async fn cors_preflight_gets_security_headers() {
 }
 
 #[tokio::test]
-async fn invite_routes_reach_the_router_wide_invite_throttle() -> anyhow::Result<()> {
+async fn invite_sign_ups_share_one_invite_throttle() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let router = env.router()?;
     let (status, body) = oneshot_json(
         router.clone(),
-        "POST",
-        "/api/auth/web/signup_status",
+        "GET",
+        "/v1/signup?invite=tok-bogus",
         None,
-        Some(serde_json::json!({ "invite": "tok-bogus" })),
+        None,
     )
     .await?;
     assert_eq!(status, StatusCode::OK, "{body}");
@@ -332,9 +332,9 @@ async fn invite_routes_reach_the_router_wide_invite_throttle() -> anyhow::Result
     let (status, body) = oneshot_json(
         router.clone(),
         "POST",
-        "/api/auth/web/signup",
+        "/v1/users",
         None,
-        Some(serde_json::json!({ "username": "pat", "invite": "tok-bogus" })),
+        Some(serde_json::json!({ "role": "user", "username": "pat", "invite": "tok-bogus" })),
     )
     .await?;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
@@ -343,10 +343,10 @@ async fn invite_routes_reach_the_router_wide_invite_throttle() -> anyhow::Result
     for _ in 0..12 {
         (last, _) = oneshot_json(
             router.clone(),
-            "POST",
-            "/api/auth/web/signup_status",
+            "GET",
+            "/v1/signup?invite=tok-bogus",
             None,
-            Some(serde_json::json!({ "invite": "tok-bogus" })),
+            None,
         )
         .await?;
     }

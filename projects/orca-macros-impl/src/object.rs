@@ -20,6 +20,12 @@ struct Sub {
 }
 
 #[derive(Default)]
+struct Guards {
+    step_up: Vec<Ident>,
+    second_factor: Vec<Ident>,
+}
+
+#[derive(Default)]
 enum ObjectKind {
     #[default]
     Shape,
@@ -38,6 +44,7 @@ struct ObjectAttr {
     kind: Option<Ident>,
     verbs: Vec<Ident>,
     subs: Vec<Sub>,
+    guards: Guards,
     parent: Option<Parent>,
 }
 
@@ -81,6 +88,12 @@ impl ObjectAttr {
                 Meta::List(l) if l.path.is_ident("sub") || l.path.is_ident("sublist") => {
                     out.subs.extend(parse_subs(l)?);
                 }
+                Meta::List(l) if l.path.is_ident("step_up") => {
+                    out.guards.step_up.extend(parse_names(l)?);
+                }
+                Meta::List(l) if l.path.is_ident("second_factor") => {
+                    out.guards.second_factor.extend(parse_names(l)?);
+                }
                 Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
                     out.shape.push(default_companion_name(meta, ty)?);
                 }
@@ -88,6 +101,13 @@ impl ObjectAttr {
         }
         Ok(out)
     }
+}
+
+fn parse_names(list: &MetaList) -> syn::Result<Vec<Ident>> {
+    Ok(list
+        .parse_args_with(Punctuated::<Ident, Token![,]>::parse_terminated)?
+        .into_iter()
+        .collect())
 }
 
 fn parse_subs(list: &MetaList) -> syn::Result<Vec<Sub>> {
@@ -200,11 +220,13 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
              child: path,
              listed,
          }| {
+            let step_up = attr.guards.step_up.contains(sub);
+            let second_factor = attr.guards.second_factor.contains(sub);
             let sub = LitStr::new(&sub.to_string(), Span::call_site());
             if *listed {
                 quote!(#registry::__orca_sublist!(#path = #name / #sub);)
             } else {
-                quote!(#registry::__orca_subresource!(#path = #name / #sub);)
+                quote!(#registry::__orca_subresource!(#path = #name / #sub, step_up = #step_up, second_factor = #second_factor);)
             }
         },
     );

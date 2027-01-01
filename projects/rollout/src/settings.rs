@@ -59,6 +59,11 @@ pub struct Settings {
         description = "Per secrets source, the scope prefixes a ref must match before it is read; each is '/'-separated segments. Omitted below `admin`."
     )]
     pub allowed_refs: BTreeMap<String, Vec<String>>,
+    #[orca(
+        default,
+        description = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` sign-in believes; empty trusts no proxy. Omitted below `admin`."
+    )]
+    pub trusted_proxies: String,
 }
 
 #[orca::object(
@@ -94,6 +99,18 @@ pub struct SettingsChanges {
         description = "Allowed ref prefixes per secrets source; each source given has its list replaced. Setting it needs `super-admin` and a caller on this system."
     )]
     pub allowed_refs: Option<BTreeMap<String, Vec<String>>>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Proxy addresses or CIDR ranges, comma-separated, each no wider than /8 (IPv4) or /32 (IPv6); replaces the list. Needs `admin`."
+    )]
+    pub trusted_proxies: Option<String>,
+    #[arg(long)]
+    #[orca(
+        default,
+        description = "Allow a trusted proxy outside private, loopback or link-local space."
+    )]
+    pub allow_public_proxies: bool,
 }
 
 inventory::submit! {
@@ -134,6 +151,16 @@ impl Resource for Settings {
     ) -> BoxFuture<'_, Result<Mutation<Self>>> {
         Box::pin(async move {
             validate(&changes)?;
+            if changes.trusted_proxies.is_some() && !sees_secret_settings(ctx) {
+                return Err(OrcaError::forbidden(contract::refusal::deny(
+                    Self::TOOLS.patch.name,
+                    &format!(
+                        "setting trusted proxies needs `{}`",
+                        SECRET_SETTINGS_ROLE.as_str()
+                    ),
+                ))
+                .into());
+            }
             if changes.allowed_refs.is_some() {
                 authorize_local_super_admin(ctx, "setting allowed refs")?;
             }
@@ -210,6 +237,16 @@ fn validate(changes: &SettingsChanges) -> Result<()> {
                     OrcaError::invalid_field(format!("allowedRefs.{source}"), problem.to_string())
                 })
         })?;
+    if let Some(proxies) = &changes.trusted_proxies {
+        let parsed = auth::client_addr::TrustedProxies::parse(proxies)
+            .map_err(|e| OrcaError::invalid_field("trustedProxies", e.to_string()))?;
+        if parsed.covers_public_space() && !changes.allow_public_proxies {
+            return Err(OrcaError::invalid_field(
+                "trustedProxies",
+                "an entry covers public address space; set `allowPublicProxies` to trust it",
+            ));
+        }
+    }
     let Some(sources) = &changes.release_sources else {
         return Ok(());
     };
@@ -263,6 +300,7 @@ impl Settings {
                 .collect();
         } else {
             self.allowed_refs.clear();
+            self.trusted_proxies.clear();
         }
         self
     }
@@ -285,6 +323,9 @@ impl Settings {
         }
         for (source, entries) in changes.allowed_refs.iter().flatten() {
             self.allowed_refs.insert(source.clone(), entries.clone());
+        }
+        if let Some(proxies) = &changes.trusted_proxies {
+            self.trusted_proxies = normalized_proxies(proxies);
         }
         self
     }
@@ -313,6 +354,11 @@ impl Settings {
                 json(&self.allowed_refs),
                 json(&next.allowed_refs),
             ),
+            (
+                "trustedProxies",
+                json(&self.trusted_proxies),
+                json(&next.trusted_proxies),
+            ),
         ];
         fields
             .into_iter()
@@ -323,6 +369,15 @@ impl Settings {
             })
             .collect()
     }
+}
+
+fn normalized_proxies(value: &str) -> String {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|e| !e.is_empty())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 fn json<T: serde::Serialize>(value: &T) -> String {
@@ -353,6 +408,8 @@ fn load(conn: &Connection) -> Result<Settings> {
                 secrets::allowed_refs::load(conn, &source).map(|entries| (source, entries))
             })
             .collect::<Result<_>>()?,
+        trusted_proxies: db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?
+            .unwrap_or_default(),
     })
 }
 
@@ -364,6 +421,16 @@ fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &s
     next.allowed_refs
         .iter()
         .try_for_each(|(source, entries)| secrets::allowed_refs::store(conn, source, entries))?;
+    let old_proxies =
+        db::settings::get(conn, auth::client_addr::TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
+    if old_proxies != next.trusted_proxies {
+        db::settings::set(
+            conn,
+            auth::client_addr::TRUSTED_PROXIES_SETTING,
+            &next.trusted_proxies,
+        )?;
+        tracing::info!(target: "audit", caller = %actor, old = %old_proxies, new = %next.trusted_proxies, "trusted proxies update");
+    }
     repo.map_or(Ok(()), |repo| repo::replace(conn, repo, actor))
 }
 

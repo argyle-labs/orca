@@ -3,7 +3,13 @@ use contract::OrcaError;
 use contract::account::AccountKind;
 use utils::id::Id;
 
+use contract::api::Mutation;
+use contract::resource::SubResource;
+use utils::BoxFuture;
+
+use super::rotate::{self, RotateStatus, RotateStep};
 use super::store::{self, Account};
+use crate::users::{OrcaUser, UserKey};
 
 pub const SCOPE: &str = "credential";
 
@@ -90,6 +96,150 @@ pub fn owned_for(ctx: &contract::ToolCtx) -> Result<OwnedCredentialList> {
     Ok(OwnedCredentialList {
         credentials: owned_by(accounts, &user_id),
     })
+}
+
+#[orca::object(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "`reveal` returns the value; `rotate` stores, applies and verifies a new one and returns it once."
+)]
+pub enum CredentialAction {
+    Reveal,
+    Rotate,
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Which of your app logins, and what to do with its credential."
+)]
+pub struct CredentialBody {
+    #[arg(long)]
+    pub account_id: Id,
+    #[arg(long, value_enum)]
+    pub action: CredentialAction,
+}
+
+#[orca::object(
+    no_debug,
+    description = "An app login's credential, shown to the person who owns it. It needs a fresh step-up and second factor on the session."
+)]
+pub struct UserCredential {
+    pub account_id: Id,
+    pub username: String,
+    #[orca(optional, description = "How a `rotate` ended.")]
+    pub status: Option<RotateStatus>,
+    #[orca(optional)]
+    pub failed_step: Option<RotateStep>,
+    #[orca(
+        optional,
+        description = "Why a `rotate` failed; addresses are removed for a non-admin."
+    )]
+    pub reason: Option<String>,
+    #[orca(optional)]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub value: Option<String>,
+}
+
+impl std::fmt::Debug for UserCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserCredential")
+            .field("account_id", &self.account_id)
+            .field("username", &self.username)
+            .field("status", &self.status)
+            .field("value", &self.value.as_ref().map(|_| "<redacted>"))
+            .finish_non_exhaustive()
+    }
+}
+
+fn for_caller(reason: &str, ctx: &contract::ToolCtx) -> String {
+    let scrubbed = scrub::redact_values(reason, &[]);
+    if ctx.relay_caller().is_some_and(|c| {
+        contract::roles::satisfies(&c.role, contract::roles::RoleName::Admin.as_str())
+    }) {
+        scrubbed
+    } else {
+        scrub::without_locations(&scrubbed)
+    }
+}
+
+async fn current_value(secret_ref: &str) -> Result<String> {
+    let (_, value) = crate::secrets::get_secret(secret_ref).await?;
+    Ok(value.expose_secret().clone())
+}
+
+async fn act(
+    user: &UserKey,
+    body: CredentialBody,
+    ctx: &contract::ToolCtx,
+) -> Result<UserCredential> {
+    let caller = caller_id(ctx)?;
+    if caller != user.id.as_str() {
+        return Err(
+            OrcaError::forbidden("a credential is shown only to the person who owns it").into(),
+        );
+    }
+    let account = super::resource::load(&body.account_id)?;
+    if !owned(&account, &caller) {
+        return Err(OrcaError::forbidden("this app login is not yours").into());
+    }
+    super::resource::ensure_secret_exists(&account.secret_ref)?;
+    let secret_ref = account.secret_ref.clone();
+    let username = account.name.clone();
+    match body.action {
+        CredentialAction::Reveal => Ok(UserCredential {
+            account_id: account.id,
+            username,
+            status: None,
+            failed_step: None,
+            reason: None,
+            value: Some(current_value(&secret_ref).await?),
+        }),
+        CredentialAction::Rotate => {
+            let report = rotate::rotate(account, false).await?;
+            let value = if report.status == RotateStatus::Rotated {
+                Some(current_value(&secret_ref).await?)
+            } else {
+                None
+            };
+            Ok(UserCredential {
+                account_id: report.account_id,
+                username,
+                status: Some(report.status),
+                failed_step: report.failure.as_ref().map(|f| f.step),
+                reason: report.failure.map(|f| for_caller(&f.error, ctx)),
+                value,
+            })
+        }
+    }
+}
+
+impl SubResource for UserCredential {
+    type Of = OrcaUser;
+    type Body = CredentialBody;
+    type Output = Self;
+    const REQUIRED_ROLE: &'static str = "any";
+
+    fn post(
+        key: UserKey,
+        body: CredentialBody,
+        ctx: &contract::ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<Self>>> {
+        Box::pin(async move {
+            let account_id = body.account_id.to_string();
+            let action = body.action;
+            let value = super::resource::audit_failure(
+                ctx,
+                "account credential",
+                &account_id,
+                act(&key, body, ctx).await,
+            )?;
+            tracing::info!(target: "audit", user_id = %key.id.as_str(), account_id = %account_id, action = ?action, "account credential");
+            Ok(Mutation::Applied { value })
+        })
+    }
 }
 
 #[cfg(test)]

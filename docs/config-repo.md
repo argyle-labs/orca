@@ -57,7 +57,7 @@ A noun is declared by registering its schema with `db::config_store::register_sc
 
 1. **Trigger.** A Gitea or GitHub push webhook at `POST /api/hooks/config-source` wakes the watcher. Polling is the fallback, and a config repo sync does the same on demand.
    - The delivery is checked on a read path before anything is written: HMAC-SHA256 over the body with a cached key, a delivery id, the sending repository (it must match the configured URL), and the branch.
-   - Each client may make 30 deliveries a minute, and at most 4096 clients are tracked at once. The client is the connecting address, or the `X-Forwarded-For` hop a `web.trusted_proxies` proxy reports; IPv6 is counted per /64.
+   - Each client may make 30 deliveries a minute, and at most 4096 clients are tracked at once. The client is the connecting address, or the `X-Forwarded-For` hop a proxy in `settings.trustedProxies` reports; IPv6 is counted per /64.
    - Deliveries that pass that check and the HMAC check count toward 300 a minute for the whole webhook, so one client's refused deliveries never spend anyone else's budget.
    - A repeated delivery id is dropped.
 2. **Pull.** Fast-forward the checkout to the branch. A diverged checkout is an error.

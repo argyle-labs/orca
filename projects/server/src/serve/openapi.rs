@@ -4,7 +4,6 @@ use utoipa::OpenApi;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
-use super::auth_routes;
 use ::mcp::client::McpPool;
 
 #[derive(Debug, Clone, Copy, OpenApi)]
@@ -12,15 +11,9 @@ use ::mcp::client::McpPool;
     info(
         title = "orca API",
         version = "0.1.0",
-        description = "orca — typed tool dispatch via #[orca::tool]; auth is the only hand-written REST surface"
+        description = "orca — discovery is the only hand-written REST surface"
     ),
-    paths(auth_routes::native_signin_start, auth_routes::native_signin_decide),
     components(schemas(
-        auth_routes::SignupRequest,
-        auth_routes::SigninRequest,
-        auth_routes::NativeSigninParams,
-        auth_routes::NativeTokenRequest,
-        auth_routes::NativeTokenOk,
         mesh::discovery::SignedDiscovery,
         mesh::discovery::DiscoveryStatement,
         mesh::discovery::DiscoveryFacts,
@@ -32,17 +25,8 @@ use ::mcp::client::McpPool;
         mesh::discovery::PublicDiscovery,
         mesh::discovery::ReachableEndpoint,
         mesh::discovery::EndpointKind,
-        auth_routes::ChangePasswordRequest,
-        auth_routes::ChangePasswordOk,
-        auth_routes::SessionOk,
-        auth_routes::InviteProvisioning,
-        auth_routes::InviteStatusRequest,
-        auth_routes::SignupStatus,
-        auth_routes::MeOk,
-        auth_routes::AuthErrorResponse,
     )),
     tags(
-        (name = "auth", description = "Browser and native-client sign-in / session management"),
         (name = "discovery", description = "Unauthenticated, signed facts about this orca instance and its mesh"),
     )
 )]
@@ -50,14 +34,6 @@ pub struct ApiDoc;
 
 pub(super) fn openapi_router() -> OpenApiRouter<std::sync::Arc<McpPool>> {
     OpenApiRouter::with_openapi(ApiDoc::openapi())
-        .routes(routes!(auth_routes::signup_status))
-        .routes(routes!(auth_routes::invite_status))
-        .routes(routes!(auth_routes::signup))
-        .routes(routes!(auth_routes::signin))
-        .routes(routes!(auth_routes::signout))
-        .routes(routes!(auth_routes::change_password))
-        .routes(routes!(auth_routes::me))
-        .routes(routes!(auth_routes::native_token))
         .routes(routes!(super::discovery_routes::discovery))
 }
 
