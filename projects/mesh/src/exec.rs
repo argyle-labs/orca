@@ -2941,6 +2941,37 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_warm_listed_roster_answers_within_the_latency_budget() {
+        const PEERS: usize = 50;
+        const SAMPLES: usize = 400;
+        const BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
+        ensure_host_identity();
+        let tmp = tmp_db();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let conn = db::open_default().unwrap();
+            for n in 0..PEERS {
+                store_peer(&conn, n);
+            }
+            drop(conn);
+            refresh_listed_roster().await.unwrap();
+            settle_listed_refresh().await;
+
+            let mut samples = Vec::with_capacity(SAMPLES);
+            for _ in 0..SAMPLES {
+                let started = Instant::now();
+                let roster = list_lite().await.unwrap();
+                samples.push(started.elapsed());
+                assert!(roster.rows.len() >= PEERS);
+            }
+
+            samples.sort();
+            let p95 = samples[SAMPLES * 95 / 100];
+            assert!(p95 < BUDGET, "system.list p95 {p95:?} over {BUDGET:?}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
     async fn the_listed_roster_never_fills_inline_while_the_roster_is_written() {
         const PEERS: usize = 50;
         const CALLS: usize = 400;
