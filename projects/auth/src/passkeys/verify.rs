@@ -189,17 +189,21 @@ impl CredentialKey {
 }
 
 fn unique_keys(value: &Value) -> bool {
-    if let Some(entries) = value.as_map() {
-        entries.iter().enumerate().all(|(i, (k, v))| {
-            !entries.iter().take(i).any(|(seen, _)| seen == k) && unique_keys(k) && unique_keys(v)
-        })
-    } else if let Some(items) = value.as_array() {
-        items.iter().all(unique_keys)
-    } else if let Some((_, inner)) = value.as_tag() {
-        unique_keys(inner)
-    } else {
-        true
-    }
+    value.as_map().map_or_else(
+        || {
+            value.as_array().map_or_else(
+                || value.as_tag().is_none_or(|(_, inner)| unique_keys(inner)),
+                |items| items.iter().all(unique_keys),
+            )
+        },
+        |entries| {
+            entries.iter().enumerate().all(|(i, (k, v))| {
+                !entries.iter().take(i).any(|(seen, _)| seen == k)
+                    && unique_keys(k)
+                    && unique_keys(v)
+            })
+        },
+    )
 }
 
 fn next_item(bytes: &mut &[u8]) -> Option<Value> {

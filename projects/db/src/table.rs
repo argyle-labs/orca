@@ -205,7 +205,7 @@ impl<R: TableRow> Table<R> {
 }
 
 impl<R: TableRow + Clone + Sync> Table<R> {
-    pub fn held() -> Result<std::sync::Arc<Vec<R>>> {
+    pub fn held() -> Result<std::sync::Arc<[R]>> {
         crate::held::rows(R::TABLE, Self::all)
     }
 }
@@ -724,7 +724,7 @@ mod tests {
         };
         Table::<Row>::insert(&first).unwrap();
         let held = Table::<Row>::held().unwrap();
-        assert_eq!(*held, vec![first.clone()]);
+        assert_eq!(*held, [first.clone()]);
         assert!(std::sync::Arc::ptr_eq(
             &held,
             &Table::<Row>::held().unwrap()

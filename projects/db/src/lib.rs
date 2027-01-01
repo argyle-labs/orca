@@ -700,32 +700,7 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
             }
 
             for m in pending {
-                let record = |c: &Connection| {
-                    c.execute(
-                        "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
-                        rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
-                    )
-                    .map(drop)
-                };
-                if declares(&m.up, schema::BACKED_UP_FIRST) {
-                    back_up_before(conn, m)?;
-                }
-                let tolerance = Tolerance::declared_by(&m.up).map_err(|refusal| {
-                    anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug)
-                })?;
-                if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
-                    let nothing_to_rename = tolerates_missing_table(&m.up)
-                        && e.to_string().to_lowercase().contains("no such table");
-                    if !nothing_to_rename {
-                        return Err(anyhow::anyhow!(
-                            "migration {} ({}) failed: {e}",
-                            m.version,
-                            m.slug
-                        ));
-                    }
-                    record(conn)?;
-                }
-                tracing::info!("migration applied: {} {}", m.version, m.slug);
+                apply_up(conn, m)?;
             }
         }
 
@@ -766,6 +741,35 @@ pub fn migrate(conn: &Connection, direction: MigrateDirection, steps: usize) -> 
     }
 
     schema_version(conn)
+}
+
+fn apply_up(conn: &Connection, m: &Migration) -> Result<()> {
+    let record = |c: &Connection| {
+        c.execute(
+            "INSERT INTO schema_migrations (version, slug, applied_at) VALUES (?1, ?2, ?3)",
+            rusqlite::params![m.version, m.slug, utils::time::now().unix_seconds()],
+        )
+        .map(drop)
+    };
+    if declares(&m.up, schema::BACKED_UP_FIRST) {
+        back_up_before(conn, m)?;
+    }
+    let tolerance = Tolerance::declared_by(&m.up)
+        .map_err(|refusal| anyhow::anyhow!("migration {} ({}) {refusal}", m.version, m.slug))?;
+    if let Err(e) = execute_atomically(conn, &m.up, tolerance, record) {
+        let nothing_to_rename = tolerates_missing_table(&m.up)
+            && e.to_string().to_lowercase().contains("no such table");
+        if !nothing_to_rename {
+            return Err(anyhow::anyhow!(
+                "migration {} ({}) failed: {e}",
+                m.version,
+                m.slug
+            ));
+        }
+        record(conn)?;
+    }
+    tracing::info!("migration applied: {} {}", m.version, m.slug);
+    Ok(())
 }
 
 fn back_up_before(conn: &Connection, m: &Migration) -> Result<()> {

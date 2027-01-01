@@ -593,8 +593,6 @@ fn finish_register(
         backed_up: registration.authenticated.backed_up,
         suspect: false,
         aaguid: utils::encoding::base64url_encode(&registration.credential.aaguid),
-        rp_id: ceremony.rp_id.clone(),
-        suspect: false,
         created_at: now.clone(),
         last_used_at: None,
         updated_at: now,
@@ -675,7 +673,7 @@ fn asserted(
         row.user_id == user_id && handle.is_none_or(|h| h == row.user_handle)
     };
     if !bound || row.rp_id != ceremony.rp_id {
-        return Err(unknown().into());
+        return Err(OrcaError::unauthorized("that passkey is not registered").into());
     }
     if row.suspect {
         return Err(

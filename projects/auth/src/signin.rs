@@ -450,9 +450,11 @@ pub(crate) fn throttled_first<T>(
         return Err(throttled(ctx, "too many signin attempts", retry_after_secs));
     }
     attempt().or_else(|e| {
-        keys.iter().fold(Ok(()), |counted, key| {
-            counted.and(failure_counted(throttle, key, ctx))
-        })?;
+        let counted: Vec<anyhow::Result<()>> = keys
+            .iter()
+            .map(|key| failure_counted(throttle, key, ctx))
+            .collect();
+        counted.into_iter().collect::<anyhow::Result<()>>()?;
         Err(e)
     })
 }
@@ -1096,6 +1098,7 @@ impl FreshSessions {
             }
             Proven::SecondFactor => entry.second_factor = until,
         }
+        drop(sessions);
     }
 
     fn factors(&self, session_id: &str, now: Instant) -> FreshFactors {

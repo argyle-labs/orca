@@ -11,10 +11,11 @@ const MAX_HELD: usize = 256;
 
 type Scope = (Option<PathBuf>, &'static str);
 type Rows = Arc<dyn Any + Send + Sync>;
+type Held = HashMap<Scope, (Version, Rows)>;
 
 static EPOCH: AtomicU64 = AtomicU64::new(0);
 static GENERATIONS: LazyLock<Mutex<HashMap<&'static str, u64>>> = LazyLock::new(Mutex::default);
-static HELD: LazyLock<Mutex<HashMap<Scope, (Version, Rows)>>> = LazyLock::new(Mutex::default);
+static HELD: LazyLock<Mutex<Held>> = LazyLock::new(Mutex::default);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Version {
@@ -40,7 +41,7 @@ pub(crate) fn written(entity: &'static str, merged: bool) {
 pub(crate) fn rows<R: Clone + Send + Sync + 'static>(
     table: &'static str,
     load: impl FnOnce() -> Result<Vec<R>>,
-) -> Result<Arc<Vec<R>>> {
+) -> Result<Arc<[R]>> {
     let scope = (crate::db_path_override_snapshot(), table);
     let current = version(table);
     let held = HELD
@@ -48,16 +49,17 @@ pub(crate) fn rows<R: Clone + Send + Sync + 'static>(
         .get(&scope)
         .filter(|(at, _)| *at == current)
         .map(|(_, rows)| Arc::clone(rows));
-    if let Some(rows) = held.and_then(|rows| rows.downcast::<Vec<R>>().ok()) {
-        return Ok(rows);
+    if let Some(rows) = held.and_then(|rows| rows.downcast::<Arc<[R]>>().ok()) {
+        return Ok(Arc::clone(&rows));
     }
-    let rows = Arc::new(load()?);
+    let rows: Arc<[R]> = load()?.into();
     if version(table) == current {
         let mut held = HELD.locked();
         if held.len() >= MAX_HELD {
             held.clear();
         }
-        held.insert(scope, (current, Arc::clone(&rows) as Rows));
+        let stored: Rows = Arc::new(Arc::clone(&rows));
+        held.insert(scope, (current, stored));
     }
     Ok(rows)
 }

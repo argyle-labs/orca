@@ -13,11 +13,18 @@ enum ColumnRole {
     Index,
 }
 
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+enum Nulls {
+    #[default]
+    FromType,
+    Optional,
+    Clear,
+}
+
 #[derive(Default)]
 struct ColumnKeys {
     constraint: Option<ColumnRole>,
-    optional: bool,
-    clear: bool,
+    nulls: Nulls,
     drop: bool,
     references: Option<syn::Path>,
     default: Option<ColumnDefault>,
@@ -47,8 +54,12 @@ impl ColumnKeys {
             Meta::Path(p) if p.is_ident("key") => self.constrain(meta, ColumnRole::Key)?,
             Meta::Path(p) if p.is_ident("unique") => self.constrain(meta, ColumnRole::Unique)?,
             Meta::Path(p) if p.is_ident("index") => self.constrain(meta, ColumnRole::Index)?,
-            Meta::Path(p) if p.is_ident("optional") => self.optional = true,
-            Meta::Path(p) if p.is_ident("clear") => self.clear = true,
+            Meta::Path(p) if p.is_ident("optional") => {
+                if self.nulls == Nulls::FromType {
+                    self.nulls = Nulls::Optional;
+                }
+            }
+            Meta::Path(p) if p.is_ident("clear") => self.nulls = Nulls::Clear,
             Meta::Path(p) if p.is_ident("drop") => self.drop = true,
             Meta::NameValue(nv) if nv.path.is_ident("references") => {
                 self.references = Some(crate::parse_path(&nv.value)?);
@@ -186,9 +197,10 @@ fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
     let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
         return None;
     };
-    match args.args.first()? {
-        syn::GenericArgument::Type(inner) => Some(inner),
-        _ => None,
+    if let syn::GenericArgument::Type(inner) = args.args.first()? {
+        Some(inner)
+    } else {
+        None
     }
 }
 
@@ -242,7 +254,7 @@ impl TableParts {
             };
             quote!(#db::schema::Constraint::#variant)
         }));
-        let optional = keys.optional;
+        let optional = keys.nulls == Nulls::Optional;
         let references = optional_tokens(
             keys.references
                 .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
@@ -268,17 +280,15 @@ impl TableParts {
             }
         });
         let inner = option_inner(ty);
-        if keys.clear && inner.is_none() {
+        let clear = keys.nulls == Nulls::Clear;
+        if clear && inner.is_none() {
             return Err(syn::Error::new_spanned(
                 ty,
                 "`clear` needs an `Option` field",
             ));
         }
         if !key {
-            let changed = match inner {
-                Some(inner) if !keys.clear => inner.clone(),
-                Some(_) | None => ty.clone(),
-            };
+            let changed = inner.filter(|_| !clear).unwrap_or(ty).clone();
             self.changes.push((ident.clone(), changed, name.clone()));
         }
         self.reads.push(quote!(#ident: row.get(#name)?));

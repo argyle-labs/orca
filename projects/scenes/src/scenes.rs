@@ -96,7 +96,7 @@ impl From<SceneRow> for Scene {
 
 fn checked_brightness(brightness: u8) -> Result<u8> {
     if brightness > MAX_BRIGHTNESS {
-        return Err(OrcaError::invalid_field("brightness", "0 to 100").into());
+        return Err(OrcaError::invalid_field("brightness", "0 to 100"));
     }
     Ok(brightness)
 }
@@ -104,7 +104,7 @@ fn checked_brightness(brightness: u8) -> Result<u8> {
 fn named(name: &str) -> Result<String> {
     let name = name.trim();
     if name.is_empty() {
-        return Err(OrcaError::invalid_field("name", "give the scene a name").into());
+        return Err(OrcaError::invalid_field("name", "give the scene a name"));
     }
     Ok(name.to_owned())
 }
