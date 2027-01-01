@@ -240,20 +240,7 @@ async fn create(draft: AccountDraft) -> Result<Account> {
         updated_at: created_at,
         owner_user_id: draft.owner_user_id,
     };
-    db::pool::Db::process().tx(|c| {
-        db::table::in_transaction(|tx| {
-            secrets::ensure_write_allowed(tx, &account.secret_ref)?;
-            if secrets::get(tx, &account.secret_ref)?.is_none() {
-                bail!("no secret named '{}'", account.secret_ref);
-            }
-            if let Some(clash) =
-                store::conflict(c, &account.unit_id, &account.name, &account.secret_ref)?
-            {
-                bail!(clash);
-            }
-            store::insert(c, &account)
-        })
-    })?;
+    db::pool::Db::process().tx(|c| insert_account(c, &account))?;
     if !account.managed {
         return Ok(account);
     }
@@ -693,4 +680,19 @@ impl SubList for AccountRotations {
             Ok(Page::from_slice(rotations, &page))
         })
     }
+}
+
+fn insert_account(c: &db::Conn, account: &Account) -> Result<()> {
+    db::table::in_transaction(|tx| {
+        secrets::ensure_write_allowed(tx, &account.secret_ref)?;
+        if secrets::get(tx, &account.secret_ref)?.is_none() {
+            bail!("no secret named '{}'", account.secret_ref);
+        }
+        if let Some(clash) =
+            store::conflict(c, &account.unit_id, &account.name, &account.secret_ref)?
+        {
+            bail!(clash);
+        }
+        store::insert(c, account)
+    })
 }
