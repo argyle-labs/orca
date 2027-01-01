@@ -29,6 +29,46 @@ plugin_toolkit::inventory::submit! {
     plugin_toolkit::SchemaFragment { name: TABLE, sql: CREATE_TABLE_SQL }
 }
 
+const COLUMNS: &[&str] = &[
+    "id",
+    "plugin",
+    "name",
+    "config",
+    "secrets",
+    "enabled",
+    "created_at",
+    "updated_at",
+];
+
+fn replicate_export(conn: &Connection) -> Result<utils::json::ReplicaJson> {
+    ::replicate::replicate_table::export_table(conn, TABLE, COLUMNS, "id")
+}
+
+fn replicate_merge(conn: &Connection, rows: utils::json::ReplicaJson) -> Result<usize> {
+    ::replicate::replicate_table::merge_table(
+        conn,
+        ::replicate::replicate_table::TableShape {
+            table: TABLE,
+            columns: COLUMNS,
+            pk: "id",
+            lww: "updated_at",
+            peer_writable: &[],
+        },
+        rows,
+    )
+}
+
+plugin_toolkit::inventory::submit! {
+    ::replicate::ReplicatedRegistration {
+        name: TABLE,
+        export: replicate_export,
+        merge: replicate_merge,
+        keys: &["id"],
+        peer_delete: None,
+        unhashed: &[],
+    }
+}
+
 pub type InstanceSecrets = BTreeMap<String, SecretRefDecl>;
 
 #[orca::object(
@@ -194,6 +234,28 @@ fn save(conn: &Connection, instance: &Instance) -> Result<()> {
             instance.updated_at,
         ],
     )?;
+    db::replication_ops::note_write(
+        conn,
+        TABLE,
+        "id",
+        instance.id.as_str(),
+        utils::time::now_millis_since_epoch(),
+    )?;
+    db::replicate::notify_write(TABLE);
+    Ok(())
+}
+
+fn remove(conn: &Connection, id: &Id) -> Result<()> {
+    if conn.execute("DELETE FROM instances WHERE id = ?1", [id.as_str()])? > 0 {
+        db::replication_ops::note_delete(
+            conn,
+            TABLE,
+            "id",
+            id.as_str(),
+            utils::time::now_millis_since_epoch(),
+        )?;
+        db::replicate::notify_write(TABLE);
+    }
     Ok(())
 }
 
@@ -306,11 +368,7 @@ impl Resource for Instance {
                     PlannedChange::new(format!("{TABLE}/{}", key.id), "delete"),
                 ));
             }
-            db::pool::Db::process().write(|conn| {
-                conn.execute("DELETE FROM instances WHERE id = ?1", [key.id.as_str()])
-                    .map(drop)
-                    .map_err(Into::into)
-            })?;
+            db::pool::Db::process().write(|conn| remove(conn, &key.id))?;
             Ok(Mutation::Applied { value: current })
         })
     }

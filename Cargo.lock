@@ -4722,6 +4722,7 @@ dependencies = [
  "orca-utils",
  "orca-wire",
  "orca-workspace-hack",
+ "replicate",
  "rusqlite",
  "rustix",
  "serde_json",
