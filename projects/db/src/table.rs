@@ -18,11 +18,12 @@ pub use serde_json as json;
 
 pub trait TableRow: Sized + Send + 'static {
     const TABLE: &'static str;
-    const KEY: &'static str;
+    const KEY: &'static [&'static str];
     const COLUMNS: &'static [&'static str];
     const WRITTEN: &'static [&'static str];
+    const CONFLICT: &'static [&'static str] = &[];
 
-    fn key(&self) -> rusqlite::Result<Value>;
+    fn key(&self) -> rusqlite::Result<Vec<Value>>;
     fn written(&self) -> rusqlite::Result<Vec<Value>>;
     fn read(row: &SqlRow<'_>) -> rusqlite::Result<Self>;
 }
@@ -49,6 +50,76 @@ pub fn value<T: ToSql + ?Sized>(field: &T) -> rusqlite::Result<Value> {
             ));
         }
     })
+}
+
+pub trait KeyPart {
+    fn part(&self) -> rusqlite::Result<Value>;
+}
+
+macro_rules! key_parts {
+    ($($ty:ty),*) => {
+        $(impl KeyPart for $ty {
+            fn part(&self) -> rusqlite::Result<Value> {
+                value(self)
+            }
+        })*
+    };
+}
+
+key_parts!(str, String, i32, i64, u32, bool);
+
+impl<M> KeyPart for utils::id::Id<M> {
+    fn part(&self) -> rusqlite::Result<Value> {
+        value(self)
+    }
+}
+
+impl<T: KeyPart + ?Sized> KeyPart for &T {
+    fn part(&self) -> rusqlite::Result<Value> {
+        (**self).part()
+    }
+}
+
+pub trait TableKey {
+    fn values(&self) -> rusqlite::Result<Vec<Value>>;
+}
+
+impl<T: KeyPart + ?Sized> TableKey for T {
+    fn values(&self) -> rusqlite::Result<Vec<Value>> {
+        Ok(vec![self.part()?])
+    }
+}
+
+impl<A: KeyPart, B: KeyPart> TableKey for (A, B) {
+    fn values(&self) -> rusqlite::Result<Vec<Value>> {
+        Ok(vec![self.0.part()?, self.1.part()?])
+    }
+}
+
+impl<A: KeyPart, B: KeyPart, C: KeyPart> TableKey for (A, B, C) {
+    fn values(&self) -> rusqlite::Result<Vec<Value>> {
+        Ok(vec![self.0.part()?, self.1.part()?, self.2.part()?])
+    }
+}
+
+fn keyed<R: TableRow>(first: usize) -> String {
+    R::KEY
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{c} = ?{}", first + i))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn key_values<R: TableRow, K: TableKey + ?Sized>(key: &K) -> Result<Vec<Value>> {
+    let values = key.values()?;
+    anyhow::ensure!(
+        values.len() == R::KEY.len(),
+        "{} is keyed by {}",
+        R::TABLE,
+        R::KEY.join(", ")
+    );
+    Ok(values)
 }
 
 #[doc(hidden)]
@@ -103,58 +174,53 @@ macro_rules! text_column {
     };
 }
 
-#[macro_export]
-macro_rules! json_column {
-    ($ty:ty) => {
-        $crate::stored_text_column!(
-            $ty,
-            |this| {
-                $crate::table::json::to_string(this)
-                    .map($crate::table::sqlite::types::ToSqlOutput::from)
-                    .map_err(|e| $crate::table::sqlite::Error::ToSqlConversionFailure(Box::new(e)))
-            },
-            |value| {
-                $crate::table::json::from_str(value.as_str()?)
-                    .map_err(|e| $crate::table::sqlite::types::FromSqlError::Other(Box::new(e)))
-            }
-        );
-    };
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize, schemars::JsonSchema,
+)]
+#[serde(transparent)]
+pub struct Json<T>(pub T);
+
+impl<T> std::ops::Deref for Json<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> crate::schema::Column for Json<T> {
+    const KIND: crate::schema::ColumnKind = crate::schema::ColumnKind::Text;
+}
+
+impl<T: serde::Serialize> ToSql for Json<T> {
+    fn to_sql(&self) -> rusqlite::Result<ToSqlOutput<'_>> {
+        serde_json::to_string(&self.0)
+            .map(ToSqlOutput::from)
+            .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
+    }
+}
+
+impl<T: serde::de::DeserializeOwned> FromSql for Json<T> {
+    fn column_result(value: ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        serde_json::from_str(value.as_str()?)
+            .map(Json)
+            .map_err(|e| rusqlite::types::FromSqlError::Other(Box::new(e)))
+    }
 }
 
 #[derive(Debug)]
 pub struct Table<R>(PhantomData<R>);
 
 fn select<R: TableRow>() -> String {
-    select_sql(R::TABLE, R::COLUMNS)
+    format!("SELECT {} FROM {}", R::COLUMNS.join(", "), R::TABLE)
 }
 
-pub(crate) fn select_sql(table: &str, columns: &[&str]) -> String {
-    format!("SELECT {} FROM {table}", columns.join(", "))
-}
-
-pub(crate) fn insert_sql(table: &str, written: &[&str]) -> String {
-    format!(
-        "INSERT INTO {table} ({}) VALUES ({})",
-        written.join(", "),
-        placeholders(written.len())
-    )
-}
-
-pub(crate) fn upsert_sql(table: &str, key: &str, written: &[&str]) -> String {
-    let sets = written
-        .iter()
-        .filter(|c| **c != key)
-        .map(|c| format!("{c} = excluded.{c}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "{} ON CONFLICT({key}) DO UPDATE SET {sets}",
-        insert_sql(table, written)
-    )
-}
-
-pub(crate) fn delete_sql(table: &str, key: &str) -> String {
-    format!("DELETE FROM {table} WHERE {key} = ?1")
+fn conflict<R: TableRow>() -> String {
+    if R::CONFLICT.is_empty() {
+        R::KEY.join(", ")
+    } else {
+        R::CONFLICT.join(", ")
+    }
 }
 
 impl<R: TableRow> Table<R> {
@@ -166,12 +232,32 @@ impl<R: TableRow> Table<R> {
         reading(|tx| tx.matching(columns))
     }
 
-    pub fn get<K: ToSql>(key: &K) -> Result<Option<R>> {
+    pub fn get<K: TableKey + ?Sized>(key: &K) -> Result<Option<R>> {
         reading(|tx| tx.get(key))
+    }
+
+    pub fn writing<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
+        announced::<R, _>(in_transaction(f))
+    }
+
+    pub fn count(columns: &[(&str, Value)]) -> Result<usize> {
+        reading(|tx| tx.count::<R>(columns))
     }
 
     pub fn insert(row: &R) -> Result<()> {
         announced::<R, _>(in_transaction(|tx| tx.insert(row)))
+    }
+
+    pub fn insert_new(row: &R) -> Result<bool> {
+        announced::<R, _>(in_transaction(|tx| tx.insert_new(row)))
+    }
+
+    pub fn insert_returning(row: &R) -> Result<R> {
+        announced::<R, _>(in_transaction(|tx| tx.insert_returning(row)))
+    }
+
+    pub fn delete_matching(columns: &[(&str, Value)]) -> Result<usize> {
+        announced::<R, _>(in_transaction(|tx| tx.delete_matching::<R>(columns)))
     }
 
     pub fn replace_matching(columns: &[(&str, Value)], rows: &[R]) -> Result<()> {
@@ -186,42 +272,62 @@ impl<R: TableRow> Table<R> {
         announced::<R, _>(in_transaction(|tx| tx.upsert(row)))
     }
 
-    pub fn update<K: ToSql>(key: &K, changes: &R::Changes) -> Result<bool>
+    pub fn update<K: TableKey + ?Sized>(key: &K, changes: &R::Changes) -> Result<bool>
     where
         R: Changeable,
     {
         announced::<R, _>(in_transaction(|tx| tx.update::<R, K>(key, changes)))
     }
 
-    pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
+    pub fn update_returning<K: TableKey + ?Sized>(
+        key: &K,
+        changes: &R::Changes,
+    ) -> Result<Option<R>>
+    where
+        R: Changeable,
+    {
+        announced::<R, _>(in_transaction(|tx| {
+            tx.update_returning::<R, K>(key, changes)
+        }))
+    }
+
+    pub fn update_matching(columns: &[(&str, Value)], changes: &R::Changes) -> Result<usize>
+    where
+        R: Changeable,
+    {
+        announced::<R, _>(in_transaction(|tx| {
+            tx.update_matching::<R>(columns, changes)
+        }))
+    }
+
+    pub fn delete<K: TableKey + ?Sized>(key: &K) -> Result<bool> {
         announced::<R, _>(in_transaction(|tx| tx.delete::<R, K>(key)))
     }
 
     pub fn take_matching(columns: &[(&str, Value)]) -> Result<Option<R>> {
-        if columns.is_empty() {
-            anyhow::bail!("take_matching on {} needs at least one column", R::TABLE);
-        }
-        let sql = format!(
-            "DELETE FROM {}{} RETURNING {}",
-            R::TABLE,
-            where_clause::<R>(columns)?,
-            R::COLUMNS.join(", ")
-        );
-        let values: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
-        announced::<R, _>(Db::process().write(|conn| {
-            Ok(conn
-                .query_row(&sql, params_from_iter(values), |r| R::read(r))
-                .optional()?)
-        }))
+        announced::<R, _>(in_transaction(|tx| tx.take_matching::<R>(columns)))
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
-        let sql = format!(
-            "DELETE FROM {} WHERE {} <= ?1",
-            R::TABLE,
-            checked::<R>(column)?
-        );
-        announced::<R, _>(Db::process().write(|conn| Ok(conn.execute(&sql, [bound])?)))
+        Self::delete_below_matching(&[], column, bound)
+    }
+
+    pub fn delete_below_matching(
+        columns: &[(&str, Value)],
+        column: &str,
+        bound: Value,
+    ) -> Result<usize> {
+        announced::<R, _>(in_transaction(|tx| {
+            tx.delete_below_matching::<R>(columns, column, bound)
+        }))
+    }
+
+    pub fn latest(columns: &[(&str, Value)], by: &str, limit: usize) -> Result<Vec<R>> {
+        reading(|tx| tx.latest(columns, by, limit))
+    }
+
+    pub fn latest_per(group_by: &str, order_by: &str) -> Result<Vec<R>> {
+        reading(|tx| tx.latest_per(group_by, order_by))
     }
 
     pub fn count_above(column: &str, bound: Value) -> Result<usize> {
@@ -237,6 +343,12 @@ impl<R: TableRow> Table<R> {
     }
 }
 
+impl<R: TableRow + Clone + Sync> Table<R> {
+    pub fn held() -> Result<std::sync::Arc<[R]>> {
+        crate::held::rows(R::TABLE, Self::all)
+    }
+}
+
 fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
     if written.is_ok() {
         crate::replicate::announce(R::TABLE);
@@ -245,14 +357,42 @@ fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Tx<'a>(&'a rusqlite::Connection);
+pub struct Tx<'a>(pub(crate) &'a rusqlite::Connection);
 
 pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().tx(|tx| f(Tx(tx)))
 }
 
+pub fn writing_tables<T>(
+    tables: &[&'static str],
+    f: impl FnOnce(Tx<'_>) -> Result<T>,
+) -> Result<T> {
+    let written = in_transaction(f)?;
+    for table in tables {
+        crate::replicate::announce(table);
+    }
+    Ok(written)
+}
+
 pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().read(|conn| f(Tx(conn)))
+}
+
+pub async fn reading_async<T: Send + 'static>(
+    f: impl FnOnce(Tx<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    Db::process().read_async(|conn| f(Tx(conn))).await
+}
+
+pub async fn in_transaction_async<T: Send + 'static>(
+    f: impl FnOnce(Tx<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let path = crate::db_path_override_snapshot();
+    utils::task::blocking(
+        || "db transaction".to_owned(),
+        move || crate::pool::run_with_path_override(path, || in_transaction(f)),
+    )
+    .await?
 }
 
 impl<'a> Tx<'a> {
@@ -263,28 +403,141 @@ impl<'a> Tx<'a> {
 }
 
 impl Tx<'_> {
+    pub fn all<R: TableRow>(&self) -> Result<Vec<R>> {
+        self.matching(&[])
+    }
+
     pub fn matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Vec<R>> {
-        let sql = format!("{}{}", select::<R>(), where_clause::<R>(columns)?);
-        let values: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
+        let mut values = Vec::new();
+        let sql = format!(
+            "{}{}",
+            select::<R>(),
+            where_clause::<R>(columns, &mut values)?
+        );
         let mut stmt = self.0.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn get<R: TableRow, K: ToSql>(&self, key: &K) -> Result<Option<R>> {
-        let sql = format!("{} WHERE {} = ?1", select::<R>(), R::KEY);
+    pub fn latest<R: TableRow>(
+        &self,
+        columns: &[(&str, Value)],
+        by: &str,
+        limit: usize,
+    ) -> Result<Vec<R>> {
+        let mut values = Vec::new();
+        let sql = format!(
+            "{}{} ORDER BY {} DESC LIMIT {limit}",
+            select::<R>(),
+            where_clause::<R>(columns, &mut values)?,
+            checked::<R>(by)?
+        );
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn latest_per<R: TableRow>(&self, group_by: &str, order_by: &str) -> Result<Vec<R>> {
+        let (group, order) = (checked::<R>(group_by)?, checked::<R>(order_by)?);
+        let sql = format!(
+            "{} AS outer_row WHERE {order} = (SELECT MAX({order}) FROM {table} WHERE {group} = outer_row.{group}) ORDER BY {group}",
+            select::<R>(),
+            table = R::TABLE
+        );
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn delete_below_matching<R: TableRow>(
+        &self,
+        columns: &[(&str, Value)],
+        column: &str,
+        bound: Value,
+    ) -> Result<usize> {
+        let mut values = Vec::new();
+        let filter = where_clause::<R>(columns, &mut values)?;
+        let joiner = if filter.is_empty() { " WHERE" } else { " AND" };
+        values.push(bound);
+        let sql = format!(
+            "DELETE FROM {}{filter}{joiner} {} <= ?{}",
+            R::TABLE,
+            checked::<R>(column)?,
+            values.len()
+        );
+        Ok(self.0.execute(&sql, params_from_iter(values))?)
+    }
+
+    pub fn get<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<Option<R>> {
+        let sql = format!("{} WHERE {}", select::<R>(), keyed::<R>(1));
         Ok(self
             .0
-            .query_row(&sql, [value(key)?], |r| R::read(r))
+            .query_row(&sql, params_from_iter(key_values::<R, K>(key)?), |r| {
+                R::read(r)
+            })
             .optional()?)
     }
 
+    pub fn count<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<usize> {
+        let mut values = Vec::new();
+        let sql = format!(
+            "SELECT COUNT(*) FROM {}{}",
+            R::TABLE,
+            where_clause::<R>(columns, &mut values)?
+        );
+        let count: i64 = self
+            .0
+            .query_row(&sql, params_from_iter(values), |r| r.get(0))?;
+        Ok(usize::try_from(count)?)
+    }
+
     pub fn insert<R: TableRow>(&self, row: &R) -> Result<()> {
-        self.0.execute(
-            &insert_sql(R::TABLE, R::WRITTEN),
-            params_from_iter(row.written()?),
-        )?;
+        self.0
+            .execute(&insert_sql::<R>(), params_from_iter(row.written()?))?;
         Ok(())
+    }
+
+    pub fn insert_new<R: TableRow>(&self, row: &R) -> Result<bool> {
+        let sql = format!(
+            "{} ON CONFLICT({}) DO NOTHING",
+            insert_sql::<R>(),
+            conflict::<R>()
+        );
+        Ok(self.0.execute(&sql, params_from_iter(row.written()?))? > 0)
+    }
+
+    pub fn insert_returning<R: TableRow>(&self, row: &R) -> Result<R> {
+        let sql = format!("{} RETURNING {}", insert_sql::<R>(), R::COLUMNS.join(", "));
+        Ok(self
+            .0
+            .query_row(&sql, params_from_iter(row.written()?), |r| R::read(r))?)
+    }
+
+    pub fn take_matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Option<R>> {
+        if columns.is_empty() {
+            anyhow::bail!("take_matching on {} needs at least one column", R::TABLE);
+        }
+        let mut values = Vec::new();
+        let sql = format!(
+            "DELETE FROM {}{} RETURNING {}",
+            R::TABLE,
+            where_clause::<R>(columns, &mut values)?,
+            R::COLUMNS.join(", ")
+        );
+        Ok(self
+            .0
+            .query_row(&sql, params_from_iter(values), |r| R::read(r))
+            .optional()?)
+    }
+
+    pub fn delete_matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<usize> {
+        let mut values = Vec::new();
+        let sql = format!(
+            "DELETE FROM {}{}",
+            R::TABLE,
+            where_clause::<R>(columns, &mut values)?
+        );
+        Ok(self.0.execute(&sql, params_from_iter(values))?)
     }
 
     pub fn overwrite<R: TableRow>(&self, row: &R) -> Result<bool> {
@@ -295,13 +548,12 @@ impl Tx<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "UPDATE {} SET {sets} WHERE {} = ?{}",
+            "UPDATE {} SET {sets} WHERE {}",
             R::TABLE,
-            R::KEY,
-            R::WRITTEN.len() + 1
+            keyed::<R>(R::WRITTEN.len() + 1)
         );
         let mut values = row.written()?;
-        values.push(row.key()?);
+        values.extend(row.key()?);
         Ok(self.0.execute(&sql, params_from_iter(values))? > 0)
     }
 
@@ -310,10 +562,8 @@ impl Tx<'_> {
         columns: &[(&str, Value)],
         rows: &[R],
     ) -> Result<()> {
-        let delete = format!("DELETE FROM {}{}", R::TABLE, where_clause::<R>(columns)?);
-        let keys: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
-        self.0.execute(&delete, params_from_iter(keys))?;
-        let mut insert = self.0.prepare(&insert_sql(R::TABLE, R::WRITTEN))?;
+        self.delete_matching::<R>(columns)?;
+        let mut insert = self.0.prepare(&insert_sql::<R>())?;
         for row in rows {
             insert.execute(params_from_iter(row.written()?))?;
         }
@@ -321,15 +571,37 @@ impl Tx<'_> {
     }
 
     pub fn upsert<R: TableRow>(&self, row: &R) -> Result<()> {
-        let sql = upsert_sql(R::TABLE, R::KEY, R::WRITTEN);
+        let sets = R::WRITTEN
+            .iter()
+            .filter(|c| !R::KEY.contains(c) && !R::CONFLICT.contains(c))
+            .map(|c| format!("{c} = excluded.{c}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let sql = format!(
+            "{} ON CONFLICT({}) DO UPDATE SET {sets}",
+            insert_sql::<R>(),
+            conflict::<R>()
+        );
         self.0.execute(&sql, params_from_iter(row.written()?))?;
         Ok(())
     }
 
-    pub fn update<R: Changeable, K: ToSql>(&self, key: &K, changes: &R::Changes) -> Result<bool> {
+    pub fn update<R: Changeable, K: TableKey + ?Sized>(
+        &self,
+        key: &K,
+        changes: &R::Changes,
+    ) -> Result<bool> {
+        Ok(self.update_returning::<R, K>(key, changes)?.is_some())
+    }
+
+    pub fn update_returning<R: Changeable, K: TableKey + ?Sized>(
+        &self,
+        key: &K,
+        changes: &R::Changes,
+    ) -> Result<Option<R>> {
         let columns = R::changed(changes)?;
         if columns.is_empty() {
-            return Ok(self.get::<R, K>(key)?.is_some());
+            return self.get::<R, K>(key);
         }
         let sets = columns
             .iter()
@@ -338,21 +610,59 @@ impl Tx<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "UPDATE {} SET {sets} WHERE {} = ?{}",
+            "UPDATE {} SET {sets} WHERE {} RETURNING {}",
             R::TABLE,
-            R::KEY,
-            columns.len() + 1
+            keyed::<R>(columns.len() + 1),
+            R::COLUMNS.join(", ")
         );
         let mut values: Vec<Value> = columns.into_iter().map(|(_, v)| v).collect();
-        values.push(value(key)?);
-        Ok(self.0.execute(&sql, params_from_iter(values))? > 0)
-    }
-
-    pub fn delete<R: TableRow, K: ToSql>(&self, key: &K) -> Result<bool> {
+        values.extend(key_values::<R, K>(key)?);
         Ok(self
             .0
-            .execute(&delete_sql(R::TABLE, R::KEY), [value(key)?])?
+            .query_row(&sql, params_from_iter(values), |r| R::read(r))
+            .optional()?)
+    }
+
+    pub fn update_matching<R: Changeable>(
+        &self,
+        columns: &[(&str, Value)],
+        changes: &R::Changes,
+    ) -> Result<usize> {
+        let assigned = R::changed(changes)?;
+        if assigned.is_empty() {
+            return self.count::<R>(columns);
+        }
+        let mut values: Vec<Value> = Vec::new();
+        let sets = assigned
+            .into_iter()
+            .map(|(c, v)| {
+                values.push(v);
+                format!("{c} = ?{}", values.len())
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        let filter = where_clause::<R>(columns, &mut values)?;
+        let sql = format!("UPDATE {} SET {sets}{filter}", R::TABLE);
+        Ok(self.0.execute(&sql, params_from_iter(values))?)
+    }
+
+    pub fn delete<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<bool> {
+        let sql = format!("DELETE FROM {} WHERE {}", R::TABLE, keyed::<R>(1));
+        Ok(self
+            .0
+            .execute(&sql, params_from_iter(key_values::<R, K>(key)?))?
             > 0)
+    }
+
+    pub fn below<R: TableRow>(&self, column: &str, bound: Value) -> Result<Vec<R>> {
+        let sql = format!("{} WHERE {} <= ?1", select::<R>(), checked::<R>(column)?);
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map([bound], |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn delete_below<R: TableRow>(&self, column: &str, bound: Value) -> Result<usize> {
+        self.delete_below_matching::<R>(&[], column, bound)
     }
 
     pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
@@ -608,17 +918,27 @@ fn checked<R: TableRow>(column: &str) -> Result<&'static str> {
         .ok_or_else(|| anyhow::anyhow!("`{column}` is not a column of {}", R::TABLE))
 }
 
-fn where_clause<R: TableRow>(columns: &[(&str, Value)]) -> Result<String> {
-    let clause = columns
-        .iter()
-        .enumerate()
-        .map(|(i, (col, _))| Ok(format!("{} = ?{}", checked::<R>(col)?, i + 1)))
-        .collect::<Result<Vec<_>>>()?;
+fn where_clause<R: TableRow>(columns: &[(&str, Value)], bound: &mut Vec<Value>) -> Result<String> {
+    let mut clause = Vec::with_capacity(columns.len());
+    for (col, wanted) in columns {
+        let col = checked::<R>(col)?;
+        bound.push(wanted.clone());
+        clause.push(format!("{col} IS ?{}", bound.len()));
+    }
     Ok(if clause.is_empty() {
         String::new()
     } else {
         format!(" WHERE {}", clause.join(" AND "))
     })
+}
+
+fn insert_sql<R: TableRow>() -> String {
+    format!(
+        "INSERT INTO {} ({}) VALUES ({})",
+        R::TABLE,
+        R::WRITTEN.join(", "),
+        placeholders(R::WRITTEN.len())
+    )
 }
 
 fn placeholders(n: usize) -> String {
@@ -644,12 +964,12 @@ mod tests {
 
     impl TableRow for Row {
         const TABLE: &'static str = "paging_rows";
-        const KEY: &'static str = "id";
+        const KEY: &'static [&'static str] = &["id"];
         const COLUMNS: &'static [&'static str] = &["id", "rank"];
         const WRITTEN: &'static [&'static str] = &["id", "rank"];
 
-        fn key(&self) -> rusqlite::Result<Value> {
-            value(&self.id)
+        fn key(&self) -> rusqlite::Result<Vec<Value>> {
+            Ok(vec![value(&self.id)?])
         }
 
         fn written(&self) -> rusqlite::Result<Vec<Value>> {
@@ -693,15 +1013,6 @@ mod tests {
     }
 
     #[test]
-    fn a_where_clause_names_only_the_rows_columns() {
-        assert_eq!(
-            where_clause::<Row>(&[("rank", Value::Integer(1))]).unwrap(),
-            " WHERE rank = ?1"
-        );
-        assert!(where_clause::<Row>(&[("rank; DROP TABLE x", Value::Integer(1))]).is_err());
-    }
-
-    #[test]
     fn a_table_write_is_announced_under_its_table() {
         let dir = tempfile::tempdir().unwrap();
         crate::with_thread_db_path(&dir.path().join("orca.db"), announced_in);
@@ -725,6 +1036,169 @@ mod tests {
         .unwrap();
         assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|entity| entity == "paging_rows"));
         assert!(!crate::replicate::is_registered("paging_rows"));
+    }
+
+    #[test]
+    fn counts_filtered_deletes_and_returning_writes_run_in_sql() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), generics_in);
+    }
+
+    fn generics_in() {
+        drop(crate::open_default().unwrap());
+        Db::process()
+            .write(|conn| {
+                conn.execute_batch(
+                    "CREATE TABLE paging_rows (id TEXT PRIMARY KEY, rank INTEGER NOT NULL);",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        seed(0..10).unwrap();
+        let rank = |r: i64| [("rank", Value::Integer(r))];
+        assert_eq!(Table::<Row>::count(&[]).unwrap(), 10);
+        assert_eq!(Table::<Row>::count(&rank(3)).unwrap(), 1);
+        let fresh = Row {
+            id: "x".to_owned(),
+            rank: 3,
+        };
+        assert_eq!(Table::<Row>::insert_returning(&fresh).unwrap(), fresh);
+        assert!(!Table::<Row>::insert_new(&fresh).unwrap());
+        assert_eq!(Table::<Row>::delete_matching(&rank(3)).unwrap(), 2);
+        assert_eq!(Table::<Row>::count(&[]).unwrap(), 9);
+    }
+
+    #[orca::object(table = "score_rows", conflict(columns = ["name"]))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ScoreRow {
+        #[orca(key)]
+        id: String,
+        #[orca(unique)]
+        name: String,
+        score: i64,
+    }
+
+    #[orca::object(table = "pair_rows", key = ["kind", "token"])]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PairRow {
+        kind: String,
+        token: String,
+        uses: i64,
+    }
+
+    fn score(id: &str, name: &str, score: i64) -> ScoreRow {
+        ScoreRow {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            score,
+        }
+    }
+
+    #[test]
+    fn declared_conflicts_changes_and_composite_keys_drive_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), declared_in);
+    }
+
+    fn declared_in() {
+        drop(crate::open_default().unwrap());
+        Db::process()
+            .write(|conn| {
+                conn.execute_batch(
+                    "CREATE TABLE score_rows (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, score INTEGER NOT NULL);
+                     CREATE TABLE pair_rows (kind TEXT NOT NULL, token TEXT NOT NULL, uses INTEGER NOT NULL, PRIMARY KEY (kind, token));",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        Table::<ScoreRow>::insert(&score("a", "ann", 1)).unwrap();
+        Table::<ScoreRow>::upsert(&score("b", "ann", 5)).unwrap();
+        assert_eq!(
+            Table::<ScoreRow>::all().unwrap(),
+            vec![score("a", "ann", 5)]
+        );
+        assert!(!Table::<ScoreRow>::insert_new(&score("c", "ann", 9)).unwrap());
+
+        let raised = ScoreRowChanges {
+            score: Some(7),
+            ..ScoreRowChanges::default()
+        };
+        assert_eq!(
+            Table::<ScoreRow>::update_returning(&"a", &raised).unwrap(),
+            Some(score("a", "ann", 7))
+        );
+        assert_eq!(
+            Table::<ScoreRow>::update_returning(&"z", &raised).unwrap(),
+            None
+        );
+        Table::<ScoreRow>::insert(&score("d", "dee", 7)).unwrap();
+        let zeroed = ScoreRowChanges {
+            score: Some(0),
+            ..ScoreRowChanges::default()
+        };
+        let sevens = [("score", Value::Integer(7))];
+        assert_eq!(
+            Table::<ScoreRow>::update_matching(&sevens, &zeroed).unwrap(),
+            2
+        );
+        assert_eq!(Table::<ScoreRow>::count(&sevens).unwrap(), 0);
+
+        let pair = PairRow {
+            kind: "import".to_owned(),
+            token: "t1".to_owned(),
+            uses: 1,
+        };
+        assert!(Table::<PairRow>::insert_new(&pair).unwrap());
+        assert!(!Table::<PairRow>::insert_new(&pair).unwrap());
+        assert!(
+            Table::<PairRow>::insert_new(&PairRow {
+                kind: "search".to_owned(),
+                ..pair.clone()
+            })
+            .unwrap()
+        );
+        assert_eq!(
+            Table::<PairRow>::get(&("import", "t1")).unwrap(),
+            Some(pair)
+        );
+        assert!(Table::<PairRow>::get(&"import").is_err());
+        assert!(Table::<PairRow>::delete(&("import", "t1")).unwrap());
+        assert_eq!(Table::<PairRow>::count(&[]).unwrap(), 1);
+    }
+
+    #[test]
+    fn held_rows_follow_every_write_and_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), held_in);
+    }
+
+    fn held_in() {
+        drop(crate::open_default().unwrap());
+        Db::process()
+            .write(|conn| {
+                conn.execute_batch(
+                    "CREATE TABLE paging_rows (id TEXT PRIMARY KEY, rank INTEGER NOT NULL);",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(Table::<Row>::held().unwrap().is_empty());
+        let first = Row {
+            id: "a".to_owned(),
+            rank: 1,
+        };
+        Table::<Row>::insert(&first).unwrap();
+        let held = Table::<Row>::held().unwrap();
+        assert_eq!(&*held, std::slice::from_ref(&first));
+        assert!(std::sync::Arc::ptr_eq(
+            &held,
+            &Table::<Row>::held().unwrap()
+        ));
+        seed(5..6).unwrap();
+        crate::replicate::announce("*");
+        assert_eq!(Table::<Row>::held().unwrap().len(), 2);
+        Table::<Row>::delete(&"a").unwrap();
+        assert_eq!(Table::<Row>::held().unwrap().len(), 1);
     }
 
     #[test]

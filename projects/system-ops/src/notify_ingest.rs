@@ -1,8 +1,6 @@
 use anyhow::Result;
-use contract::notification_source::{self, FixLink, Ingested, Severity as SourceSeverity};
-use notifications::dismissable::{
-    self as store, Fix, RaiseInput, Severity as NotifySeverity, State,
-};
+use contract::notification_source::{self, Ingested, Severity as SourceSeverity};
+use notifications::dismissable::{self as store, RaiseInput, Severity as NotifySeverity, State};
 use std::collections::HashSet;
 
 const fn map_severity(s: SourceSeverity) -> NotifySeverity {
@@ -11,13 +9,6 @@ const fn map_severity(s: SourceSeverity) -> NotifySeverity {
         SourceSeverity::Warn => NotifySeverity::Warn,
         SourceSeverity::Error => NotifySeverity::Error,
         SourceSeverity::Critical => NotifySeverity::Critical,
-    }
-}
-
-fn map_fix(f: FixLink) -> Fix {
-    Fix {
-        url: f.url.and_then(|u| u.parse().ok()),
-        remediation: f.remediation,
     }
 }
 
@@ -34,7 +25,7 @@ fn raise_input_for(source: &str, ing: Ingested) -> RaiseInput {
         source_ref: Some(ing.source_ref),
         severity: map_severity(ing.severity),
         actionable: ing.actionable,
-        fix: ing.fix.map(map_fix),
+        fix: ing.fix,
         title: ing.title,
         body: ing.body,
         user_id: None,

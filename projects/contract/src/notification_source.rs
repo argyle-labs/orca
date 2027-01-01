@@ -18,16 +18,14 @@ pub enum Severity {
 }
 
 #[orca_macros::object(
+    omit_empty,
     eq,
     default,
-    description = "A remediation link carried by an ingested notification. An all-`None` link means \"no fix\". Maps onto the store's `Fix`."
+    description = "How to fix an alert: a page to follow and the remediation orca can plan and apply."
 )]
-pub struct FixLink {
-    #[orca(
-        optional,
-        description = "External page that documents or performs the fix."
-    )]
-    pub url: Option<String>,
+pub struct Fix {
+    #[orca(optional)]
+    pub url: Option<utils::url::WebUrl>,
     #[orca(optional)]
     pub remediation: Option<crate::Remediation>,
 }
@@ -51,7 +49,7 @@ pub struct Ingested {
     #[orca(optional)]
     pub body: Option<String>,
     #[orca(optional)]
-    pub fix: Option<FixLink>,
+    pub fix: Option<Fix>,
 }
 
 #[orca_macros::seam(

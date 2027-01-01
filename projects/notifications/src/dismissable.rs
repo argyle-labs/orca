@@ -1,8 +1,7 @@
 use anyhow::Result;
-use db::table::{SqlValue, Table};
+use db::table::{Json, SqlValue, Table};
 use utils::id::Id;
 use utils::time::Timestamp;
-use utils::url::WebUrl;
 
 #[orca::object(
     args,
@@ -57,20 +56,7 @@ pub enum State {
     Resolved,
 }
 
-#[orca::object(
-    omit_empty,
-    eq,
-    default,
-    description = "How to fix an alert: a page to follow and the remediation orca can plan and apply."
-)]
-pub struct Fix {
-    #[orca(optional)]
-    pub url: Option<WebUrl>,
-    #[orca(optional)]
-    pub remediation: Option<contract::Remediation>,
-}
-
-db::json_column!(Fix);
+pub use contract::notification_source::Fix;
 
 #[orca::object(
     description = "An alert: something orca or an external source raised, until it is dismissed or suppressed.",
@@ -107,7 +93,7 @@ pub struct Notification {
     #[orca(filter, description = "The user can act on it.")]
     pub actionable: bool,
     #[orca(optional)]
-    pub fix: Option<Fix>,
+    pub fix: Option<Json<Fix>>,
     #[orca(search)]
     pub title: String,
     #[orca(optional)]
@@ -217,7 +203,7 @@ pub fn raise(input: &RaiseInput) -> Result<Notification> {
         source_ref: input.source_ref.clone(),
         severity: input.severity,
         actionable: input.actionable,
-        fix: input.fix.clone().filter(|f| *f != Fix::default()),
+        fix: input.fix.clone().filter(|f| *f != Fix::default()).map(Json),
         title: input.title.clone(),
         body: input.body.clone(),
         audience: derive_audience(input.severity, input.actionable),
