@@ -1,18 +1,6 @@
-use crate::host_addressing::{self, Routes};
-use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::Connection;
 
-pub mod neighbours;
-pub mod peerdb;
-pub mod reenroll;
-pub mod registry;
-pub mod revocation;
 pub mod row_seal;
-pub use neighbours::*;
-pub use peerdb::*;
-pub use reenroll::*;
-pub use registry::*;
-pub use revocation::*;
 
 static ROSTER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -49,65 +37,4 @@ pub(crate) fn watch_roster_writes(conn: &mut Connection) {
     if let Err(e) = watched {
         tracing::warn!("mesh roster write watch not installed: {e}");
     }
-}
-
-#[orca::object(no_schema, verbatim)]
-pub struct PeerSummary {
-    pub peer_id: String,
-    pub hostname: String,
-    pub addr: String,
-    pub port: u16,
-    pub last_seen_at: i64,
-    pub status: String,
-    #[orca(default)]
-    pub routes: Routes,
-    pub pubkey_fp: Option<String>,
-}
-
-pub fn get_secure(conn: &Connection) -> Result<bool> {
-    let row = conn
-        .query_row("SELECT secure FROM mesh_self WHERE id = 1", [], |r| {
-            r.get::<_, bool>(0)
-        })
-        .optional()?;
-    Ok(row.unwrap_or(false))
-}
-
-pub fn list_peer_summaries(conn: &Connection) -> Result<Vec<PeerSummary>> {
-    let mut stmt = conn.prepare(
-        "SELECT p.peer_id, p.peer_hostname, p.peer_port,
-                p.last_seen_at, p.departed_at, p.pubkey_fp
-         FROM mesh_peers p
-         ORDER BY p.last_seen_at DESC",
-    )?;
-    let mut rows = stmt
-        .query_map([], |r| {
-            let departed_at: Option<i64> = r.get(4)?;
-            let status = if departed_at.is_some() {
-                "departed"
-            } else {
-                "active"
-            }
-            .to_owned();
-            Ok(PeerSummary {
-                peer_id: r.get::<_, String>(0)?,
-                hostname: r.get::<_, String>(1)?,
-                addr: String::new(),
-                port: u16::try_from(r.get::<_, i64>(2)?).unwrap_or_default(),
-                last_seen_at: r.get::<_, i64>(3)?,
-                status,
-                routes: Routes::new(),
-                pubkey_fp: r.get::<_, Option<String>>(5)?,
-            })
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for peer in &mut rows {
-        peer.routes = host_addressing::list_peer_addresses(conn, &peer.peer_id)?;
-        peer.addr = peer
-            .routes
-            .primary()
-            .map(|r| r.value.clone())
-            .unwrap_or_default();
-    }
-    Ok(rows)
 }

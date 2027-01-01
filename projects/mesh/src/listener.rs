@@ -23,7 +23,7 @@ use super::{
     MeshDevEnableResult, MeshDevSyncResult, MeshExecParams, MeshExecResult, MeshPingResult,
     ReplicatePushResult, ReplicateRootsResult, pki_dir,
 };
-use db::mesh as pdb;
+use crate::store as pdb;
 
 const MESH_HAS_CA_KEY_METHOD: &str = "mesh/has-ca-key";
 const MESH_PUSH_CA_KEY_METHOD: &str = "mesh/push-ca-key";
@@ -241,13 +241,8 @@ pub async fn handle_mesh_connection(
 }
 
 fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {
-    let (departed, forgotten) = db::pool::with_pooled_or_open(|conn| {
-        Ok((
-            pdb::is_peer_departed(conn, peer_cn).unwrap_or(false),
-            pdb::is_peer_forgotten(conn, peer_cn).unwrap_or(false),
-        ))
-    })
-    .unwrap_or((false, false));
+    let departed = pdb::is_peer_departed(peer_cn).unwrap_or(false);
+    let forgotten = pdb::is_peer_forgotten(peer_cn).unwrap_or(false);
     if forgotten {
         return Some(ErrorObject::method_not_found(&format!(
             "peer {peer_cn} is not a member of this mesh; re-pair to re-establish it"
@@ -366,32 +361,24 @@ fn handle_push_ca_key(peer_cn: &str, codec: Codec, frame: &[u8]) -> Result<()> {
         refuse!("mesh/push-ca-key requires params");
     };
     let pki = pki_dir();
-    db::pool::with_pooled_or_open(|conn| {
-        let push = crate::exec::CaPush {
-            method: MESH_PUSH_CA_KEY_METHOD,
-            receiver: system::host_identity::machine_id(),
-            sender: peer_cn,
-            payload: &params.payload,
-        };
-        admit_ca_push(conn, &pki, &push, params.auth.as_ref())?;
-        refuse_unless!(
-            pdb::consumed_promotion_from(conn, peer_cn, &params.payload.grant_nonce)?,
-            "mesh/push-ca-key refused: the key push does not answer a promotion grant {peer_cn} \
-             issued to this member"
-        );
-        Ok(())
-    })?;
+    let push = crate::exec::CaPush {
+        method: MESH_PUSH_CA_KEY_METHOD,
+        receiver: system::host_identity::machine_id(),
+        sender: peer_cn,
+        payload: &params.payload,
+    };
+    admit_ca_push(&pki, &push, params.auth.as_ref())?;
+    refuse_unless!(
+        pdb::consumed_promotion_from(peer_cn, &params.payload.grant_nonce)?,
+        "mesh/push-ca-key refused: the key push does not answer a promotion grant {peer_cn} \
+         issued to this member"
+    );
     pki::import_mesh_ca_keypair(&pki, &params.payload.cert_pem, &params.payload.key_pem)
         .context(PeerRefusal::from("mesh/push-ca-key refused"))?;
-    drop_ca_keys_if_demoted(
-        &pki,
-        db::pool::with_pooled_or_open(db::mesh::get_secure)?,
-        MESH_PUSH_CA_KEY_METHOD,
-    )
+    drop_ca_keys_if_demoted(&pki, crate::store::get_secure()?, MESH_PUSH_CA_KEY_METHOD)
 }
 
 fn admit_ca_push<T: Serialize>(
-    conn: &rusqlite::Connection,
     pki: &std::path::Path,
     push: &crate::exec::CaPush<'_, T>,
     auth: Option<&crate::exec::CaPushAuth>,
@@ -399,11 +386,11 @@ fn admit_ca_push<T: Serialize>(
     let method = push.method;
     let peer_cn = push.sender;
     refuse_unless!(
-        pdb::is_active_member(conn, peer_cn)?,
+        pdb::is_active_member(peer_cn)?,
         "{method} refused: peer {peer_cn} is not a verified member of this mesh"
     );
     refuse_unless!(
-        db::mesh::get_secure(conn)?,
+        crate::store::get_secure()?,
         "{method} refused: this member is insecure and never holds the mesh CA key"
     );
     let now = utils::time::now().unix_seconds();
@@ -417,7 +404,6 @@ fn admit_ca_push<T: Serialize>(
     })?;
     refuse_unless!(
         pdb::record_mesh_nonce(
-            conn,
             pdb::MeshNonce {
                 method,
                 sender: peer_cn,
@@ -457,7 +443,7 @@ fn handle_keep_awake(peer_cn: &str, request: Request) -> Result<()> {
 }
 
 fn handle_peer_leaving(peer_cn: &str) -> Result<()> {
-    db::pool::with_pooled_or_open(|conn| pdb::mark_peer_departed(conn, peer_cn))?;
+    pdb::mark_peer_departed(peer_cn)?;
     Ok(())
 }
 
@@ -475,7 +461,7 @@ fn handle_peer_forget(peer_cn: &str, request: Request) -> Result<u32> {
         &params.peer_id,
         system::host_identity::machine_id(),
     )?;
-    let removed = db::pool::with_pooled_or_open(|conn| pdb::forget_peer(conn, &params.peer_id))?;
+    let removed = pdb::forget_peer(&params.peer_id)?;
     crate::peer_info::remove(&params.peer_id);
     tracing::info!(
         "[mesh] peer {peer_cn} asked us to forget {} ({removed} rows removed)",
@@ -717,11 +703,11 @@ fn authorize_role_gated(
             receiver: system::host_identity::machine_id(),
         },
         now,
-        crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn),
+        crate::trust_registry::unbound_allowed(&pki_dir(), peer_cn),
     )
     .map_err(|e| denial(tool, &format!("caller token verification failed: {e:#}")).at(now))?;
 
-    let pinned = db::mesh::pinned_pubkey_fp(conn, peer_cn)?.ok_or_else(|| {
+    let pinned = crate::store::pinned_pubkey_fp(peer_cn)?.ok_or_else(|| {
         denial(
             tool,
             &format!("peer {peer_cn} has no pinned bootstrap key to verify against"),
@@ -756,9 +742,9 @@ fn authorize_role_gated(
         "requires role '{required_role}' but user {} acts with role '{role}'",
         user.username
     );
-    crate::caller_token::check_replay(conn, peer_cn, &verified.nonce, verified.expires_at, now)?;
+    crate::caller_token::check_replay(peer_cn, &verified.nonce, verified.expires_at, now)?;
     if env.binding.is_some() {
-        pdb::mark_bound_envelopes(conn, peer_cn)?;
+        pdb::mark_bound_envelopes(peer_cn)?;
     }
     let role = role.to_owned();
     Ok(contract::CallerIdentity {
@@ -856,7 +842,7 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         .map_or((params.tool.as_str(), &params.args), |l| (l.tool, &l.args));
 
     reject_remote_local_only_action(tool, args)?;
-    reject_insecure_secret_source(tool, || db::pool::with_pooled_or_open(db::mesh::get_secure))?;
+    reject_insecure_secret_source(tool, crate::store::get_secure)?;
 
     let required_role = remote_role_gate(
         tool,
@@ -940,25 +926,24 @@ fn handle_replicate_push(peer_cn: &str, request: Request) -> Result<ReplicatePus
         None => refuse!("mesh/replicate-push requires params"),
     };
     let now = utils::time::now().unix_seconds();
-    let entities = db::pool::with_pooled_or_open(|conn| {
-        refuse_unless!(
-            pdb::is_active_member(conn, peer_cn)?,
-            "mesh/replicate-push refused: peer {peer_cn} is not a verified member of this mesh"
-        );
-        if envelope.binding.is_none()
-            && crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn)
-        {
-            let pinned = pdb::pinned_pubkey_fp(conn, peer_cn)?.ok_or_else(|| {
-                PeerRefusal::from(format!(
-                    "mesh/replicate-push refused: peer {peer_cn} has no pinned bootstrap fp"
-                ))
-            })?;
-            return crate::transport::verify_legacy_bundle(&envelope, &pinned);
-        }
+    refuse_unless!(
+        pdb::is_active_member(peer_cn)?,
+        "mesh/replicate-push refused: peer {peer_cn} is not a verified member of this mesh"
+    );
+    let entities = if envelope.binding.is_none()
+        && crate::trust_registry::unbound_allowed(&pki_dir(), peer_cn)
+    {
+        let pinned = pdb::pinned_pubkey_fp(peer_cn)?.ok_or_else(|| {
+            PeerRefusal::from(format!(
+                "mesh/replicate-push refused: peer {peer_cn} has no pinned bootstrap fp"
+            ))
+        })?;
+        crate::transport::verify_legacy_bundle(&envelope, &pinned)?
+    } else {
         let bundle: super::ReplicateBundle =
-            admit_bound_from_member(conn, &envelope, MESH_REPLICATE_PUSH_METHOD, peer_cn, now)?;
-        Ok(bundle.entities)
-    })?;
+            admit_bound_from_member(&envelope, MESH_REPLICATE_PUSH_METHOD, peer_cn, now)?;
+        bundle.entities
+    };
     let merged = db::replicate_engine::merge_into_local(peer_cn, entities)?;
     if merged > 0 {
         tracing::info!("[replicate.push.recv] merged {merged} row(s) from {peer_cn}");
@@ -972,42 +957,40 @@ fn handle_push_ca_state(peer_cn: &str, codec: Codec, frame: &[u8]) -> Result<()>
     let Some(params) = parsed.params else {
         refuse!("mesh/push-ca-state requires params");
     };
-    db::pool::with_pooled_or_open(|conn| {
-        let pki_d = pki_dir();
-        let push = crate::exec::CaPush {
-            method: MESH_PUSH_CA_STATE_METHOD,
-            receiver: system::host_identity::machine_id(),
-            sender: peer_cn,
-            payload: &params.payload,
-        };
-        admit_ca_push(conn, &pki_d, &push, params.auth.as_ref())?;
-        let local_current = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))
-            .context("mesh/push-ca-state: read local mesh CA cert")?;
-        let local_previous = std::fs::read_to_string(pki::mesh_ca_previous_cert_path(&pki_d)).ok();
-        let params = &params.payload;
-        check_ca_rotation(
-            params,
-            &local_current,
-            local_previous.as_deref(),
-            &pki::retired_mesh_ca_fingerprints(&pki_d).context(PeerRefusal::from(
-                "mesh/push-ca-state refused: retired CA history is unreadable",
-            ))?,
-            utils::time::now().unix_seconds(),
-        )?;
-        pki::import_mesh_ca_state(
-            &pki_d,
-            &params.current_cert_pem,
-            &params.current_key_pem,
-            params.previous_cert_pem.as_deref(),
-            params.previous_key_pem.as_deref().map(String::as_str),
-        )?;
-        pdb::set_ca_previous_expires_at(conn, params.previous_expires_at)?;
-        drop_ca_keys_if_demoted(
-            &pki_d,
-            db::mesh::get_secure(conn)?,
-            MESH_PUSH_CA_STATE_METHOD,
-        )
-    })
+    let pki_d = pki_dir();
+    let push = crate::exec::CaPush {
+        method: MESH_PUSH_CA_STATE_METHOD,
+        receiver: system::host_identity::machine_id(),
+        sender: peer_cn,
+        payload: &params.payload,
+    };
+    admit_ca_push(&pki_d, &push, params.auth.as_ref())?;
+    let local_current = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))
+        .context("mesh/push-ca-state: read local mesh CA cert")?;
+    let local_previous = std::fs::read_to_string(pki::mesh_ca_previous_cert_path(&pki_d)).ok();
+    let params = &params.payload;
+    check_ca_rotation(
+        params,
+        &local_current,
+        local_previous.as_deref(),
+        &pki::retired_mesh_ca_fingerprints(&pki_d).context(PeerRefusal::from(
+            "mesh/push-ca-state refused: retired CA history is unreadable",
+        ))?,
+        utils::time::now().unix_seconds(),
+    )?;
+    pki::import_mesh_ca_state(
+        &pki_d,
+        &params.current_cert_pem,
+        &params.current_key_pem,
+        params.previous_cert_pem.as_deref(),
+        params.previous_key_pem.as_deref().map(String::as_str),
+    )?;
+    pdb::set_ca_previous_expires_at(params.previous_expires_at)?;
+    drop_ca_keys_if_demoted(
+        &pki_d,
+        crate::store::get_secure()?,
+        MESH_PUSH_CA_STATE_METHOD,
+    )
 }
 
 const MAX_CA_OVERLAP_SECS: i64 = 90 * 86_400;
@@ -1077,42 +1060,36 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
         peer_cn == expected_cn,
         "refresh refused: cert CN ({peer_cn}) does not match joiner_hostname ({expected_cn})"
     );
-    let active = db::pool::with_pooled_or_open(|conn| {
-        Ok(pdb::peer_exists(conn, peer_cn)?
-            && !pdb::is_peer_departed(conn, peer_cn)?
-            && !pdb::is_peer_forgotten(conn, peer_cn)?)
-    })?;
+    let active = pdb::peer_exists(peer_cn)?
+        && !pdb::is_peer_departed(peer_cn)?
+        && !pdb::is_peer_forgotten(peer_cn)?;
     refuse_unless!(
         active,
         "refresh refused: {peer_cn} is not a known active mesh peer"
     );
-    let csrs: RefreshCsrs = db::pool::with_pooled_or_open(|conn| {
-        if let Some(envelope) = params.envelope.as_ref() {
-            admit_bound_from_member(
-                conn,
-                envelope,
-                MESH_REFRESH_CERT_METHOD,
-                peer_cn,
-                utils::time::now().unix_seconds(),
-            )
-        } else {
-            refuse_unless!(
-                crate::trust_registry::unbound_allowed(conn, &pki_dir(), peer_cn),
-                "refresh refused: the request envelope is not bound to a receiver and nonce"
-            );
-            Ok(RefreshCsrs {
-                joiner_hostname: params.joiner_hostname.clone(),
-                csr_client_pem: params
-                    .csr_client_pem
-                    .clone()
-                    .context("refresh: missing csr_client_pem")?,
-                csr_server_pem: params
-                    .csr_server_pem
-                    .clone()
-                    .context("refresh: missing csr_server_pem")?,
-            })
+    let csrs: RefreshCsrs = if let Some(envelope) = params.envelope.as_ref() {
+        admit_bound_from_member(
+            envelope,
+            MESH_REFRESH_CERT_METHOD,
+            peer_cn,
+            utils::time::now().unix_seconds(),
+        )?
+    } else {
+        refuse_unless!(
+            crate::trust_registry::unbound_allowed(&pki_dir(), peer_cn),
+            "refresh refused: the request envelope is not bound to a receiver and nonce"
+        );
+        RefreshCsrs {
+            joiner_hostname: params.joiner_hostname.clone(),
+            csr_client_pem: params
+                .csr_client_pem
+                .clone()
+                .context("refresh: missing csr_client_pem")?,
+            csr_server_pem: params
+                .csr_server_pem
+                .context("refresh: missing csr_server_pem")?,
         }
-    })?;
+    };
     refuse_unless!(
         csrs.joiner_hostname == peer_cn,
         "refresh refused: signed joiner_hostname does not match cert CN ({peer_cn})"
@@ -1139,7 +1116,6 @@ fn handle_refresh_cert(peer_cn: &str, request: Request) -> Result<RefreshCertRes
 }
 
 fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
-    conn: &rusqlite::Connection,
     envelope: &pki::SignedEnvelope,
     method: &str,
     peer_cn: &str,
@@ -1160,14 +1136,13 @@ fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
         )
         .at(now)
     })?;
-    let pinned = pdb::pinned_pubkey_fp(conn, peer_cn)?;
+    let pinned = pdb::pinned_pubkey_fp(peer_cn)?;
     refuse_unless!(
         pinned.as_deref() == Some(pki::bootstrap_pubkey_fingerprint(&verifying).as_str()),
         "{method} refused: envelope is not signed by {peer_cn}'s pinned bootstrap key"
     );
     refuse_unless!(
         pdb::record_mesh_nonce(
-            conn,
             pdb::MeshNonce {
                 method,
                 sender: peer_cn,
@@ -1178,7 +1153,7 @@ fn admit_bound_from_member<T: serde::de::DeserializeOwned>(
         )?,
         "{method} refused: envelope was already delivered (replay)"
     );
-    pdb::mark_bound_envelopes(conn, peer_cn)?;
+    pdb::mark_bound_envelopes(peer_cn)?;
     Ok(body)
 }
 
@@ -1910,7 +1885,6 @@ mod tests {
         let key = pki::load_or_init_bootstrap_key(signer.path()).unwrap();
         let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
         pdb::upsert_peer(
-            conn,
             pdb::PeerEndpoint {
                 peer_id: ROLE_PEER,
                 hostname: "hf",
@@ -2274,7 +2248,7 @@ mod tests {
         let _home = system::test_env::fresh_home();
         with_db(async {
             let conn = db::open_default().unwrap();
-            pdb::set_secure(&conn, false).unwrap();
+            pdb::set_secure(false).unwrap();
             drop(conn);
             let params = serde_json::json!({ "tool": "secrets.reveals.create", "args": { "id": "s", "reason": "r" } });
             let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), ROLE_PEER)
@@ -2330,7 +2304,6 @@ mod tests {
             let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
             let me = system::host_identity::machine_id();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: me,
                     hostname: "self",
@@ -2352,7 +2325,7 @@ mod tests {
                 },
             )
             .unwrap();
-            pdb::set_secure(&conn, false).unwrap();
+            pdb::set_secure(false).unwrap();
             let caller = contract::CallerIdentity {
                 user_id: "u-admin".into(),
                 username: "root".into(),
@@ -2479,7 +2452,6 @@ mod tests {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &cn,
                     hostname: "host-l",
@@ -2490,13 +2462,13 @@ mod tests {
                 "",
             )
             .unwrap();
-            assert!(!pdb::is_peer_departed(&conn, &cn).unwrap());
+            assert!(!pdb::is_peer_departed(&cn).unwrap());
             drop(conn);
 
             handle_peer_leaving(&cn).unwrap();
 
-            let conn = db::open_default().unwrap();
-            assert!(pdb::is_peer_departed(&conn, &cn).unwrap());
+            drop(db::open_default().unwrap());
+            assert!(pdb::is_peer_departed(&cn).unwrap());
         });
     }
 
@@ -2506,7 +2478,6 @@ mod tests {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &cn,
                     hostname: "host-g",
@@ -2529,8 +2500,8 @@ mod tests {
             .unwrap();
             assert!(removed > 0, "expected at least one row removed");
 
-            let conn = db::open_default().unwrap();
-            let peers = pdb::list_peers(&conn).unwrap();
+            drop(db::open_default().unwrap());
+            let peers = pdb::list_peers().unwrap();
             assert!(!peers.iter().any(|p| p.peer_id == cn));
         });
     }
@@ -2645,7 +2616,6 @@ mod tests {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &cn,
                     hostname: "hg",
@@ -2656,7 +2626,7 @@ mod tests {
                 "",
             )
             .unwrap();
-            pdb::mark_peer_departed(&conn, &cn).unwrap();
+            pdb::mark_peer_departed(&cn).unwrap();
             drop(conn);
 
             let resp = dispatch(req_no_params(MESH_HAS_CA_KEY_METHOD), &cn).await;
@@ -2718,7 +2688,6 @@ mod tests {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &cn,
                     hostname: "hk",
@@ -2734,8 +2703,8 @@ mod tests {
             let resp = dispatch(req_no_params(MESH_PEER_REMOVED_METHOD), &cn).await;
             let text = serde_json::to_string(&resp).unwrap();
             assert!(!text.contains("\"error\""), "unexpected error: {text}");
-            let conn = db::open_default().unwrap();
-            assert!(!pdb::is_peer_departed(&conn, &cn).unwrap());
+            drop(db::open_default().unwrap());
+            assert!(!pdb::is_peer_departed(&cn).unwrap());
         })
         .await;
     }
@@ -2808,7 +2777,6 @@ mod tests {
             let departed = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &departed,
                     hostname: "hd",
@@ -2819,7 +2787,7 @@ mod tests {
                 "",
             )
             .unwrap();
-            pdb::mark_peer_departed(&conn, &departed).unwrap();
+            pdb::mark_peer_departed(&departed).unwrap();
             drop(conn);
 
             for cn in [departed, utils::id::new()] {
@@ -2850,7 +2818,6 @@ mod tests {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &cn,
                     hostname: "hf",
@@ -2861,7 +2828,7 @@ mod tests {
                 "",
             )
             .unwrap();
-            pdb::forget_peer(&conn, &cn).unwrap();
+            pdb::forget_peer(&cn).unwrap();
             drop(conn);
 
             let ping = dispatch(req_no_params(MESH_PING_METHOD), &cn).await;
@@ -2889,7 +2856,6 @@ mod tests {
             let cn = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &cn,
                     hostname: "hz",
@@ -2900,7 +2866,7 @@ mod tests {
                 "",
             )
             .unwrap();
-            pdb::write_forget_tombstone(&conn, &cn).unwrap();
+            pdb::write_forget_tombstone(&cn).unwrap();
             drop(conn);
 
             let err = handle_refresh_cert(
@@ -2921,7 +2887,6 @@ mod tests {
             let victim = utils::id::new();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &victim,
                     hostname: "host-v",
@@ -2947,9 +2912,9 @@ mod tests {
                 "got: {err}"
             );
 
-            let conn = db::open_default().unwrap();
+            drop(db::open_default().unwrap());
             assert!(
-                pdb::list_peers(&conn)
+                pdb::list_peers()
                     .unwrap()
                     .iter()
                     .any(|p| p.peer_id == victim)
@@ -3124,9 +3089,8 @@ mod tests {
 
     fn member_peer(cn: &str) {
         system::host_identity::init(&pki_dir()).ok();
-        let conn = db::open_default().unwrap();
+        drop(db::open_default().unwrap());
         pdb::upsert_peer(
-            &conn,
             pdb::PeerEndpoint {
                 peer_id: cn,
                 hostname: "hc",
@@ -3137,10 +3101,9 @@ mod tests {
             "",
         )
         .unwrap();
-        pdb::set_secure(&conn, true).unwrap();
+        pdb::set_secure(true).unwrap();
         let now = utils::time::now().unix_seconds();
         pdb::record_mesh_nonce(
-            &conn,
             pdb::MeshNonce {
                 method: pdb::MESH_PROMOTE_NONCE_METHOD,
                 sender: cn,
@@ -3423,7 +3386,7 @@ mod tests {
             let pki = pin_ca(&f.new_cert);
             let cn = utils::id::new();
             member_peer(&cn);
-            pdb::set_secure(&db::open_default().unwrap(), false).unwrap();
+            pdb::set_secure(false).unwrap();
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(
                 &cn,
@@ -3444,7 +3407,7 @@ mod tests {
             let pki = pin_ca(&f.old_cert);
             let cn = utils::id::new();
             member_peer(&cn);
-            pdb::set_secure(&db::open_default().unwrap(), false).unwrap();
+            pdb::set_secure(false).unwrap();
             let params = signed_state_push(&cn, &f);
             let err = handle_push_ca_state(
                 &cn,
@@ -3464,7 +3427,7 @@ mod tests {
             let f = ca_fixture();
             let pki = pin_ca(&f.new_cert);
             system::host_identity::init(&pki).ok();
-            pdb::set_secure(&db::open_default().unwrap(), true).unwrap();
+            pdb::set_secure(true).unwrap();
             let cn = utils::id::new();
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(
@@ -3497,9 +3460,8 @@ mod tests {
     fn member_key(cn: &str) -> ed25519_dalek::SigningKey {
         let key = ed25519_dalek::SigningKey::from_bytes(&utils::hash::sha256(cn.as_bytes()));
         let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
-        let conn = db::open_default().unwrap();
+        drop(db::open_default().unwrap());
         pdb::upsert_peer(
-            &conn,
             pdb::PeerEndpoint {
                 peer_id: cn,
                 hostname: "hm",
@@ -3603,7 +3565,7 @@ mod tests {
             assert!(tampered.contains(DENIED), "{tampered}");
             let mut unbound = bound_bundle(&key, &cn, me, now);
             unbound.binding = None;
-            pdb::mark_bound_envelopes(&db::open_default().unwrap(), &cn).unwrap();
+            pdb::mark_bound_envelopes(&cn).unwrap();
             let unbound = push_bundle(&cn, &unbound);
             assert!(unbound.contains(DENIED), "{unbound}");
         });
@@ -3617,13 +3579,15 @@ mod tests {
             pki::init_mesh_ca(&pki, "holder").unwrap();
             system::host_identity::init(&pki).ok();
             let me = system::host_identity::machine_id();
-            let conn = db::open_default().unwrap();
-            pdb::set_secure(&conn, true).unwrap();
-            crate::trust_registry::grant(&conn, &pki, me).unwrap();
+            drop(db::open_default().unwrap());
+            pdb::set_secure(true).unwrap();
+            crate::trust_registry::grant(&pki, me).unwrap();
             let scratch_dir = tempfile::tempdir().unwrap();
-            let scratch = db::open_unencrypted(&scratch_dir.path().join("holder.db")).unwrap();
-            crate::trust_registry::revoke(&scratch, &pki, me).unwrap();
-            let rows = serde_json::to_value(pdb::registry_entries(&scratch).unwrap()).unwrap();
+            let revoked = db::with_thread_db_path(&scratch_dir.path().join("holder.db"), || {
+                crate::trust_registry::revoke(&pki, me).unwrap();
+                pdb::registry_entries().unwrap()
+            });
+            let rows = serde_json::to_value(revoked).unwrap();
             let cn = utils::id::new();
             let key = member_key(&cn);
             let env = bound_bundle_with(
@@ -3635,7 +3599,7 @@ mod tests {
             );
             assert_eq!(push_bundle(&cn, &env), "accepted");
             assert!(!pki::has_mesh_ca_key(&pki));
-            assert!(!pdb::get_secure(&conn).unwrap());
+            assert!(!pdb::get_secure().unwrap());
         });
     }
 
@@ -3782,7 +3746,7 @@ mod tests {
             tampered["envelope"]["binding"]["expires_at"] = serde_json::json!(now + 61);
             let tampered = refresh(&cn, tampered);
             assert!(tampered.contains(DENIED), "{tampered}");
-            pdb::mark_bound_envelopes(&db::open_default().unwrap(), &cn).unwrap();
+            pdb::mark_bound_envelopes(&cn).unwrap();
             let unbound = refresh(&cn, refresh_params(&cn));
             assert!(unbound.contains("not bound"), "{unbound}");
             let stranger = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
@@ -3801,8 +3765,8 @@ mod tests {
             member_key(&cn);
             assert_eq!(refresh(&cn, refresh_params(&cn)), "accepted");
             let conn = db::open_default().unwrap();
-            pdb::mark_bound_envelopes(&conn, &cn).unwrap();
-            crate::trust_registry::enable_require_bound(&conn, &pki_dir()).unwrap();
+            pdb::mark_bound_envelopes(&cn).unwrap();
+            crate::trust_registry::enable_require_bound(&pki_dir()).unwrap();
             conn.execute(
                 "UPDATE mesh_peers SET bound_envelopes = 0 WHERE peer_id = ?1",
                 [&cn],
@@ -3952,7 +3916,7 @@ mod tests {
             let pki = pin_ca(&f.new_cert);
             let cn = utils::id::new();
             member_peer(&cn);
-            pdb::mark_peer_departed(&db::open_default().unwrap(), &cn).unwrap();
+            pdb::mark_peer_departed(&cn).unwrap();
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(
                 &cn,

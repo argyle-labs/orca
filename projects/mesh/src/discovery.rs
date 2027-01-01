@@ -373,31 +373,26 @@ fn derived_mesh_id(ca_cert_pem: &str, mesh_fp: &str) -> Result<String> {
         .to_string())
 }
 
-fn stored_mesh_id(conn: &db::Conn) -> Result<Option<String>> {
-    Ok(db::mesh::get_mesh_id(conn)?.filter(|id| utils::id::is_valid(id)))
+fn stored_mesh_id() -> Result<Option<String>> {
+    Ok(crate::store::get_mesh_id()?.filter(|id| utils::id::is_valid(id)))
 }
 
-fn resolve_mesh_id(
-    conn: &db::Conn,
-    pki_dir: &Path,
-    ca_cert_pem: &str,
-    mesh_fp: &str,
-) -> Result<String> {
-    if let Some(id) = stored_mesh_id(conn)? {
+fn resolve_mesh_id(pki_dir: &Path, ca_cert_pem: &str, mesh_fp: &str) -> Result<String> {
+    if let Some(id) = stored_mesh_id()? {
         return Ok(id);
     }
     let id = derived_mesh_id(ca_cert_pem, mesh_fp)?;
     if pki::has_mesh_ca_key(pki_dir) {
-        db::mesh::set_mesh_id(conn, &id)?;
+        crate::store::set_mesh_id(&id)?;
         tracing::info!(mesh_id = %id, "[mesh] minted the mesh id from the mesh CA");
     }
     Ok(id)
 }
 
-pub fn mesh_id_for_invite(conn: &db::Conn, pki_dir: &Path) -> Result<String> {
+pub fn mesh_id_for_invite(pki_dir: &Path) -> Result<String> {
     let ca_cert_pem = mesh_ca_pem(pki_dir).context("this host has no mesh CA")?;
     let mesh_fp = pki::mesh_ca_pin(&ca_cert_pem)?;
-    resolve_mesh_id(conn, pki_dir, &ca_cert_pem, &mesh_fp)
+    resolve_mesh_id(pki_dir, &ca_cert_pem, &mesh_fp)
 }
 
 pub fn adopt_mesh_identity(pki_dir: &Path, theirs: &MeshIdentity) -> Result<bool> {
@@ -408,9 +403,9 @@ pub fn adopt_mesh_identity(pki_dir: &Path, theirs: &MeshIdentity) -> Result<bool
         return Ok(false);
     }
     let changed = db::pool::with_pooled_or_open(|conn| {
-        let adopt_id = stored_mesh_id(conn)?.is_none();
+        let adopt_id = stored_mesh_id()?.is_none();
         if adopt_id {
-            db::mesh::set_mesh_id(conn, &theirs.mesh_id)?;
+            crate::store::set_mesh_id(&theirs.mesh_id)?;
         }
         let name = theirs
             .mesh_name
@@ -444,7 +439,7 @@ fn local_mesh(
     };
     let mesh_fp = pki::mesh_ca_pin(&ca_cert_pem)?;
     Ok(Some(MeshIdentity {
-        mesh_id: resolve_mesh_id(conn, pki_dir, &ca_cert_pem, &mesh_fp)?,
+        mesh_id: resolve_mesh_id(pki_dir, &ca_cert_pem, &mesh_fp)?,
         mesh_fp,
         mesh_name: match document.and_then(|d| d.name.clone()) {
             Some(name) => Some(name),
@@ -498,8 +493,7 @@ pub fn local_facts(pki_dir: &Path, endpoints: ListenConfig) -> Result<DiscoveryF
 
 #[must_use]
 pub fn local_can_invite(pki_dir: &Path) -> bool {
-    pki::has_mesh_ca_key(pki_dir)
-        && db::pool::with_pooled_or_open(db::mesh::get_secure).unwrap_or(false)
+    pki::has_mesh_ca_key(pki_dir) && crate::store::get_secure().unwrap_or(false)
 }
 
 impl DiscoveryFacts {
@@ -553,8 +547,8 @@ pub struct ParsedAdvert {
 
 impl ParsedAdvert {
     #[must_use]
-    pub fn as_db(&self) -> db::mesh::DiscoveredAdvert<'_> {
-        db::mesh::DiscoveredAdvert {
+    pub fn as_db(&self) -> crate::store::DiscoveredAdvert<'_> {
+        crate::store::DiscoveredAdvert {
             mesh_id: self.mesh_id.as_deref(),
             mesh_fp: self.mesh_fp.as_deref(),
             mesh_name: self.mesh_name.as_deref(),
@@ -733,25 +727,21 @@ pub async fn verify_neighbour(url: String, claim: NeighbourClaim) -> Result<Disc
         .json()?;
     let statement = confirm_claim(&answer, &claim)?;
     let own = own_mesh();
-    db::pool::Db::process()
-        .write_async(move |conn| {
-            db::mesh::mark_discovery_verified(conn, &claim.pubkey_fp)?;
-            if let (Some(mesh_id), Some(mesh_fp)) = (&claim.mesh_id, &claim.mesh_fp)
-                && is_foreign(own.as_ref(), mesh_id, mesh_fp)
-            {
-                db::mesh::upsert_foreign_mesh(
-                    conn,
-                    db::mesh::SeenForeignMesh {
-                        mesh_id,
-                        mesh_fp,
-                        mesh_name: statement_mesh_name(&statement),
-                        verified: true,
-                    },
-                )?;
-            }
-            Ok(statement)
-        })
-        .await
+    crate::store::off_thread(move || {
+        crate::store::mark_discovery_verified(&claim.pubkey_fp)?;
+        if let (Some(mesh_id), Some(mesh_fp)) = (&claim.mesh_id, &claim.mesh_fp)
+            && is_foreign(own.as_ref(), mesh_id, mesh_fp)
+        {
+            crate::store::upsert_foreign_mesh(crate::store::SeenForeignMesh {
+                mesh_id,
+                mesh_fp,
+                mesh_name: statement_mesh_name(&statement),
+                verified: true,
+            })?;
+        }
+        Ok(statement)
+    })
+    .await
 }
 
 fn statement_mesh_name(statement: &DiscoveryStatement) -> Option<&str> {
@@ -864,12 +854,8 @@ pub struct NeighboursOutput {
     pub foreign_meshes: Vec<ForeignMeshRecord>,
 }
 
-pub fn neighbours(
-    conn: &db::Conn,
-    own: Option<&MeshIdentity>,
-    can_invite: bool,
-) -> Result<NeighboursOutput> {
-    let foreign: Vec<ForeignMeshRecord> = db::mesh::list_foreign_meshes(conn)?
+pub fn neighbours(own: Option<&MeshIdentity>, can_invite: bool) -> Result<NeighboursOutput> {
+    let foreign: Vec<ForeignMeshRecord> = crate::store::list_foreign_meshes()?
         .into_iter()
         .map(|m| ForeignMeshRecord {
             id: m.id,
@@ -881,7 +867,7 @@ pub fn neighbours(
             last_seen_at: m.last_seen_at,
         })
         .collect();
-    let neighbours = db::mesh::list_neighbour_rows(conn)?
+    let neighbours = crate::store::list_neighbour_rows()?
         .into_iter()
         .filter_map(|row| {
             let (kind, foreign_mesh_id) = if row.state == STORED_UNJOINED_STATE {
@@ -1181,75 +1167,67 @@ mod tests {
         assert_eq!(id, derived_mesh_id(&ca, &fp).unwrap());
     }
 
-    fn seed(conn: &db::Conn, pubkey_fp: &str, state: &str, advert: db::mesh::DiscoveredAdvert<'_>) {
-        db::mesh::upsert_discovery(
-            conn,
-            db::mesh::DiscoveredPeer {
-                pubkey_fp,
-                peer_id: None,
-                hostname: pubkey_fp,
-                addr: "10.0.0.9",
-                port: 12002,
-                state,
-                can_invite: false,
-            },
-        )
+    fn seed(pubkey_fp: &str, state: &str, advert: crate::store::DiscoveredAdvert<'_>) {
+        crate::store::upsert_discovery(crate::store::DiscoveredPeer {
+            pubkey_fp,
+            peer_id: None,
+            hostname: pubkey_fp,
+            addr: "10.0.0.9",
+            port: 12002,
+            state,
+            can_invite: false,
+        })
         .unwrap();
-        db::mesh::set_discovery_advert(conn, pubkey_fp, advert).unwrap();
+        crate::store::set_discovery_advert(pubkey_fp, advert).unwrap();
     }
 
     #[test]
     fn neighbours_list_unjoined_and_foreign_but_never_our_own_mesh() {
         let dir = tempfile::tempdir().unwrap();
-        let conn = db::open_unencrypted(&dir.path().join("orca.db")).unwrap();
+        db::set_thread_db_path(dir.path().join("orca.db").to_str());
+        drop(::db::open_default().unwrap());
         let own = MeshIdentity {
             mesh_id: MESH.into(),
             mesh_fp: FP.into(),
             mesh_name: None,
         };
         seed(
-            &conn,
             "new",
             STORED_UNJOINED_STATE,
-            db::mesh::DiscoveredAdvert::default(),
+            crate::store::DiscoveredAdvert::default(),
         );
         seed(
-            &conn,
             "unverified",
             STORED_UNJOINED_STATE,
-            db::mesh::DiscoveredAdvert::default(),
+            crate::store::DiscoveredAdvert::default(),
         );
-        db::mesh::mark_discovery_verified(&conn, "new").unwrap();
-        let ours = db::mesh::DiscoveredAdvert {
+        crate::store::mark_discovery_verified("new").unwrap();
+        let ours = crate::store::DiscoveredAdvert {
             mesh_id: Some(MESH),
             mesh_fp: Some(FP),
             ..Default::default()
         };
-        seed(&conn, "ours", "mesh:x", ours);
-        let theirs = db::mesh::DiscoveredAdvert {
+        seed("ours", "mesh:x", ours);
+        let theirs = crate::store::DiscoveredAdvert {
             mesh_id: Some(MESH),
             mesh_fp: Some(OTHER_FP),
             ..Default::default()
         };
-        seed(&conn, "theirs", "mesh:x", theirs);
+        seed("theirs", "mesh:x", theirs);
         seed(
-            &conn,
             "legacy",
             "mesh:x",
-            db::mesh::DiscoveredAdvert::default(),
+            crate::store::DiscoveredAdvert::default(),
         );
-        db::mesh::upsert_foreign_mesh(
-            &conn,
-            db::mesh::SeenForeignMesh {
-                mesh_id: MESH,
-                mesh_fp: OTHER_FP,
-                mesh_name: None,
-                verified: false,
-            },
-        )
+        crate::store::upsert_foreign_mesh(crate::store::SeenForeignMesh {
+            mesh_id: MESH,
+            mesh_fp: OTHER_FP,
+            mesh_name: None,
+            verified: false,
+        })
         .unwrap();
 
-        let out = neighbours(&conn, Some(&own), true).unwrap();
+        let out = neighbours(Some(&own), true).unwrap();
         let by_host = |h: &str| out.neighbours.iter().find(|n| n.hostname == h);
         assert_eq!(out.neighbours.len(), 3, "{out:?}");
         let new = by_host("new").unwrap();

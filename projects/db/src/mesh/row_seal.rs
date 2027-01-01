@@ -52,7 +52,7 @@ pub fn holds_in(
         return false;
     };
     is_current_member(conn, pki, sealed_by)
-        && super::known_cas(pki).into_iter().any(|ca| {
+        && known_cas(pki).into_iter().any(|ca| {
             pki::verify_member_signature(
                 sealed_by,
                 &pki::MemberSignature {
@@ -76,4 +76,47 @@ fn is_current_member(conn: &Connection, pki: &Path, member: &str) -> bool {
             )
             .optional()
             .is_ok_and(|found| found.is_some())
+}
+
+#[derive(Debug)]
+pub struct MeshCa {
+    pub fp: String,
+    pub cert: String,
+    pub rank: u8,
+}
+
+#[must_use]
+pub fn ca_fp(cert_pem: &str) -> String {
+    utils::hash::sha256_hex(cert_pem.trim().as_bytes())
+}
+
+#[must_use]
+pub fn known_cas(pki: &Path) -> Vec<MeshCa> {
+    [
+        (pki::mesh_ca_previous_cert_path(pki), 0),
+        (pki::mesh_ca_cert_path(pki), 1),
+    ]
+    .into_iter()
+    .filter_map(|(path, rank)| {
+        let cert = std::fs::read_to_string(path).ok()?;
+        Some(MeshCa {
+            fp: ca_fp(&cert),
+            cert,
+            rank,
+        })
+    })
+    .collect()
+}
+
+pub fn verified_rank(
+    cas: &[MeshCa],
+    ca_fp: &str,
+    fields: &[String],
+    signature: &str,
+) -> Option<u8> {
+    let fields: Vec<&str> = fields.iter().map(String::as_str).collect();
+    cas.iter()
+        .find(|ca| ca.fp == ca_fp)
+        .filter(|ca| pki::verify_ca_record(&ca.cert, &fields, signature).is_ok())
+        .map(|ca| ca.rank)
 }

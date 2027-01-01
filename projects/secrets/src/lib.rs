@@ -821,7 +821,7 @@ mod tests {
     fn a_member_that_left_the_mesh_is_not_gated() {
         let conn = test_conn().unwrap();
         join_with_tier(&conn, false);
-        db::mesh::wipe_mesh_membership(&conn).unwrap();
+        conn.execute("DELETE FROM mesh_self", []).unwrap();
         upsert(&conn, "orca.github_token", "inline", "", None).unwrap();
         write_inline_value(&conn, "orca.github_token", "t").unwrap();
     }

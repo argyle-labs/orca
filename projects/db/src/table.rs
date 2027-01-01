@@ -111,6 +111,13 @@ fn keyed<R: TableRow>(first: usize) -> String {
         .join(" AND ")
 }
 
+fn single_key<R: TableRow>() -> Result<&'static str> {
+    match R::KEY {
+        [key] => Ok(key),
+        _ => anyhow::bail!("{} has no single key to tombstone", R::TABLE),
+    }
+}
+
 fn key_values<R: TableRow, K: TableKey + ?Sized>(key: &K) -> Result<Vec<Value>> {
     let values = key.values()?;
     anyhow::ensure!(
@@ -308,12 +315,7 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
-        let sql = format!(
-            "DELETE FROM {} WHERE {} <= ?1",
-            R::TABLE,
-            checked::<R>(column)?
-        );
-        announced::<R, _>(Db::process().write(|conn| Ok(conn.execute(&sql, [bound])?)))
+        announced::<R, _>(in_transaction(|tx| tx.delete_below::<R>(column, bound)))
     }
 
     pub fn count_above(column: &str, bound: Value) -> Result<usize> {
@@ -514,7 +516,7 @@ impl Tx<'_> {
             .enumerate()
             .map(|(i, (c, _))| {
                 Ok(format!(
-                    "{} = ?{}",
+                    "{} IS ?{}",
                     checked::<R>(c)?,
                     assigned.len() + i + 1
                 ))
@@ -537,6 +539,40 @@ impl Tx<'_> {
             .0
             .execute(&sql, params_from_iter(key_values::<R, K>(key)?))?
             > 0)
+    }
+
+    pub fn below<R: TableRow>(&self, column: &str, bound: Value) -> Result<Vec<R>> {
+        let sql = format!("{} WHERE {} <= ?1", select::<R>(), checked::<R>(column)?);
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map([bound], |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn delete_below<R: TableRow>(&self, column: &str, bound: Value) -> Result<usize> {
+        let sql = format!(
+            "DELETE FROM {} WHERE {} <= ?1",
+            R::TABLE,
+            checked::<R>(column)?
+        );
+        Ok(self.0.execute(&sql, [bound])?)
+    }
+
+    pub fn tombstone<R: TableRow>(&self, key: &str, stamp_ms: i64) -> Result<()> {
+        crate::replication_ops::note_delete(self.0, R::TABLE, single_key::<R>()?, key, stamp_ms)
+    }
+
+    pub fn untombstone<R: TableRow>(&self, key: &str, stamp_ms: i64) -> Result<()> {
+        crate::replication_ops::note_write(self.0, R::TABLE, single_key::<R>()?, key, stamp_ms)
+    }
+
+    pub fn is_tombstoned<R: TableRow>(&self, key: &str, now_ms: i64) -> Result<bool> {
+        crate::replication_ops::is_deleted(
+            self.0,
+            R::TABLE,
+            key,
+            now_ms,
+            crate::replication_ops::DEFAULT_TTL_MS,
+        )
     }
 
     pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
@@ -796,7 +832,7 @@ fn where_clause<R: TableRow>(columns: &[(&str, Value)]) -> Result<String> {
     let clause = columns
         .iter()
         .enumerate()
-        .map(|(i, (col, _))| Ok(format!("{} = ?{}", checked::<R>(col)?, i + 1)))
+        .map(|(i, (col, _))| Ok(format!("{} IS ?{}", checked::<R>(col)?, i + 1)))
         .collect::<Result<Vec<_>>>()?;
     Ok(if clause.is_empty() {
         String::new()

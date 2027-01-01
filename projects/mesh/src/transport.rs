@@ -11,10 +11,10 @@ use async_trait::async_trait;
 use db::replicate_engine::{ReplicationTransport, TransportPeer};
 use serde_json::Value;
 
+use crate::store as pdb;
 use crate::{
     ReplicateBundle, fetch_replicate_bundle, fetch_replicate_roots, pki_dir, push_replicate_bundle,
 };
-use db::mesh as pdb;
 
 #[derive(Debug, Clone, Copy)]
 pub struct MeshTransport;
@@ -30,7 +30,7 @@ impl MeshTransport {
 impl ReplicationTransport for MeshTransport {
     async fn list_peers(&self) -> Result<Vec<TransportPeer>> {
         let own_peer_id = system::host_identity::machine_id().to_owned();
-        let rows = db::pool::with_pooled_or_open(pdb::list_peers)?;
+        let rows = pdb::list_peers()?;
         Ok(rows
             .into_iter()
             .filter(|p| {
@@ -73,13 +73,7 @@ impl ReplicationTransport for MeshTransport {
         })
         .await?;
         let legacy = envelope.binding.is_none()
-            && db::pool::with_pooled_or_open(|conn| {
-                Ok(crate::trust_registry::unbound_allowed(
-                    conn,
-                    &pki_dir(),
-                    &peer.peer_id,
-                ))
-            })?;
+            && crate::trust_registry::unbound_allowed(&pki_dir(), &peer.peer_id);
         if legacy {
             return verify_legacy_bundle(&envelope, pinned_fp);
         }

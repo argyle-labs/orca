@@ -159,7 +159,7 @@ pub fn dial_targets_for_peer(
         .into_iter()
         .map(|r| DialChannel::new(r.kind, r.value))
         .collect();
-    let peer: Vec<DialChannel> = db::host_addressing::list_peer_addresses(conn, peer_id)?
+    let peer: Vec<DialChannel> = crate::store::peer_addresses(peer_id)?
         .into_iter()
         .map(|r| DialChannel::new(r.kind, r.value))
         .collect();

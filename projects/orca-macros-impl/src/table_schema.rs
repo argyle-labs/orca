@@ -29,14 +29,16 @@ struct ColumnKeys {
     references: Option<syn::Path>,
     default: Option<ColumnDefault>,
     was: Option<LitStr>,
+    assigned: bool,
 }
 
 enum ColumnDefault {
     Now,
     Sql(String),
+    Expression(String),
 }
 
-const KEYS: &str = "one of key, unique or index, optional, clear, drop, references = Type, default = <literal or now>, was = \"old\"";
+const KEYS: &str = "one of key, unique or index, optional, clear, drop, assigned, references = Type, default = <literal, now or sql(\"(...)\")>, was = \"old\"";
 
 impl ColumnKeys {
     fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
@@ -61,6 +63,7 @@ impl ColumnKeys {
             }
             Meta::Path(p) if p.is_ident("clear") => self.nulls = Nulls::Clear,
             Meta::Path(p) if p.is_ident("drop") => self.drop = true,
+            Meta::Path(p) if p.is_ident("assigned") => self.assigned = true,
             Meta::NameValue(nv) if nv.path.is_ident("references") => {
                 self.references = Some(crate::parse_path(&nv.value)?);
             }
@@ -86,6 +89,20 @@ fn column_default(value: &Expr) -> syn::Result<ColumnDefault> {
         && p.path.is_ident("now")
     {
         return Ok(ColumnDefault::Now);
+    }
+    if let Expr::Call(call) = value
+        && let Expr::Path(f) = &*call.func
+        && f.path.is_ident("sql")
+        && let [expression] = call.args.iter().collect::<Vec<_>>()[..]
+    {
+        let sql = crate::lit_str(expression)?.value();
+        if !(sql.starts_with('(') && sql.ends_with(')')) {
+            return Err(syn::Error::new_spanned(
+                expression,
+                "a `sql(...)` default is a parenthesised SQL expression",
+            ));
+        }
+        return Ok(ColumnDefault::Expression(sql));
     }
     let Expr::Lit(ExprLit { lit, .. }) = value else {
         return Err(syn::Error::new_spanned(
@@ -282,10 +299,14 @@ impl TableParts {
             keys.references
                 .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
         );
-        let now = matches!(keys.default, Some(ColumnDefault::Now));
+        let assigned = keys.assigned
+            || matches!(
+                keys.default,
+                Some(ColumnDefault::Now | ColumnDefault::Expression(_))
+            );
         let default = optional_tokens(keys.default.map(|default| match default {
             ColumnDefault::Now => quote!(#db::schema::NOW),
-            ColumnDefault::Sql(sql) => quote!(#sql),
+            ColumnDefault::Sql(sql) | ColumnDefault::Expression(sql) => quote!(#sql),
         }));
         if let Some(was) = &keys.was {
             self.renamed_from.push(was.value());
@@ -315,7 +336,7 @@ impl TableParts {
             self.changes.push((ident.clone(), changed, name.clone()));
         }
         self.reads.push(quote!(#ident: row.get(#name)?));
-        if !now {
+        if !assigned {
             self.written.push(ident);
         }
         self.columns.push(name);

@@ -650,10 +650,9 @@ fn cmd_mesh_init() -> Result<()> {
     let host = system::host_identity::machine_id().to_owned();
     pki::init_mesh_ca(&pki, &host)?;
     pki::load_or_init_bootstrap_cert(&pki)?;
-    let conn = db::open_default()?;
-    db::mesh::set_secure(&conn, true)?;
+    mesh::store::set_secure(true)?;
     let mesh_id = utils::id::new();
-    db::mesh::set_mesh_id(&conn, &mesh_id)?;
+    mesh::store::set_mesh_id(&mesh_id)?;
     say(format_args!(
         "✓ mesh CA initialized at {}",
         pki.join("mesh").display()

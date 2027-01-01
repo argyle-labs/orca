@@ -1973,11 +1973,13 @@ async fn delegate_plugin_fetch(
         bail!("this daemon has no baked build target; cannot delegate a plugin fetch");
     }
 
-    let conn = db::open_default().context("open orca.db for peer enumeration")?;
-    let candidates: Vec<db::mesh::peerdb::PeerRow> = db::mesh::peerdb::list_peers(&conn)
+    let candidates: Vec<system::mesh_status::RosterMember> = system::mesh_status::roster()
+        .transpose()
         .context("list paired peers")?
+        .unwrap_or_default()
+        .members
         .into_iter()
-        .filter(|p| p.departed_at.is_none())
+        .filter(|p| p.active)
         .collect();
     if candidates.is_empty() {
         bail!(system::update::no_peer_message());
@@ -1995,18 +1997,18 @@ async fn delegate_plugin_fetch(
             version: version.map(str::to_owned),
             prerelease: prereleases == crate::plugin_fetch::Prereleases::Include,
         };
-        let peered = ctx.clone().with_peer(peer.peer_id.clone());
+        let peered = ctx.clone().with_peer(peer.id.clone());
         let out = match plugin_serve_asset(args, &peered).await {
             Ok(o) => o,
             Err(e) => {
-                errs.push(format!("{}: {e}", peer.peer_hostname));
+                errs.push(format!("{}: {e}", peer.hostname));
                 continue;
             }
         };
         let bytes = match system::update::decode_verified_asset(&out.asset_b64, &out.sha256) {
             Ok(b) => b,
             Err(e) => {
-                errs.push(format!("{}: {e:#}", peer.peer_hostname));
+                errs.push(format!("{}: {e:#}", peer.hostname));
                 continue;
             }
         };
@@ -2016,12 +2018,12 @@ async fn delegate_plugin_fetch(
             out.minisig.as_deref(),
             unsigned == crate::plugin_fetch::Unsigned::Allow,
         ) {
-            errs.push(format!("{}: signature: {e:#}", peer.peer_hostname));
+            errs.push(format!("{}: signature: {e:#}", peer.hostname));
             continue;
         }
         tracing::info!(
             plugin = %entry.target_software,
-            peer = %peer.peer_hostname,
+            peer = %peer.hostname,
             version = %out.version,
             "fetched plugin asset via delegate-on-miss (token held by peer)"
         );
@@ -3294,10 +3296,9 @@ mod tests {
         db::with_db_path(db_path, async {
             let peer_id = utils::id::new();
             {
-                let conn = db::open_default().expect("open pinned orca.db");
-                db::mesh::peerdb::upsert_peer(
-                    &conn,
-                    db::mesh::peerdb::PeerEndpoint {
+                drop(db::open_default().expect("open pinned orca.db"));
+                mesh::store::upsert_peer(
+                    mesh::store::PeerEndpoint {
                         peer_id: &peer_id,
                         hostname: "member-host",
                         addr: "10.0.0.11",

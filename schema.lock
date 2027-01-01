@@ -204,6 +204,614 @@ unique = true
 name = "feature_flags_uuidv7_autofill"
 sql = "CREATE TRIGGER feature_flags_uuidv7_autofill AFTER INSERT ON feature_flags WHEN NEW.uuidv7 IS NULL BEGIN UPDATE feature_flags SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
 
+[table.foreign_meshes]
+indexes = []
+triggers = []
+
+[[table.foreign_meshes.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.foreign_meshes.columns]]
+name = "mesh_id"
+type = "text"
+nullable = false
+
+[[table.foreign_meshes.columns]]
+name = "mesh_fp"
+type = "text"
+nullable = false
+
+[[table.foreign_meshes.columns]]
+name = "mesh_name"
+type = "text"
+nullable = true
+
+[[table.foreign_meshes.columns]]
+name = "verified"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.foreign_meshes.columns]]
+name = "first_seen_at"
+type = "integer"
+nullable = false
+
+[[table.foreign_meshes.columns]]
+name = "last_seen_at"
+type = "integer"
+nullable = false
+
+[table.mesh_demotion]
+indexes = []
+triggers = []
+
+[[table.mesh_demotion.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "key"
+
+[[table.mesh_demotion.columns]]
+name = "demoted_at"
+type = "integer"
+nullable = false
+
+[table.mesh_discovery]
+triggers = []
+
+[[table.mesh_discovery.columns]]
+name = "pubkey_fp"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_discovery.columns]]
+name = "candidate_id"
+type = "text"
+nullable = false
+
+[[table.mesh_discovery.columns]]
+name = "candidate_minted_at"
+type = "integer"
+nullable = false
+default = "(CAST(strftime('%s', 'now') AS INTEGER))"
+
+[[table.mesh_discovery.columns]]
+name = "peer_id"
+type = "text"
+nullable = true
+
+[[table.mesh_discovery.columns]]
+name = "hostname"
+type = "text"
+nullable = false
+
+[[table.mesh_discovery.columns]]
+name = "addr"
+type = "text"
+nullable = false
+
+[[table.mesh_discovery.columns]]
+name = "port"
+type = "integer"
+nullable = false
+
+[[table.mesh_discovery.columns]]
+name = "state"
+type = "text"
+nullable = false
+
+[[table.mesh_discovery.columns]]
+name = "can_invite"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.mesh_discovery.columns]]
+name = "first_seen_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_discovery.columns]]
+name = "last_seen_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_discovery.columns]]
+name = "mesh_id"
+type = "text"
+nullable = true
+
+[[table.mesh_discovery.columns]]
+name = "mesh_fp"
+type = "text"
+nullable = true
+
+[[table.mesh_discovery.columns]]
+name = "mesh_name"
+type = "text"
+nullable = true
+
+[[table.mesh_discovery.columns]]
+name = "api"
+type = "text"
+nullable = true
+
+[[table.mesh_discovery.columns]]
+name = "tls_fp"
+type = "text"
+nullable = true
+
+[[table.mesh_discovery.columns]]
+name = "verified_at"
+type = "integer"
+nullable = true
+
+[[table.mesh_discovery.indexes]]
+name = "idx_mesh_discovery_candidate_id"
+columns = ["candidate_id"]
+unique = true
+
+[table.mesh_join_tokens]
+indexes = []
+triggers = []
+
+[[table.mesh_join_tokens.columns]]
+name = "token_hash"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_join_tokens.columns]]
+name = "expires_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_join_tokens.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[table.mesh_nonce_counts]
+indexes = []
+triggers = []
+
+[[table.mesh_nonce_counts.columns]]
+name = "scope"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_nonce_counts.columns]]
+name = "n"
+type = "integer"
+nullable = false
+
+[[table.mesh_peer_addresses.columns]]
+name = "peer_id"
+type = "text"
+nullable = false
+constraint = "key"
+references = "mesh_peers(peer_id)"
+
+[[table.mesh_peer_addresses.columns]]
+name = "kind"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_peer_addresses.columns]]
+name = "value"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_peer_addresses.columns]]
+name = "source"
+type = "text"
+nullable = false
+
+[[table.mesh_peer_addresses.columns]]
+name = "last_seen_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_peer_addresses.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.mesh_peer_addresses.indexes]]
+name = "idx_mesh_peer_addresses_peer"
+columns = ["peer_id"]
+unique = false
+
+[[table.mesh_peer_addresses.indexes]]
+name = "idx_mesh_peer_addresses_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.mesh_peer_addresses.triggers]]
+name = "mesh_peer_addresses_uuidv7_autofill"
+sql = """
+CREATE TRIGGER mesh_peer_addresses_uuidv7_autofill
+AFTER INSERT ON mesh_peer_addresses
+WHEN NEW.uuidv7 IS NULL
+BEGIN
+    UPDATE mesh_peer_addresses SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid;
+END"""
+
+[table.mesh_peers]
+indexes = []
+triggers = []
+
+[[table.mesh_peers.columns]]
+name = "peer_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_peers.columns]]
+name = "peer_hostname"
+type = "text"
+nullable = false
+
+[[table.mesh_peers.columns]]
+name = "peer_port"
+type = "integer"
+nullable = false
+default = "12002"
+
+[[table.mesh_peers.columns]]
+name = "pubkey_fp"
+type = "text"
+nullable = true
+
+[[table.mesh_peers.columns]]
+name = "ca_cert_pem"
+type = "text"
+nullable = false
+
+[[table.mesh_peers.columns]]
+name = "first_seen_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_peers.columns]]
+name = "last_seen_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_peers.columns]]
+name = "departed_at"
+type = "integer"
+nullable = true
+
+[[table.mesh_peers.columns]]
+name = "identity_pinned_at"
+type = "integer"
+nullable = true
+
+[[table.mesh_peers.columns]]
+name = "bound_envelopes"
+type = "integer"
+nullable = false
+default = "0"
+
+[table.mesh_pending_offers]
+triggers = []
+
+[[table.mesh_pending_offers.columns]]
+name = "offer_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_pending_offers.columns]]
+name = "direction"
+type = "text"
+nullable = false
+
+[[table.mesh_pending_offers.columns]]
+name = "peer_pubkey_fp"
+type = "text"
+nullable = false
+
+[[table.mesh_pending_offers.columns]]
+name = "peer_hostname"
+type = "text"
+nullable = false
+
+[[table.mesh_pending_offers.columns]]
+name = "peer_addr"
+type = "text"
+nullable = false
+
+[[table.mesh_pending_offers.columns]]
+name = "peer_port"
+type = "integer"
+nullable = false
+
+[[table.mesh_pending_offers.columns]]
+name = "code_hash"
+type = "text"
+nullable = false
+
+[[table.mesh_pending_offers.columns]]
+name = "mesh_ca_cert_pem"
+type = "text"
+nullable = true
+
+[[table.mesh_pending_offers.columns]]
+name = "inviter_peer_id"
+type = "text"
+nullable = true
+
+[[table.mesh_pending_offers.columns]]
+name = "mesh_id"
+type = "text"
+nullable = true
+
+[[table.mesh_pending_offers.columns]]
+name = "expires_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_pending_offers.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_pending_offers.columns]]
+name = "code_plain"
+type = "text"
+nullable = true
+
+[[table.mesh_pending_offers.columns]]
+name = "candidate_addrs"
+type = "text"
+nullable = false
+default = "''"
+
+[[table.mesh_pending_offers.indexes]]
+name = "idx_mesh_pending_offers_fp"
+columns = ["peer_pubkey_fp", "direction"]
+unique = false
+
+[table.mesh_policy]
+indexes = []
+triggers = []
+
+[[table.mesh_policy.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_policy.columns]]
+name = "key"
+type = "text"
+nullable = false
+
+[[table.mesh_policy.columns]]
+name = "value"
+type = "text"
+nullable = false
+
+[[table.mesh_policy.columns]]
+name = "ca_fp"
+type = "text"
+nullable = false
+
+[[table.mesh_policy.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+
+[[table.mesh_policy.columns]]
+name = "signature"
+type = "text"
+nullable = false
+
+[table.mesh_reenroll_challenges]
+indexes = []
+triggers = []
+
+[[table.mesh_reenroll_challenges.columns]]
+name = "nonce"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_reenroll_challenges.columns]]
+name = "system_id"
+type = "text"
+nullable = false
+
+[[table.mesh_reenroll_challenges.columns]]
+name = "expires_at"
+type = "integer"
+nullable = false
+
+[table.mesh_reenrollments]
+indexes = []
+triggers = []
+
+[[table.mesh_reenrollments.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "key"
+
+[[table.mesh_reenrollments.columns]]
+name = "system_id"
+type = "text"
+nullable = false
+
+[[table.mesh_reenrollments.columns]]
+name = "key_fp"
+type = "text"
+nullable = false
+
+[[table.mesh_reenrollments.columns]]
+name = "at"
+type = "integer"
+nullable = false
+
+[table.mesh_revocations]
+indexes = []
+triggers = []
+
+[[table.mesh_revocations.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_revocations.columns]]
+name = "serial"
+type = "text"
+nullable = true
+
+[[table.mesh_revocations.columns]]
+name = "subject"
+type = "text"
+nullable = true
+
+[[table.mesh_revocations.columns]]
+name = "identity_fp"
+type = "text"
+nullable = true
+
+[[table.mesh_revocations.columns]]
+name = "issued_before"
+type = "integer"
+nullable = false
+
+[[table.mesh_revocations.columns]]
+name = "expires_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_revocations.columns]]
+name = "signer_id"
+type = "text"
+nullable = false
+
+[[table.mesh_revocations.columns]]
+name = "ca_fp"
+type = "text"
+nullable = false
+
+[[table.mesh_revocations.columns]]
+name = "revoked_at"
+type = "text"
+nullable = false
+
+[[table.mesh_revocations.columns]]
+name = "signature"
+type = "text"
+nullable = false
+
+[table.mesh_secure_registry]
+indexes = []
+triggers = []
+
+[[table.mesh_secure_registry.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_secure_registry.columns]]
+name = "member_id"
+type = "text"
+nullable = false
+
+[[table.mesh_secure_registry.columns]]
+name = "state"
+type = "text"
+nullable = false
+
+[[table.mesh_secure_registry.columns]]
+name = "ca_fp"
+type = "text"
+nullable = false
+
+[[table.mesh_secure_registry.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+
+[[table.mesh_secure_registry.columns]]
+name = "signature"
+type = "text"
+nullable = false
+
+[table.mesh_seen_nonces]
+triggers = []
+
+[[table.mesh_seen_nonces.columns]]
+name = "nonce"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.mesh_seen_nonces.columns]]
+name = "method"
+type = "text"
+nullable = false
+
+[[table.mesh_seen_nonces.columns]]
+name = "sender"
+type = "text"
+nullable = false
+
+[[table.mesh_seen_nonces.columns]]
+name = "expires_at"
+type = "integer"
+nullable = false
+
+[[table.mesh_seen_nonces.indexes]]
+name = "idx_mesh_seen_nonces_expires_at"
+columns = ["expires_at"]
+unique = false
+
+[table.mesh_self]
+indexes = []
+triggers = []
+
+[[table.mesh_self.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "key"
+
+[[table.mesh_self.columns]]
+name = "secure"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.mesh_self.columns]]
+name = "mesh_id"
+type = "text"
+nullable = true
+
+[[table.mesh_self.columns]]
+name = "ca_previous_expires_at"
+type = "integer"
+nullable = true
+
+[[table.mesh_self.columns]]
+name = "set_at"
+type = "integer"
+nullable = false
+
 [table.model_secrets]
 indexes = []
 triggers = []

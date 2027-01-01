@@ -248,7 +248,7 @@ pub fn model_ports(peer_id: &str) -> Result<Vec<u16>> {
 pub fn record_asleep(peer_id: &str, asserted: &WakeTarget) -> Result<()> {
     let since = utils::time::now().unix_seconds().to_string();
     db::pool::with_pooled_or_open(|conn| {
-        let known_lan_v4: Vec<String> = db::host_addressing::list_peer_addresses(conn, peer_id)?
+        let known_lan_v4: Vec<String> = crate::store::peer_addresses(peer_id)?
             .iter()
             .filter(|r| r.kind == crate::dialer::LAN_V4)
             .map(|r| r.value.clone())
@@ -433,7 +433,7 @@ async fn send_announcement(state: PowerState, wake: WakeTarget) -> Result<Vec<An
     let params = serde_json::to_value(PowerStateParams { state, wake })?;
     let peers = db::pool::with_pooled_or_open(|conn| {
         let mut out = Vec::new();
-        for p in db::mesh::list_peers(conn)? {
+        for p in crate::store::list_peers()? {
             if p.departed_at.is_some() || p.peer_id == own {
                 continue;
             }

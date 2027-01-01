@@ -10,7 +10,7 @@ use wire::mesh_frame::read_message;
 
 use super::mesh_listener::{close_tls, negotiated_codec, respond_and_close};
 use super::pki_dir;
-use db::mesh as pdb;
+use crate::store as pdb;
 
 const MESH_JOIN_CONFIRM_METHOD: &str = "mesh/join-confirm";
 const MESH_REQUEST_OFFER_METHOD: &str = "mesh/request-offer";
@@ -189,11 +189,9 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
     let (body, signer_vk) = pki::verify_envelope::<JoinConfirmBody>(env)?;
     let signer_fp = pki::bootstrap_pubkey_fingerprint(&signer_vk);
 
-    let conn = db::open_default()?;
-    let offer = pdb::find_outbound_offer_by_code_and_fp(&conn, &body.code, &signer_fp)?
+    let offer = pdb::find_outbound_offer_by_code_and_fp(&body.code, &signer_fp)?
         .context("no matching pending outbound offer (wrong code, wrong peer, or expired)")?;
     refuse_taken_joiner_id(
-        &conn,
         &body.joiner_hostname,
         &signer_fp,
         system::host_identity::machine_id(),
@@ -216,7 +214,6 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
     let joiner_peer_id = body.joiner_hostname.clone();
     let peer_label = select_peer_label(&body.joiner_hostname, body.joiner_display_name.as_deref());
     pdb::upsert_peer(
-        &conn,
         pdb::PeerEndpoint {
             peer_id: &joiner_peer_id,
             hostname: peer_label,
@@ -226,13 +223,13 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
         Some(&signer_fp),
         &ca_cert_pem,
     )?;
-    if let Err(e) = pdb::clear_forget_tombstone(&conn, &joiner_peer_id) {
+    if let Err(e) = pdb::clear_forget_tombstone(&joiner_peer_id) {
         tracing::warn!(
             "[mesh] join-confirm: clear forget-tombstone for {joiner_peer_id} failed: {e:#}"
         );
     }
-    pdb::cleanup_unknown_stub_at(&conn, &offer.peer_addr)?;
-    pdb::delete_pending_offer(&conn, &offer.offer_id)?;
+    pdb::cleanup_unknown_stub_at(&offer.peer_addr)?;
+    pdb::delete_pending_offer(&offer.offer_id)?;
 
     let inviter_peer_id = offer
         .inviter_peer_id
@@ -240,7 +237,7 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
         .unwrap_or_else(|| system::host_identity::machine_id().to_owned());
     let mesh_id = match offer.mesh_id.filter(|id| utils::id::is_valid(id)) {
         Some(id) => id,
-        None => crate::discovery::mesh_id_for_invite(&conn, &pki_d)?,
+        None => crate::discovery::mesh_id_for_invite(&pki_d)?,
     };
 
     Ok(JoinConfirmResult {
@@ -252,17 +249,12 @@ fn handle_join_confirm(env: &SignedEnvelope) -> Result<JoinConfirmResult> {
     })
 }
 
-fn refuse_taken_joiner_id(
-    conn: &rusqlite::Connection,
-    joiner_id: &str,
-    signer_fp: &str,
-    own_id: &str,
-) -> Result<()> {
+fn refuse_taken_joiner_id(joiner_id: &str, signer_fp: &str, own_id: &str) -> Result<()> {
     refuse_unless!(
         joiner_id != own_id,
         "join refused: {joiner_id} is this system's own id"
     );
-    if let Some(fp) = pdb::peer_pubkey_fp_raw(conn, joiner_id)? {
+    if let Some(fp) = pdb::peer_pubkey_fp_raw(joiner_id)? {
         refuse_unless!(
             fp.as_deref() == Some(signer_fp),
             "join refused: {joiner_id} already belongs to another mesh member; if that \
@@ -295,17 +287,13 @@ fn handle_ca_attest() -> Result<CaAttestResult> {
     })
 }
 
-fn admit_offer_request(
-    conn: &rusqlite::Connection,
-    body: &RequestOfferBody,
-    joiner_label: &str,
-) -> Result<()> {
+fn admit_offer_request(body: &RequestOfferBody, joiner_label: &str) -> Result<()> {
     let token = body.join_token.as_deref().unwrap_or_default();
     refuse_unless!(
-        !token.is_empty() && pdb::consume_join_token(conn, token)?,
+        !token.is_empty() && pdb::consume_join_token(token)?,
         "mesh/request-offer refused: a valid admin-issued join token is required"
     );
-    if pdb::has_open_outbound_offer(conn, &body.joiner_pubkey_fp)? {
+    if pdb::has_open_outbound_offer(&body.joiner_pubkey_fp)? {
         anyhow::bail!(
             "an outbound offer to {joiner_label} is already pending — try `orca mesh accept` with the existing code"
         );
@@ -327,52 +315,45 @@ fn handle_request_offer(
         );
     }
 
-    let conn = db::open_default()?;
     let pki_d = pki_dir();
     let mesh_ca_cert_pem = std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d))
         .context("this host has no mesh CA; run `orca mesh init` first")?;
     let joiner_label =
         select_peer_label(&body.joiner_hostname, body.joiner_display_name.as_deref());
-    admit_offer_request(&conn, &body, joiner_label)?;
-    let mesh_id = crate::discovery::mesh_id_for_invite(&conn, &pki_d)?;
+    admit_offer_request(&body, joiner_label)?;
+    let mesh_id = crate::discovery::mesh_id_for_invite(&pki_d)?;
 
     let joiner_mesh_port = dialable_joiner_port(body.joiner_mesh_port);
-    pdb::upsert_discovery(
-        &conn,
-        pdb::DiscoveredPeer {
-            pubkey_fp: &body.joiner_pubkey_fp,
-            peer_id: Some(&body.joiner_peer_id),
-            hostname: joiner_label,
-            addr: &peer.ip().to_string(),
-            port: joiner_mesh_port,
-            state: "unclaimed",
-            can_invite: true,
-        },
-    )?;
+    pdb::upsert_discovery(pdb::DiscoveredPeer {
+        pubkey_fp: &body.joiner_pubkey_fp,
+        peer_id: Some(&body.joiner_peer_id),
+        hostname: joiner_label,
+        addr: &peer.ip().to_string(),
+        port: joiner_mesh_port,
+        state: "unclaimed",
+        can_invite: true,
+    })?;
 
     let code = crate::scheduler::mint_pairing_code();
     let code_hash = pdb::hash_code(&code);
     let offer_id = utils::id::new();
     let expires_at = now_secs() + crate::scheduler::OFFER_TTL_SECS;
     let inviter_peer_id = system::host_identity::machine_id().to_owned();
-    pdb::insert_pending_offer(
-        &conn,
-        pdb::NewPendingOffer {
-            offer_id: &offer_id,
-            direction: "out",
-            peer_pubkey_fp: &body.joiner_pubkey_fp,
-            peer_hostname: joiner_label,
-            peer_addr: &peer.ip().to_string(),
-            peer_port: joiner_mesh_port,
-            code_hash: &code_hash,
-            mesh_ca_cert_pem: None,
-            inviter_peer_id: Some(&inviter_peer_id),
-            mesh_id: None,
-            ttl_secs: crate::scheduler::OFFER_TTL_SECS,
-            code_plain: None,
-            candidate_addrs: &[],
-        },
-    )?;
+    pdb::insert_pending_offer(pdb::NewPendingOffer {
+        offer_id: &offer_id,
+        direction: "out",
+        peer_pubkey_fp: &body.joiner_pubkey_fp,
+        peer_hostname: joiner_label,
+        peer_addr: &peer.ip().to_string(),
+        peer_port: joiner_mesh_port,
+        code_hash: &code_hash,
+        mesh_ca_cert_pem: None,
+        inviter_peer_id: Some(&inviter_peer_id),
+        mesh_id: None,
+        ttl_secs: crate::scheduler::OFFER_TTL_SECS,
+        code_plain: None,
+        candidate_addrs: &[],
+    })?;
 
     info!(
         "[mesh-bootstrap] joiner-initiated request from {} ({}, fp {}) — offer issued",
@@ -708,8 +689,7 @@ mod tests {
 
     #[test]
     fn bootstrap_refusal_reaches_the_peer_and_local_detail_does_not() {
-        let conn = rusqlite::Connection::open_in_memory().unwrap();
-        let e = refuse_taken_joiner_id(&conn, "self-id", "fp", "self-id").unwrap_err();
+        let e = refuse_taken_joiner_id("self-id", "fp", "self-id").unwrap_err();
         assert_eq!(
             peer_facing_error(MESH_REQUEST_OFFER_METHOD, &e).message,
             "internal error: join refused: self-id is this system's own id"
@@ -937,7 +917,7 @@ mod tests {
             let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                pdb::insert_join_token(&db::open_default().unwrap(), "tok-ok", 300).unwrap();
+                pdb::insert_join_token("tok-ok", 300).unwrap();
                 let res = handle_request_offer(&env, test_peer()).unwrap();
                 assert!(!res.inviter_pubkey_fp.is_empty());
                 assert!(res.inviter_addr.is_empty());
@@ -949,9 +929,9 @@ mod tests {
                     res.code_hash
                 );
 
-                let conn = db::open_default().unwrap();
-                assert!(pdb::has_open_outbound_offer(&conn, &fp).unwrap());
-                let offers = pdb::list_pending_offers(&conn, "out").unwrap();
+                drop(db::open_default().unwrap());
+                assert!(pdb::has_open_outbound_offer(&fp).unwrap());
+                let offers = pdb::list_pending_offers("out").unwrap();
                 assert_eq!(offers.len(), 1);
                 assert_eq!(offers[0].peer_pubkey_fp, fp);
             }));
@@ -979,16 +959,16 @@ mod tests {
             let (env1, env2) = (mk("tok-1"), mk("tok-2"));
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                let conn = db::open_default().unwrap();
-                pdb::insert_join_token(&conn, "tok-1", 300).unwrap();
-                pdb::insert_join_token(&conn, "tok-2", 300).unwrap();
+                drop(db::open_default().unwrap());
+                pdb::insert_join_token("tok-1", 300).unwrap();
+                pdb::insert_join_token("tok-2", 300).unwrap();
                 handle_request_offer(&env1, test_peer()).unwrap();
                 let err = handle_request_offer(&env2, test_peer()).unwrap_err();
                 assert!(
                     format!("{err:#}").contains("already pending"),
                     "got: {err:#}"
                 );
-                assert!(!pdb::consume_join_token(&conn, "tok-2").unwrap());
+                assert!(!pdb::consume_join_token("tok-2").unwrap());
             }));
         });
     }
@@ -1014,8 +994,8 @@ mod tests {
             let (env1, env2) = (mk(Some("tok-1")), mk(None));
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                let conn = db::open_default().unwrap();
-                pdb::insert_join_token(&conn, "tok-1", 300).unwrap();
+                drop(db::open_default().unwrap());
+                pdb::insert_join_token("tok-1", 300).unwrap();
                 handle_request_offer(&env1, test_peer()).unwrap();
                 let err = handle_request_offer(&env2, test_peer()).unwrap_err();
                 assert!(
@@ -1042,22 +1022,22 @@ mod tests {
             let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                let conn = db::open_default().unwrap();
+                drop(db::open_default().unwrap());
                 if let Some((raw, ttl)) = seed {
-                    pdb::insert_join_token(&conn, raw, ttl).unwrap();
+                    pdb::insert_join_token(raw, ttl).unwrap();
                 }
                 if replay {
                     handle_request_offer(&env, test_peer()).unwrap();
-                    pdb::delete_outbound_offers_by_addr(&conn, "127.0.0.1").unwrap();
+                    pdb::delete_outbound_offers_by_addr("127.0.0.1").unwrap();
                 }
                 let err = handle_request_offer(&env, test_peer()).unwrap_err();
                 assert!(
                     format!("{err:#}").contains("join token is required"),
                     "got: {err:#}"
                 );
-                assert!(!pdb::has_open_outbound_offer(&conn, &fp).unwrap());
+                assert!(!pdb::has_open_outbound_offer(&fp).unwrap());
                 if !replay {
-                    assert!(pdb::list_discovery(&conn).unwrap().is_empty());
+                    assert!(pdb::list_discovery().unwrap().is_empty());
                 }
             }));
         });
@@ -1111,27 +1091,24 @@ mod tests {
         });
     }
 
-    fn plant_outbound_offer(conn: &rusqlite::Connection, code: &str, fp: &str) {
+    fn plant_outbound_offer(code: &str, fp: &str) {
         let offer_id = utils::id::new();
         let code_hash = pdb::hash_code(code);
-        pdb::insert_pending_offer(
-            conn,
-            pdb::NewPendingOffer {
-                offer_id: &offer_id,
-                direction: "out",
-                peer_pubkey_fp: fp,
-                peer_hostname: "Joiner Box",
-                peer_addr: "192.0.2.87",
-                peer_port: 12002,
-                code_hash: &code_hash,
-                mesh_ca_cert_pem: None,
-                inviter_peer_id: Some("inv-peer-id"),
-                mesh_id: Some("019e7105-0000-7000-8000-0000000c0001"),
-                ttl_secs: 3600,
-                code_plain: None,
-                candidate_addrs: &[],
-            },
-        )
+        pdb::insert_pending_offer(pdb::NewPendingOffer {
+            offer_id: &offer_id,
+            direction: "out",
+            peer_pubkey_fp: fp,
+            peer_hostname: "Joiner Box",
+            peer_addr: "192.0.2.87",
+            peer_port: 12002,
+            code_hash: &code_hash,
+            mesh_ca_cert_pem: None,
+            inviter_peer_id: Some("inv-peer-id"),
+            mesh_id: Some("019e7105-0000-7000-8000-0000000c0001"),
+            ttl_secs: 3600,
+            code_plain: None,
+            candidate_addrs: &[],
+        })
         .unwrap();
     }
 
@@ -1155,8 +1132,8 @@ mod tests {
             let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                let conn = db::open_default().unwrap();
-                plant_outbound_offer(&conn, code, &fp);
+                drop(db::open_default().unwrap());
+                plant_outbound_offer(code, &fp);
 
                 let res = handle_join_confirm(&env).unwrap();
                 assert!(res.client_cert_pem.contains("BEGIN CERTIFICATE"));
@@ -1165,14 +1142,14 @@ mod tests {
                 assert_eq!(res.inviter_peer_id, "inv-peer-id");
                 assert_eq!(res.mesh_id, "019e7105-0000-7000-8000-0000000c0001");
 
-                let peers = pdb::list_peers(&conn).unwrap();
+                let peers = pdb::list_peers().unwrap();
                 let p = peers
                     .iter()
                     .find(|p| p.peer_id == JOINER_UUID)
                     .expect("joiner peer row");
                 assert_eq!(p.pubkey_fp.as_deref(), Some(fp.as_str()));
                 assert_eq!(p.peer_addr, "192.0.2.87");
-                assert!(pdb::list_pending_offers(&conn, "out").unwrap().is_empty());
+                assert!(pdb::list_pending_offers("out").unwrap().is_empty());
             }));
         });
     }
@@ -1181,13 +1158,12 @@ mod tests {
     async fn refuse_taken_joiner_id_guards_own_and_other_members_ids() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
         db::with_db_path(tmp.path().to_path_buf(), async {
-            let conn = db::open_default().unwrap();
+            drop(db::open_default().unwrap());
             let own = utils::id::new();
             let active = utils::id::new();
             let departed = utils::id::new();
             for id in [&active, &departed] {
                 pdb::upsert_peer(
-                    &conn,
                     pdb::PeerEndpoint {
                         peer_id: id,
                         hostname: "m",
@@ -1199,12 +1175,12 @@ mod tests {
                 )
                 .unwrap();
             }
-            pdb::mark_peer_departed(&conn, &departed).unwrap();
+            pdb::mark_peer_departed(&departed).unwrap();
 
-            let own_err = refuse_taken_joiner_id(&conn, &own, "fp-joiner", &own).unwrap_err();
+            let own_err = refuse_taken_joiner_id(&own, "fp-joiner", &own).unwrap_err();
             assert!(format!("{own_err}").contains("own id"), "got: {own_err}");
             for id in [&active, &departed] {
-                let err = refuse_taken_joiner_id(&conn, id, "fp-joiner", &own).unwrap_err();
+                let err = refuse_taken_joiner_id(id, "fp-joiner", &own).unwrap_err();
                 assert!(
                     format!("{err}").contains("another mesh member"),
                     "got: {err}"
@@ -1212,7 +1188,6 @@ mod tests {
             }
             let unpinned = utils::id::new();
             pdb::upsert_peer(
-                &conn,
                 pdb::PeerEndpoint {
                     peer_id: &unpinned,
                     hostname: "m",
@@ -1223,10 +1198,10 @@ mod tests {
                 "",
             )
             .unwrap();
-            let err = refuse_taken_joiner_id(&conn, &unpinned, "fp-joiner", &own).unwrap_err();
+            let err = refuse_taken_joiner_id(&unpinned, "fp-joiner", &own).unwrap_err();
             assert!(format!("{err}").contains("--action forget"), "got: {err}");
-            refuse_taken_joiner_id(&conn, &active, "fp-other", &own).unwrap();
-            refuse_taken_joiner_id(&conn, &utils::id::new(), "fp-joiner", &own).unwrap();
+            refuse_taken_joiner_id(&active, "fp-other", &own).unwrap();
+            refuse_taken_joiner_id(&utils::id::new(), "fp-joiner", &own).unwrap();
         })
         .await;
     }
@@ -1251,22 +1226,22 @@ mod tests {
             let env = pki::sign_envelope(&key, &body).unwrap();
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async move {
-                let conn = db::open_default().unwrap();
-                pdb::write_forget_tombstone(&conn, JOINER_UUID).unwrap();
+                drop(db::open_default().unwrap());
+                pdb::write_forget_tombstone(JOINER_UUID).unwrap();
                 assert!(
-                    pdb::is_peer_forgotten(&conn, JOINER_UUID).unwrap(),
+                    pdb::is_peer_forgotten(JOINER_UUID).unwrap(),
                     "precondition: joiner carries an active forget-tombstone"
                 );
-                plant_outbound_offer(&conn, code, &fp);
+                plant_outbound_offer(code, &fp);
 
                 handle_join_confirm(&env).unwrap();
 
                 assert!(
-                    !pdb::is_peer_forgotten(&conn, JOINER_UUID).unwrap(),
+                    !pdb::is_peer_forgotten(JOINER_UUID).unwrap(),
                     "join-confirm must clear the stale forget-tombstone"
                 );
                 assert!(
-                    pdb::list_peers(&conn)
+                    pdb::list_peers()
                         .unwrap()
                         .iter()
                         .any(|p| p.peer_id == JOINER_UUID),
@@ -1330,7 +1305,7 @@ mod dialable_port_tests {
         let p = dialable_joiner_port(None);
         assert_ne!(p, 0);
         assert!(
-            p < db::mesh::EPHEMERAL_PORT_FLOOR,
+            p < crate::store::EPHEMERAL_PORT_FLOOR,
             "fallback must not itself be ephemeral, got {p}"
         );
     }

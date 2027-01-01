@@ -708,10 +708,9 @@ mod tests {
         tls::ensure_crypto_provider();
         let tmp = tempfile::NamedTempFile::new().expect("db");
         db::with_db_path(tmp.path().to_path_buf(), async {
-            let conn = db::open_default().expect("open db");
-            db::mesh::upsert_peer(
-                &conn,
-                db::mesh::PeerEndpoint {
+            drop(db::open_default().expect("open db"));
+            crate::store::upsert_peer(
+                crate::store::PeerEndpoint {
                     peer_id: &utils::id::new(),
                     hostname: "member",
                     addr: "127.0.0.1",

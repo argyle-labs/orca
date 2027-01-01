@@ -271,7 +271,7 @@ pub struct MeshLink;
 impl MeshLink {
     fn peer(peer_id: &str) -> Result<(u16, Vec<String>)> {
         db::pool::with_pooled_or_open(|conn| {
-            let row = db::mesh::list_peers(conn)?
+            let row = crate::store::list_peers()?
                 .into_iter()
                 .find(|p| p.peer_id == peer_id && p.departed_at.is_none())
                 .ok_or_else(|| anyhow::anyhow!("no system with id {peer_id} in this mesh"))?;

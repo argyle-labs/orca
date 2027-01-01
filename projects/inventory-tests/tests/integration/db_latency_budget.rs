@@ -28,11 +28,9 @@ async fn seed_populated_db(owner: &ToolCtx) -> anyhow::Result<String> {
             first.get_or_insert_with(|| value.id.into_string());
         }
     }
-    let conn = db::open_default()?;
     for i in 0..SEEDED_ROWS {
-        db::mesh::upsert_peer(
-            &conn,
-            db::mesh::PeerEndpoint {
+        mesh::store::upsert_peer(
+            mesh::store::PeerEndpoint {
                 peer_id: &utils::id::new(),
                 hostname: &format!("latency-peer-{i}"),
                 addr: &format!("198.51.100.{}", i + 1),
@@ -42,7 +40,6 @@ async fn seed_populated_db(owner: &ToolCtx) -> anyhow::Result<String> {
             "",
         )?;
     }
-    drop(conn);
     first.context("the first seeded secret has no id")
 }
 
@@ -98,11 +95,8 @@ impl LoopingWriter {
 fn write_until(stop: &mpsc::Receiver<()>) -> anyhow::Result<u64> {
     let mut commits = 0;
     while stop.recv_timeout(WRITE_INTERVAL) == Err(mpsc::RecvTimeoutError::Timeout) {
-        let mut conn = db::open_default()?;
-        let tx = conn.transaction()?;
-        db::mesh::upsert_peer(
-            &tx,
-            db::mesh::PeerEndpoint {
+        mesh::store::upsert_peer(
+            mesh::store::PeerEndpoint {
                 peer_id: &utils::id::new(),
                 hostname: "latency-writer",
                 addr: "203.0.113.7",
@@ -111,8 +105,6 @@ fn write_until(stop: &mpsc::Receiver<()>) -> anyhow::Result<u64> {
             None,
             "",
         )?;
-        tx.commit()?;
-        drop(conn);
         commits += 1;
     }
     Ok(commits)

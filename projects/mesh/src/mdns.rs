@@ -234,37 +234,29 @@ fn record_sighting(s: Sighting<'_>) -> Result<bool> {
         FOREIGN_WRITES.failure(s.addr),
         auth::throttle::CheckOutcome::Throttled { .. }
     );
-    db::pool::with_pooled_or_open(|conn| {
-        db::mesh::upsert_discovery(
-            conn,
-            db::mesh::DiscoveredPeer {
-                pubkey_fp: s.pubkey_fp,
-                peer_id: s.peer_id,
-                hostname: s.hostname,
-                addr: s.addr,
-                port: s.port,
-                state: &s.advert.state,
-                can_invite: s.can_invite,
-            },
-        )?;
-        db::mesh::set_discovery_advert(conn, s.pubkey_fp, s.advert.as_db())?;
-        if foreign_allowed
-            && let (Some(mesh_id), Some(mesh_fp)) =
-                (s.advert.mesh_id.as_deref(), s.advert.mesh_fp.as_deref())
-            && crate::discovery::is_foreign(own.as_ref(), mesh_id, mesh_fp)
-        {
-            db::mesh::upsert_foreign_mesh(
-                conn,
-                db::mesh::SeenForeignMesh {
-                    mesh_id,
-                    mesh_fp,
-                    mesh_name: s.advert.mesh_name.as_deref(),
-                    verified: false,
-                },
-            )?;
-        }
-        db::mesh::discovery_verified(conn, s.pubkey_fp)
-    })
+    crate::store::upsert_discovery(crate::store::DiscoveredPeer {
+        pubkey_fp: s.pubkey_fp,
+        peer_id: s.peer_id,
+        hostname: s.hostname,
+        addr: s.addr,
+        port: s.port,
+        state: &s.advert.state,
+        can_invite: s.can_invite,
+    })?;
+    crate::store::set_discovery_advert(s.pubkey_fp, s.advert.as_db())?;
+    if foreign_allowed
+        && let (Some(mesh_id), Some(mesh_fp)) =
+            (s.advert.mesh_id.as_deref(), s.advert.mesh_fp.as_deref())
+        && crate::discovery::is_foreign(own.as_ref(), mesh_id, mesh_fp)
+    {
+        crate::store::upsert_foreign_mesh(crate::store::SeenForeignMesh {
+            mesh_id,
+            mesh_fp,
+            mesh_name: s.advert.mesh_name.as_deref(),
+            verified: false,
+        })?;
+    }
+    crate::store::discovery_verified(s.pubkey_fp)
 }
 
 static FOREIGN_WRITES: std::sync::LazyLock<auth::throttle::InviteThrottle> =
