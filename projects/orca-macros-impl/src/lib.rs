@@ -89,16 +89,35 @@ pub fn default_crate_path() -> syn::Path {
 )]
 fn calling_crate() -> Option<CallingCrate> {
     let dir = std::env::var_os("CARGO_MANIFEST_DIR")?;
-    let text = std::fs::read_to_string(std::path::Path::new(&dir).join("Cargo.toml")).ok()?;
+    let dir = std::path::PathBuf::from(dir);
+    let text = std::fs::read_to_string(dir.join("Cargo.toml")).ok()?;
     Some(CallingCrate {
+        dir,
         manifest: text.parse().ok()?,
         crate_name: std::env::var("CARGO_CRATE_NAME").ok(),
     })
 }
 
 struct CallingCrate {
+    dir: std::path::PathBuf,
     manifest: toml::Table,
     crate_name: Option<String>,
+}
+
+pub(crate) struct SchemaLock {
+    pub path: std::path::PathBuf,
+    pub lock: toml::Table,
+}
+
+pub(crate) fn schema_lock() -> Option<SchemaLock> {
+    let caller = calling_crate()?;
+    let path = caller
+        .dir
+        .ancestors()
+        .map(|dir| dir.join("schema.lock"))
+        .find(|path| path.is_file())?;
+    let lock = std::fs::read_to_string(&path).ok()?.parse().ok()?;
+    Some(SchemaLock { path, lock })
 }
 
 fn anchor_extern_name(manifest: &toml::Table) -> Option<String> {

@@ -22,6 +22,7 @@ pub struct ModelRow {
     #[orca(key)]
     pub id: String,
     pub provider: ModelProvider,
+    #[orca(clear)]
     pub endpoint: Option<String>,
     pub model_name: String,
     #[orca(default = false)]

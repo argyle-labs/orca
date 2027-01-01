@@ -17,6 +17,7 @@ enum ColumnRole {
 struct ColumnKeys {
     constraint: Option<ColumnRole>,
     optional: bool,
+    clear: bool,
     drop: bool,
     references: Option<syn::Path>,
     default: Option<ColumnDefault>,
@@ -28,7 +29,7 @@ enum ColumnDefault {
     Sql(String),
 }
 
-const KEYS: &str = "one of key, unique or index, optional, drop, references = Type, default = <literal or now>, was = \"old\"";
+const KEYS: &str = "one of key, unique or index, optional, clear, drop, references = Type, default = <literal or now>, was = \"old\"";
 
 impl ColumnKeys {
     fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
@@ -47,6 +48,7 @@ impl ColumnKeys {
             Meta::Path(p) if p.is_ident("unique") => self.constrain(meta, ColumnRole::Unique)?,
             Meta::Path(p) if p.is_ident("index") => self.constrain(meta, ColumnRole::Index)?,
             Meta::Path(p) if p.is_ident("optional") => self.optional = true,
+            Meta::Path(p) if p.is_ident("clear") => self.clear = true,
             Meta::Path(p) if p.is_ident("drop") => self.drop = true,
             Meta::NameValue(nv) if nv.path.is_ident("references") => {
                 self.references = Some(crate::parse_path(&nv.value)?);
@@ -173,9 +175,27 @@ fn trigger_schema(db: &TokenStream2, list: &MetaList) -> syn::Result<TokenStream
     })
 }
 
+fn option_inner(ty: &syn::Type) -> Option<&syn::Type> {
+    let syn::Type::Path(path) = ty else {
+        return None;
+    };
+    let last = path.path.segments.last()?;
+    if last.ident != "Option" {
+        return None;
+    }
+    let syn::PathArguments::AngleBracketed(args) = &last.arguments else {
+        return None;
+    };
+    match args.args.first()? {
+        syn::GenericArgument::Type(inner) => Some(inner),
+        _ => None,
+    }
+}
+
 #[derive(Default)]
 struct TableParts {
     changes: Vec<(syn::Ident, syn::Type, String)>,
+    renamed_from: Vec<String>,
     schema: Vec<TokenStream2>,
     dropped: Vec<String>,
     columns: Vec<String>,
@@ -232,6 +252,9 @@ impl TableParts {
             ColumnDefault::Now => quote!(#db::schema::NOW),
             ColumnDefault::Sql(sql) => quote!(#sql),
         }));
+        if let Some(was) = &keys.was {
+            self.renamed_from.push(was.value());
+        }
         let was = optional_tokens(keys.was);
         self.schema.push(quote! {
             #db::schema::ColumnSchema {
@@ -244,8 +267,19 @@ impl TableParts {
                 was: #was,
             }
         });
+        let inner = option_inner(ty);
+        if keys.clear && inner.is_none() {
+            return Err(syn::Error::new_spanned(
+                ty,
+                "`clear` needs an `Option` field",
+            ));
+        }
         if !key {
-            self.changes.push((ident.clone(), ty.clone(), name.clone()));
+            let changed = match inner {
+                Some(inner) if !keys.clear => inner.clone(),
+                Some(_) | None => ty.clone(),
+            };
+            self.changes.push((ident.clone(), changed, name.clone()));
         }
         self.reads.push(quote!(#ident: row.get(#name)?));
         if !now {
@@ -309,6 +343,44 @@ fn changeable(
     }
 }
 
+fn locked_columns(lock: &toml::Table, table: &str) -> Vec<String> {
+    lock.get("table")
+        .and_then(|tables| tables.get(table))
+        .and_then(|locked| locked.get("columns"))
+        .and_then(toml::Value::as_array)
+        .map(|columns| {
+            columns
+                .iter()
+                .filter_map(|c| c.get("name").and_then(toml::Value::as_str))
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn kept_by_the_lock(table: &LitStr, parts: &TableParts) -> syn::Result<TokenStream2> {
+    let Some(crate::SchemaLock { path, lock }) = crate::schema_lock() else {
+        return Ok(TokenStream2::new());
+    };
+    for column in locked_columns(&lock, &table.value()) {
+        let kept = parts.columns.contains(&column)
+            || parts.dropped.contains(&column)
+            || parts.renamed_from.contains(&column);
+        if !kept {
+            return Err(syn::Error::new_spanned(
+                table,
+                format!(
+                    "column `{column}` is in schema.lock: keep its field, mark it `drop`, or rename it with `was = \"{column}\"`"
+                ),
+            ));
+        }
+    }
+    let path = path.to_string_lossy().into_owned();
+    Ok(quote!(
+        const _: &[u8] = ::core::include_bytes!(#path);
+    ))
+}
+
 pub(crate) fn expand(
     table: &LitStr,
     extras: &[MetaList],
@@ -328,8 +400,10 @@ pub(crate) fn expand(
             "a table needs a struct with named fields",
         ));
     }
+    let locked = kept_by_the_lock(table, &parts)?;
     let TableParts {
         changes,
+        renamed_from: _,
         schema,
         dropped,
         columns,
@@ -369,6 +443,8 @@ pub(crate) fn expand(
         }
 
         #changeable
+
+        #locked
 
         #db::schema::inventory::submit! {
             #db::schema::RegisteredTable(&<#ident as #db::schema::DeclaredTable>::SCHEMA)

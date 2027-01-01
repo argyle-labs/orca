@@ -204,6 +204,12 @@ impl<R: TableRow> Table<R> {
     }
 }
 
+impl<R: TableRow + Clone + Sync> Table<R> {
+    pub fn held() -> Result<std::sync::Arc<Vec<R>>> {
+        crate::held::rows(R::TABLE, Self::all)
+    }
+}
+
 fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
     if written.is_ok() {
         crate::replicate::announce(R::TABLE);
@@ -693,6 +699,41 @@ mod tests {
         .unwrap();
         assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|entity| entity == "paging_rows"));
         assert!(!crate::replicate::is_registered("paging_rows"));
+    }
+
+    #[test]
+    fn held_rows_follow_every_write_and_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), held_in);
+    }
+
+    fn held_in() {
+        drop(crate::open_default().unwrap());
+        Db::process()
+            .write(|conn| {
+                conn.execute_batch(
+                    "CREATE TABLE paging_rows (id TEXT PRIMARY KEY, rank INTEGER NOT NULL);",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(Table::<Row>::held().unwrap().is_empty());
+        let first = Row {
+            id: "a".to_owned(),
+            rank: 1,
+        };
+        Table::<Row>::insert(&first).unwrap();
+        let held = Table::<Row>::held().unwrap();
+        assert_eq!(*held, vec![first.clone()]);
+        assert!(std::sync::Arc::ptr_eq(
+            &held,
+            &Table::<Row>::held().unwrap()
+        ));
+        seed(5..6).unwrap();
+        crate::replicate::announce("*");
+        assert_eq!(Table::<Row>::held().unwrap().len(), 2);
+        Table::<Row>::delete(&"a").unwrap();
+        assert_eq!(Table::<Row>::held().unwrap().len(), 1);
     }
 
     #[test]

@@ -5,6 +5,7 @@ pub mod cache;
 pub mod config_store;
 pub mod endpoints_replication;
 pub mod feature_flags;
+mod held;
 pub mod host_addressing;
 pub mod maintenance;
 pub mod mesh;

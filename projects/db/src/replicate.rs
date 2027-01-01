@@ -125,6 +125,7 @@ pub fn notify_write(entity: &'static str) {
 }
 
 pub(crate) fn announce(entity: &'static str) {
+    crate::held::written(entity, entity == MERGED);
     drop(write_notify_sender().send(entity));
 }
 
