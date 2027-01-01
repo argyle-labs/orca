@@ -158,6 +158,7 @@ acquisition = { path = "projects/acquisition", package = "orca-acquisition", def
 agents = { path = "projects/agents", package = "orca-agents", default-features = false }
 auth = { path = "projects/auth", package = "orca-auth" }
 config-source = { path = "projects/config-source", package = "orca-config-source" }
+config-store = { path = "projects/config-store", package = "orca-config-store" }
 container-runtime = { path = "projects/container-runtime", package = "orca-container-runtime" }
 containers = { path = "projects/containers", package = "orca-containers" }
 contract = { path = "projects/contract", package = "orca-contract", default-features = false }
@@ -264,6 +265,7 @@ members = [
     "projects/backup",
     "projects/system-lifecycle",
     "projects/config-source",
+    "projects/config-store",
     "projects/rollout",
     "projects/secrets",
     "projects/identities",
@@ -319,6 +321,7 @@ default-members = [
     "projects/spec",
     "projects/system",
     "projects/config-source",
+    "projects/config-store",
     "projects/fleet-config",
     "projects/secrets",
     "projects/identities",

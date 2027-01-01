@@ -3550,6 +3550,7 @@ dependencies = [
  "anyhow",
  "clap",
  "orca",
+ "orca-config-store",
  "orca-contract",
  "orca-db",
  "orca-hosts",
@@ -3562,7 +3563,6 @@ dependencies = [
  "orca-system-storage",
  "orca-utils",
  "orca-workspace-hack",
- "rusqlite",
  "serde_json",
  "tempfile",
  "tokio",
@@ -3582,6 +3582,7 @@ dependencies = [
  "inventory",
  "jsonschema",
  "orca",
+ "orca-config-store",
  "orca-contract",
  "orca-db",
  "orca-identities",
@@ -3596,6 +3597,25 @@ dependencies = [
  "tempfile",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
+ "tracing",
+]
+
+[[package]]
+name = "orca-config-store"
+version = "0.0.0"
+dependencies = [
+ "anyhow",
+ "inventory",
+ "orca",
+ "orca-contract",
+ "orca-db",
+ "orca-replicate",
+ "orca-settings",
+ "orca-utils",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tempfile",
  "tracing",
 ]
 
@@ -3852,11 +3872,13 @@ version = "0.0.0"
 dependencies = [
  "anyhow",
  "orca",
+ "orca-config-store",
  "orca-db",
  "orca-utils",
  "orca-workspace-hack",
  "rusqlite",
  "serde_json",
+ "tempfile",
 ]
 
 [[package]]
@@ -4037,6 +4059,7 @@ dependencies = [
  "mdns-sd",
  "orca",
  "orca-auth",
+ "orca-config-store",
  "orca-contract",
  "orca-db",
  "orca-dev",
@@ -4525,6 +4548,7 @@ dependencies = [
  "orca-backup",
  "orca-build-env",
  "orca-config-source",
+ "orca-config-store",
  "orca-container-runtime",
  "orca-containers",
  "orca-contract",
@@ -4678,6 +4702,7 @@ dependencies = [
  "nix",
  "num-traits",
  "orca",
+ "orca-config-store",
  "orca-contract",
  "orca-db",
  "orca-dispatch",
@@ -4719,6 +4744,7 @@ dependencies = [
  "orca",
  "orca-agents",
  "orca-backup",
+ "orca-config-store",
  "orca-containers",
  "orca-contract",
  "orca-db",
@@ -4858,6 +4884,7 @@ dependencies = [
  "inventory",
  "num-traits",
  "orca",
+ "orca-config-store",
  "orca-container-runtime",
  "orca-containers",
  "orca-contract",

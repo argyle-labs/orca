@@ -28,8 +28,7 @@ pub(crate) struct PinStore {
 
 impl PinStore {
     pub(crate) fn held(self) -> Result<Vec<UpdatePin>> {
-        let newest = db::pool::Db::process()
-            .read(|c| db::config_store::newest_per_name::<PinValue>(c, self.noun))?;
+        let newest = config_store::newest_per_name::<PinValue>(self.noun)?;
         let mut pins: Vec<UpdatePin> = newest
             .into_iter()
             .filter_map(|(scope, pin)| pin.version.map(|version| UpdatePin { scope, version }))
@@ -50,8 +49,7 @@ impl PinStore {
     }
 
     fn record(self, name: &str, version: Option<String>) -> Result<()> {
-        db::pool::Db::process()
-            .write(|c| db::config_store::set_local(c, self.noun, name, &PinValue { version }))
+        config_store::set_local(self.noun, name, &PinValue { version })
     }
 }
 
@@ -224,26 +222,22 @@ mod tests {
     fn write_row(owner: &str, tick: i64, version: Option<&str>) {
         let json = serde_json::json!({ "version": version }).to_string();
         let at = utils::time::now().to_rfc3339();
-        let base = db::testing::mesh_row_update(&json, &at, owner, owner);
-        db::pool::Db::process()
-            .write(|c| {
-                db::config_store::upsert_mesh_row(
-                    c,
-                    db::config_store::RowKey {
-                        host_owner: owner,
-                        noun: SYSTEM_PINS.noun,
-                        name: FLEET_SCOPE,
-                    },
-                    db::config_store::MeshRowUpdate {
-                        version: db::config_store::RowVersion {
-                            stamp: base.version.stamp + tick,
-                            origin: owner,
-                        },
-                        ..base
-                    },
-                )
-            })
-            .expect("write pin row");
+        let base = config_store::MeshRowUpdate::replica(&json, &at, owner, owner);
+        config_store::upsert_mesh_row(
+            config_store::RowKey {
+                host_owner: owner,
+                noun: SYSTEM_PINS.noun,
+                name: FLEET_SCOPE,
+            },
+            config_store::MeshRowUpdate {
+                version: config_store::RowVersion {
+                    stamp: base.version.stamp + tick,
+                    origin: owner,
+                },
+                ..base
+            },
+        )
+        .expect("write pin row");
     }
 
     #[tokio::test]

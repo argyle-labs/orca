@@ -250,16 +250,15 @@ async fn strict_csp_on_api_web_shell_and_docs() {
 fn router_with_csp_config(env: &common::IsolatedEnv, json: &str) -> anyhow::Result<axum::Router> {
     let path = env.db_path.with_file_name("csp-router.db");
     let conn = db::open(&path)?;
-    db::config_store::set(
+    db::set_config_row(
         &conn,
-        "h",
-        db::config_store::RowKey {
-            host_owner: "h",
+        db::ConfigRowWrite {
+            local_host: "h",
             noun: "server",
             name: "csp",
+            json,
+            updated_by: "test",
         },
-        json,
-        "test",
     )?;
     drop(conn);
     let config = contract::config::Config::under(&env.home).with_db_path(path.clone());

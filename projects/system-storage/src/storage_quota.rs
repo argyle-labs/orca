@@ -1867,7 +1867,7 @@ fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<Strin
     let classes = member_classes(files::ops::orca_home().as_deref());
     let (stored, ignored, legacy, runner_dir, runner_cap) =
         db::pool::with_pooled_or_open(|conn| {
-            let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
+            let rows = config_store::list(Some(CONFIG_NOUN), None)?;
             let (stored, ignored) = trusted_by_name(rows, &local, |w| writer_is_admin(conn, w));
             Ok((
                 stored,
@@ -4502,8 +4502,8 @@ mod tests {
         by: &str,
         at: &str,
         json: &str,
-    ) -> db::config_store::ConfigRow {
-        db::config_store::ConfigRow {
+    ) -> config_store::ConfigRow {
+        config_store::ConfigRow {
             id: utils::id::new(),
             host_owner: owner.into(),
             noun: CONFIG_NOUN.into(),
@@ -4512,6 +4512,9 @@ mod tests {
             is_replica: owner != "a",
             updated_at: at.into(),
             updated_by: by.into(),
+            uuidv7: None,
+            version: 0,
+            origin: owner.into(),
         }
     }
 

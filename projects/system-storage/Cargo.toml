@@ -10,6 +10,7 @@ name = "system_storage"
 path = "src/lib.rs"
 
 [dependencies]
+config-store = { workspace = true }
 system = { workspace = true }
 plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 contract = { workspace = true }

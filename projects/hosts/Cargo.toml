@@ -10,6 +10,7 @@ name = "hosts"
 path = "src/lib.rs"
 
 [dependencies]
+config-store = { workspace = true }
 orca = { workspace = true }
 db = { workspace = true, default-features = true }
 utils = { workspace = true }
@@ -19,6 +20,7 @@ rusqlite = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 db = { workspace = true, features = ["test-util"] }
 serde_json = { workspace = true }
 

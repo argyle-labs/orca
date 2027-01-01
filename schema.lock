@@ -90,6 +90,181 @@ name = "applied_at"
 type = "integer"
 nullable = false
 
+[table.config_history]
+
+[[table.config_history.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "auto"
+
+[[table.config_history.columns]]
+name = "row_id"
+type = "text"
+nullable = false
+
+[[table.config_history.columns]]
+name = "prior_json"
+type = "text"
+nullable = false
+
+[[table.config_history.columns]]
+name = "changed_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.config_history.columns]]
+name = "changed_by"
+type = "text"
+nullable = false
+default = "'local'"
+
+[[table.config_history.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.config_history.indexes]]
+name = "idx_config_history_row"
+columns = ["row_id"]
+unique = false
+
+[[table.config_history.indexes]]
+name = "idx_config_history_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.config_history.triggers]]
+name = "config_history_uuidv7_autofill"
+sql = "CREATE TRIGGER config_history_uuidv7_autofill AFTER INSERT ON config_history WHEN NEW.uuidv7 IS NULL BEGIN UPDATE config_history SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
+[table.config_rows]
+
+[[table.config_rows.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.config_rows.columns]]
+name = "host_owner"
+type = "text"
+nullable = false
+
+[[table.config_rows.columns]]
+name = "noun"
+type = "text"
+nullable = false
+
+[[table.config_rows.columns]]
+name = "name"
+type = "text"
+nullable = false
+
+[[table.config_rows.columns]]
+name = "json"
+type = "text"
+nullable = false
+
+[[table.config_rows.columns]]
+name = "is_replica"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.config_rows.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.config_rows.columns]]
+name = "updated_by"
+type = "text"
+nullable = false
+default = "'local'"
+
+[[table.config_rows.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.config_rows.columns]]
+name = "version"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.config_rows.columns]]
+name = "origin"
+type = "text"
+nullable = false
+default = "''"
+
+[[table.config_rows.indexes]]
+name = "config_rows_natural_key"
+columns = ["noun", "name", "host_owner"]
+unique = true
+
+[[table.config_rows.indexes]]
+name = "idx_config_rows_noun"
+columns = ["noun"]
+unique = false
+
+[[table.config_rows.indexes]]
+name = "idx_config_rows_owner"
+columns = ["host_owner"]
+unique = false
+
+[[table.config_rows.indexes]]
+name = "idx_config_rows_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.config_rows.triggers]]
+name = "config_rows_uuidv7_autofill"
+sql = "CREATE TRIGGER config_rows_uuidv7_autofill AFTER INSERT ON config_rows WHEN NEW.uuidv7 IS NULL BEGIN UPDATE config_rows SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
+[table.config_schemas]
+
+[[table.config_schemas.columns]]
+name = "noun"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.config_schemas.columns]]
+name = "schema_json"
+type = "text"
+nullable = false
+
+[[table.config_schemas.columns]]
+name = "sensitive_fields"
+type = "text"
+nullable = false
+default = "'[]'"
+
+[[table.config_schemas.columns]]
+name = "registered_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.config_schemas.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.config_schemas.indexes]]
+name = "idx_config_schemas_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.config_schemas.triggers]]
+name = "config_schemas_uuidv7_autofill"
+sql = "CREATE TRIGGER config_schemas_uuidv7_autofill AFTER INSERT ON config_schemas WHEN NEW.uuidv7 IS NULL BEGIN UPDATE config_schemas SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
 [table.dismissable_notifications]
 triggers = []
 

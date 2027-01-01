@@ -83,6 +83,12 @@ pub fn tier_in(tx: crate::table::Tx<'_>) -> Result<Option<bool>> {
         .map(|secure| secure == 1))
 }
 
+pub fn peer_ids_in(tx: crate::table::Tx<'_>) -> Result<Vec<String>> {
+    let mut stmt = tx.0.prepare("SELECT peer_id FROM mesh_peers")?;
+    let ids = stmt.query_map([], |r| r.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<Vec<String>>>()?)
+}
+
 pub fn list_peer_summaries(conn: &Connection) -> Result<Vec<PeerSummary>> {
     let mut stmt = conn.prepare(
         "SELECT p.peer_id, p.peer_hostname, p.peer_port,

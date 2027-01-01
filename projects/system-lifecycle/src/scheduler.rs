@@ -43,7 +43,7 @@ pub fn record_owner(
     )
 }
 
-fn job_caller(row: &db::config_store::ConfigRow) -> Result<contract::CallerIdentity> {
+fn job_caller(row: &config_store::ConfigRow) -> Result<contract::CallerIdentity> {
     let conn = db::open_default()?;
     let owner = db::schedule_owners::get(&conn, &row.name)?
         .context("schedule has no local owner; re-save it to run as yourself")?;
@@ -83,14 +83,14 @@ fn job_caller(row: &db::config_store::ConfigRow) -> Result<contract::CallerIdent
 }
 
 #[must_use]
-pub fn ownerless_reason(row: &db::config_store::ConfigRow) -> Option<String> {
+pub fn ownerless_reason(row: &config_store::ConfigRow) -> Option<String> {
     job_caller(row).err().map(|e| format!("{e:#}"))
 }
 
 async fn dispatch_as_owner(
     job: &str,
     args: JsonAny,
-    row: &db::config_store::ConfigRow,
+    row: &config_store::ConfigRow,
     ctx: &ToolCtx,
 ) -> Result<()> {
     let caller = job_caller(row)?;
@@ -119,9 +119,7 @@ pub fn spawn(ctx: Arc<ToolCtx>) -> tokio::task::JoinHandle<()> {
 }
 
 async fn tick(ctx: &ToolCtx, daemon_start: Timestamp) -> Result<()> {
-    let conn = db::open_default().context("open db for scheduler tick")?;
-    let rows = db::config_store::list(&conn, Some("schedule"), None)?;
-    drop(conn);
+    let rows = config_store::list(Some("schedule"), None)?;
 
     let now = time::now();
 
@@ -218,11 +216,10 @@ mod tests {
         assert!(!schedule.is_due(now, now));
     }
 
-    fn saved(conn: &rusqlite::Connection, json: &str, role: &str) -> db::config_store::ConfigRow {
-        db::config_store::set(
-            conn,
+    fn saved(conn: &rusqlite::Connection, json: &str, role: &str) -> config_store::ConfigRow {
+        config_store::set(
             "h",
-            db::config_store::RowKey {
+            config_store::RowKey {
                 host_owner: "h",
                 noun: "schedule",
                 name: "nightly",
@@ -248,9 +245,7 @@ mod tests {
             true,
         )
         .unwrap();
-        db::config_store::get(conn, "schedule", "nightly")
-            .unwrap()
-            .unwrap()
+        config_store::get("schedule", "nightly").unwrap().unwrap()
     }
 
     #[test]
@@ -287,10 +282,9 @@ mod tests {
             assert!(job_caller(&saved(&conn, json, "bogus")).is_err());
 
             assert!(ownerless_reason(&saved(&conn, json, "admin")).is_none());
-            db::config_store::set(
-                &conn,
+            config_store::set(
                 "h",
-                db::config_store::RowKey {
+                config_store::RowKey {
                     host_owner: "h",
                     noun: "schedule",
                     name: "legacy",
@@ -299,9 +293,7 @@ mod tests {
                 "cli",
             )
             .unwrap();
-            let legacy = db::config_store::get(&conn, "schedule", "legacy")
-                .unwrap()
-                .unwrap();
+            let legacy = config_store::get("schedule", "legacy").unwrap().unwrap();
             assert!(
                 ownerless_reason(&legacy)
                     .unwrap()
@@ -338,22 +330,19 @@ mod tests {
             .unwrap();
             let forged = r#"{"job":"system.reboot","cron":"@hourly","run_as":{"user_id":"u-ann","role":"admin"}}"#;
             let forged_at = time::now().to_rfc3339();
-            db::config_store::upsert_mesh_row(
-                &conn,
-                db::config_store::RowKey {
+            config_store::upsert_mesh_row(
+                config_store::RowKey {
                     host_owner: "h",
                     noun: "schedule",
                     name: "nightly",
                 },
-                db::config_store::MeshRowUpdate {
+                config_store::MeshRowUpdate {
                     is_replica: false,
-                    ..db::testing::mesh_row_update(forged, &forged_at, "peer", "h")
+                    ..config_store::MeshRowUpdate::replica(forged, &forged_at, "peer", "h")
                 },
             )
             .unwrap();
-            let row = db::config_store::get(&conn, "schedule", "nightly")
-                .unwrap()
-                .unwrap();
+            let row = config_store::get("schedule", "nightly").unwrap().unwrap();
             assert_eq!(row.json, forged);
             assert!(job_caller(&row).is_err());
         });

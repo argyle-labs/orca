@@ -24,8 +24,7 @@ pub fn spawn() {
 async fn sweep_once() -> anyhow::Result<()> {
     let report =
         tokio::task::spawn_blocking(|| -> anyhow::Result<hosts::host_status::SweepReport> {
-            let policy =
-                db::pool::with_pooled_or_open(|conn| Ok(hosts::host_status::retention_for(conn)))?;
+            let policy = hosts::host_status::retention_for();
             let now = utils::time::now().unix_seconds();
             db::metrics::with_conn(|m| hosts::host_status::sweep(m, policy, now))
         })

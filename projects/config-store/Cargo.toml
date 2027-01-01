@@ -1,0 +1,34 @@
+[package]
+name = "orca-config-store"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "config_store"
+path = "src/lib.rs"
+
+[dependencies]
+orca = { workspace = true }
+contract = { workspace = true, default-features = true }
+db = { workspace = true, default-features = true }
+replicate = { workspace = true }
+utils = { workspace = true }
+anyhow = { workspace = true }
+inventory = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+[dev-dependencies]
+db = { workspace = true, features = ["test-util"] }
+settings = { workspace = true }
+rusqlite = { workspace = true }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true
+
+[package.metadata.cargo-machete]
+ignored = ["macro-runtime"]

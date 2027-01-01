@@ -134,15 +134,7 @@ struct SourcesValue {
 }
 
 pub fn configured() -> Result<Vec<ReleaseSource>> {
-    db::pool::Db::process().read(load)
-}
-
-pub fn set(sources: Vec<ReleaseSource>) -> Result<()> {
-    db::pool::Db::process().write(|c| store(c, sources))
-}
-
-pub fn load(conn: &rusqlite::Connection) -> Result<Vec<ReleaseSource>> {
-    let newest = db::config_store::newest_per_name::<SourcesValue>(conn, SOURCES_NOUN)?;
+    let newest = config_store::newest_per_name::<SourcesValue>(SOURCES_NOUN)?;
     Ok(newest
         .into_iter()
         .find(|(name, _)| name == SOURCES_NAME)
@@ -159,11 +151,11 @@ pub fn configured_or_defaults() -> Vec<ReleaseSource> {
     })
 }
 
-pub fn store(conn: &rusqlite::Connection, sources: Vec<ReleaseSource>) -> Result<()> {
+pub fn set(sources: Vec<ReleaseSource>) -> Result<()> {
     if sources.is_empty() {
         bail!("at least one release source is required");
     }
-    db::config_store::set_local(conn, SOURCES_NOUN, SOURCES_NAME, &SourcesValue { sources })
+    config_store::set_local(SOURCES_NOUN, SOURCES_NAME, &SourcesValue { sources })
 }
 
 #[derive(Debug)]

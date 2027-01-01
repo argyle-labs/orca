@@ -124,7 +124,7 @@ pub fn resolve() -> Result<ResolvedPolicy> {
         .to_owned();
     let classes = member_classes(files::ops::orca_home().as_deref());
     let (stored, mut ignored) = db::pool::with_pooled_or_open(|conn| {
-        let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
+        let rows = config_store::list(Some(CONFIG_NOUN), None)?;
         Ok(trusted_by_name(rows, &local, |w| writer_is_admin(conn, w)))
     })?;
     let (layers, unparseable) = layers_for(&stored, &local, &classes);
@@ -144,7 +144,7 @@ pub fn set(
     config.validate()?;
     let write = system::policy_scope::ScopeWrite::resolve(Some(&format!("member:{id}")))?;
     let json = serde_json::to_string(config)?;
-    db::pool::with_pooled_or_open(|conn| write.store(conn, CONFIG_NOUN, &json, ctx))?;
+    write.store(CONFIG_NOUN, &json, ctx)?;
     Ok(())
 }
 

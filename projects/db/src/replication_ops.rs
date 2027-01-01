@@ -167,6 +167,26 @@ pub fn note_write(
     )
 }
 
+pub fn note_delete_in(
+    tx: crate::table::Tx<'_>,
+    entity: &str,
+    key_col: &str,
+    key_val: &str,
+    stamp_ms: i64,
+) -> Result<()> {
+    note_delete(tx.0, entity, key_col, key_val, stamp_ms)
+}
+
+pub fn note_write_in(
+    tx: crate::table::Tx<'_>,
+    entity: &str,
+    key_col: &str,
+    key_val: &str,
+    stamp_ms: i64,
+) -> Result<()> {
+    note_write(tx.0, entity, key_col, key_val, stamp_ms)
+}
+
 pub fn is_deleted(
     conn: &Connection,
     entity: &str,
@@ -735,60 +755,6 @@ mod tests {
                 "{reason}"
             );
         }
-    }
-
-    #[test]
-    fn merge_rejects_config_delete_for_local_only_noun() {
-        let dst = test_conn().unwrap();
-        crate::config_store::set(
-            &dst,
-            "h",
-            crate::config_store::RowKey {
-                host_owner: "h",
-                noun: "backup",
-                name: "targets",
-            },
-            "{}",
-            "t",
-        )
-        .unwrap();
-        let id = crate::config_store::get(&dst, "backup", "targets")
-            .unwrap()
-            .unwrap()
-            .id;
-        let now = utils::time::now_millis_since_epoch();
-        assert_eq!(
-            replicate_merge(&dst, peer_op("config_rows", "id", &id, now)).unwrap(),
-            0
-        );
-        crate::config_store::set(
-            &dst,
-            "h",
-            crate::config_store::RowKey {
-                host_owner: "h",
-                noun: "display",
-                name: "target",
-            },
-            "{}",
-            "t",
-        )
-        .unwrap();
-        let id = crate::config_store::get(&dst, "display", "target")
-            .unwrap()
-            .unwrap()
-            .id;
-        assert_eq!(
-            replicate_merge(&dst, peer_op("config_rows", "id", &id, now)).unwrap(),
-            0,
-            "no sender: fail closed"
-        );
-        let from = |sender: &str| {
-            ::replicate::replicate_table::with_merge_peer(sender, || {
-                replicate_merge(&dst, peer_op("config_rows", "id", &id, now)).unwrap()
-            })
-        };
-        assert_eq!(from("other"), 0, "sender must own the row");
-        assert_eq!(from("h"), 1);
     }
 
     #[test]
