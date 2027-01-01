@@ -8,6 +8,7 @@ pub use contract::{JsonAny, ToolCtx};
 pub use crate::lifecycle;
 pub use crate::validate;
 
+pub use ::orca;
 pub use clap;
 pub use schemars::JsonSchema;
 pub use serde::{Deserialize, Serialize};
