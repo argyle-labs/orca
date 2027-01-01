@@ -21,6 +21,7 @@ pub mod encoding;
 pub mod env;
 pub mod env_flag;
 pub mod extension;
+pub mod field_path;
 pub mod fs;
 pub mod hash;
 pub mod home;

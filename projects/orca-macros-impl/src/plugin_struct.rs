@@ -632,6 +632,9 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
     if attr.has(OrcaStructFlag::OmitEmpty) {
         omit_empty(item);
     }
+    if args {
+        track_flattened_paths(attr, item);
+    }
     if args && denies_unknown_fields(item)? {
         item.attrs
             .push(parse_quote! { #[serde(deny_unknown_fields)] });
@@ -655,6 +658,21 @@ fn prepare_item(attr: &PluginStructAttr, item: &mut DeriveInput) -> syn::Result<
             .push(parse_quote! { #[serde(rename_all = "camelCase")] });
     }
     Ok(())
+}
+
+fn track_flattened_paths(attr: &PluginStructAttr, item: &mut DeriveInput) {
+    let Data::Struct(s) = &mut item.data else {
+        return;
+    };
+    let utils = dependency_path(attr, "utils").path;
+    let with = format!("{utils}::field_path::deserialize_flattened").replace(' ', "");
+    for field in &mut s.fields {
+        if field.attrs.iter().any(|a| serde_names(a, "flatten")) {
+            field
+                .attrs
+                .push(parse_quote! { #[serde(deserialize_with = #with)] });
+        }
+    }
 }
 
 fn imply_option_defaults(item: &mut DeriveInput) {

@@ -34,11 +34,7 @@ fn uuid_id_props() -> Vec<(String, String, bool)> {
 fn refuses(error: &anyhow::Error, prop: &str) -> bool {
     error
         .downcast_ref::<contract::OrcaError>()
-        .is_some_and(|e| {
-            e.kind == contract::ErrorKind::Forbidden
-                || e.field.as_deref() == Some(prop)
-                || e.message.contains("(UUIDv7), got")
-        })
+        .is_some_and(|e| e.field.as_deref() == Some(prop))
 }
 
 async fn non_ids_accepted(

@@ -153,15 +153,16 @@ fn with_refusal_hint(err: anyhow::Error, ctx: &ToolCtx) -> anyhow::Error {
 }
 
 pub fn parse_named_args<A: serde::de::DeserializeOwned>(tool: &str, args: Value) -> Result<A> {
+    utils::field_path::take_flattened();
     serde_path_to_error::deserialize(args).map_err(|e| {
-        let field = e.path().to_string();
+        let field =
+            utils::field_path::join(&e.path().to_string(), utils::field_path::take_flattened());
         let hint = camel_case_hint(&e.inner().to_string()).unwrap_or_default();
         let err = contract::OrcaError::invalid(format!("invalid args for {tool}: {e}{hint}"))
             .with_code(contract::ErrorCode::ArgsInvalid);
-        if field == "." {
-            err.into()
-        } else {
-            err.with_field(field).into()
+        match field {
+            Some(field) => err.with_field(field).into(),
+            None => err.into(),
         }
     })
 }
@@ -1021,6 +1022,32 @@ mod tests {
         };
         assert!(err.contains("unknown field `registry_mirrors`"), "{err}");
         assert!(err.contains("did you mean `registryMirrors`?"), "{err}");
+    }
+
+    #[orca_macros::object(deserialize_only, args, no_clone, no_debug, no_default)]
+    struct CountKey {
+        #[arg(long)]
+        count: u32,
+    }
+
+    #[orca_macros::object(deserialize_only, args, no_clone, no_debug, no_default)]
+    struct FlattenedArgs {
+        #[command(flatten)]
+        #[orca(flatten)]
+        key: CountKey,
+        #[arg(long)]
+        label: Option<String>,
+    }
+
+    #[test]
+    fn a_refused_flattened_arg_names_its_field() {
+        let err = parse_named_args::<FlattenedArgs>("t", serde_json::json!({"count": "many"}))
+            .err()
+            .expect("a string count must be refused");
+        let refusal = err
+            .downcast_ref::<contract::OrcaError>()
+            .expect("an OrcaError");
+        assert_eq!(refusal.field.as_deref(), Some("count"));
     }
 
     #[test]
