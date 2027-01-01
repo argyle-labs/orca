@@ -35,23 +35,24 @@ fn read_loopback_token(dir: &std::path::Path) -> Option<String> {
     }
 }
 
-fn credentials(dir: &std::path::Path) -> Vec<(&'static str, String)> {
-    let session = read_session_id(dir).map(|sid| ("cookie", format!("orca_session={sid}")));
-    let loopback = read_loopback_token(dir).map(|tok| ("authorization", format!("Bearer {tok}")));
-    session.into_iter().chain(loopback).collect()
+fn credential(daemon: &DaemonEndpoint) -> Option<(&'static str, String)> {
+    daemon.state_dir().and_then(credential_in)
 }
 
-fn daemon_credentials(daemon: &DaemonEndpoint) -> Vec<(&'static str, String)> {
-    daemon.state_dir().map(credentials).unwrap_or_default()
+fn credential_in(dir: &std::path::Path) -> Option<(&'static str, String)> {
+    read_session_id(dir)
+        .map(|sid| ("cookie", format!("orca_session={sid}")))
+        .or_else(|| read_loopback_token(dir).map(|tok| ("authorization", format!("Bearer {tok}"))))
 }
 
 fn authorized(
     daemon: &DaemonEndpoint,
     req: net::http::RequestBuilder,
 ) -> net::http::RequestBuilder {
-    daemon_credentials(daemon)
-        .into_iter()
-        .fold(req, |req, (name, value)| req.header(name, value))
+    match credential(daemon) {
+        Some((name, value)) => req.header(name, value),
+        None => req,
+    }
 }
 
 fn api_error(status: u16, text: &str) -> anyhow::Error {
@@ -120,7 +121,7 @@ impl DaemonClient for HttpDaemonClient {
             let base = daemon.url().replacen("http", "ws", 1);
             let url = format!("{base}{}?{}", call.path, query.join("&"));
             let mut request = url.as_str().into_client_request()?;
-            for (name, value) in daemon_credentials(daemon) {
+            if let Some((name, value)) = credential(daemon) {
                 request.headers_mut().insert(name, value.parse()?);
             }
             let (mut socket, _) = tokio_tungstenite::connect_async(request)
@@ -149,42 +150,31 @@ const fn local_request(req: net::http::RequestBuilder) -> net::http::RequestBuil
 mod tests {
     use super::*;
 
-    fn state_dir(session: Option<&str>, loopback: Option<&str>) -> tempfile::TempDir {
+    fn state_dir(session: Option<&str>) -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
         if let Some(sid) = session {
             std::fs::write(dir.path().join("session"), sid).unwrap();
         }
-        if let Some(tok) = loopback {
-            std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
-            std::fs::write(dir.path().join("secrets").join("loopback.token"), tok).unwrap();
-        }
+        std::fs::create_dir_all(dir.path().join("secrets")).unwrap();
+        std::fs::write(dir.path().join("secrets").join("loopback.token"), "tok-1").unwrap();
         dir
     }
 
     #[test]
-    fn a_session_travels_with_the_loopback_token_so_a_rejected_session_still_authenticates() {
-        let dir = state_dir(Some("sid-1\n"), Some("tok-1"));
+    fn a_session_file_is_the_only_credential_even_beside_the_loopback_token() {
+        let dir = state_dir(Some("revoked-sid\n"));
         assert_eq!(
-            credentials(dir.path()),
-            vec![
-                ("cookie", "orca_session=sid-1".to_owned()),
-                ("authorization", "Bearer tok-1".to_owned()),
-            ]
+            credential_in(dir.path()),
+            Some(("cookie", "orca_session=revoked-sid".to_owned()))
         );
     }
 
     #[test]
-    fn only_the_credentials_on_disk_are_presented() {
-        let loopback_only = state_dir(None, Some("tok-1"));
+    fn without_a_session_the_loopback_token_is_presented() {
+        let dir = state_dir(None);
         assert_eq!(
-            credentials(loopback_only.path()),
-            vec![("authorization", "Bearer tok-1".to_owned())]
+            credential_in(dir.path()),
+            Some(("authorization", "Bearer tok-1".to_owned()))
         );
-        let session_only = state_dir(Some("sid-1"), None);
-        assert_eq!(
-            credentials(session_only.path()),
-            vec![("cookie", "orca_session=sid-1".to_owned())]
-        );
-        assert!(credentials(state_dir(Some("  "), None).path()).is_empty());
     }
 }

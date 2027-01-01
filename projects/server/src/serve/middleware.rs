@@ -367,9 +367,11 @@ async fn resolve_credential<F>(
     key: String,
     now: utils::time::Timestamp,
     lookup: F,
-) -> Option<ResolvedCredential>
+) -> anyhow::Result<Option<ResolvedCredential>>
 where
-    F: FnOnce(&db::Conn, utils::time::Timestamp) -> Option<ResolvedCredential> + Send + 'static,
+    F: FnOnce(&db::Conn, utils::time::Timestamp) -> anyhow::Result<Option<ResolvedCredential>>
+        + Send
+        + 'static,
 {
     let cached = CREDENTIALS
         .get(&key)
@@ -386,10 +388,9 @@ where
             }
             #[cfg(test)]
             record_lookup(counted_key);
-            Ok((generation, lookup(conn, now), true))
+            Ok((generation, lookup(conn, now)?, true))
         })
-        .await
-        .ok()?;
+        .await?;
     match &resolved {
         Some(r) if fresh => CREDENTIALS.insert(
             key,
@@ -401,7 +402,7 @@ where
         Some(_) => {}
         None => CREDENTIALS.invalidate(&key),
     }
-    resolved
+    Ok(resolved)
 }
 
 fn touch_due(key: String) -> bool {
@@ -422,16 +423,22 @@ where
     });
 }
 
-async fn try_session_auth(session_id: &str, carrier: SessionCarrier) -> Option<AuthIdentity> {
+async fn try_session_auth(
+    session_id: &str,
+    carrier: SessionCarrier,
+) -> anyhow::Result<Option<AuthIdentity>> {
     let now = utils::time::now();
     let sid = session_id.to_owned();
     let key = format!("session:{}", sha256_hex(session_id.as_bytes()));
-    let resolved = resolve_credential(key.clone(), now, move |_, now| {
+    let Some(resolved) = resolve_credential(key.clone(), now, move |_, now| {
         resolve_session_with(&sid, now)
     })
-    .await?;
+    .await?
+    else {
+        return Ok(None);
+    };
     if carrier == SessionCarrier::Bearer && !resolved.session.client_bound {
-        return None;
+        return Ok(None);
     }
     if let AuthKind::Session { session_id, .. } = &resolved.ident.kind {
         let id = session_id.clone();
@@ -443,16 +450,16 @@ async fn try_session_auth(session_id: &str, carrier: SessionCarrier) -> Option<A
             auth::sessions::touch(&id, &last_used, &new_expires)
         });
     }
-    Some(resolved.ident)
+    Ok(Some(resolved.ident))
 }
 
 fn resolve_session_with(
     session_id: &str,
     now: utils::time::Timestamp,
-) -> Option<ResolvedCredential> {
-    let row = auth::sessions::find_active(session_id)
-        .inspect_err(|e| tracing::warn!("session lookup failed: {e:#}"))
-        .ok()??;
+) -> anyhow::Result<Option<ResolvedCredential>> {
+    let Some(row) = auth::sessions::find_active(session_id)? else {
+        return Ok(None);
+    };
     let expires_at = utils::time::Timestamp::parse_rfc3339(&row.expires_at).ok();
     let resolved = ResolvedCredential {
         caller: Some(contract::CallerIdentity {
@@ -476,7 +483,18 @@ fn resolve_session_with(
             insecure: row.flags.has(auth::sessions::SessionFlag::Insecure),
         },
     };
-    (!resolved.expired(now)).then_some(resolved)
+    Ok((!resolved.expired(now)).then_some(resolved))
+}
+
+fn session_store_unreadable(e: &anyhow::Error) -> Response {
+    let reference = contract::refusal::internal_error("auth.session", &format!("{e:#}"));
+    (
+        StatusCode::INTERNAL_SERVER_ERROR,
+        format!(
+            "session store unreadable: schema mismatch; upgrade the daemon or run `orca db` repair; {reference}"
+        ),
+    )
+        .into_response()
 }
 
 fn extract_bearer(req: &Request) -> Option<&str> {
@@ -499,9 +517,10 @@ async fn try_token_auth(token: &str) -> Option<ResolvedCredential> {
     let hash = sha256_hex(token.as_bytes());
     let key = format!("token:{hash}");
     let resolved = resolve_credential(key.clone(), now, move |conn, now| {
-        resolve_token_hash_with(conn, &hash, now)
+        Ok(resolve_token_hash_with(conn, &hash, now))
     })
-    .await?;
+    .await
+    .ok()??;
     if let AuthKind::Token { id, .. } = &resolved.ident.kind {
         let id = id.clone();
         let last_used = now.to_rfc3339();
@@ -605,21 +624,21 @@ fn log_missing_session_cookie(req: &Request, path: &str) {
     );
 }
 
-async fn authenticate_session(req: &mut Request, path: &str) -> bool {
+async fn authenticate_session(req: &mut Request, path: &str) -> anyhow::Result<bool> {
     let Some(sid) = extract_cookie(req, SESSION_COOKIE).map(str::to_owned) else {
         log_missing_session_cookie(req, path);
-        return false;
+        return Ok(false);
     };
-    let Some(ident) = try_session_auth(&sid, SessionCarrier::Cookie).await else {
+    let Some(ident) = try_session_auth(&sid, SessionCarrier::Cookie).await? else {
         tracing::warn!(
             path = %path,
             sid_hash = %sha256_hex(sid.as_bytes()),
             "cookie session present but try_session_auth returned None (revoked, expired, or no matching row)"
         );
-        return false;
+        return Ok(false);
     };
     install_session_identity(req, ident);
-    true
+    Ok(true)
 }
 
 fn install_session_identity(req: &mut Request, ident: AuthIdentity) {
@@ -642,9 +661,9 @@ fn install_session_identity(req: &mut Request, ident: AuthIdentity) {
     req.extensions_mut().insert(ident);
 }
 
-async fn authenticate_bearer(req: &mut Request) -> bool {
+async fn authenticate_bearer(req: &mut Request) -> anyhow::Result<bool> {
     let Some(token) = extract_bearer(req).map(str::to_owned) else {
-        return false;
+        return Ok(false);
     };
     if let Some(lb) = auth::loopback_token::get()
         && bool::from(subtle::ConstantTimeEq::ct_eq(
@@ -668,14 +687,14 @@ async fn authenticate_bearer(req: &mut Request) -> bool {
             can_mutate: ident.can_mutate,
         });
         req.extensions_mut().insert(ident);
-        return true;
+        return Ok(true);
     }
     let Some(resolved) = try_token_auth(&token).await else {
-        let Some(ident) = try_session_auth(&token, SessionCarrier::Bearer).await else {
-            return false;
+        let Some(ident) = try_session_auth(&token, SessionCarrier::Bearer).await? else {
+            return Ok(false);
         };
         install_session_identity(req, ident);
-        return true;
+        return Ok(true);
     };
     match resolved.caller {
         Some(caller) => {
@@ -686,7 +705,11 @@ async fn authenticate_bearer(req: &mut Request) -> bool {
         }
     }
     req.extensions_mut().insert(resolved.ident);
-    true
+    Ok(true)
+}
+
+async fn authenticate(req: &mut Request, path: &str) -> anyhow::Result<bool> {
+    Ok(authenticate_session(req, path).await? || authenticate_bearer(req).await?)
 }
 
 pub(crate) fn reauthenticate(
@@ -696,8 +719,7 @@ pub(crate) fn reauthenticate(
         let mut req = Request::new(Body::empty());
         *req.headers_mut() = headers;
         let path = req.uri().path().to_owned();
-        let authenticated =
-            authenticate_session(&mut req, &path).await || authenticate_bearer(&mut req).await;
+        let authenticated = authenticate(&mut req, &path).await.unwrap_or(false);
         authenticated
             .then(|| req.extensions().get::<contract::CallerIdentity>().cloned())
             .flatten()
@@ -706,19 +728,15 @@ pub(crate) fn reauthenticate(
 
 pub async fn require_auth(mut req: Request, next: Next) -> Response {
     let path = req.uri().path().to_owned();
-    if optional_auth(req.method(), &path) {
-        if !authenticate_session(&mut req, &path).await {
-            authenticate_bearer(&mut req).await;
-        }
+    let optional = optional_auth(req.method(), &path);
+    if !optional && (!is_api_path(&path) || is_open_path(&path)) {
         return next.run(req).await;
     }
-    if !is_api_path(&path) || is_open_path(&path) {
-        return next.run(req).await;
+    match authenticate(&mut req, &path).await {
+        Err(e) => session_store_unreadable(&e),
+        Ok(authenticated) if authenticated || optional => next.run(req).await,
+        Ok(_) => (StatusCode::UNAUTHORIZED, "auth required").into_response(),
     }
-    if authenticate_session(&mut req, &path).await || authenticate_bearer(&mut req).await {
-        return next.run(req).await;
-    }
-    (StatusCode::UNAUTHORIZED, "auth required").into_response()
 }
 
 pub async fn require_tool_role(req: Request, next: Next) -> Response {
@@ -1294,7 +1312,7 @@ mod tests {
     use tempfile::TempDir;
 
     fn session_ident(sid: &str, now: utils::time::Timestamp) -> Option<AuthIdentity> {
-        resolve_session_with(sid, now).map(|r| r.ident)
+        resolve_session_with(sid, now).unwrap().map(|r| r.ident)
     }
 
     fn caller_from_token_with(
@@ -1410,6 +1428,7 @@ mod tests {
         .unwrap();
         let traits = |sid: &str| {
             resolve_session_with(sid, utils::time::now())
+                .unwrap()
                 .unwrap()
                 .session
         };
@@ -1893,20 +1912,28 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_rejected_session_cookie_falls_back_to_the_loopback_token_beside_it() {
+    async fn an_unreadable_session_store_is_a_500_never_anonymous() {
         let dir = tempfile::tempdir().unwrap();
-        let _db_guard = override_default_db(&dir);
-        auth::loopback_token::set_for_tests("x-lb-fixture".into());
+        let db_guard = override_default_db(&dir);
+        let conn = db::open_unencrypted(&db_guard).unwrap();
+        let (_, sid) = admin_with_live_session(&conn);
+        writer_in_another_process(&db_guard)
+            .execute("ALTER TABLE sessions RENAME TO sessions_unreadable", [])
+            .unwrap();
         let req = AxumReq::builder()
             .uri("/api/agents")
-            .header("cookie", format!("{SESSION_COOKIE}=ghost"))
-            .header(axum::http::header::AUTHORIZATION, "Bearer x-lb-fixture")
+            .header("cookie", format!("{SESSION_COOKIE}={sid}"))
             .body(Body::empty())
             .unwrap();
         let resp = auth_router().oneshot(req).await.unwrap();
-        if auth::loopback_token::get() == Some("x-lb-fixture") {
-            assert_eq!(resp.status(), StatusCode::OK);
-        }
+        assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("session store unreadable"), "{text}");
+        assert!(text.contains("(ref "), "{text}");
+        assert!(!text.contains("auth_ok"), "{text}");
     }
 
     fn admin_with_live_session(conn: &db::Conn) -> (String, String) {
