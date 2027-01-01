@@ -1,7 +1,7 @@
 use anyhow::{Context, Result};
 use std::sync::OnceLock;
 use std::time::Duration;
-use utils::shutdown::{Wake, sleep_or_shutdown};
+use utils::shutdown::{ShutdownWake, sleep_or_shutdown};
 
 const PERSIST_HISTORY_POINTS: usize = 60;
 
@@ -11,7 +11,7 @@ pub fn spawn_local_writer() {
         return;
     }
     tokio::spawn(async move {
-        if sleep_or_shutdown(Duration::from_secs(2)).await == Wake::Shutdown {
+        if sleep_or_shutdown(Duration::from_secs(2)).await == ShutdownWake::Shutdown {
             return;
         }
         loop {
@@ -23,7 +23,7 @@ pub fn spawn_local_writer() {
                 crate::subscribe_demand::FAST_CADENCE,
                 crate::subscribe_demand::SLOW_CADENCE,
             );
-            if sleep_or_shutdown(next).await == Wake::Shutdown {
+            if sleep_or_shutdown(next).await == ShutdownWake::Shutdown {
                 return;
             }
         }

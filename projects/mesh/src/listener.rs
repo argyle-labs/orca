@@ -2712,7 +2712,8 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn refresh_cert_cn_mismatch_rejected_with_ca_key_present() {
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         let pki = pki_dir();
         pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
         let params = serde_json::json!({
@@ -2745,7 +2746,8 @@ mod tests {
     #[test]
     fn refresh_cert_signs_for_matching_cn_with_ca_key() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join("refresh-ok.db"), || {
             pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
@@ -2771,7 +2773,8 @@ mod tests {
     #[test]
     fn refresh_cert_refuses_departed_or_unknown_cn() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join("refresh-refused.db"), || {
             pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let departed = utils::id::new();
@@ -2808,7 +2811,8 @@ mod tests {
     #[test]
     fn forgotten_peer_cannot_call_anything() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -2850,7 +2854,8 @@ mod tests {
     #[test]
     fn refresh_cert_refuses_tombstoned_cn_even_with_a_peer_row() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join("refresh-tombstoned.db"), || {
             pki::init_mesh_ca(&pki_dir(), "24647a14a251e863cdf8dcee692f2915").unwrap();
             let cn = utils::id::new();
@@ -3219,7 +3224,8 @@ mod tests {
 
     fn in_ca_home(name: &str, body: impl FnOnce()) {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join(name), body);
     }
 
@@ -3966,7 +3972,8 @@ mod tests {
     #[test]
     fn push_ca_state_installs_a_proven_rotation_from_a_member() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join("ca-state-ok.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
@@ -3993,7 +4000,8 @@ mod tests {
     #[test]
     fn a_foreign_ca_state_is_refused() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join("ca-state-swap.db"), || {
             let ours = ca_fixture();
             let attacker = ca_fixture();
@@ -4022,7 +4030,8 @@ mod tests {
     #[test]
     fn push_ca_key_installs_the_pinned_ca_key_on_a_keyless_host() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join("ca-key-ok.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
@@ -4054,7 +4063,8 @@ mod tests {
     #[test]
     fn push_ca_key_refused_when_this_host_already_holds_a_ca_key() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join("ca-key-held.db"), || {
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, "24647a14a251e863cdf8dcee692f2915").unwrap();
@@ -4242,7 +4252,8 @@ mod tests {
     #[test]
     fn push_ca_state_refused_when_retired_history_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join("ca-state-unreadable.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();
@@ -4271,7 +4282,8 @@ mod tests {
     #[test]
     fn push_ca_key_refuses_a_retired_ca() {
         let dir = tempfile::tempdir().unwrap();
-        let _guard = system::test_env::fresh_home();
+        let home = system::test_env::fresh_home();
+        system::host_identity::init(&home).unwrap();
         db::with_thread_db_path(&dir.path().join("ca-key-retired.db"), || {
             let f = ca_fixture();
             let pki = pki_dir();

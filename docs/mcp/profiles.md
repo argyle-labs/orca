@@ -106,7 +106,7 @@ REST: `GET /v1/profiles` (`profiles_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_ProfileSortKey or null` | no |  |
 
-### Output (`Page2`)
+### Output (`Page_for_OrcaProfile`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

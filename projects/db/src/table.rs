@@ -351,6 +351,17 @@ pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().tx(|tx| f(Tx(tx)))
 }
 
+pub fn writing_tables<T>(
+    tables: &[&'static str],
+    f: impl FnOnce(Tx<'_>) -> Result<T>,
+) -> Result<T> {
+    let written = in_transaction(f)?;
+    for table in tables {
+        crate::replicate::announce(table);
+    }
+    Ok(written)
+}
+
 pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().read(|conn| f(Tx(conn)))
 }

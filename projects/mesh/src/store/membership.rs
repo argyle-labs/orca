@@ -1,5 +1,5 @@
 use anyhow::Result;
-use db::table::{SqlValue, Table, Tx};
+use db::table::{SqlValue, Table, TableRow, Tx};
 use utils::time::now_secs_since_epoch as now_secs;
 
 use super::discovery::{DiscoveryRecord, PendingOfferRecord};
@@ -117,10 +117,21 @@ pub fn set_ca_previous_expires_at(expires_at: Option<i64>) -> Result<()> {
 }
 
 pub fn wipe_mesh_membership() -> Result<()> {
-    Table::<PeerRecord>::delete_matching(&[])?;
-    Table::<PendingOfferRecord>::delete_matching(&[])?;
-    Table::<DiscoveryRecord>::delete_matching(&[])?;
-    MeshSelf::delete_matching(&[])?;
+    db::table::writing_tables(
+        &[
+            PeerRecord::TABLE,
+            PendingOfferRecord::TABLE,
+            DiscoveryRecord::TABLE,
+            MeshSelfRecord::TABLE,
+        ],
+        |tx| {
+            tx.delete_matching::<PeerRecord>(&[])?;
+            tx.delete_matching::<PendingOfferRecord>(&[])?;
+            tx.delete_matching::<DiscoveryRecord>(&[])?;
+            tx.delete_matching::<MeshSelfRecord>(&[])?;
+            Ok(())
+        },
+    )?;
     super::legacy_ids::rescan_legacy_ids();
     Ok(())
 }
@@ -279,4 +290,16 @@ pub fn consume_promotion_grant(grant: NewPromotionGrant<'_>, now: i64) -> Result
                 })
         })
     })
+}
+
+fn member_tier() -> Result<secrets::MemberTier> {
+    Ok(match own_row()? {
+        None => secrets::MemberTier::Unjoined,
+        Some(row) if row.secure => secrets::MemberTier::Secure,
+        Some(_) => secrets::MemberTier::Insecure,
+    })
+}
+
+inventory::submit! {
+    secrets::MemberTierSource(member_tier)
 }

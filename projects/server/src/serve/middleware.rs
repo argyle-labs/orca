@@ -726,6 +726,20 @@ pub async fn require_tool_role(req: Request, next: Next) -> Response {
         .into_response()
 }
 
+pub(crate) fn unknown_path_status(req: &Request) -> StatusCode {
+    let admin = req.extensions().get::<AuthIdentity>().is_some_and(|i| {
+        dispatch::tool_roles::authorize(
+            dispatch::tool_roles::CallerGrant::new(&i.role, i.can_mutate),
+            dispatch::tool_roles::ToolRequirement::new("admin", false),
+        )
+    });
+    if admin {
+        StatusCode::NOT_FOUND
+    } else {
+        StatusCode::FORBIDDEN
+    }
+}
+
 pub(crate) fn extra_path_role(path: &str) -> Option<&'static str> {
     match declared_auth(path)? {
         RouteAuth::Role(role) => Some(role.as_str()),
@@ -767,6 +781,7 @@ pub(crate) fn mcp_tool_role_allows(
 pub(crate) fn mcp_tool_requirement(
     tool: &str,
 ) -> Option<dispatch::tool_roles::ToolRequirement<'static>> {
+    let tool = tool_registry::resource::from_mcp_name(tool).unwrap_or(tool);
     let required = dispatch::tool_roles::admission_role(tool).unwrap_or("any");
     (required != "any").then(|| {
         dispatch::tool_roles::ToolRequirement::new(

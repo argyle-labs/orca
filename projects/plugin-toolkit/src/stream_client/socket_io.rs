@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
 use tokio_tungstenite::tungstenite::Message;
 use utils::json::{UpstreamJson, UpstreamObject};
 
-use super::{Protocol, Step, StreamClient};
+use super::{Step, StreamClient, StreamProtocol};
 
 const EVENT_TAG: &str = "event";
 const ARGS_TAG: &str = "args";
@@ -127,7 +127,7 @@ where
     }
 }
 
-impl<In, Out> Protocol for SocketIo<In, Out>
+impl<In, Out> StreamProtocol for SocketIo<In, Out>
 where
     In: DeserializeOwned + Send + 'static,
     Out: Serialize + Send + 'static,
@@ -215,7 +215,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::stream_client::{Backoff, StreamConfig};
+    use crate::stream_client::{ReconnectBackoff, StreamConfig};
     use futures_util::{SinkExt, StreamExt};
     use tokio_util::sync::CancellationToken;
 
@@ -410,7 +410,7 @@ mod tests {
         let server = tokio::spawn(recorded_server(listener, 2));
 
         let cancel = CancellationToken::new();
-        let cfg = StreamConfig::new(url).backoff(Backoff {
+        let cfg = StreamConfig::new(url).backoff(ReconnectBackoff {
             initial: Duration::from_millis(10),
             max: Duration::from_millis(50),
         });

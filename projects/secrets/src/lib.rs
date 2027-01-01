@@ -1,4 +1,8 @@
 pub mod allowed_refs;
+mod member_tier;
+#[cfg(any(test, feature = "test-util"))]
+pub use member_tier::pin_member_tier;
+pub use member_tier::{MemberTier, MemberTierSource};
 pub mod plugin_columns;
 pub mod reveals;
 
@@ -58,16 +62,14 @@ pub fn get(conn: &Connection, name: &str) -> Result<Option<SecretRecord>> {
 }
 
 pub fn ensure_write_allowed(conn: &Connection, name: &str) -> Result<()> {
-    use rusqlite::OptionalExtension;
-    let tier: Option<i64> = conn
-        .query_row("SELECT secure FROM mesh_self WHERE id = 1", [], |r| {
-            r.get(0)
-        })
-        .optional()?;
-    match tier {
-        None | Some(1) => Ok(()),
-        Some(_) if owned_by_this_member(conn, name, installed_plugins_dir().as_deref())? => Ok(()),
-        Some(_) => Err(contract::OrcaError::forbidden(format!(
+    match member_tier::member_tier()? {
+        MemberTier::Unjoined | MemberTier::Secure => Ok(()),
+        MemberTier::Insecure
+            if owned_by_this_member(conn, name, installed_plugins_dir().as_deref())? =>
+        {
+            Ok(())
+        }
+        MemberTier::Insecure => Err(contract::OrcaError::forbidden(format!(
             "secret '{name}' is not owned by this member: an insecure member holds only \
              secrets for plugins installed on it; promote it to secure from a secure member \
              (`orca system mesh tier update --action promote --id <this-member>`) \
@@ -724,12 +726,12 @@ mod tests {
     use super::*;
     use db::testing::test_conn;
 
-    fn join_with_tier(conn: &Connection, secure: bool) {
-        conn.execute(
-            "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, ?1, 0)",
-            rusqlite::params![i64::from(secure)],
-        )
-        .unwrap();
+    fn join_with_tier(secure: bool) {
+        pin_member_tier(Some(if secure {
+            MemberTier::Secure
+        } else {
+            MemberTier::Insecure
+        }));
     }
 
     fn install_plugin(conn: &Connection, id: &str) {
@@ -743,7 +745,7 @@ mod tests {
     #[test]
     fn insecure_member_holds_and_resolves_its_own_plugins_secrets() {
         let conn = test_conn().unwrap();
-        join_with_tier(&conn, false);
+        join_with_tier(false);
         install_plugin(&conn, "opnsense");
         upsert(&conn, "opnsense.opnsense.api_key", "inline", "", None).unwrap();
         write_inline_value(&conn, "opnsense.opnsense.api_key", "k").unwrap();
@@ -761,7 +763,7 @@ mod tests {
     #[test]
     fn insecure_member_refuses_secrets_that_are_not_its_own() {
         let conn = test_conn().unwrap();
-        join_with_tier(&conn, false);
+        join_with_tier(false);
         install_plugin(&conn, "opnsense");
         for name in [
             "proxmox.delta.api_token",
@@ -791,7 +793,7 @@ mod tests {
     #[test]
     fn insecure_member_owns_secrets_of_a_catalog_installed_plugin() {
         let conn = test_conn().unwrap();
-        join_with_tier(&conn, false);
+        join_with_tier(false);
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lidarr"), b"bin").unwrap();
         assert!(
@@ -808,7 +810,7 @@ mod tests {
     #[test]
     fn insecure_member_refuses_disabled_and_reserved_plugin_namespaces() {
         let conn = test_conn().unwrap();
-        join_with_tier(&conn, false);
+        join_with_tier(false);
         install_plugin(&conn, "opnsense");
         conn.execute("UPDATE plugins SET enabled = 0 WHERE id = 'opnsense'", [])
             .unwrap();
@@ -820,8 +822,8 @@ mod tests {
     #[test]
     fn a_member_that_left_the_mesh_is_not_gated() {
         let conn = test_conn().unwrap();
-        join_with_tier(&conn, false);
-        conn.execute("DELETE FROM mesh_self", []).unwrap();
+        join_with_tier(false);
+        pin_member_tier(Some(MemberTier::Unjoined));
         upsert(&conn, "orca.github_token", "inline", "", None).unwrap();
         write_inline_value(&conn, "orca.github_token", "t").unwrap();
     }
@@ -829,7 +831,7 @@ mod tests {
     #[test]
     fn secure_member_holds_other_members_secrets() {
         let conn = test_conn().unwrap();
-        join_with_tier(&conn, true);
+        join_with_tier(true);
         upsert(&conn, "proxmox.delta.api_token", "inline", "", None).unwrap();
         write_inline_value(&conn, "proxmox.delta.api_token", "t").unwrap();
         assert_eq!(
@@ -891,11 +893,7 @@ mod tests {
         upsert(&conn, "app.pw", "inline", "", None).unwrap();
         write_inline_value(&conn, "app.pw", "one").unwrap();
         put_inline_value(&conn, "app.pw", "two").unwrap();
-        conn.execute(
-            "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 0, 0)",
-            [],
-        )
-        .unwrap();
+        join_with_tier(false);
         assert!(ensure_write_allowed(&conn, "app.pw").is_err());
         assert!(put_inline_value(&conn, "app.pw", "x").is_err());
         assert!(restore_inline_value(&conn, "app.pw").is_err());

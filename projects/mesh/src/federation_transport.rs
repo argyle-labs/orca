@@ -16,7 +16,7 @@ use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
 use wire::mesh_frame::read_message;
 
 use crate::federation::TrustAnchor;
-use crate::federation::wire::Frame;
+use crate::federation::wire::FederationFrame;
 use crate::join_listener::WindowedSurface;
 use crate::mesh_listener::{close_tls, negotiated_codec, respond_and_close};
 
@@ -105,29 +105,32 @@ pub(crate) fn admitted_ca_pins() -> Vec<String> {
         .collect()
 }
 
-fn link_of(frame: &Frame) -> Option<&str> {
+fn link_of(frame: &FederationFrame) -> Option<&str> {
     match frame {
-        Frame::Handshake(_) => None,
-        Frame::Grant(grant) => Some(&grant.body.link_id),
-        Frame::Revoke { link_id }
-        | Frame::Watch { link_id, .. }
-        | Frame::Change { link_id, .. }
-        | Frame::Call { link_id, .. } => Some(link_id),
+        FederationFrame::Handshake(_) => None,
+        FederationFrame::Grant(grant) => Some(&grant.body.link_id),
+        FederationFrame::Revoke { link_id }
+        | FederationFrame::Watch { link_id, .. }
+        | FederationFrame::Change { link_id, .. }
+        | FederationFrame::Call { link_id, .. } => Some(link_id),
     }
 }
 
-pub(crate) fn courier(anchor: TrustAnchor, frame: Frame) -> BoxFuture<'static, Result<()>> {
+pub(crate) fn courier(
+    anchor: TrustAnchor,
+    frame: FederationFrame,
+) -> BoxFuture<'static, Result<()>> {
     Box::pin(async move { request(anchor, frame).await.map(drop) })
 }
 
 pub(crate) fn requester(
     anchor: TrustAnchor,
-    frame: Frame,
+    frame: FederationFrame,
 ) -> BoxFuture<'static, Result<JsonRpcValue>> {
     Box::pin(request(anchor, frame))
 }
 
-async fn request(anchor: TrustAnchor, frame: Frame) -> Result<JsonRpcValue> {
+async fn request(anchor: TrustAnchor, frame: FederationFrame) -> Result<JsonRpcValue> {
     if let Some(link_id) = link_of(&frame) {
         anyhow::ensure!(
             crate::federation::admits(link_id, &anchor.ca_fp),
@@ -187,18 +190,18 @@ pub(crate) async fn serve(
     tls: tokio_rustls::server::TlsStream<TcpStream>,
     peer: SocketAddr,
 ) -> Result<()> {
-    serve_frames(tls, peer, Inbound::Linked).await
+    serve_frames(tls, peer, FederationInbound::Linked).await
 }
 
 fn serve_handshake(
     tls: tokio_rustls::server::TlsStream<TcpStream>,
     peer: SocketAddr,
 ) -> BoxFuture<'static, Result<()>> {
-    Box::pin(serve_frames(tls, peer, Inbound::Invited))
+    Box::pin(serve_frames(tls, peer, FederationInbound::Invited))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Inbound {
+enum FederationInbound {
     Linked,
     Invited,
 }
@@ -206,7 +209,7 @@ enum Inbound {
 async fn serve_frames(
     mut tls: tokio_rustls::server::TlsStream<TcpStream>,
     peer: SocketAddr,
-    inbound: Inbound,
+    inbound: FederationInbound,
 ) -> Result<()> {
     let ca_fp = tls
         .get_ref()
@@ -237,15 +240,16 @@ async fn serve_frames(
 async fn receive(
     params: Option<JsonRpcValue>,
     ca_fp: &str,
-    inbound: Inbound,
+    inbound: FederationInbound,
 ) -> Result<JsonRpcValue> {
-    let frame: Frame = serde_json::from_value(params.context("a federation frame is required")?)?;
-    let handshake = matches!(frame, Frame::Handshake(_));
+    let frame: FederationFrame =
+        serde_json::from_value(params.context("a federation frame is required")?)?;
+    let handshake = matches!(frame, FederationFrame::Handshake(_));
     anyhow::ensure!(
-        handshake || inbound == Inbound::Linked,
+        handshake || inbound == FederationInbound::Linked,
         "the invite listener takes only the first handshake"
     );
-    if matches!(frame, Frame::Call { .. }) {
+    if matches!(frame, FederationFrame::Call { .. }) {
         return crate::federation::wire::answer(frame, ca_fp).await;
     }
     let local_mesh = crate::discovery::own_mesh()

@@ -2689,6 +2689,7 @@ mod tests {
         ensure_host_identity();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
+            refresh_listed_roster().await.unwrap();
             let before = list_lite().await.unwrap();
             assert!(!lists_host(&before, 7));
 

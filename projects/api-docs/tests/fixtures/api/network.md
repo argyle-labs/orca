@@ -8,9 +8,9 @@ A LAN network with an optional VLAN and Wi-Fi.
 
 List networks.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/network` | `network_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/network` | `network_list` | — |
 
 #### Parameters
 
@@ -42,9 +42,9 @@ List networks.
 
 Create a network.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/network` | `network_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/network` | `network_create` | — |
 
 #### Parameters
 
@@ -78,9 +78,9 @@ Create a network.
 
 Get a network.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/network/{id}` | `network_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/network/{id}` | `network_get` | — |
 
 #### Parameters
 
@@ -107,9 +107,9 @@ Get a network.
 
 Patch a network.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/network/{id}` | `network_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/network/{id}` | `network_patch` | — |
 
 #### Parameters
 
@@ -144,9 +144,9 @@ Patch a network.
 
 Delete a network.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/network/{id}` | `network_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/network/{id}` | `network_delete` | — |
 
 #### Parameters
 

@@ -453,3 +453,23 @@ fn legacy_ids_are_listed_per_table() {
         assert!(list_legacy_id_rows().unwrap().is_empty());
     });
 }
+
+#[test]
+fn a_wipe_that_fails_part_way_deletes_nothing() {
+    in_db(|| {
+        peer(A, "", None);
+        discovered("pk", "h", "unclaimed");
+        set_secure(true).unwrap();
+        db::open_default()
+            .unwrap()
+            .execute_batch(
+                "CREATE TRIGGER refuse_discovery_delete BEFORE DELETE ON mesh_discovery
+                 BEGIN SELECT RAISE(ABORT, 'refused'); END",
+            )
+            .unwrap();
+        assert!(wipe_mesh_membership().is_err());
+        assert!(peer_exists(A).unwrap());
+        assert_eq!(list_discovery().unwrap().len(), 1);
+        assert!(get_secure().unwrap());
+    });
+}

@@ -24,10 +24,10 @@ pub struct FederationSource {
     pub local_mesh: fn() -> Option<String>,
     pub readable: fn(&'static str) -> Vec<String>,
     pub rows: fn(&'static str, &str) -> Vec<JsonRpcValue>,
-    pub forward: Forward,
+    pub forward: FederatedForward,
 }
 
-pub type Forward = fn(
+pub type FederatedForward = fn(
     String,
     &'static str,
     Method,

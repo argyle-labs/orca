@@ -4048,6 +4048,7 @@ dependencies = [
  "orca-pki",
  "orca-plugin-toolkit",
  "orca-scrub",
+ "orca-secrets",
  "orca-system",
  "orca-tls",
  "orca-utils",

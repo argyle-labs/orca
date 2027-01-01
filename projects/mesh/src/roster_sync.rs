@@ -1,5 +1,5 @@
 use crate::MeshPeerDto;
-use crate::systems::RosterEntry;
+use crate::systems::MeshRosterEntry;
 use anyhow::Result;
 use contract::paging::Page;
 use std::time::{Duration, Instant};
@@ -223,7 +223,7 @@ async fn fetch_roster(
             serde_json::json!({ "id": peer_id, "limit": 200, "cursor": cursor }),
         )
         .await?;
-        let page: Page<RosterEntry> = serde_json::from_value(result.result)?;
+        let page: Page<MeshRosterEntry> = serde_json::from_value(result.result)?;
         for entry in page.items {
             mesh = mesh.or(entry.mesh);
             members.push(entry.peer);

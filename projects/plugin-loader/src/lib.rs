@@ -14,7 +14,7 @@ use std::sync::RwLock;
 use utils::json::JsonRpcValue;
 use utils::sync::RwLockExt;
 #[cfg(test)]
-use utils::sync::{LockExt, Recover};
+use utils::sync::{LockExt, PoisonRecover};
 
 use std::sync::Arc;
 

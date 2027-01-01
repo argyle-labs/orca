@@ -160,12 +160,12 @@ pub fn resolve(
     Ok(RelyingParty { id, origins })
 }
 
-struct Request {
+struct PasskeyRequest {
     rp: RelyingParty,
     client: String,
 }
 
-fn request(ctx: &ToolCtx) -> anyhow::Result<Request> {
+fn request(ctx: &ToolCtx) -> anyhow::Result<PasskeyRequest> {
     let (rp_id, origins, trusted) = db::pool::Db::process().read(|c| {
         Ok((
             db::settings::get(c, RP_ID_SETTING)?,
@@ -182,7 +182,7 @@ fn request(ctx: &ToolCtx) -> anyhow::Result<Request> {
             loopback_client: client.is_loopback(),
         })
     });
-    Ok(Request {
+    Ok(PasskeyRequest {
         rp: resolve(rp_id, origins, served)?,
         client: crate::client_addr::throttle_key(client),
     })
@@ -452,7 +452,7 @@ fn request_options(
     }
 }
 
-fn refused(e: verify::Refusal) -> anyhow::Error {
+fn refused(e: verify::PasskeyRefusal) -> anyhow::Error {
     OrcaError::unauthorized(e.to_string()).into()
 }
 
@@ -478,7 +478,7 @@ fn begin_register(
     if name.is_empty() || name.chars().count() > MAX_NAME_CHARS {
         return Err(OrcaError::invalid_field("name", "give 1-64 characters"));
     }
-    let Request { rp, client } = request(ctx)?;
+    let PasskeyRequest { rp, client } = request(ctx)?;
     begin_counted(&caller.user_id, &client, ctx)?;
     let challenge = new_challenge();
     let ceremony = store::open(NewCeremony {
@@ -609,7 +609,7 @@ pub fn begin_assertion(
     user_id: &str,
     ctx: &ToolCtx,
 ) -> anyhow::Result<PasskeyChallenge> {
-    let Request { rp, client } = request(ctx)?;
+    let PasskeyRequest { rp, client } = request(ctx)?;
     begin_counted(user_id, &client, ctx)?;
     let allow: Vec<PasskeyDescriptor> = if user_id.is_empty() {
         Vec::new()
@@ -710,12 +710,12 @@ fn asserted(
     );
     let now = utils::time::now_rfc3339();
     let authenticated = match verified {
-        Err(verify::Refusal::CounterRollback) => {
+        Err(verify::PasskeyRefusal::CounterRollback) => {
             row.suspect = true;
             row.updated_at = now;
             store::update(&row)?;
             tracing::warn!(target: "audit", user_id = %row.user_id, passkey_id = %row.id, "passkey marked suspect: its signature counter did not grow");
-            return Err(refused(verify::Refusal::CounterRollback));
+            return Err(refused(verify::PasskeyRefusal::CounterRollback));
         }
         other => other.map_err(refused)?,
     };

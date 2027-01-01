@@ -52,7 +52,7 @@ async fn p95_per_tool(
         ("systems.list", serde_json::json!({})),
         ("plugins.list", serde_json::json!({})),
         ("secrets.get", serde_json::json!({ "id": secret })),
-        ("service.list", serde_json::json!({})),
+        ("workloads.list", serde_json::json!({})),
     ] {
         dispatch::dispatch(tool, args.clone(), owner).await?;
         let mut samples = Vec::with_capacity(SAMPLES);

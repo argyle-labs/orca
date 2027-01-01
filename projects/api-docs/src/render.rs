@@ -2,14 +2,14 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::spec::SpecNode;
 
-use crate::schema::{Field, Schemas, cell, ref_name};
+use crate::schema::{SchemaField, Schemas, cell, ref_name};
 use crate::spec::{SpecDocument, SpecOperation, SpecParameter};
 
 const VERSION_PREFIX: &str = "/v1/";
 const ERROR_COMPONENT: &str = "ApiError";
 const FORM_STYLE: &str = "form";
 
-pub(crate) struct Resource<'d> {
+pub(crate) struct DocResource<'d> {
     pub(crate) name: String,
     pub(crate) description: String,
     pub(crate) operations: Vec<(&'d str, &'static str, &'d SpecOperation)>,
@@ -26,8 +26,8 @@ fn resource_name(path: &str, operation: &SpecOperation) -> String {
 }
 
 #[must_use]
-pub(crate) fn resources(document: &SpecDocument) -> Vec<Resource<'_>> {
-    let mut grouped: BTreeMap<String, Resource<'_>> = BTreeMap::new();
+pub(crate) fn resources(document: &SpecDocument) -> Vec<DocResource<'_>> {
+    let mut grouped: BTreeMap<String, DocResource<'_>> = BTreeMap::new();
     for (path, item) in document
         .paths
         .iter()
@@ -37,7 +37,7 @@ pub(crate) fn resources(document: &SpecDocument) -> Vec<Resource<'_>> {
             let name = resource_name(path, operation);
             grouped
                 .entry(name.clone())
-                .or_insert_with(|| Resource {
+                .or_insert_with(|| DocResource {
                     description: document
                         .tags
                         .iter()
@@ -55,7 +55,7 @@ pub(crate) fn resources(document: &SpecDocument) -> Vec<Resource<'_>> {
     grouped.into_values().collect()
 }
 
-pub(crate) fn field_table(fields: &[Field], lines: &mut Vec<String>) {
+pub(crate) fn field_table(fields: &[SchemaField], lines: &mut Vec<String>) {
     lines.push("| Field | Type | Required | Description |".to_owned());
     lines.push("|---|---|---|---|".to_owned());
     for field in fields {
@@ -220,7 +220,7 @@ fn top_level_refs(operation: &SpecOperation) -> impl Iterator<Item = &str> {
 }
 
 #[must_use]
-pub(crate) fn resource_page(schemas: &Schemas<'_>, resource: &Resource<'_>) -> String {
+pub(crate) fn resource_page(schemas: &Schemas<'_>, resource: &DocResource<'_>) -> String {
     let mut lines = vec![format!("# {}", resource.name), String::new()];
     if !resource.description.is_empty() {
         lines.push(resource.description.clone());
@@ -238,7 +238,7 @@ pub(crate) fn resource_page(schemas: &Schemas<'_>, resource: &Resource<'_>) -> S
         }
     }
     types.remove(ERROR_COMPONENT);
-    let documented: Vec<(String, Vec<Field>)> = types
+    let documented: Vec<(String, Vec<SchemaField>)> = types
         .into_iter()
         .filter_map(|name| {
             let fields = schemas.fields(schemas.component(&name)?);
@@ -283,7 +283,7 @@ const ERRORS_INTRO: &str = "A failed request returns a non-2xx status and an `Ap
 const INDEX_HEAD: &str = include_str!("index.md");
 
 #[must_use]
-pub(crate) fn index_page(schemas: &Schemas<'_>, resources: &[Resource<'_>]) -> String {
+pub(crate) fn index_page(schemas: &Schemas<'_>, resources: &[DocResource<'_>]) -> String {
     let mut lines = vec![INDEX_HEAD.trim_end().to_owned(), String::new()];
     if let Some(error) = schemas.component(ERROR_COMPONENT) {
         lines.push("## Errors".to_owned());
