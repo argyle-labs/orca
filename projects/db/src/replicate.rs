@@ -109,19 +109,17 @@ pub struct PeerVersionGate {
 
 inventory::collect!(PeerVersionGate);
 
-fn peer_version(conn: &Connection, peer_id: &str) -> Option<String> {
-    conn.query_row(
-        "SELECT version FROM peer_update_state WHERE peer_id = ?1",
-        rusqlite::params![peer_id],
-        |r| r.get::<_, Option<String>>(0),
-    )
-    .ok()
-    .flatten()
+static PEER_VERSIONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+pub fn note_peer_version(peer_id: &str, version: &str) {
+    PEER_VERSIONS
+        .locked()
+        .insert(peer_id.to_owned(), version.to_owned());
 }
 
 #[must_use]
-pub fn withheld_from(conn: &Connection, peer_id: &str) -> Vec<&'static str> {
-    let version = peer_version(conn, peer_id);
+pub fn withheld_from(peer_id: &str) -> Vec<&'static str> {
+    let version = PEER_VERSIONS.locked().get(peer_id).cloned();
     inventory::iter::<PeerVersionGate>()
         .filter(|gate| {
             version
@@ -132,8 +130,8 @@ pub fn withheld_from(conn: &Connection, peer_id: &str) -> Vec<&'static str> {
         .collect()
 }
 
-pub fn withhold<V>(conn: &Connection, peer_id: &str, bundle: &mut BTreeMap<String, V>) {
-    for table in withheld_from(conn, peer_id) {
+pub fn withhold<V>(peer_id: &str, bundle: &mut BTreeMap<String, V>) {
+    for table in withheld_from(peer_id) {
         bundle.remove(table);
     }
 }

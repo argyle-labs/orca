@@ -941,16 +941,7 @@ fn sealed(row: store::StoredPasskey, ago_ms: i64) -> store::StoredPasskey {
 }
 
 fn peer_runs(version: &str) {
-    db::pool::Db::process()
-        .write(|c| {
-            c.execute(
-                "INSERT INTO peer_update_state (peer_id, version) VALUES ('member-b', ?1)
-                 ON CONFLICT(peer_id) DO UPDATE SET version = excluded.version",
-                rusqlite::params![version],
-            )?;
-            Ok(())
-        })
-        .unwrap();
+    db::replicate::note_peer_version("member-b", version);
 }
 
 fn replicate(rows: &[store::StoredPasskey]) {

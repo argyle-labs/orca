@@ -537,7 +537,10 @@ mod tests {
             Some(&parent),
             ctx(),
         ));
-        assert!(err.contains("requires role admin"), "{err}");
+        assert!(
+            err.contains("requires role 'admin'; caller 'alice' has 'read-only'"),
+            "{err}"
+        );
         let reader = inv("read", &[], false, &json!({}));
         assert!(
             prepare(

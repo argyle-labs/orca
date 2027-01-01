@@ -2672,6 +2672,7 @@ pub(crate) fn purge_ca_keys_if_insecure(
 pub async fn ping(host: &str) -> Result<MeshPingResult> {
     let pong: MeshPingResult =
         call_typed(host, MESH_PING_METHOD, None::<()>, Duration::from_secs(5)).await?;
+    ::db::replicate::note_peer_version(&pong.peer_id, &pong.version);
     if pong.bound_envelopes
         && let Ok(peer) = DIAL_PEER.try_with(Clone::clone)
         && let Err(e) = ::db::pool::Db::process()

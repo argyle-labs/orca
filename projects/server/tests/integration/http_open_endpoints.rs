@@ -68,7 +68,7 @@ async fn signup_refuses_the_first_user_until_bootstrap_claims_it() -> anyhow::Re
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
     let (status, body) = bootstrap(Some(&token)).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
-    assert_eq!(body["role"], "super-admin", "{body}");
+    assert_eq!(body["value"]["role"], "super-admin", "{body}");
     assert!(
         !token_file.exists(),
         "a claimed token leaves no file behind"

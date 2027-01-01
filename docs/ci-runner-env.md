@@ -6,7 +6,7 @@ orca sets or removes keys in the `runner.envs` map of this system's act_runner
 through the `runner_host` seam.
 
 The v1 API has no operation for this yet; see
-[ci.runner.env.set](dev/api-cutover-gaps/storage.md#cirunnerenvset).
+[ci.runner.env.set](dev/api-cutover-gaps/README.md).
 
 A dry run returns a plan: one change per key (`set`, `changed` or `unset`)
 and the restart. Values never appear in the plan, its recorded inputs or the

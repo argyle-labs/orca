@@ -814,8 +814,8 @@ fn migrate_down(
     for (v, slug) in applied_sorted.into_iter().take(steps) {
         let Some(m) = all.iter().find(|m| m.version == *v && m.slug == *slug) else {
             anyhow::bail!(
-                "migration {v} ({slug}) was applied by another orca build, which carries no down \
-                 step here. Revert it with a binary that has it, or upgrade this one — clearing \
+                "migration {v} ({slug}) was applied by a newer orca or another branch, and this \
+                 binary carries no down step for it. Revert it with a binary that has it, or upgrade this one — clearing \
                  the tracking row would make the reported schema version disagree with the tables."
             );
         };

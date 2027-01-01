@@ -16,7 +16,7 @@ impl HomeEnv {
     pub fn resolve(orca_home: Option<PathBuf>, home: Option<PathBuf>, under_cargo: bool) -> Self {
         let cargo_test = under_cargo_test(under_cargo);
         Self {
-            orca_home: orca_home.filter(|_| !cargo_test),
+            orca_home,
             home,
             cargo_test,
         }
@@ -186,6 +186,18 @@ mod tests {
             "/w/target/debug/build/orca-utils/out/orca_utils-0123abcd"
         )));
         assert!(!is_test_binary_path(Path::new("/usr/local/bin/orca")));
+    }
+
+    #[test]
+    fn a_test_run_keeps_an_explicit_temp_orca_home() {
+        let temp = std::env::temp_dir().join("explicit-orca-home");
+        let home = HomeEnv::resolve(
+            Some(temp.clone()),
+            Some(PathBuf::from("/Users/someone")),
+            true,
+        );
+        assert!(home.cargo_test);
+        assert_eq!(home.orca_home(), Some(temp));
     }
 
     #[cfg(feature = "test-scope")]

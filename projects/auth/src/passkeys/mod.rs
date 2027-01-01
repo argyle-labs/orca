@@ -618,7 +618,6 @@ fn finish_register(
         seal: String::new(),
     };
     let row = store::insert(row)?;
-    store::note_verified(&row.id, registration.authenticated.sign_count)?;
     set_enrolled(user_id)?;
     Ok(row.into())
 }
