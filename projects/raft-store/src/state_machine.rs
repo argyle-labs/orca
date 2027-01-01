@@ -1,5 +1,5 @@
 use crate::types::{
-    Applied, LogId, Membership, RaftSnapshot, SnapshotFile, SnapshotMeta, SnapshotTable,
+    Applied, LogId, Membership, RaftSnapshot, RequestId, SnapshotFile, SnapshotMeta, SnapshotTable,
     StoreCommand, TypeConfig, Written, io_error,
 };
 use db::consistent::{Cell, ConsistentTables, RowKey, WriteOutcome};
@@ -132,12 +132,19 @@ fn apply_command(
     command: &StoreCommand,
     index: u64,
 ) -> anyhow::Result<Applied> {
-    let client = command.request.client.to_be_bytes();
-    let serial = sql_integer(command.request.serial)?;
+    let RequestId {
+        via,
+        owner,
+        client,
+        serial,
+    } = command.request;
+    let client = [via.to_be_bytes(), owner.to_be_bytes(), client.to_be_bytes()].concat();
+    let serial = sql_integer(serial)?;
     match last_serial(tx, &client)? {
         Some((last, outcomes)) if serial <= last => {
             return Ok(Applied::Written(Written::Duplicate { index, outcomes }));
         }
+        Some((last, _)) if serial > last.saturating_add(1) => return Ok(Applied::Rejected),
         None if serial > 1 => return Ok(Applied::UnknownSession),
         _ => {}
     }
@@ -595,13 +602,21 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
 mod tests {
     use super::*;
     use crate::probe::ProbeEntry;
-    use crate::types::RequestId;
     use anyhow::Context;
     use db::consistent::TableOp;
 
     fn command(client: u64, serial: u64) -> anyhow::Result<StoreCommand> {
+        owned(0, client, serial)
+    }
+
+    fn owned(owner: u64, client: u64, serial: u64) -> anyhow::Result<StoreCommand> {
         Ok(StoreCommand {
-            request: RequestId { client, serial },
+            request: RequestId {
+                via: 0,
+                owner,
+                client,
+                serial,
+            },
             ops: vec![TableOp::insert_unique(&ProbeEntry::new(
                 format!("{client}"),
                 format!("{serial}"),
@@ -649,6 +664,14 @@ mod tests {
         );
         let key = RowKey::of::<ProbeEntry, _>(&"2")?;
         assert_eq!(tables.read(&tx, &key)?, None);
+        assert_eq!(
+            apply_command(&tx, &tables, &command(1, 4)?, 14)?,
+            Applied::Rejected
+        );
+        assert_eq!(
+            apply_command(&tx, &tables, &owned(9, 1, 1)?, 15)?,
+            written(15, WriteOutcome::Conflict)
+        );
         Ok(())
     }
 

@@ -193,7 +193,20 @@ impl RaftHandler {
                 vote,
                 meta,
             } => RaftResponse::Installed(self.install(caller, transfer, vote, meta).await?),
+            RaftRequest::Lead(LeaderOp::Write(mut command)) => {
+                command.request.via = crate::store::node_id(&self.system);
+                command.request.owner = self.owner_of(caller);
+                self.lead(LeaderOp::Write(command)).await?
+            }
             RaftRequest::Lead(op) => self.lead(op).await?,
+            RaftRequest::AtLeader(LeaderOp::Write(command))
+                if *caller != Caller::Operator && command.request.via != self.owner_of(caller) =>
+            {
+                anyhow::bail!(
+                    "client {} is not owned by the caller",
+                    command.request.client
+                )
+            }
             RaftRequest::AtLeader(op) => self.at_leader(op).await?,
             RaftRequest::Read(key) => RaftResponse::Value(self.state.read(&key).await?),
             RaftRequest::Initialize(members) => {
@@ -202,6 +215,13 @@ impl RaftHandler {
             }
             RaftRequest::Status => RaftResponse::Status(self.status()),
         })
+    }
+
+    fn owner_of(&self, caller: &Caller) -> u64 {
+        match caller {
+            Caller::Operator => 0,
+            Caller::Peer(system) => crate::store::node_id(system),
+        }
     }
 
     fn leader_node(&self) -> anyhow::Result<Option<MeshNode>> {

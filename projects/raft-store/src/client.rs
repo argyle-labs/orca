@@ -34,6 +34,8 @@ impl WriteSession {
         self.serial += 1;
         let command = StoreCommand {
             request: RequestId {
+                via: 0,
+                owner: 0,
                 client: self.id,
                 serial: self.serial,
             },

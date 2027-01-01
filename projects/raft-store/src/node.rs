@@ -572,7 +572,12 @@ mod tests {
 
     fn probe_command(serial: u64, op: RowOp) -> StoreCommand {
         StoreCommand {
-            request: RequestId { client: 7, serial },
+            request: RequestId {
+                via: 0,
+                owner: 0,
+                client: 7,
+                serial,
+            },
             ops: vec![TableOp {
                 table: "probe_entries".to_owned(),
                 op,
@@ -640,5 +645,40 @@ mod tests {
             .await?;
         assert!(node.client().read_linearizable(&key).await?.is_some());
         node.shutdown().await
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_peer_cannot_write_as_another_systems_client() -> anyhow::Result<()> {
+        let root = tempfile::tempdir()?;
+        let (voter, learner) = voter_and_learner(root.path()).await?;
+        let mut forged = probe_command(
+            1,
+            RowOp::Upsert {
+                row: probe_row(Cell::Text("forged".to_owned())),
+            },
+        );
+        forged.request.via = crate::store::node_id(&system(1));
+        let peer = Caller::Peer(system(2));
+        let refused = voter
+            .handler
+            .handle(
+                &peer,
+                RaftRequest::AtLeader(LeaderOp::Write(forged.clone())),
+            )
+            .await;
+        assert!(
+            matches!(&refused, RaftResponse::Failed(error) if error.contains("not owned")),
+            "{refused:?}"
+        );
+        forged.request.via = crate::store::node_id(&system(2));
+        assert!(matches!(
+            voter
+                .handler
+                .handle(&peer, RaftRequest::AtLeader(LeaderOp::Write(forged)))
+                .await,
+            RaftResponse::Written(Applied::Written(_))
+        ));
+        learner.shutdown().await?;
+        voter.shutdown().await
     }
 }

@@ -4,6 +4,8 @@ use std::fmt;
 
 #[orca_macros::object(no_schema, verbatim, copy, eq)]
 pub(crate) struct RequestId {
+    pub(crate) via: u64,
+    pub(crate) owner: u64,
     pub(crate) client: u64,
     pub(crate) serial: u64,
 }
@@ -16,9 +18,14 @@ pub(crate) struct StoreCommand {
 
 impl fmt::Display for StoreCommand {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let RequestId { client, serial } = self.request;
+        let RequestId {
+            via,
+            owner,
+            client,
+            serial,
+        } = self.request;
         let tables: Vec<&str> = self.ops.iter().map(|op| op.table.as_str()).collect();
-        write!(f, "{} ({client}/{serial})", tables.join(","))
+        write!(f, "{} ({via}/{owner}/{client}/{serial})", tables.join(","))
     }
 }
 

@@ -41,7 +41,9 @@ async fn main() -> anyhow::Result<()> {
     let pki_dir = PathBuf::from(next()?);
     let expected = expected_members(&next()?)?;
     let (every, keep) = (next()?.parse()?, next()?.parse()?);
+    let system = expected.get(&id).cloned().context(USAGE)?;
     let config = NodeConfig::new(id, addr, dir)
+        .with_system(system)
         .with_compaction(every, keep)
         .with_expected_members(expected)
         .with_probe();

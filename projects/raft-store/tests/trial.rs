@@ -173,6 +173,7 @@ impl Cluster {
             let dir = self.root.path().join(system(id));
             let (every, keep) = self.compaction;
             let mut config = NodeConfig::new(id, addr, dir)
+                .with_system(system(id))
                 .with_compaction(every, keep)
                 .with_expected_members(expected_members())
                 .with_probe();
@@ -381,6 +382,7 @@ async fn idle_unauthenticated_sockets_do_not_starve_a_peer() -> Result<()> {
         },
     );
     let config = NodeConfig::new(1, "127.0.0.1:0".to_owned(), root.path().join(system(1)))
+        .with_system(system(1))
         .with_expected_members(expected_members())
         .with_probe();
     let node = RaftNode::start(config, RaftTransport::Tls(tls)).await?;
