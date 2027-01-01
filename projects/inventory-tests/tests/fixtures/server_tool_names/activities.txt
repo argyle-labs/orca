@@ -1,0 +1,4 @@
+activities.bulk_patch
+activities.get
+activities.list
+activities.patch

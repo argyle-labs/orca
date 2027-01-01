@@ -1,0 +1,11 @@
+{
+  "ShareDraft.backend": "0.2.27",
+  "ShareDraft.credential": "0.2.27",
+  "ShareDraft.exported": "0.2.27",
+  "ShareDraft.fstype": "0.2.27",
+  "ShareDraft.name": "0.2.27",
+  "ShareDraft.options": "0.2.27",
+  "ShareDraft.replication": "0.2.27",
+  "ShareDraft.routes": "0.2.27",
+  "ShareDraft.syncTargets": "0.2.27"
+}

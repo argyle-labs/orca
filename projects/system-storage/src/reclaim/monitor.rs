@@ -21,7 +21,7 @@ const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 static LAST_RUN: AtomicI64 = AtomicI64::new(0);
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "Reclaim findings for this host and its schedule."
 )]

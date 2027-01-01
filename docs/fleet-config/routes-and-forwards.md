@@ -34,7 +34,7 @@ orca derives these defaults for each route:
 You can set any field by hand to override its default.
 
 **Addresses live on the thing that uses them.** The config repo has no lock file.
-- `orca config export` writes every current IPv4, IPv6 and tailscale address into its route, turning bare names into pinned tables. Adopting a config repo therefore changes no address.
+- A config export writes every current IPv4, IPv6 and tailscale address into its route, turning bare names into pinned tables. Adopting a config repo therefore changes no address.
 - A new route without an address gets one from its network's pool when it is first created, and orca opens a PR that pins it.
 - On every sync, orca compares the declared addresses against the networks and against the wire (DHCP leases, ARP and IPv6 neighbor discovery, switch MAC tables). A duplicate, an address outside its subnet or inside the DHCP range, or a declared address seen on another device becomes a finding with a fix.
 

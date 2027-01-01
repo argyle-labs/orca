@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, anyhow};
 use utils::json::GraphqlValue;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "`body` is opaque — GraphQL response shapes vary per query and are not owned by orca."
 )]
@@ -22,11 +22,11 @@ fn shopify_admin_version() -> String {
 }
 
 fn shopify_admin_version_from(config_path: &std::path::Path) -> String {
-    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+    #[orca_macros::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct SpecsSection {
         shopify_admin_version: Option<String>,
     }
-    #[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
+    #[orca_macros::object(deserialize_only, no_schema, default, verbatim, no_clone, no_debug)]
     struct OrcaConfig {
         specs: Option<SpecsSection>,
     }

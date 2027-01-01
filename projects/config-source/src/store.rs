@@ -53,28 +53,28 @@ CREATE TABLE IF NOT EXISTS config_source_retries (
 )";
 
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_state", sql: STATE_SQL }
+    orca::SchemaFragment { name: "config_source_state", sql: STATE_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_retries", sql: RETRIES_SQL }
+    orca::SchemaFragment { name: "config_source_retries", sql: RETRIES_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_events", sql: EVENTS_SQL }
+    orca::SchemaFragment { name: "config_source_events", sql: EVENTS_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_objects", sql: OBJECTS_SQL }
+    orca::SchemaFragment { name: "config_source_objects", sql: OBJECTS_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_grants", sql: APPROVALS_SQL }
+    orca::SchemaFragment { name: "config_source_grants", sql: APPROVALS_SQL }
 }
 inventory::submit! {
-    macro_runtime::SchemaFragment { name: "config_source_deliveries", sql: DELIVERIES_SQL }
+    orca::SchemaFragment { name: "config_source_deliveries", sql: DELIVERIES_SQL }
 }
 
 const EVENT_RETENTION_MS: i64 = 90 * 24 * 60 * 60 * 1000;
 const DELIVERY_RETENTION_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -105,40 +105,7 @@ pub enum PipelineStep {
     Reset,
 }
 
-impl PipelineStep {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Webhook => "webhook",
-            Self::Pull => "pull",
-            Self::Reject => "reject",
-            Self::Plan => "plan",
-            Self::Hold => "hold",
-            Self::Apply => "apply",
-            Self::Fail => "fail",
-            Self::Signer => "signer",
-            Self::Reset => "reset",
-        }
-    }
-
-    fn parse(s: &str) -> Option<Self> {
-        [
-            Self::Webhook,
-            Self::Pull,
-            Self::Reject,
-            Self::Plan,
-            Self::Hold,
-            Self::Apply,
-            Self::Fail,
-            Self::Signer,
-            Self::Reset,
-        ]
-        .into_iter()
-        .find(|step| step.as_str() == s)
-    }
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(eq, description = "One audited step of the config repo pipeline.")]
+#[orca::object(aliases = snake, eq, description = "One audited step of the config repo pipeline.")]
 pub struct SourceEvent {
     #[orca(description = "UUIDv7.")]
     pub id: String,
@@ -152,10 +119,10 @@ pub struct SourceEvent {
     pub detail: String,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     eq,
-    description = "Where a live object was declared: the file and the commit that applied it."
+    description = "Where a live object was declared: the file and the commit that applied it.",
 )]
 pub struct ObjectSource {
     #[orca(flatten)]
@@ -322,7 +289,7 @@ pub fn events(conn: &Connection, limit: u32) -> Result<Vec<SourceEvent>> {
             id: r.get(0)?,
             at_ms: r.get(1)?,
             commit: r.get(2)?,
-            step: PipelineStep::parse(&step).ok_or_else(|| {
+            step: PipelineStep::parse(&step).map_err(|_| {
                 rusqlite::Error::FromSqlConversionFailure(
                     3,
                     rusqlite::types::Type::Text,

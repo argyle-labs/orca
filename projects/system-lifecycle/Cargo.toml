@@ -11,6 +11,8 @@ path = "src/lib.rs"
 
 [dependencies]
 mesh = { workspace = true }
+orca-inventory = { workspace = true }
+containers = { workspace = true }
 system-plugins = { workspace = true }
 system-storage = { workspace = true }
 backup = { workspace = true }
@@ -19,8 +21,7 @@ plugin-toolkit = { workspace = true, features = ["tools", "db-incore"] }
 dispatch = { workspace = true, default-features = true, features = ["core"] }
 plugin-loader = { workspace = true }
 contract = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
+orca = { workspace = true }
 inventory = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
@@ -29,7 +30,6 @@ semver = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 net = { workspace = true }
 pki = { workspace = true }
-scrub = { workspace = true }
 files = { workspace = true }
 agents = { workspace = true }
 db = { workspace = true, default-features = true }

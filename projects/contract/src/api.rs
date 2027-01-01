@@ -1,10 +1,10 @@
 use crate::channel::Channel;
 use crate::error::ErrorKind;
 use crate::paging::{DEFAULT_LIMIT, MAX_LIMIT, PageParams};
-use crate::plan::ExecutionPlan;
+use crate::plan::{ExecutionPlan, PlannedChange};
 use crate::remediation::Remediation;
 
-#[derive::orca_struct(args, copy, eq, default, description = "Order of a sorted list.")]
+#[orca_macros::object(args, copy, eq, default, description = "Order of a sorted list.")]
 pub enum SortDir {
     #[default]
     Asc,
@@ -21,14 +21,14 @@ impl SortDir {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     eq,
     description = "How a list is ordered: one of the resource's sort keys, and a direction."
 )]
 #[schemars(rename = "Sort_for_{S}")]
 pub struct Sort<S: clap::ValueEnum + Clone + Send + Sync + 'static> {
-    #[arg(long = "sort", required = false)]
+    #[arg(id = "sort", long = "sort", required = false)]
     #[orca(description = "The resource's sort key.")]
     pub key: S,
     #[arg(long, default_value = "asc")]
@@ -36,7 +36,7 @@ pub struct Sort<S: clap::ValueEnum + Clone + Send + Sync + 'static> {
     pub dir: SortDir,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     eq,
     description = "The request of every list: paging, search, the resource's typed filter and its sort."
@@ -86,7 +86,7 @@ where
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     description = "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan."
 )]
 #[orca(tag = "kind")]
@@ -100,7 +100,20 @@ pub enum Mutation<T> {
     Unknown,
 }
 
-#[derive::orca_struct(
+impl<T> Mutation<T> {
+    #[must_use]
+    pub fn planned(tool: &str, resource: &str, id: &str, summary: String, action: &str) -> Self {
+        let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": id }).into()).detailed(
+            summary,
+            vec![PlannedChange::new(format!("{resource}/{id}"), action)],
+        );
+        Self::Plan {
+            plan: Box::new(plan),
+        }
+    }
+}
+
+#[orca_macros::object(
     description = "Every failure: a stable code, a message, and the actions that resolve it."
 )]
 #[schemars(rename = "Error")]
@@ -109,21 +122,43 @@ pub struct ApiError {
     pub message: String,
     #[orca(default)]
     pub remediation: Vec<Remediation>,
+    #[orca(
+        optional,
+        description = "Why a refusal was made. Present only for admins and super-admins."
+    )]
+    pub detail: Option<String>,
+}
+
+impl ApiError {
+    #[must_use]
+    pub fn for_role(mut self, role: Option<&str>) -> Self {
+        if !matches!(role, Some("admin" | "super-admin")) {
+            self.detail = None;
+        }
+        self
+    }
 }
 
 impl From<&anyhow::Error> for ApiError {
     fn from(err: &anyhow::Error) -> Self {
-        let (code, message) = err
+        let (code, message, detail) = err
             .chain()
             .find_map(|c| c.downcast_ref::<crate::OrcaError>())
             .map_or_else(
-                || (ErrorKind::Internal, err.to_string()),
-                |oe| (oe.kind, oe.message.clone()),
+                || (ErrorKind::Internal, err.to_string(), None),
+                |oe| {
+                    (
+                        oe.kind,
+                        oe.message.clone(),
+                        oe.detail.as_deref().map(str::to_owned),
+                    )
+                },
             );
         Self {
             code,
             message,
             remediation: Vec::new(),
+            detail,
         }
     }
 }
@@ -132,7 +167,7 @@ pub fn parse_json<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, String
     serde_json::from_str(raw).map_err(|e| e.to_string())
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     default,
     description = "Which rows a bulk PATCH matches: the resource's typed filter, or every row with `all`."
@@ -166,7 +201,7 @@ pub struct BulkWave {
     pub limit: Option<u32>,
 }
 
-#[derive::orca_struct(description = "What a bulk PATCH did to one row.")]
+#[orca_macros::object(description = "What a bulk PATCH did to one row.")]
 #[orca(tag = "kind")]
 #[schemars(rename = "BulkOutcome_for_{T}")]
 pub enum BulkOutcome<T> {
@@ -180,14 +215,14 @@ pub enum BulkOutcome<T> {
     Unknown,
 }
 
-#[derive::orca_struct(description = "One row of a bulk PATCH and what happened to it.")]
+#[orca_macros::object(description = "One row of a bulk PATCH and what happened to it.")]
 #[schemars(rename = "BulkItem_for_{T}")]
 pub struct BulkItem<T> {
     pub id: String,
     pub result: BulkOutcome<T>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     description = "The result of applying a bulk PATCH plan: every frozen row, in the order it ran."
 )]
 #[schemars(rename = "BulkResult_for_{T}")]
@@ -195,7 +230,7 @@ pub struct BulkResult<T> {
     pub items: Vec<BulkItem<T>>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     copy,
     eq,
@@ -212,7 +247,7 @@ pub enum HealthState {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     description = "Something about a resource that needs attention, with its cause and the actions that resolve it."
 )]
 pub struct Finding {
@@ -227,7 +262,7 @@ pub struct Finding {
     pub dismissed: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     description = "The health carried by every resource: its state and its findings."
 )]
@@ -237,7 +272,7 @@ pub struct Health {
     pub findings: Vec<Finding>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "The version of anything orca updates: what runs, what is available, the channel it follows and its pin."
 )]
@@ -253,14 +288,14 @@ pub struct Versioned {
     pub pin: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "An opaque position in a stream or a list; pass it back unchanged to resume."
 )]
 #[orca(transparent)]
 pub struct Cursor(pub String);
 
-#[derive::orca_struct(copy, eq, description = "What a change did to a watched query.")]
+#[orca_macros::object(copy, eq, description = "What a change did to a watched query.")]
 pub enum ChangeOp {
     #[orca(description = "The row was created or changed.")]
     Upsert,
@@ -274,7 +309,7 @@ pub enum ChangeOp {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     description = "One message of a `watch=true` stream: the cursor to resume from, what happened, and the row."
 )]
 #[schemars(rename = "Change_for_{T}")]
@@ -284,7 +319,7 @@ pub struct Change<T> {
     pub value: T,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     copy,
     eq,
@@ -305,7 +340,7 @@ impl<T> crate::resource::Filterable<T> for NoFilter {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     copy,
     eq,
@@ -325,9 +360,29 @@ impl<T> crate::resource::Sortable<T> for NoSortKey {
     fn id_of(_item: &T) -> String {
         String::new()
     }
+
+    fn sort_values(self, _item: &T) -> anyhow::Result<Vec<crate::paging::SortValue>> {
+        match self {}
+    }
+
+    fn compare_values(
+        self,
+        _item: &T,
+        _values: &[crate::paging::SortValue],
+    ) -> Option<std::cmp::Ordering> {
+        match self {}
+    }
+
+    fn id_value(_item: &T) -> anyhow::Result<crate::paging::SortValue> {
+        crate::paging::sort_value(&())
+    }
+
+    fn compare_id(_item: &T, _id: &crate::paging::SortValue) -> Option<std::cmp::Ordering> {
+        Some(std::cmp::Ordering::Equal)
+    }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     args,
     copy,
     eq,
@@ -347,7 +402,7 @@ mod tests {
         assert_eq!(json, r#"{"kind":"applied","value":7}"#);
     }
 
-    #[derive::orca_struct(args, default, description = "A filter with one field.")]
+    #[orca_macros::object(args, default, description = "A filter with one field.")]
     pub(super) struct NameFilter {
         #[arg(long)]
         #[orca(optional)]

@@ -6,7 +6,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One release on a forge, named by its repo URL and tag."
 )]
@@ -17,7 +17,7 @@ pub struct ForgeRelease {
     pub tag: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca_macros::object(eq)]
 pub struct SetPrerelease {
     #[orca(flatten)]
     pub release: ForgeRelease,
@@ -25,7 +25,7 @@ pub struct SetPrerelease {
     pub prerelease: bool,
 }
 
-#[derive::orca_struct(eq)]
+#[orca_macros::object(eq)]
 pub struct ReleaseState {
     #[orca(flatten)]
     pub release: ForgeRelease,
@@ -35,9 +35,13 @@ pub struct ReleaseState {
     pub assets: u32,
 }
 
-#[derive::orca_seam(domain = "release_host", register = register_host, deregister = deregister_host)]
+#[orca_macros::seam(
+    description = "Lists a repository's releases and marks one a prerelease or not.",
+    domain = "release_host",
+    register = register_host,
+    deregister = deregister_host,
+)]
 pub trait ReleaseHost: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn release(&self, release: ForgeRelease) -> BoxFuture<'_, Result<ReleaseState>>;
@@ -79,12 +83,12 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        ReleaseHostOp::RELEASE => {
+        ReleaseHostSeam::RELEASE => {
             let req: ForgeRelease = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             encode_reply(&host.release(req).await.map_err(op_failed)?)
         }
-        ReleaseHostOp::SET_PRERELEASE => {
+        ReleaseHostSeam::SET_PRERELEASE => {
             let req: SetPrerelease = serde_json::from_value(args)
                 .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
             encode_reply(&host.set_prerelease(req).await.map_err(op_failed)?)
@@ -134,7 +138,7 @@ mod tests {
     async fn set_prerelease_round_trips_through_the_op_wire() {
         let reply = dispatch_op(
             &Fixed("rh-wire"),
-            ReleaseHostOp::SET_PRERELEASE,
+            ReleaseHostSeam::SET_PRERELEASE,
             serde_json::json!({ "repoUrl": "https://g/o/r", "tag": "v1.2.3", "prerelease": false }),
         )
         .await

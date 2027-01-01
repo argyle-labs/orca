@@ -7,7 +7,7 @@ pub use plugin_abi::{
     TableDef as TableSchema,
 };
 
-#[derive::orca_struct(no_schema, eq, default, verbatim)]
+#[orca::object(no_schema, eq, default, verbatim)]
 pub struct MigrationReport {
     pub physical_table: String,
     pub created_table: bool,

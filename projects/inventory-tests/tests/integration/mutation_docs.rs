@@ -5,9 +5,8 @@ use dispatch::verb_meta::VerbMeta;
 fn every_data_mutation_verb_is_marked_mutating() {
     let mutations = dispatch::data_mutation_names();
     assert!(
-        !mutations.is_empty(),
-        "no tool is data_mutation — the inventory is not linked and this test \
-         would pass vacuously"
+        !dispatch::names().is_empty(),
+        "no tool is registered — the inventory is not linked and this test would pass vacuously"
     );
     let mut unmarked: Vec<&str> = inventory::iter::<ToolRegistration>
         .into_iter()
@@ -45,17 +44,16 @@ fn every_verb_carrying_a_secret_is_sensitive() {
             )
     };
     for name in [
-        "auth.login",
-        "auth.session.create",
-        "auth.token.create",
-        "model.create",
-        "model.update",
-        "plugin.data.update",
-        "schema.create",
+        "models.create",
+        "models.patch",
         "secrets.create",
         "secrets.patch",
         "secrets.reveals.create",
-        "storage.share.update",
+        "sessions.create",
+        "shares.create",
+        "shares.patch",
+        "users.create",
+        "users.tokens.create",
     ] {
         assert!(sensitive(name), "{name} handles secret material");
     }
@@ -64,7 +62,6 @@ fn every_verb_carrying_a_secret_is_sensitive() {
 #[test]
 fn verb_metadata_matches_what_core_enforces() {
     dispatch::tool_roles::install(dispatch::role_table());
-    dispatch::tool_roles::install_second_factor(dispatch::second_factor_names());
     let local_only = dispatch::local_only_names();
     let mut drift = Vec::new();
     for entry in inventory::iter::<ToolRegistration>

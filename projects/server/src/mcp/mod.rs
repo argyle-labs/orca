@@ -1,5 +1,3 @@
-mod tools;
-use ::mcp::context7;
 use utils::json::JsonRpcValue;
 
 use anyhow::Result;
@@ -31,23 +29,8 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     let secret_refs: Arc<dyn contract::SecretRefResolver> = Arc::new(auth::secret_refs::SecretRefs);
     ctx.register_service(secret_refs);
     dispatch::remote_ok::install(dispatch::local_only_names());
-    dispatch::tool_roles::install(
-        dispatch::role_table()
-            .into_iter()
-            .chain(dispatch::diagnostics_surface::diagnostics_role_pairs())
-            .chain(dispatch::ups_surface::ups_role_pairs())
-            .chain(dispatch::tunnel_surface::tunnel_role_pairs())
-            .chain(dispatch::vpn_surface::vpn_role_pairs()),
-    );
-    dispatch::tool_roles::install_mutations(
-        dispatch::data_mutation_names()
-            .into_iter()
-            .chain(dispatch::diagnostics_surface::diagnostics_mutation_names())
-            .chain(dispatch::ups_surface::ups_mutation_names())
-            .chain(dispatch::tunnel_surface::tunnel_mutation_names())
-            .chain(dispatch::vpn_surface::vpn_mutation_names()),
-    );
-    dispatch::tool_roles::install_second_factor(dispatch::second_factor_names());
+    dispatch::tool_roles::install(dispatch::role_table());
+    dispatch::tool_roles::install_mutations(dispatch::data_mutation_names());
     let token_operator = || resolve_token_operator(&ctx.config.env);
     match resolve_host_operator().or_else(token_operator) {
         Some(id) => ctx.with_auth(id),
@@ -197,7 +180,6 @@ pub async fn serve(config: &Config) -> Result<()> {
         let rpc = RpcContext {
             tool_ctx: &tool_ctx,
             pool: &pool,
-            config,
         };
         let Some(response) =
             handle_jsonrpc(&req, &rpc, &mut tool_registry, RpcCaller::STDIO_BRIDGE).await
@@ -231,7 +213,6 @@ impl RpcCaller<'_> {
 pub(crate) struct RpcContext<'a> {
     pub tool_ctx: &'a ToolCtx,
     pub pool: &'a ::mcp::client::McpPool,
-    pub config: &'a Config,
 }
 
 #[derive(Debug, Default)]
@@ -341,11 +322,11 @@ async fn tools_list(
 }
 
 fn call_refusal(name: &str, federated: &FederatedTools, caller: RpcCaller<'_>) -> Option<String> {
-    if !caller.in_daemon {
+    if !caller.in_daemon || federated.0.contains_key(name) {
         return None;
     }
-    let unknown =
-        dispatch::tool_roles::known_role(name).is_none() && !federated.0.contains_key(name);
+    let name = tool_registry::resource::from_mcp_name(name).unwrap_or(name);
+    let unknown = dispatch::tool_roles::known_role(name).is_none();
     if unknown && crate::serve::middleware::below_admin(caller.role) {
         Some("unknown tool".to_owned())
     } else if !crate::serve::middleware::mcp_tool_role_allows(name, caller.role, caller.can_mutate)
@@ -367,20 +348,18 @@ async fn tools_call(
     let requested = str_field(params, "name").unwrap_or("");
     let name = tool_registry::resource::from_mcp_name(requested).unwrap_or(requested);
     let args = params.get("arguments").unwrap_or(&JsonRpcValue::Null);
-    if let Some(detail) = call_refusal(name, federated, caller) {
+    if let Some(detail) = call_refusal(requested, federated, caller) {
         return error_reply(id, -32000, &contract::refusal::deny(name, &detail));
     }
-    if let Some((server_name, internal_name)) = federated.0.get(name).cloned() {
+    if let Some((server_name, internal_name)) = federated.0.get(requested).cloned() {
         let result = call_federated(rpc.pool, &server_name, &internal_name, args, &id).await;
         reply(id, result)
-    } else if dispatch::tool_exists(name)
-        || (caller.in_daemon && dispatch::dispatchable(name, args))
-    {
+    } else if !caller.in_daemon && tool_registry::resource::is_resource_tool(name) {
+        reply(id, call_via_daemon(name, args, rpc.tool_ctx).await)
+    } else if dispatch::tool_exists(name) {
         reply(id, call_registered(name, args, rpc.tool_ctx).await)
-    } else if caller.in_daemon {
-        reply(id, call_legacy(name, args, rpc.config).await)
     } else {
-        reply(id, call_via_daemon(name, args, rpc.config).await)
+        error_reply(id, -32602, &format!("unknown tool: {name}"))
     }
 }
 
@@ -413,13 +392,9 @@ async fn call_federated(
 }
 
 async fn call_registered(name: &str, args: &JsonRpcValue, tool_ctx: &ToolCtx) -> JsonRpcValue {
-    let (clean_args, peer, correlation_id) = match dispatch::take_ambient(args.clone()) {
-        Ok(ambient) => ambient,
-        Err(e) => return text_result(&format!("Error: {e}"), true),
-    };
+    let (clean_args, correlation_id) = dispatch::take_ambient(args.clone());
     let mut ctx = tool_ctx.clone();
-    if peer.is_some() || correlation_id.is_some() {
-        ctx.set_peer(peer);
+    if correlation_id.is_some() {
         ctx.set_correlation_id(correlation_id);
     }
     ctx.set_via_mcp(true);
@@ -429,16 +404,9 @@ async fn call_registered(name: &str, args: &JsonRpcValue, tool_ctx: &ToolCtx) ->
     }
 }
 
-async fn call_legacy(name: &str, args: &JsonRpcValue, config: &Config) -> JsonRpcValue {
-    match dispatch(name, args, config).await {
-        Ok(text) => text_result(&text, false),
-        Err(e) => text_result(&format!("Error: {e}"), true),
-    }
-}
-
-async fn call_via_daemon(name: &str, args: &JsonRpcValue, config: &Config) -> JsonRpcValue {
-    match call_core_tool_via_daemon(name, args).await {
-        Ok(Some(result)) => json!({
+async fn call_via_daemon(name: &str, args: &JsonRpcValue, tool_ctx: &ToolCtx) -> JsonRpcValue {
+    match tool_registry::cli::call_v1(name, args.clone(), tool_ctx).await {
+        Ok(result) => json!({
             "content": [{
                 "type": "text",
                 "text": serde_json::to_string(&result).unwrap_or_default()
@@ -446,7 +414,6 @@ async fn call_via_daemon(name: &str, args: &JsonRpcValue, config: &Config) -> Js
             "isError": false,
             "structuredContent": result,
         }),
-        Ok(None) => call_legacy(name, args, config).await,
         Err(e) => tool_error_result(&e),
     }
 }
@@ -468,21 +435,9 @@ fn tool_names_hash(names: &[&str]) -> u64 {
     h.finish()
 }
 
-const PLUGIN_TOOL_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(35);
-
-fn plugin_tool_http_base() -> String {
+fn daemon_http_base() -> String {
     let ports = db::ports::current();
     format!("https://127.0.0.1:{}", ports.https)
-}
-
-fn load_plugin_tool_rows() -> Vec<db::plugin_tools::PluginToolRow> {
-    match db::open_default().and_then(|c| db::plugin_tools::list_all(&c)) {
-        Ok(rows) => rows,
-        Err(e) => {
-            tracing::warn!("[mcp] could not load plugin tools from db: {e}");
-            Vec::new()
-        }
-    }
 }
 
 static CORE_TOOL_CATALOG: contract::catalog_generation::GenerationCache<Vec<JsonRpcValue>> =
@@ -496,11 +451,6 @@ pub fn cached_core_tool_catalog() -> Arc<Vec<JsonRpcValue>> {
 #[must_use]
 pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
     let registry_defs = dispatch::mcp_definitions();
-    let registry_names: std::collections::HashSet<String> = registry_defs
-        .iter()
-        .filter_map(|t| str_field(t, "name").map(str::to_owned))
-        .collect();
-
     let mut all_orca: Vec<JsonRpcValue> = registry_defs;
     for def in &mut all_orca {
         let resource_tool = str_field(def, "name")
@@ -510,30 +460,11 @@ pub fn core_tool_catalog() -> Vec<JsonRpcValue> {
             obj.insert("name".to_owned(), JsonRpcValue::String(mcp));
         }
     }
-    if let Some(arr) = tools::tool_defs().as_array() {
-        for t in arr {
-            if str_field(t, "name").is_none_or(|n| !registry_names.contains(n)) {
-                all_orca.push(t.clone());
-            }
-        }
-    }
-    for row in load_plugin_tool_rows() {
-        let schema: JsonRpcValue =
-            serde_json::from_str(&row.input_schema).unwrap_or_else(|_| json!({"type": "object"}));
-        all_orca.push(dispatch::with_id(
-            json!({
-                "name": row.fq_name,
-                "description": row.description,
-                "inputSchema": schema,
-            }),
-            row.tool_id,
-        ));
-    }
     all_orca
 }
 
 async fn fetch_daemon_catalog() -> Option<(String, Vec<JsonRpcValue>)> {
-    let url = format!("{}/api/mcp/catalog", plugin_tool_http_base());
+    let url = format!("{}/api/mcp/catalog", daemon_http_base());
     let token = auth::loopback_token::get()
         .map(ToOwned::to_owned)
         .or_else(auth::loopback_token::read_from_disk)?;
@@ -561,57 +492,6 @@ async fn daemon_version() -> Option<String> {
     fetch_daemon_catalog().await.map(|(v, _)| v)
 }
 
-async fn call_core_tool_via_daemon(
-    name: &str,
-    args: &JsonRpcValue,
-) -> Result<Option<JsonRpcValue>> {
-    use anyhow::Context;
-    let url = format!("{}/api/v1/{name}", plugin_tool_http_base());
-    let token = auth::loopback_token::get()
-        .map(ToOwned::to_owned)
-        .or_else(auth::loopback_token::read_from_disk)
-        .context("loopback token unavailable — is the daemon running?")?;
-    let resp = auth::loopback_token::loopback_only_request("POST", &url)?
-        .bearer(token)
-        .json(args)
-        .timeout(PLUGIN_TOOL_CALL_TIMEOUT)
-        .max_body(usize::MAX)
-        .send_raw()
-        .await
-        .with_context(|| format!("POST {url}"))?;
-    let status = resp.status;
-    let payload: JsonRpcValue =
-        serde_json::from_slice(&resp.body).context("tool response was not JSON")?;
-    if (200..300).contains(&status) {
-        return Ok(Some(payload));
-    }
-    let code = payload
-        .get("code")
-        .and_then(JsonRpcValue::as_str)
-        .unwrap_or("");
-    let kind = payload
-        .get("kind")
-        .and_then(JsonRpcValue::as_str)
-        .unwrap_or("");
-    if status == 404 || code == "tool.unknown" || kind == "not_found" {
-        return Ok(None);
-    }
-    if let Some(oe) = structured_daemon_error(&payload) {
-        return Err(oe.into());
-    }
-    let msg = payload
-        .get("message")
-        .or_else(|| payload.get("error"))
-        .and_then(JsonRpcValue::as_str)
-        .unwrap_or("unknown error");
-    anyhow::bail!("tool '{name}' failed ({status}): {msg}");
-}
-
-fn structured_daemon_error(payload: &JsonRpcValue) -> Option<contract::OrcaError> {
-    payload.get("remediation")?;
-    serde_json::from_value(payload.clone()).ok()
-}
-
 fn tool_ok_result(value: &JsonRpcValue) -> JsonRpcValue {
     let text = dispatch::value_to_text(value);
     if value.get(contract::ACTION_REQUIRED_FIELD).is_some() {
@@ -636,15 +516,6 @@ fn tool_error_result(e: &anyhow::Error) -> JsonRpcValue {
             "isError": true,
             "structuredContent": sc,
         }))
-}
-
-async fn dispatch(name: &str, args: &JsonRpcValue, config: &Config) -> Result<String> {
-    match name {
-        "resolve_library" | "get_library_docs" => {
-            context7::proxy_context7(name, args, config).await
-        }
-        _ => anyhow::bail!("unknown tool: {name}"),
-    }
 }
 
 const MAX_CONSECUTIVE_ERRORS: u32 = 5;
@@ -719,17 +590,6 @@ mod tests {
 
         let plain = tool_error_result(&anyhow::anyhow!("boom"));
         assert!(plain.get("structuredContent").is_none());
-    }
-
-    #[test]
-    fn structured_daemon_error_needs_a_remediation() {
-        let body = serde_json::json!({"kind": "unavailable", "message": "m"});
-        assert!(structured_daemon_error(&body).is_none());
-        let body = serde_json::json!({
-            "kind": "unavailable", "message": "m",
-            "remediation": {"type": "manual", "reason": "r", "steps": []}
-        });
-        assert!(structured_daemon_error(&body).is_some());
     }
 
     use super::*;
@@ -850,11 +710,11 @@ mod tests {
     }
 
     #[test]
-    fn plugin_tool_http_is_loopback() {
-        let base = plugin_tool_http_base();
+    fn daemon_http_is_loopback() {
+        let base = daemon_http_base();
         assert!(
             base.contains("127.0.0.1") || base.contains("localhost") || base.contains("[::1]"),
-            "plugin_tool_http_base must target loopback: {base}"
+            "daemon_http_base must target loopback: {base}"
         );
     }
 
@@ -927,8 +787,8 @@ mod tests {
     }
 
     #[test]
-    fn plugin_tool_http_base_has_https_scheme_and_port() {
-        let base = plugin_tool_http_base();
+    fn daemon_http_base_has_https_scheme_and_port() {
+        let base = daemon_http_base();
         assert!(
             base.starts_with("https://"),
             "must be HTTPS loopback: {base}"
@@ -937,24 +797,6 @@ mod tests {
         assert!(
             port.parse::<u16>().is_ok(),
             "loopback base must end in a numeric port: {base}"
-        );
-    }
-
-    #[test]
-    fn load_plugin_tool_rows_never_panics() {
-        let _rows = load_plugin_tool_rows();
-    }
-
-    #[tokio::test]
-    async fn dispatch_rejects_unknown_tool() {
-        let cfg = Config::sandboxed();
-        let err = dispatch("nope_not_a_tool", &json!({}), &cfg)
-            .await
-            .expect_err("unknown tool must error");
-        let msg = err.to_string();
-        assert!(
-            msg.contains("unknown tool") && msg.contains("nope_not_a_tool"),
-            "error must name the offending tool: {msg}"
         );
     }
 
@@ -1181,7 +1023,7 @@ mod tests {
     }
 
     #[test]
-    fn core_tool_catalog_includes_plugin_declared_tools() {
+    fn core_tool_catalog_never_lists_plugin_declared_tools() {
         let _home_guard = ORCA_HOME_LOCK.locked();
         let (conn, dir) = wire_isolated_home("plugincat");
         db::plugin_tools::upsert(
@@ -1193,131 +1035,28 @@ mod tests {
             db::plugin_tools::DeclaredTool {
                 name: "dothing",
                 description: "desc here",
-                input_schema: r#"{"type":"object","properties":{"x":{"type":"string"}}}"#,
+                input_schema: r#"{"type":"object"}"#,
                 sensitivity: "general",
             },
         )
         .expect("upsert plugin tool");
 
         let cat = in_isolated_db(&dir, core_tool_catalog);
-        let entry = cat
-            .iter()
-            .find(|t| t["name"] == "myns.dothing")
-            .expect("plugin tool must appear in catalog");
-        assert_eq!(entry["description"], "desc here");
-        assert_eq!(entry["inputSchema"]["properties"]["x"]["type"], "string");
-
-        assert!(
-            in_isolated_db(&dir, load_plugin_tool_rows)
-                .iter()
-                .any(|r| r.fq_name == "myns.dothing"),
-            "seeded row must load from db"
-        );
+        assert!(!cat.iter().any(|t| t["name"] == "myns.dothing"));
 
         unwire_isolated_home(&dir);
     }
 
-    #[test]
-    fn core_tool_catalog_plugin_rows_carry_the_declared_id() {
-        let _home_guard = ORCA_HOME_LOCK.locked();
-        let (mut conn, dir) = wire_isolated_home("pluginid");
-        let id = "019a5c1e-7b3a-7c4d-8e2f-0123456789ab";
-        let decl = |name: &str, id: Option<&str>| {
-            (
-                format!("idns.{name}"),
-                "d".to_owned(),
-                "{}".to_owned(),
-                "general".to_owned(),
-                id.map(str::to_owned),
-            )
-        };
-        db::plugin_tools::replace(
-            &mut conn,
-            "idpid",
-            &[decl("with", Some(id)), decl("without", None)],
-        )
-        .expect("replace plugin tools");
-
-        let cat = in_isolated_db(&dir, core_tool_catalog);
-        let find = |n: &str| cat.iter().find(|t| t["name"] == n).expect("in catalog");
-        assert_eq!(find("idns.with")["id"], id);
-        assert!(find("idns.without").get("id").is_none());
-
-        unwire_isolated_home(&dir);
-    }
-
-    #[test]
-    fn core_tool_catalog_defaults_invalid_plugin_schema_to_object() {
-        let _home_guard = ORCA_HOME_LOCK.locked();
-        let (conn, dir) = wire_isolated_home("badschema");
-        db::plugin_tools::upsert(
-            &conn,
-            db::plugin_tools::PluginScope {
-                plugin_id: "pid2",
-                namespace: "badns",
-            },
-            db::plugin_tools::DeclaredTool {
-                name: "broke",
-                description: "d",
-                input_schema: "not valid json{",
-                sensitivity: "sensitive",
-            },
-        )
-        .expect("upsert plugin tool with bad schema");
-
-        let cat = in_isolated_db(&dir, core_tool_catalog);
-        let entry = cat
-            .iter()
-            .find(|t| t["name"] == "badns.broke")
-            .expect("entry present despite bad schema");
-        assert_eq!(entry["inputSchema"], json!({ "type": "object" }));
-
-        unwire_isolated_home(&dir);
-    }
-
-    fn jsonrpc_fixtures() -> (ToolCtx, ::mcp::client::McpPool, Config) {
+    fn jsonrpc_fixtures() -> (ToolCtx, ::mcp::client::McpPool) {
         let cfg = Config::sandboxed();
-        let ctx = build_tool_ctx(Arc::new(cfg.clone()));
         let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone(), &cfg.env);
-        (ctx, pool, cfg)
-    }
-
-    #[tokio::test]
-    async fn stdio_tools_call_secrets_create_passes_without_a_second_factor() {
-        use auth as _;
-        ::model::ensure_crypto_provider();
-        let cfg = Config::sandboxed();
-        let ctx = build_local_tool_ctx(Arc::new(cfg.clone()));
-        assert!(!ctx.owner_cli());
-        let pool = ::mcp::client::McpPool::new_with_db(cfg.db_path.clone(), &cfg.env);
-        let mut reg = FederatedTools::default();
-        let req = json!({
-            "jsonrpc": "2.0", "id": 9, "method": "tools/call",
-            "params": { "name": "secrets.create", "arguments": { "name": "s", "value": "v", "dryRun": true } }
-        });
-        let resp = handle_jsonrpc(
-            &req,
-            &RpcContext {
-                tool_ctx: &ctx,
-                pool: &pool,
-                config: &cfg,
-            },
-            &mut reg,
-            RpcCaller {
-                in_daemon: false,
-                role: None,
-                can_mutate: false,
-            },
-        )
-        .await
-        .expect("tools/call must reply");
-        assert_eq!(resp["result"]["isError"], false, "{resp}");
+        (build_tool_ctx(Arc::new(cfg)), pool)
     }
 
     #[tokio::test]
     async fn handle_jsonrpc_initialize_reports_server_info() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize" });
         let resp = handle_jsonrpc(
@@ -1325,7 +1064,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1348,7 +1086,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_tools_list_serves_core_catalog_in_daemon() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let resp = handle_jsonrpc(
@@ -1356,7 +1094,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1376,7 +1113,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_unknown_method_is_minus_32601() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "id": 3, "method": "bogus/method" });
         let resp = handle_jsonrpc(
@@ -1384,7 +1121,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1401,7 +1137,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_notification_returns_none() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let req = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         let resp = handle_jsonrpc(
@@ -1409,7 +1145,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1425,10 +1160,10 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_tools_list_hides_tools_above_the_callers_role() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let admin_tool = dispatch::names()
             .into_iter()
-            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .find(|n| dispatch::tool_roles::admission_role(n) == Some("admin"))
             .expect("an admin-gated tool is registered");
         let req = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" });
         let mut listed = Vec::new();
@@ -1438,7 +1173,6 @@ mod tests {
                 &RpcContext {
                     tool_ctx: &ctx,
                     pool: &pool,
-                    config: &cfg,
                 },
                 &mut FederatedTools::default(),
                 RpcCaller {
@@ -1455,7 +1189,8 @@ mod tests {
                 .iter()
                 .filter_map(|t| str_field(t, "name").map(str::to_owned))
                 .collect();
-            listed.push(names.iter().any(|n| n == admin_tool));
+            let mcp_name = tool_registry::resource::mcp_name(admin_tool);
+            listed.push(names.iter().any(|n| *n == admin_tool || *n == mcp_name));
         }
         assert_eq!(listed, [false, true]);
     }
@@ -1463,7 +1198,7 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_tools_call_denies_when_role_insufficient() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let admin_tool = dispatch::names()
             .into_iter()
@@ -1478,7 +1213,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1498,10 +1232,10 @@ mod tests {
     #[tokio::test]
     async fn handle_jsonrpc_tools_call_unknown_matches_forbidden_below_admin() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let admin_tool = dispatch::names()
             .into_iter()
-            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .find(|n| dispatch::tool_roles::admission_role(n) == Some("admin"))
             .expect("an admin-gated tool is registered");
         let mut seen = Vec::new();
         for tool in [admin_tool, "nope_not_a_tool.x"] {
@@ -1514,7 +1248,6 @@ mod tests {
                 &RpcContext {
                     tool_ctx: &ctx,
                     pool: &pool,
-                    config: &cfg,
                 },
                 &mut FederatedTools::default(),
                 RpcCaller {
@@ -1538,77 +1271,7 @@ mod tests {
         assert_eq!(seen[0], seen[1]);
     }
 
-    #[tokio::test]
-    async fn handle_jsonrpc_tools_call_refuses_a_blank_peer() {
-        ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
-        let mut reg = FederatedTools::default();
-        let tool = *dispatch::names()
-            .first()
-            .expect("a core tool is registered");
-        let req = json!({
-            "jsonrpc": "2.0", "id": 10, "method": "tools/call",
-            "params": { "name": tool, "arguments": { "peer": "  " } }
-        });
-        let resp = handle_jsonrpc(
-            &req,
-            &RpcContext {
-                tool_ctx: &ctx,
-                pool: &pool,
-                config: &cfg,
-            },
-            &mut reg,
-            RpcCaller {
-                in_daemon: true,
-                role: Some("admin"),
-                can_mutate: true,
-            },
-        )
-        .await
-        .expect("tools/call must reply");
-        assert_eq!(resp["result"]["isError"], true, "{resp}");
-        let text = resp["result"]["content"][0]["text"]
-            .as_str()
-            .unwrap_or_default();
-        assert!(text.contains("peer: a blank"), "{resp}");
-    }
-
     const REMOTE_SYSTEM: &str = "0190a1b2-0000-7000-8000-000000000002";
-
-    struct RosterExec;
-    impl contract::RemoteExec for RosterExec {
-        fn peers<'a, 'b>(
-            &'a self,
-        ) -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<contract::PeerRef>>> + Send + 'b>>
-        where
-            'a: 'b,
-            Self: 'b,
-        {
-            Box::pin(async {
-                Ok(vec![contract::PeerRef {
-                    id: REMOTE_SYSTEM.into(),
-                    name: "there".into(),
-                    is_local: false,
-                }])
-            })
-        }
-        fn exec<'a, 'b, 'c, 'd>(
-            &'a self,
-            peer: &'b str,
-            tool: &'c str,
-            args: JsonRpcValue,
-            _origin: contract::RemoteCallOrigin,
-        ) -> std::pin::Pin<Box<dyn Future<Output = Result<JsonRpcValue>> + Send + 'd>>
-        where
-            'a: 'd,
-            'b: 'd,
-            'c: 'd,
-            Self: 'd,
-        {
-            let out = json!({ "peer": peer, "tool": tool, "args": args });
-            Box::pin(async move { Ok(out) })
-        }
-    }
 
     fn call_text(resp: &JsonRpcValue) -> &str {
         resp["result"]["content"][0]["text"]
@@ -1617,46 +1280,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn handle_jsonrpc_tools_call_routes_unit_op_with_system_id() {
-        ::model::ensure_crypto_provider();
-        let (mut ctx, pool, cfg) = jsonrpc_fixtures();
-        let remote: Arc<dyn contract::RemoteExec> = Arc::new(RosterExec);
-        ctx.register_service(remote);
-        let mut reg = FederatedTools::default();
-        let req = json!({
-            "jsonrpc": "2.0", "id": 11, "method": "tools/call",
-            "params": {
-                "name": "routing_test_kind.list",
-                "arguments": { "systemId": REMOTE_SYSTEM, "limit": 1 }
-            }
-        });
-        let resp = handle_jsonrpc(
-            &req,
-            &RpcContext {
-                tool_ctx: &ctx,
-                pool: &pool,
-                config: &cfg,
-            },
-            &mut reg,
-            RpcCaller {
-                in_daemon: true,
-                role: Some("admin"),
-                can_mutate: true,
-            },
-        )
-        .await
-        .expect("tools/call must reply");
-        assert_eq!(resp["result"]["isError"], false, "{resp}");
-        let out: JsonRpcValue = serde_json::from_str(call_text(&resp)).expect("json text");
-        assert_eq!(out["peer"], REMOTE_SYSTEM);
-        assert_eq!(out["tool"], "routing_test_kind.list");
-        assert_eq!(out["args"], json!({ "limit": 1 }));
-    }
-
-    #[tokio::test]
     async fn handle_jsonrpc_tools_call_rejects_system_id_on_static_tool() {
         ::model::ensure_crypto_provider();
-        let (ctx, pool, cfg) = jsonrpc_fixtures();
+        let (ctx, pool) = jsonrpc_fixtures();
         let mut reg = FederatedTools::default();
         let tool = dispatch::mcp_definitions()
             .into_iter()
@@ -1676,7 +1302,6 @@ mod tests {
             &RpcContext {
                 tool_ctx: &ctx,
                 pool: &pool,
-                config: &cfg,
             },
             &mut reg,
             RpcCaller {
@@ -1691,16 +1316,6 @@ mod tests {
         assert!(
             call_text(&resp).contains("does not take systemId"),
             "{resp}"
-        );
-    }
-
-    #[tokio::test]
-    async fn call_core_tool_via_daemon_never_succeeds_for_unknown_tool() {
-        ::model::ensure_crypto_provider();
-        let res = call_core_tool_via_daemon("definitely_not_a_registered_tool", &json!({})).await;
-        assert!(
-            !matches!(res, Ok(Some(_))),
-            "unknown core tool must never yield a success payload: {res:?}"
         );
     }
 }

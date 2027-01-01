@@ -10,7 +10,7 @@ pub struct ProvisionRequest {
     pub email: Option<String>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(tag = "status")]
 pub enum ProvisionOutcome {
     NotAvailable,

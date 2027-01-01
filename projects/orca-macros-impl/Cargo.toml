@@ -1,0 +1,19 @@
+[package]
+name = "orca-macros-impl"
+version = "0.0.0"
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "orca_macros_impl"
+path = "src/lib.rs"
+
+[dependencies]
+proc-macro2 = { workspace = true }
+quote = { workspace = true }
+syn = { workspace = true, features = ["extra-traits"] }
+toml = { workspace = true }
+
+[lints]
+workspace = true

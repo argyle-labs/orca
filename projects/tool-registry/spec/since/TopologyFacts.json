@@ -1,0 +1,14 @@
+{
+  "TopologyFacts.claims": "0.2.28",
+  "TopologyFacts.cluster": "0.2.28",
+  "TopologyFacts.fqdn": "0.2.28",
+  "TopologyFacts.hostname": "0.2.28",
+  "TopologyFacts.macs": "0.2.28",
+  "TopologyFacts.parent_kind": "0.2.28",
+  "TopologyFacts.parent_peer_id": "0.2.28",
+  "TopologyFacts.primary_ipv4": "0.2.28",
+  "TopologyFacts.primary_ipv6": "0.2.28",
+  "TopologyFacts.system_type": "0.2.28",
+  "TopologyFacts.system_type_label": "0.2.28",
+  "TopologyFacts.virtualization": "0.2.28"
+}

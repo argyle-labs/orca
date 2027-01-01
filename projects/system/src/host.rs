@@ -1,10 +1,9 @@
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim)]
+#[orca::object(aliases = camel, verbatim)]
 pub struct HostChannel {
     pub kind: String,
     pub value: String,
     pub source: String,
-    pub last_seen_at: i64,
+    pub last_seen_at: utils::time::Timestamp,
 }
 
 impl From<db::host_addressing::HostAddressingRow> for HostChannel {
@@ -13,7 +12,7 @@ impl From<db::host_addressing::HostAddressingRow> for HostChannel {
             kind: r.kind,
             value: r.value,
             source: r.source,
-            last_seen_at: r.last_seen_at,
+            last_seen_at: utils::time::Timestamp::at_unix_seconds(r.last_seen_at),
         }
     }
 }
@@ -55,7 +54,7 @@ pub async fn warm_local_summary(ctx: &contract::ToolCtx) -> anyhow::Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "lowercase",
@@ -67,8 +66,7 @@ pub enum DiskTone {
     Critical,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(eq, verbatim, description = "The fullest volume on a system.")]
+#[orca::object(aliases = camel, eq, verbatim, description = "The fullest volume on a system.")]
 pub struct DiskPressure {
     #[orca(description = "Mount point of the fullest volume.")]
     pub path: String,
@@ -116,7 +114,7 @@ mod tests {
         assert_eq!(ch.kind, "lan_v4");
         assert_eq!(ch.value, "10.0.0.1");
         assert_eq!(ch.source, "manual");
-        assert_eq!(ch.last_seen_at, 42);
+        assert_eq!(ch.last_seen_at.unix_seconds(), 42);
     }
 
     #[test]

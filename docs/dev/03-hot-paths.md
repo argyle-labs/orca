@@ -6,7 +6,7 @@ Three code flows matter most for day-to-day development. This document traces ea
 
 ## Flow 1: A Tool Call from Claude Code
 
-Claude Code calls an orca tool (e.g. `config.detail`) over the MCP protocol. The whole path lives in `serve()` in [`projects/server/src/mcp/mod.rs`](../../projects/server/src/mcp/mod.rs).
+Claude Code calls an orca tool (e.g. `settings_get`) over the MCP protocol. The whole path lives in `serve()` in [`projects/server/src/mcp/mod.rs`](../../projects/server/src/mcp/mod.rs).
 
 ### Step 1: stdin arrives
 
@@ -22,14 +22,12 @@ A `match` on `method` handles `initialize`, `ping`, `tools/list`, and `tools/cal
 
 ### Step 4: `tools/call` routing
 
-For `tools/call`, `serve()` picks one of a few routes by tool name:
+`tools_call` maps the MCP name (`settings_get`) to its resource verb, then:
 
-1. **Plugin tools** — a dotted name that `is_plugin_tool` recognizes is forwarded to the daemon, which dispatches it via the in-process plugin registry (plugins are out-of-process; the daemon owns them).
-2. **Federated tools** — names present in the in-memory `tool_registry` are forwarded to the owning MCP server over the `McpPool`.
-3. **Orca's own tools** — when `dispatch::names()` contains the name, the call goes to `dispatch::dispatch_text(name, args, ctx)`. This is the `#[orca_tool]` path: the dispatch runtime looks the name up in its inventory-backed cache and invokes the erased tool. Reserved keys (peer target, correlation id) are stripped from `arguments` and folded onto a per-call `ToolCtx` clone before the call.
-4. **Fallback** — anything else is offered to the live daemon, and only then to legacy Context7 federation.
-
-The tool surface is projected from the `#[orca_tool]` inventory (see [patterns §4](02-patterns.md#4-macro-driven-tool-dispatch-orca_tool)), so `dispatch::names()` and `dispatch::dispatch_text()` are the seam that routes every one of orca's own tools.
+1. **Federated tools**: a name an external MCP server owns is forwarded to it over the `McpPool`.
+2. **Resource verbs**: outside the daemon, the call goes to the daemon's `/v1` path through `tool_registry::cli::call_v1`.
+3. **Registered tools**: when `dispatch::tool_exists(name)`, the call runs in process through the dispatch runtime.
+4. **Fallback**: anything else goes to `call_legacy`.
 
 ### Step 5: Response written to stdout
 
@@ -38,8 +36,8 @@ The JSON-RPC response is serialized to a single newline-terminated line and flus
 **Files touched:**
 ```
 mcp/mod.rs:serve()                     ← stdin loop, method + tools/call routing
-dispatch/src/registry.rs               ← names(), dispatch_text() over the tool inventory
-<domain>/src/…  (the #[orca_tool] fn)  ← the actual tool logic
+dispatch/src/registry.rs               ← tool_exists(), dispatch() over the tool inventory
+<domain>/src/…  (the resource verb)     ← the actual logic
 ```
 
 ---
@@ -50,28 +48,22 @@ Any HTTP client hits the server built by `build_router()` in [`projects/server/s
 
 ### Step 0: where the request comes from
 
-A `curl`, the Scalar API viewer, or another mesh peer can call `/api/v1/<name>`
-directly. The web dashboard reaches it the same way: the external
-[peacock](https://github.com/argyle-labs/peacock) plugin renders the UI, and its
-generated typed client turns a call like `systemUpdate` into a POST to
-`/api/v1/system.update` (adding `X-Orca-Peer` to target a remote mesh peer). One
-`#[orca_tool]` declaration serves that HTTP route, the MCP tool, and the CLI
-subcommand at once — so every one of these callers lands on the same dispatch.
+A `curl`, the Scalar API viewer, the web dashboard ([peacock](https://github.com/argyle-labs/peacock), through its generated client) or another mesh peer calls a `/v1` resource path; the [REST reference](../api/index.md) lists them. One declaration serves that path, the MCP tool and the CLI command, so every caller lands on the same dispatch.
 Peacock owns its own client and route files; this doc picks the request up at
 axum.
 
 ### Step 1: axum router
 
-`build_router(dev, db_path)` assembles the route tree: a handful of fixed routes (`/api/health`, `/docs`, `/docs.json`, `/api/catalog`, auth, …) plus — the important part — the **entire tool surface** mounted under `/api/v1` via `dispatch::axum_router(ctx)`. That call emits one POST route per `#[orca_tool]`, so the same inventory that backs the MCP and CLI surfaces backs HTTP too. The router carries shared state (the `McpPool`) and CORS + correlation-id layers.
+`build_router(dev, config)` assembles the route tree: the fixed `#[orca::route]` routes from `dispatch::routes::router` (`/api/health`, `/api/mcp`, `/api/discovery`, `/signin`, ...) and the `/v1` resources from `dispatch::v1::router`. The router carries shared state (the `McpPool`) and CORS + correlation-id layers.
 
 ### Step 2: Middleware runs
 
-Before the handler: the `log_requests` middleware (in [`serve/middleware.rs`](../../projects/server/src/serve/middleware.rs)) resolves a correlation id — reusing an inbound `x-correlation-id` header or minting a fresh one with `utils::id::new` — carries it as a `CorrelationId` extension, and logs the request/response around the handler; the CORS layer adds its headers. A per-request `x-orca-peer` header, when present, routes a `/api/v1/<name>` call to a remote mesh peer instead of running it locally.
+Before the handler: the `log_requests` middleware (in [`serve/middleware.rs`](../../projects/server/src/serve/middleware.rs)) resolves a correlation id — reusing an inbound `x-correlation-id` header or minting a fresh one with `utils::id::new` — carries it as a `CorrelationId` extension, and logs the request/response around the handler; the CORS layer adds its headers.
 
 ### Step 3: Handler runs
 
 - A fixed route like `GET /api/health` calls its small handler (`ping_handler`) and returns JSON directly.
-- A `/api/v1/<name>` route runs the tool through the same dispatch runtime as Flow 1 — the HTTP body is the tool's args, and the tool's typed output is serialized to the response.
+- A `/v1` path runs its resource verb through the same dispatch runtime as Flow 1: the query or body is the verb's args, and its typed output is serialized to the response.
 
 ### Step 4: Response serialized
 
@@ -79,9 +71,9 @@ Handlers return a type that implements `IntoResponse`; axum serializes it (JSON 
 
 **Files touched:**
 ```
-serve/mod.rs:build_router()   ← route tree + /api/v1 tool mount
+serve/mod.rs:build_router()   ← route tree + /v1 mount
 serve/middleware.rs           ← correlation-id injection
-dispatch/src/registry.rs      ← axum_router() projects one route per tool
+dispatch/src/v1.rs            ← router() projects one path per resource verb
 ```
 
 ---
@@ -104,7 +96,7 @@ The session holds a `Vec<Message>` of conversation history. The user's input is 
 
 ### Step 4: `ModelBackend::chat()` called
 
-`chat()` calls `self.backend.chat(...)`, passing the full history, the tool definitions, the system prompt, a `CancellationToken`, and the `OutputSink`. `self.backend` is a `Box<dyn ModelBackend>` whose concrete type (Claude / LM Studio / Ollama) was fixed at session creation. The backend serializes the messages to its provider's format and issues a streaming request — for `ClaudeBackend`, a streaming POST to the Anthropic Messages API (see [`projects/model/src/backend/claude.rs`](../../projects/model/src/backend/claude.rs)).
+`chat()` calls `self.backend.chat(...)`, passing the full history, the tool definitions, the system prompt, a `CancellationToken`, and the `OutputSink`. `self.backend` is a `Box<dyn ModelBackend>` whose concrete type (a plugin backend / LM Studio / Ollama) was fixed at session creation. The backend serializes the messages to its provider's format and issues the request — for `RemoteBackend`, a `chat` call on the plugin registered for the `model_backend` seam (see [`projects/model/src/backend/remote.rs`](../../projects/model/src/backend/remote.rs)).
 
 ### Step 5: Stream parsed, tokens written to output
 
@@ -124,7 +116,7 @@ server/src/main.rs                        ← entry point, ProjectContext + Sess
 conversation/src/sessions/session/mod.rs  ← Session, new(), run()
 conversation/src/sessions/session/chat.rs ← conversation loop, tool dispatch
 model/src/backend/mod.rs                  ← ModelBackend trait, OutputSink
-model/src/backend/claude.rs               ← HTTP call, stream parsing
+model/src/backend/remote.rs               ← hand-off to the model backend plugin
 ```
 
 ---

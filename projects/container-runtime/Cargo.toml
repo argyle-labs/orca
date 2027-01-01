@@ -14,7 +14,7 @@ in-process = ["contract/in-process"]
 
 [dependencies]
 contract = { workspace = true }
-derive = { workspace = true }
+orca = { workspace = true }
 rustix = { workspace = true, features = ["system"] }
 serde = { workspace = true }
 serde_json = { workspace = true }

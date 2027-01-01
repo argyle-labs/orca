@@ -1,0 +1,6 @@
+titles.bulk_patch
+titles.create
+titles.delete
+titles.get
+titles.list
+titles.patch

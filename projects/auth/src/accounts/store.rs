@@ -3,29 +3,42 @@ use contract::account::{AccountKind, AccountRef, NonEmpty};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::Serialize;
 use utils::id::Id;
+use utils::time::Timestamp;
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum AccountState {
     Pending,
     Active,
 }
 
-impl AccountState {
-    const fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Active => "active",
-        }
-    }
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(
+    aliases = snake,
+    eq,
+    description = "A login on a unit, backed by an orca secret no other account uses. A credential value is never returned.",
+    filter(name = AccountListFilter, description = "Which accounts a list returns."),
+    sort(name = AccountSortKey, description = "What an account list is ordered by."),
+    resource = "accounts",
+    verbs(list, get, create, patch, delete),
+    sub(
+        rotate = super::resource::AccountRotate,
+        recover = super::resource::AccountRecover,
+        verify = super::resource::AccountVerify,
+        holders = super::resource::AccountBind,
+        unbind = super::resource::AccountUnbind,
+    ),
+    sublist(
+        holders = super::resource::AccountHolders,
+        rotations = super::resource::AccountRotations,
+    ),
+)]
 pub struct Account {
     pub id: Id,
+    #[orca(filter)]
     pub unit_id: Id,
+    #[orca(sort(default), search)]
     pub name: String,
     pub kind: AccountKind,
+    #[orca(filter, sort)]
     pub provider: String,
     pub roles: Vec<String>,
     pub secret_ref: String,
@@ -33,8 +46,8 @@ pub struct Account {
     pub enabled: bool,
     pub state: AccountState,
     pub tags: Vec<String>,
-    pub created_at: i64,
-    pub updated_at: i64,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     #[orca(optional)]
     pub owner_user_id: Option<Id>,
 }
@@ -48,14 +61,13 @@ impl Account {
     }
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct AccountHolder {
     pub account_id: Id,
     pub consumer_unit_id: Id,
     pub provider: String,
     pub setting: String,
-    pub created_at: i64,
+    pub created_at: Timestamp,
 }
 
 #[derive(Default, Debug)]
@@ -112,8 +124,8 @@ fn row_to_account(r: &rusqlite::Row<'_>) -> rusqlite::Result<Account> {
         enabled: r.get(8)?,
         state: text_col(9, r.get(9)?)?,
         tags: json_col(10, &tags)?,
-        created_at: r.get(11)?,
-        updated_at: r.get(12)?,
+        created_at: Timestamp::at_unix_millis(r.get(11)?),
+        updated_at: Timestamp::at_unix_millis(r.get(12)?),
         owner_user_id: r
             .get::<_, Option<String>>(13)?
             .map(|o| id_col(13, &o))
@@ -138,8 +150,8 @@ pub fn insert(conn: &Connection, a: &Account) -> Result<()> {
             a.enabled,
             a.state.as_str(),
             serde_json::to_string(&a.tags)?,
-            a.created_at,
-            a.updated_at,
+            a.created_at.unix_millis(),
+            a.updated_at.unix_millis(),
             a.owner_user_id.as_ref().map(Id::as_str),
         ],
     )?;
@@ -206,7 +218,7 @@ pub fn update(conn: &Connection, a: &Account) -> Result<()> {
             a.enabled,
             serde_json::to_string(&a.tags)?,
             a.state.as_str(),
-            a.updated_at,
+            a.updated_at.unix_millis(),
             a.owner_user_id.as_ref().map(Id::as_str),
         ],
     )?;
@@ -225,7 +237,7 @@ fn row_to_holder(r: &rusqlite::Row<'_>) -> rusqlite::Result<AccountHolder> {
         consumer_unit_id: id_col(1, &unit)?,
         provider: r.get(2)?,
         setting: r.get(3)?,
-        created_at: r.get(4)?,
+        created_at: Timestamp::at_unix_millis(r.get(4)?),
     })
 }
 
@@ -248,7 +260,7 @@ pub fn insert_holder(conn: &Connection, h: &AccountHolder) -> Result<()> {
             h.consumer_unit_id.as_str(),
             h.provider,
             h.setting,
-            h.created_at,
+            h.created_at.unix_millis(),
         ],
     )?;
     Ok(())
@@ -261,7 +273,7 @@ pub fn delete_holder(conn: &Connection, account_id: &Id, unit: &Id, setting: &st
     )? > 0)
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum JournalStep {
     Started,
     Stored,
@@ -271,7 +283,7 @@ pub enum JournalStep {
     Done,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum JournalStatus {
     Running,
     Rotated,
@@ -281,8 +293,7 @@ pub enum JournalStatus {
     Recovered,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct Rotation {
     pub id: Id,
     pub account_id: Id,
@@ -291,8 +302,8 @@ pub struct Rotation {
     pub status: JournalStatus,
     #[orca(optional)]
     pub error: Option<String>,
-    pub started_at: i64,
-    pub updated_at: i64,
+    pub started_at: Timestamp,
+    pub updated_at: Timestamp,
 }
 
 fn enum_text<T: Serialize>(v: T) -> Result<String> {
@@ -316,8 +327,8 @@ fn row_to_rotation(r: &rusqlite::Row<'_>) -> rusqlite::Result<Rotation> {
         step: text_col(3, r.get(3)?)?,
         status: text_col(4, r.get(4)?)?,
         error: r.get(5)?,
-        started_at: r.get(6)?,
-        updated_at: r.get(7)?,
+        started_at: Timestamp::at_unix_millis(r.get(6)?),
+        updated_at: Timestamp::at_unix_millis(r.get(7)?),
     })
 }
 
@@ -337,8 +348,8 @@ pub fn begin_rotation(conn: &Connection, account: &Account, now: i64) -> Result<
         step: JournalStep::Started,
         status: JournalStatus::Running,
         error: None,
-        started_at: now,
-        updated_at: now,
+        started_at: Timestamp::at_unix_millis(now),
+        updated_at: Timestamp::at_unix_millis(now),
     };
     conn.execute(
         "INSERT INTO account_rotations (id, account_id, secret_ref, step, status, started_at, updated_at)

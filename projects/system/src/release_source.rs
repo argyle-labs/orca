@@ -9,7 +9,7 @@ const SOURCES_NOUN: &str = "release_sources";
 const SOURCES_NAME: &str = "fleet";
 const FAILURE_TTL: Duration = Duration::from_mins(1);
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     hash,
     rename_all = "snake_case",
@@ -128,7 +128,7 @@ pub fn is_source_failure(error: &anyhow::Error) -> bool {
         .is_some_and(net::http::HttpError::is_server_unavailable)
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(no_schema, verbatim, no_clone, no_debug)]
 struct SourcesValue {
     sources: Vec<ReleaseSource>,
 }

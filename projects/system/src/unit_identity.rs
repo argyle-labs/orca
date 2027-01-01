@@ -1,13 +1,12 @@
 use anyhow::Result;
-use plugin_toolkit::endpoint_resource;
 use utils::id::Id;
 use utils::sync::{LockExt, RwLockExt};
 
-#[endpoint_resource(
+#[orca::object(table(
     plugin = "unit.identity",
     table = "unit_identities",
     skip = "create, update, delete"
-)]
+))]
 pub struct UnitIdentity {
     pub name: String,
     pub uuid: String,
@@ -24,7 +23,7 @@ fn bind(natural_key: &str, minted: Id) -> Result<Id> {
     {
         return Ok(remember(natural_key, existing));
     }
-    let row = EndpointRow {
+    let row = UnitIdentityRow {
         name: natural_key.to_owned(),
         uuid: minted.to_string(),
         routes: plugin_toolkit::route::Routes::default(),
@@ -338,7 +337,7 @@ mod tests {
     #[test]
     fn a_malformed_row_neither_stalls_the_queue_nor_retries_forever() {
         with_db(|| {
-            endpoint_db::insert(&EndpointRow {
+            endpoint_db::insert(&UnitIdentityRow {
                 name: "h\u{1f}/opt/stacks/bad".to_owned(),
                 uuid: "not-a-uuid".to_owned(),
                 routes: plugin_toolkit::route::Routes::default(),
@@ -366,7 +365,7 @@ mod tests {
         with_db(|| {
             assert_eq!(lookup("cluster:a/lxc/300").expect("lookup"), None);
             let id = Id::mint();
-            endpoint_db::insert(&EndpointRow {
+            endpoint_db::insert(&UnitIdentityRow {
                 name: "cluster:a/lxc/300".to_owned(),
                 uuid: id.to_string(),
                 routes: plugin_toolkit::route::Routes::default(),

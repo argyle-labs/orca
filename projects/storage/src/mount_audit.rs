@@ -140,7 +140,7 @@ mod tests {
     #[test]
     fn a_capped_bind_mount_is_not_a_finding() {
         let m = MountSpec {
-            size_limit_bytes: Some(32 * 1024 * 1024 * 1024),
+            size_limit_bytes: Some(32 * 1024 * utils::bytes::MIB),
             on_host_root_fs: true,
             ..bind("113:mp2", "/srv/jellyfin-transcode", "/transcode")
         };

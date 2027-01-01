@@ -1,0 +1,9 @@
+{
+  "PeerSyncReport.duration_ms": "0.2.28",
+  "PeerSyncReport.error": "0.2.28",
+  "PeerSyncReport.hostname": "0.2.28",
+  "PeerSyncReport.merged": "0.2.28",
+  "PeerSyncReport.peer_id": "0.2.28",
+  "PeerSyncReport.skip_reason": "0.2.28",
+  "PeerSyncReport.status": "0.2.28"
+}

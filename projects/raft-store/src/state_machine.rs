@@ -50,7 +50,7 @@ struct Writer {
     max_sessions: i64,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 struct CurrentSnapshot {
     meta: SnapshotMeta,
     file: PathBuf,

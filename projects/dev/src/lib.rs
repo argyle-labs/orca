@@ -1,20 +1,9 @@
 #[cfg(test)]
 use utils::sync::LockExt;
 
-pub mod code_files;
-pub mod code_search;
 pub mod dev_serve;
-pub mod file_filter;
-pub mod file_kind;
 pub mod mode;
-pub mod root_scan;
-pub mod search_roots;
-pub mod searxng;
 pub mod sweep;
-pub mod web_search;
-
-#[cfg(test)]
-mod surface_tests;
 
 #[cfg(test)]
 pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());

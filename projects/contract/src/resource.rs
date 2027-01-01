@@ -54,6 +54,35 @@ impl Method {
         }
     }
 
+    const fn same(self, other: Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::List, Self::List)
+                | (Self::Get, Self::Get)
+                | (Self::Create, Self::Create)
+                | (Self::Patch, Self::Patch)
+                | (Self::BulkPatch, Self::BulkPatch)
+                | (Self::Delete, Self::Delete)
+        )
+    }
+
+    #[must_use]
+    pub const fn within(self, methods: &[Self]) -> bool {
+        let wanted = if matches!(self, Self::BulkPatch) {
+            Self::Patch
+        } else {
+            self
+        };
+        let mut rest = methods;
+        while let [first, tail @ ..] = rest {
+            if first.same(wanted) {
+                return true;
+            }
+            rest = tail;
+        }
+        false
+    }
+
     #[must_use]
     pub const fn writes(self) -> bool {
         matches!(
@@ -63,26 +92,13 @@ impl Method {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[orca_macros::object(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum HttpMethod {
     Get,
     Post,
     Patch,
     Delete,
     Any,
-}
-
-impl HttpMethod {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Get => "get",
-            Self::Post => "post",
-            Self::Patch => "patch",
-            Self::Delete => "delete",
-            Self::Any => "any",
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -120,6 +136,8 @@ pub trait ResourceDecl: Sized + Send + Sync + 'static {
     const SINGLETON: bool;
     const METHODS: &'static [Method];
     const TOOLS: ResourceTools;
+    const STEP_UP: &'static [Method] = &[];
+    const SECOND_FACTOR: &'static [Method] = &[];
 
     #[must_use]
     fn declares(method: Method) -> bool {
@@ -161,22 +179,70 @@ pub struct StdinField {
     pub flag: &'static str,
 }
 
+#[orca_macros::object(partial_eq, no_schema, verbatim)]
+#[orca(untagged)]
+pub enum ColumnValue {
+    Null,
+    Bool(bool),
+    Integer(i64),
+    Real(f64),
+    Text(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColumnMatch {
+    Equals(ColumnValue),
+    Present(bool),
+}
+
+impl ColumnMatch {
+    #[must_use]
+    pub fn equals<V: Serialize>(wanted: &V) -> Option<Self> {
+        let text = serde_json::to_string(wanted).ok()?;
+        serde_json::from_str(&text).ok().map(Self::Equals)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SortColumn {
+    pub name: &'static str,
+    pub folded: bool,
+}
+
 pub trait Filterable<T> {
+    const SEARCH_COLUMNS: Option<&'static [&'static str]> = None;
+
     fn matches(&self, item: &T) -> bool;
 
     fn searched(_item: &T) -> Vec<&str> {
         Vec::new()
+    }
+
+    fn columns(&self) -> Option<Vec<(&'static str, ColumnMatch)>> {
+        None
     }
 }
 
 pub trait Sortable<T>: Copy {
     const DEFAULT: Option<Self> = None;
 
+    fn column(self) -> Option<SortColumn> {
+        None
+    }
+
     fn compare(self, a: &T, b: &T) -> Ordering;
 
     fn by_id(a: &T, b: &T) -> Ordering;
 
     fn id_of(item: &T) -> String;
+
+    fn sort_values(self, item: &T) -> Result<Vec<crate::paging::SortValue>>;
+
+    fn compare_values(self, item: &T, values: &[crate::paging::SortValue]) -> Option<Ordering>;
+
+    fn id_value(item: &T) -> Result<crate::paging::SortValue>;
+
+    fn compare_id(item: &T, id: &crate::paging::SortValue) -> Option<Ordering>;
 }
 
 pub trait FilterField<V> {
@@ -227,6 +293,16 @@ pub type Listed<T> = (Vec<T>, Vec<Finding>);
 
 pub trait ResourceStore<T>: Send + Sync + 'static {
     fn all(ctx: &ToolCtx) -> BoxFuture<'_, Result<Listed<T>>>;
+
+    fn page<R: Resource<Item = T>>(
+        query: Query<R>,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Page<T>>> {
+        Box::pin(async move {
+            let (items, findings) = Self::all(ctx).await?;
+            Ok(crate::paging::paged::<R>(items, &query)?.with_findings(findings))
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -238,7 +314,7 @@ impl<T> ResourceStore<T> for NoStore {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     description = "What happened to a watched row: it changed, it was deleted, it stopped matching the query, or the watcher fell behind and every row follows again."
@@ -250,7 +326,7 @@ pub enum ChangeOp {
     Resync,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     description = "One frame of a `watch`: what happened to one row, in `cursor` order."
 )]
 #[schemars(rename = "Change_for_{T}")]
@@ -399,13 +475,18 @@ pub trait Resource: ResourceDecl {
     type Changes: ResourceData + clap::Args;
     const READ_ROLE: &'static str = "any";
     const WRITE_ROLE: &'static str = "admin";
+    const CREATE_ROLE: &'static str = Self::WRITE_ROLE;
+    const DELETE_ROLE: &'static str = Self::WRITE_ROLE;
     const STDIN_FIELDS: &'static [StdinField] = &[];
+
+    fn patch_role(_changes: &Self::Changes) -> &'static str {
+        Self::WRITE_ROLE
+    }
 
     fn list(query: Query<Self>, ctx: &ToolCtx) -> BoxFuture<'_, Result<Page<Self::Item>>> {
         Box::pin(async move {
             Self::require(Method::List)?;
-            let (items, findings) = <Self::Store as ResourceStore<Self::Item>>::all(ctx).await?;
-            Ok(crate::paging::paged::<Self>(items, &query).with_findings(findings))
+            <Self::Store as ResourceStore<Self::Item>>::page::<Self>(query, ctx).await
         })
     }
 
@@ -459,6 +540,8 @@ pub trait Resource: ResourceDecl {
 pub trait SubResourceDecl: Sized + Send + Sync + 'static {
     const DOMAIN: &'static str;
     const TOOL: ResourceToolName;
+    const STEP_UP: bool = false;
+    const SECOND_FACTOR: bool = false;
 }
 
 pub trait SubResource: SubResourceDecl {
@@ -477,6 +560,18 @@ pub trait SubResource: SubResourceDecl {
         body: Self::Body,
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, Result<Mutation<Self::Output>>>;
+}
+
+pub trait SubList: SubResourceDecl {
+    type Of: Resource;
+    type Item: ResourceData;
+    const READ_ROLE: &'static str = "admin";
+
+    fn list(
+        key: <Self::Of as Resource>::Key,
+        page: crate::paging::PageParams,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Page<Self::Item>>>;
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -572,29 +667,11 @@ pub struct SubResourceAudit {
     pub at_ms: i64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[orca_macros::object(copy, eq, no_schema, rename_all = "lowercase")]
 pub enum RevealOutcome {
     Allowed,
     Denied,
     Error,
-}
-
-impl RevealOutcome {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Allowed => "allowed",
-            Self::Denied => "denied",
-            Self::Error => "error",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(stored: &str) -> Option<Self> {
-        [Self::Allowed, Self::Denied, Self::Error]
-            .into_iter()
-            .find(|outcome| outcome.as_str() == stored)
-    }
 }
 
 fn missing<R: ResourceDecl>(method: Method) -> anyhow::Error {

@@ -1,4 +1,4 @@
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -15,25 +15,6 @@ pub enum Risk {
 }
 
 impl Risk {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Low => "low",
-            Self::Medium => "medium",
-            Self::High => "high",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "low" => Some(Self::Low),
-            "medium" => Some(Self::Medium),
-            "high" => Some(Self::High),
-            _ => None,
-        }
-    }
-
     #[must_use]
     pub const fn derived(read_shaped: bool) -> Self {
         if read_shaped { Self::Low } else { Self::Medium }
@@ -56,10 +37,10 @@ mod tests {
             let s = serde_json::to_string(&r).unwrap();
             assert_eq!(s, format!("\"{}\"", r.as_str()));
             assert_eq!(serde_json::from_str::<Risk>(&s).unwrap(), r);
-            assert_eq!(Risk::parse(r.as_str()), Some(r));
+            assert_eq!(Risk::parse(r.as_str()), Ok(r));
         }
         assert!(serde_json::from_str::<Risk>("\"High\"").is_err());
-        assert_eq!(Risk::parse("critical"), None);
+        assert!(Risk::parse("critical").is_err());
     }
 
     #[test]

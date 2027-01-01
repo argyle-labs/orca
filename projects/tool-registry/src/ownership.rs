@@ -22,10 +22,22 @@ pub(crate) fn owner_of(scope: &str, target: &str) -> Result<Option<String>> {
 }
 
 pub(crate) fn not_owner(scope: &str, tool: &str) -> anyhow::Error {
-    contract::OrcaError::forbidden(contract::refusal::deny(
-        tool,
-        "only its owner, signed in themselves, may act on it",
-    ))
-    .with_code(format!("{scope}.not_owner"))
-    .into()
+    contract::refusal::denied(tool, "only its owner, signed in themselves, may act on it")
+        .with_code(format!("{scope}.not_owner"))
+        .into()
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct MemberRoute {
+    pub tool: &'static str,
+    pub member_of: fn(&utils::json::JsonRpcValue) -> Option<String>,
+}
+
+inventory::collect!(MemberRoute);
+
+#[must_use]
+pub fn member_route(tool: &str) -> Option<&'static MemberRoute> {
+    inventory::iter::<MemberRoute>
+        .into_iter()
+        .find(|route| route.tool == tool)
 }

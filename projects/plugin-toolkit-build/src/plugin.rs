@@ -92,8 +92,8 @@ fn emit_wiring(domain: &str, auth: &Auth<'_>) -> String {
          use plugin_toolkit::prelude::*;\n\n\
          /// Endpoint registry: `{domain}.{{list, detail, create, update, delete}}`\n\
          /// — the row struct, db helpers, schema fragment, and five CRUD tools,\n\
-         /// generated wholesale by `#[endpoint_resource]`.\n\
-         #[endpoint_resource(plugin = {domain:?})]\n\
+         /// generated wholesale by `#[orca::object(table(...))]`.\n\
+         #[orca::object(table(plugin = {domain:?}))]\n\
          pub struct {struct_ident} {{\n\
          \x20   pub name: String,\n\
          \x20   pub base_url: String,\n\
@@ -161,7 +161,7 @@ mod tests {
     #[test]
     fn wiring_emits_registry_and_make_client() {
         let out = emit_wiring("jellyfin", &Auth::Bearer);
-        assert!(out.contains("#[endpoint_resource(plugin = \"jellyfin\")]"));
+        assert!(out.contains("#[orca::object(table(plugin = \"jellyfin\"))]"));
         assert!(out.contains("pub struct JellyfinEndpoint"));
         assert!(
             out.contains("async fn make_client(name: &str) -> Result<crate::generated::Client>")

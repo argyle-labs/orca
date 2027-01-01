@@ -425,7 +425,10 @@ mod tests {
     async fn envelope_server(body: ResponseTemplate) -> MockServer {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
-            .respond_with(body.insert_header("content-type", "application/json"))
+            .respond_with(body.insert_header(
+                http::header::CONTENT_TYPE,
+                utils::mime::ContentType::Json.as_str(),
+            ))
             .mount(&server)
             .await;
         server
@@ -559,7 +562,7 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/probe"))
-            .and(header("authorization", "Bearer tok-xyz"))
+            .and(header(http::header::AUTHORIZATION, "Bearer tok-xyz"))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
@@ -582,7 +585,10 @@ mod tests {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
             .and(path("/probe"))
-            .and(header("authorization", "Basic YWxpY2U6czNjcmV0"))
+            .and(header(
+                http::header::AUTHORIZATION,
+                "Basic YWxpY2U6czNjcmV0",
+            ))
             .respond_with(ResponseTemplate::new(200))
             .mount(&server)
             .await;
@@ -630,8 +636,14 @@ mod tests {
         auth.set_bearer(&secret("tok-xyz"));
         auth.set_basic(&secret("alice"), &secret("s3cret")).unwrap();
         auth.apply(&mut headers).unwrap();
-        assert_eq!(headers.get_all("authorization").iter().count(), 1);
-        assert_eq!(headers["authorization"], "Basic YWxpY2U6czNjcmV0");
+        assert_eq!(
+            headers.get_all(http::header::AUTHORIZATION).iter().count(),
+            1
+        );
+        assert_eq!(
+            headers[http::header::AUTHORIZATION],
+            "Basic YWxpY2U6czNjcmV0"
+        );
     }
 
     fn built_header_is_sensitive(builder: ApiClientBuilder, value: &str) {

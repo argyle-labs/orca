@@ -81,7 +81,7 @@ pub fn applied_document(
     })
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -96,8 +96,7 @@ pub enum FleetDocumentStatus {
     Absent,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq)]
+#[orca::object(aliases = snake, eq)]
 pub struct FleetDocumentCheck {
     #[orca(description = "File name under `config/_fleet/`.")]
     pub file: String,
@@ -125,24 +124,6 @@ pub fn check_source(doc: &FleetDocument, source: Option<&str>) -> FleetDocumentC
         status,
         errors,
     }
-}
-
-#[must_use]
-pub fn check_tree(tree: &crate::git::Tree) -> Vec<FleetDocumentCheck> {
-    let mut checks: Vec<FleetDocumentCheck> = inventory::iter::<FleetDocument>
-        .into_iter()
-        .map(|doc| {
-            let path = Path::new("config").join(FLEET_DIR).join(doc.file);
-            let source = tree
-                .files
-                .iter()
-                .find(|f| f.path == path)
-                .map(|f| f.text.as_str());
-            check_source(doc, source)
-        })
-        .collect();
-    checks.sort_by(|a, b| a.file.cmp(&b.file));
-    checks
 }
 
 #[cfg(test)]

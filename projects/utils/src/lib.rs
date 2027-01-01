@@ -1,10 +1,18 @@
+pub use clap;
+pub use plugin_abi::{enum_str, sql_text_enum};
 pub use schemars;
 pub use serde;
+
+#[doc(hidden)]
+pub mod clap_in_scope {
+    pub use ::clap;
+}
 
 pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 pub mod atomic;
 pub mod build_info;
+pub mod bytes;
 pub mod capabilities;
 pub mod cmd;
 pub mod command;
@@ -12,6 +20,8 @@ pub mod dev_mode;
 pub mod encoding;
 pub mod env;
 pub mod env_flag;
+pub mod extension;
+pub mod field_path;
 pub mod fs;
 pub mod hash;
 pub mod home;
@@ -21,6 +31,7 @@ pub mod invocation_scope;
 pub mod json;
 pub mod latency;
 pub mod marker;
+pub mod mime;
 pub mod op_wire;
 pub mod path;
 #[cfg(feature = "reactor")]

@@ -239,7 +239,10 @@ fn build_request(
     let body_bytes = if body.is_empty() {
         Vec::new()
     } else {
-        headers.push(("content-type".into(), "application/json".into()));
+        headers.push((
+            "content-type".into(),
+            utils::mime::ContentType::Json.as_str().into(),
+        ));
         serde_json::to_vec(&JsonRpcValue::Object(body))?
     };
     Ok(HttpRequest {

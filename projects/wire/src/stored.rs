@@ -60,7 +60,7 @@ fn remove_unknown_field(json: &mut ConfigJson, err: &PathError) -> bool {
 mod tests {
     use super::*;
 
-    #[derive::orca_struct(no_clone, default)]
+    #[orca_macros::object(no_clone, default)]
     #[orca(default, deny_unknown)]
     struct Settings {
         keep: Option<u32>,
@@ -68,7 +68,7 @@ mod tests {
         inner: Vec<Inner>,
     }
 
-    #[derive::orca_struct(no_clone, default)]
+    #[orca_macros::object(no_clone, default)]
     #[orca(default, deny_unknown)]
     struct Inner {
         name: String,

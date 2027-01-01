@@ -2,13 +2,12 @@ use std::collections::HashMap;
 use std::time::Duration;
 
 use anyhow::Result;
-use derive_tool::orca_tool;
 
-use system::policy_scope::{Scope, ScopeWrite, member_classes, trusted_by_name, writer_is_admin};
+use system::policy_scope::{Scope, member_classes, trusted_by_name, writer_is_admin};
 
 pub const CONFIG_NOUN: &str = "system.power";
 
-#[derive::orca_struct(omit_empty, args, eq)]
+#[orca::object(omit_empty, args, eq)]
 #[orca(default)]
 pub struct PowerConfig {
     #[arg(long)]
@@ -53,7 +52,7 @@ impl PowerConfig {
             .map_or(DEFAULT_WAKE_WAIT, Duration::from_secs)
     }
 
-    fn validate(&self) -> Result<()> {
+    pub fn validate(&self) -> Result<()> {
         if let Some(unknown) = self
             .wake_for()
             .iter()
@@ -110,7 +109,7 @@ fn merge_layers(layers: &[(String, PowerConfig)]) -> PowerConfig {
         })
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct ResolvedPolicy {
     pub config: PowerConfig,
     #[orca(description = "Scopes that contributed, broadest first.")]
@@ -137,47 +136,16 @@ pub fn resolve() -> Result<ResolvedPolicy> {
     })
 }
 
-#[derive::orca_struct(omit_empty, args, no_clone)]
-#[orca(default)]
-pub struct PowerConfigUpsertArgs {
-    #[arg(long)]
-    #[orca(
-        description = "`fleet`, `class:<name>` or `member:<id>`; the most specific scope wins. Defaults to this member."
-    )]
-    pub scope: Option<String>,
-    #[command(flatten)]
-    #[orca(flatten)]
-    pub config: PowerConfig,
-}
-
-#[derive::orca_struct(omit_empty, no_clone)]
-pub struct PowerConfigUpsertOutput {
-    pub scope: String,
-    pub config: PowerConfig,
-    pub warning: Option<String>,
-}
-
-#[orca_tool(
-    id = "6f284a52-d82f-70d2-aff3-f49d19dc9709",
-    domain = "system.power.config",
-    verb = "upsert",
-    role = "admin",
-    core_planned = true,
-    description = "Replace the power policy at one scope. Setting `sleepAfterIdleSecs` is the opt-in to automatic sleep: once the person at the machine and orca's own work have both been idle that long, the system tells the mesh it is going and suspends. `wakeFor` lets other members wake it for the named work and is announced with every sleep."
-)]
-fn system_power_config_upsert(
-    args: PowerConfigUpsertArgs,
+pub fn set(
+    id: &system::system_id::SystemId,
+    config: &PowerConfig,
     ctx: &contract::ToolCtx,
-) -> Result<PowerConfigUpsertOutput> {
-    let write = ScopeWrite::resolve(args.scope.as_deref())?;
-    args.config.validate()?;
-    let json = serde_json::to_string(&args.config)?;
+) -> Result<()> {
+    config.validate()?;
+    let write = system::policy_scope::ScopeWrite::resolve(Some(&format!("member:{id}")))?;
+    let json = serde_json::to_string(config)?;
     db::pool::with_pooled_or_open(|conn| write.store(conn, CONFIG_NOUN, &json, ctx))?;
-    Ok(PowerConfigUpsertOutput {
-        scope: write.scope.token(),
-        config: args.config,
-        warning: write.warning,
-    })
+    Ok(())
 }
 
 #[cfg(test)]

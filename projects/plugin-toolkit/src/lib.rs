@@ -42,9 +42,9 @@ pub mod secrets;
 pub mod serde_ext;
 #[cfg(all(feature = "tools", feature = "endpoints"))]
 pub mod serve;
-#[cfg(feature = "socketio")]
-pub mod socketio;
 pub mod stream;
+#[cfg(feature = "stream-client")]
+pub mod stream_client;
 pub mod time;
 pub mod tool_call;
 #[cfg(feature = "tools")]
@@ -63,12 +63,6 @@ pub mod mount_recover;
 
 pub mod path;
 
-pub use derive::orca_async;
-#[cfg(feature = "endpoints")]
-pub use derive_resource::endpoint_resource;
-#[cfg(feature = "tools")]
-pub use derive_tool::endpoint_tool;
-
 pub use ::anyhow;
 pub use ::async_trait;
 pub use ::clap;
@@ -79,17 +73,16 @@ pub use ::serde_json;
 pub use ::thiserror;
 #[cfg(feature = "jemalloc")]
 pub use ::tikv_jemallocator;
+pub use ::utils;
 pub use ::utils::json;
+
+#[doc(hidden)]
+pub use ::utils::clap_in_scope;
 
 #[cfg(feature = "tools")]
 pub use ::contract;
 #[cfg(feature = "db-incore")]
 pub use ::db;
-pub use ::derive;
-#[cfg(feature = "endpoints")]
-pub use ::derive_resource;
-#[cfg(feature = "tools")]
-pub use ::derive_tool;
 #[cfg(feature = "db-incore")]
 pub use ::rusqlite;
 #[cfg(feature = "tools")]
@@ -113,15 +106,17 @@ pub use ::regress;
 pub use delegated_http::{api_client, progenitor_client, reqwest};
 
 #[cfg(feature = "db-incore")]
-pub use ::macro_runtime::ReplicatedRegistration;
+pub use ::orca::ReplicatedRegistration;
 #[cfg(feature = "endpoints")]
-pub use ::macro_runtime::SchemaFragment;
+pub use ::orca::SchemaFragment;
 #[cfg(feature = "endpoints")]
-pub use ::macro_runtime::SharedEndpointProvider;
+pub use ::orca::SharedEndpointProvider;
 #[cfg(feature = "db-incore")]
-pub use ::macro_runtime::allow_peer_delete;
+pub use ::orca::SignedEntity;
 #[cfg(feature = "db-incore")]
-pub use ::macro_runtime::replicate_table;
+pub use ::orca::allow_peer_delete;
+#[cfg(feature = "db-incore")]
+pub use ::orca::replicate_table;
 pub use ::tracing;
 
 #[cfg(feature = "mcp")]

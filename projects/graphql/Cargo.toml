@@ -10,7 +10,7 @@ name = "graphql"
 path = "src/lib.rs"
 
 [dependencies]
-derive = { workspace = true }
+orca-macros = { workspace = true }
 serde_json = { workspace = true }
 thiserror = { workspace = true }
 utils = { workspace = true }

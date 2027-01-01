@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 
 use contract::plan::{ExecutionPlan, PlannedChange};
-use derive_tool::orca_tool;
 
 use container_runtime::{
     ContainerLogFile, ContainerState, EngineLogPolicySetArg, ListFilter, RuntimeAdapter,
@@ -11,17 +10,15 @@ use container_runtime::{
 use crate::autofs::PrivilegedOp;
 use crate::disk_guard::DiskGuardConfig;
 
-pub const AUDIT_TOOL: &str = "disk.logs.audit";
-pub const REPAIR_TOOL: &str = "disk.logs.repair";
 pub const RUNNER_TASK_PREFIX: &str = "GITEA-ACTIONS-TASK-";
 
-const MIB: u64 = 1024 * 1024;
+const MIB: u64 = utils::bytes::MIB;
 const GIB: u64 = 1024 * MIB;
 const HOUR_SECS: u64 = 3600;
 const DELETED_OPEN_MIN_BYTES: u64 = GIB;
 const VERBOSE_LEVELS: &[&str] = &["debug", "trace", "verbose", "all"];
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "A container log file a runtime adapter named, for the root survey to size."
 )]
@@ -30,13 +27,13 @@ pub struct ContainerLogRef {
     pub file: ContainerLogFile,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct AppLogPath {
     pub app: String,
     pub path: String,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 #[orca(default)]
 pub struct LogSurveyRequest {
     pub container_logs: Vec<ContainerLogRef>,
@@ -46,14 +43,14 @@ pub struct LogSurveyRequest {
     pub unrotated_min_bytes: u64,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct EngineSurvey {
     pub runtime: RuntimeKind,
     pub bounded: bool,
     pub detail: String,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct ContainerLog {
     pub runtime: RuntimeKind,
     pub id: String,
@@ -63,21 +60,21 @@ pub struct ContainerLog {
     pub bounded: bool,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct JournalSurvey {
     pub bytes: u64,
     #[orca(optional)]
     pub max_use: Option<String>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct SizedPath {
     pub label: String,
     pub path: String,
     pub bytes: u64,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct DeletedOpen {
     pub pid: u32,
     pub process: String,
@@ -87,14 +84,14 @@ pub struct DeletedOpen {
     pub bytes: u64,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct StaleCache {
     pub dir: String,
     pub bytes: u64,
     pub files: u64,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     default,
     description = "What the root-side survey saw on this host."
@@ -112,7 +109,7 @@ pub struct LogSurvey {
     pub recreatable: Vec<RuntimeKind>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     rename_all = "kebab-case",
     description = "One repair a plan pinned; executing re-checks it first."
@@ -274,7 +271,7 @@ fn parse_action(s: &str) -> Result<LogAction, String> {
     serde_json::from_str(s).map_err(|e| format!("invalid action JSON: {e}"))
 }
 
-#[derive::orca_struct(copy, eq, hash, ord, rename_all = "kebab-case")]
+#[orca::object(copy, eq, hash, ord, rename_all = "kebab-case")]
 pub enum LogFindingKind {
     EngineLogDefaultsMissing,
     ContainerLogLarge,
@@ -305,7 +302,7 @@ impl LogFindingKind {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "One log or disk-growth problem, its cause and the repairs that fix it."
 )]
@@ -331,10 +328,14 @@ impl LogFinding {
         let remedy = if self.actions.is_empty() {
             remedy
         } else {
-            remedy.action(contract::Remediation::Automatic {
-                tool: REPAIR_TOOL.into(),
-                args: serde_json::json!({ "actions": self.actions }).into(),
-            })
+            remedy.action(crate::disk_guard::repair(
+                "log_repair",
+                &self.cause,
+                crate::disk_guard::DiskCleanupArgs::default(),
+                DiskLogsRepairArgs {
+                    actions: self.actions.clone(),
+                },
+            ))
         };
         remedy.action(
             contract::ManualSteps::new(
@@ -344,13 +345,13 @@ impl LogFinding {
                 format!("Review {}", self.subject),
                 "Run the dry run, check each pinned repair, then apply the plan.",
             )
-            .command("orca disk logs repair --dry-run")
+            .command("orca systems repair create --id <this-id> --kind log-repair --dry-run")
             .verify("orca disk logs audit"),
         )
     }
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct LogAudit {
     pub host: String,
     pub findings: Vec<LogFinding>,
@@ -358,14 +359,14 @@ pub struct LogAudit {
     pub errors: Vec<String>,
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum LogRepairOutcome {
     Done,
     Skipped,
     Failed,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct LogRepairItem {
     pub action: LogAction,
     pub outcome: LogRepairOutcome,
@@ -373,7 +374,7 @@ pub struct LogRepairItem {
     pub detail: String,
 }
 
-#[derive::orca_struct(default)]
+#[orca::object(default)]
 pub struct LogRepairReport {
     pub items: Vec<LogRepairItem>,
     pub freed_bytes: u64,
@@ -1007,46 +1008,58 @@ pub fn is_measured_filesystem(fs: &str, read_only: bool) -> bool {
     !read_only && !matches!(fs, "composefs" | "squashfs" | "erofs" | "iso9660")
 }
 
-#[derive::orca_struct(args, copy)]
-pub struct DiskLogsAuditArgs {}
+pub const LOGS_AUDIT: &str = contract::diagnostics::audits::DISK_LOGS;
 
-#[orca_tool(
-    id = "01a2b640-afa9-7812-be61-402aec2b5a80",
-    domain = "disk.logs",
-    verb = "audit",
-    role = "admin",
-    description = "Report runaway logs and disk growth on this system: container logs over `containerLogMaxMb` or created without a size bound and engines with no bounded log default, both as each container runtime adapter reports them (`engine_log_policy`, `container_log_files`), journald with no SystemMaxUse or over its cap, `/var/log` files no logrotate rule covers, app logs plugins declare through the `app_logs` seam (size and verbose levels), processes holding deleted files open (the gap between df and du), and act_runner cache entries older than `actCacheMaxAgeHours`. Each finding names its cause and the pinned repairs `disk.logs.repair` would plan. Host reads run as root through `orca admin storage-apply`; nothing changes."
-)]
-async fn disk_logs_audit(
-    _args: DiskLogsAuditArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<LogAudit> {
-    let cfg = tokio::task::spawn_blocking(crate::disk_guard::load).await?;
-    Ok(audit(&cfg).await)
+fn log_findings() -> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>>
+{
+    Box::pin(async {
+        let cfg = tokio::task::spawn_blocking(crate::disk_guard::load).await?;
+        let found = audit(&cfg).await;
+        if let Some(e) = found.errors.first() {
+            anyhow::bail!("log survey failed: {e}");
+        }
+        Ok(found
+            .findings
+            .iter()
+            .map(|f| {
+                contract::diagnostics::finding(
+                    LOGS_AUDIT,
+                    format!("{}:{}", found.host, f.key()),
+                    contract::diagnostics::Severity::Warn,
+                    f.title.clone(),
+                    f.cause.clone(),
+                )
+            })
+            .collect())
+    })
 }
 
-#[derive::orca_struct(omit_empty, args, rename_all = "camelCase")]
-#[serde(default)]
+pub fn register_audit() {
+    contract::diagnostics::register_audit(LOGS_AUDIT, log_findings);
+}
+
+#[orca::object(omit_empty, args, rename_all = "camelCase")]
+#[orca(default)]
 pub struct DiskLogsRepairArgs {
     #[arg(long = "action", value_parser = parse_action)]
     #[orca(
-        description = "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `plan.apply` replays them."
+        description = "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `activities.patch` replays them."
     )]
     pub actions: Vec<LogAction>,
 }
 
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 #[orca(untagged)]
 pub enum DiskLogsRepairOutput {
     Plan(Box<ExecutionPlan>),
     Report(LogRepairReport),
 }
 
-fn plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
+pub fn repair_plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
     let host = system::host_identity::display_hostname();
     let inputs: contract::JsonAny = serde_json::to_value(args)?.into();
     let changes = args.actions.iter().map(LogAction::change).collect();
-    let plan = ExecutionPlan::generic(REPAIR_TOOL, inputs.clone());
+    let plan = ExecutionPlan::generic(crate::disk_guard::REPAIR_ACTION, inputs.clone());
     Ok(if args.actions.is_empty() {
         plan.detailed(format!("No log repairs needed on {host}"), changes)
             .refuse(host, "no runaway logs right now")
@@ -1057,36 +1070,6 @@ fn plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
         )
     }
     .replaying(inputs))
-}
-
-#[orca_tool(
-    id = "01a2b640-afaa-7b92-b438-400de492c954",
-    domain = "disk.logs",
-    verb = "repair",
-    role = "admin",
-    core_planned = false,
-    dry_run_aware = true,
-    description = "Plan, then apply, repairs for runaway logs on this system: set the engine's log default (`logMaxSizeMb` x `logMaxFiles`) and restart the engine through its runtime adapter, truncate oversized container logs in place without stopping the container, recreate containers through their runtime adapter so they take the bounded options, cap and vacuum journald, add logrotate coverage for unrotated `/var/log` files, lower a verbose app's log level through its `app_logs` provider, prune act_runner cache entries by age, and restart a runner holding deleted files open only while no `GITEA-ACTIONS-TASK-*` container runs. Without pinned actions the verb only plans; `plan.apply` replays exactly the pinned actions, and host repairs are re-checked as root."
-)]
-async fn disk_logs_repair(
-    args: DiskLogsRepairArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<DiskLogsRepairOutput> {
-    if args.actions.is_empty() {
-        let cfg = tokio::task::spawn_blocking(crate::disk_guard::load).await?;
-        let found = audit(&cfg).await;
-        if let Some(e) = found.errors.first() {
-            anyhow::bail!("log survey failed: {e}");
-        }
-        let actions = ordered(found.findings.into_iter().flat_map(|f| f.actions).collect());
-        return Ok(DiskLogsRepairOutput::Plan(Box::new(plan(
-            &DiskLogsRepairArgs { actions },
-        )?)));
-    }
-    if ctx.dry_run() {
-        return Ok(DiskLogsRepairOutput::Plan(Box::new(plan(&args)?)));
-    }
-    Ok(DiskLogsRepairOutput::Report(repair(args.actions).await))
 }
 
 #[cfg(test)]
@@ -1251,12 +1234,15 @@ mod tests {
         let args = DiskLogsRepairArgs {
             actions: vec![LogAction::VacuumJournal { max_use_mb: 1024 }],
         };
-        let p = plan(&args).unwrap();
+        let p = repair_plan(&args).unwrap();
         assert_eq!(p.changes.len(), 1);
         let replay: DiskLogsRepairArgs = serde_json::from_value(p.replay.unwrap().0).unwrap();
         assert_eq!(replay.actions, args.actions);
         assert_eq!(
-            plan(&DiskLogsRepairArgs::default()).unwrap().refusals.len(),
+            repair_plan(&DiskLogsRepairArgs::default())
+                .unwrap()
+                .refusals
+                .len(),
             1
         );
     }

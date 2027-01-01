@@ -1,7 +1,6 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 
 use anyhow::{Result, bail};
-use derive_tool::orca_tool;
 
 pub const TRUSTED_PROXIES_SETTING: &str = "web.trusted_proxies";
 
@@ -221,92 +220,6 @@ pub fn client_ip<'a>(
         }
     }
     proxied
-}
-
-#[derive::orca_struct(args, copy, verbatim, no_default)]
-pub struct TrustedProxiesDetailArgs {}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct TrustedProxiesUpdateArgs {
-    #[arg(long)]
-    #[orca(
-        description = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` is believed. Empty trusts no proxy."
-    )]
-    #[arg(
-        help = "Comma-separated proxy addresses or CIDR ranges whose `X-Forwarded-For` is believed. Empty trusts no proxy."
-    )]
-    pub value: String,
-    #[arg(long)]
-    #[orca(
-        default,
-        description = "Required when any entry lies outside private, loopback or link-local space. Recorded in the audit log."
-    )]
-    #[arg(
-        help = "Required when any entry lies outside private, loopback or link-local space. Recorded in the audit log."
-    )]
-    pub allow_public: bool,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct TrustedProxiesReport {
-    pub value: String,
-}
-
-fn normalized(value: &str) -> String {
-    value
-        .split(',')
-        .map(str::trim)
-        .filter(|e| !e.is_empty())
-        .collect::<Vec<_>>()
-        .join(",")
-}
-
-#[orca_tool(
-    id = "06801d8c-6b06-7594-8fa1-094c7e9d4d51",
-    domain = "auth.trusted_proxies",
-    verb = "detail",
-    role = "admin",
-    description = "Proxies whose `X-Forwarded-For` the web sign-in routes believe."
-)]
-fn auth_trusted_proxies_detail(
-    _args: TrustedProxiesDetailArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<TrustedProxiesReport> {
-    let conn = db::open_default()?;
-    Ok(TrustedProxiesReport {
-        value: db::settings::get(&conn, TRUSTED_PROXIES_SETTING)?.unwrap_or_default(),
-    })
-}
-
-#[orca_tool(
-    id = "03da32c6-1e61-7af4-bcf5-ac6ae16800d1",
-    domain = "auth.trusted_proxies",
-    verb = "update",
-    role = "admin",
-    risk = "high",
-    core_planned = true,
-    data_mutation = false,
-    description = "Replace the proxies whose `X-Forwarded-For` the web sign-in routes believe. Every entry must be an IP address or CIDR range no wider than /8 (IPv4) or /32 (IPv6), and public addresses need `allow_public`, or nothing is changed."
-)]
-fn auth_trusted_proxies_update(
-    TrustedProxiesUpdateArgs {
-        value,
-        allow_public,
-    }: TrustedProxiesUpdateArgs,
-    ctx: &contract::ToolCtx,
-) -> Result<TrustedProxiesReport> {
-    let parsed = TrustedProxies::parse(&value)?;
-    if parsed.covers_public_space() && !allow_public {
-        bail!("an entry covers public address space; pass allow_public to trust it");
-    }
-    let value = normalized(&value);
-    let conn = db::open_default()?;
-    let old = db::settings::get(&conn, TRUSTED_PROXIES_SETTING)?.unwrap_or_default();
-    db::settings::set(&conn, TRUSTED_PROXIES_SETTING, &value)?;
-    let caller = ctx.relay_caller().map(|c| c.username).unwrap_or_default();
-    tracing::info!(target: "audit", caller = %caller, old = %old, new = %value, allow_public, "trusted proxies update");
-    Ok(TrustedProxiesReport { value })
 }
 
 #[cfg(test)]

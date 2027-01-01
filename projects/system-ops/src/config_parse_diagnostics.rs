@@ -10,7 +10,7 @@ use system::config_parse_log::{self, ParseFailure};
 
 pub const PROVIDER_NAME: &str = "config-parse";
 
-const MAX_SCAN_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SCAN_BYTES: u64 = 2 * utils::bytes::MIB;
 
 fn logs_dir_under(home: &std::path::Path) -> std::path::PathBuf {
     home.join(APP_STATE_DIR).join(APP_LOGS_SUBDIR)

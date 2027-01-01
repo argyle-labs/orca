@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Where one app writes its own log files, and how verbose it runs."
 )]
@@ -28,7 +28,7 @@ pub struct AppLogSource {
     pub quiet_level: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One app's log source, tagged with the provider that declared it."
 )]
@@ -37,13 +37,13 @@ pub struct DeclaredAppLog {
     pub source: AppLogSource,
 }
 
-#[derive::orca_struct(eq, description = "Set one app's log level.")]
+#[orca_macros::object(eq, description = "Set one app's log level.")]
 pub struct AppLogLevelArgs {
     pub app: String,
     pub level: String,
 }
 
-#[derive::orca_struct(eq, description = "Result of setting an app's log level.")]
+#[orca_macros::object(eq, description = "Result of setting an app's log level.")]
 pub struct AppLogLevelOutcome {
     pub app: String,
     pub level: String,
@@ -51,9 +51,13 @@ pub struct AppLogLevelOutcome {
     pub message: String,
 }
 
-#[derive::orca_seam(domain = "app_logs", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    description = "Reads an app's own log lines at a level.",
+    domain = "app_logs",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait AppLogProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn sources(&self) -> BoxFuture<'_, Result<Vec<AppLogSource>>>;
@@ -113,8 +117,8 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        AppLogProviderOp::SOURCES => encode_reply(&provider.sources().await.map_err(op_failed)?),
-        AppLogProviderOp::SET_LEVEL => {
+        AppLogProviderSeam::SOURCES => encode_reply(&provider.sources().await.map_err(op_failed)?),
+        AppLogProviderSeam::SET_LEVEL => {
             let out = provider
                 .set_level(decode_args(op, args)?)
                 .await

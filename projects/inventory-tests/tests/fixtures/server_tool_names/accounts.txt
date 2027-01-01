@@ -1,0 +1,13 @@
+accounts.bulk_patch
+accounts.create
+accounts.delete
+accounts.get
+accounts.holders.create
+accounts.holders.list
+accounts.list
+accounts.patch
+accounts.recover.create
+accounts.rotate.create
+accounts.rotations.list
+accounts.unbind.create
+accounts.verify.create

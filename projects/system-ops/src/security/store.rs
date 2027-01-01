@@ -15,7 +15,7 @@ pub const DAY_MS: i64 = 86_400_000;
 pub const DEFAULT_RESOLVED_RETENTION_DAYS: i64 = 30;
 pub const DEFAULT_MAX_RESOLVED_PER_UNIT: usize = 500;
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct Finding {
     pub member_id: String,
     pub unit_id: Id,
@@ -32,7 +32,7 @@ pub struct Finding {
     pub reopen_count: u32,
 }
 
-#[derive::orca_struct(eq, default)]
+#[orca::object(eq, default)]
 pub struct MergeCounts {
     pub new: usize,
     pub updated: usize,
@@ -58,7 +58,7 @@ impl Default for Retention {
     }
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct ScannerOutcome {
     pub scanner: String,
     pub ok: bool,
@@ -68,7 +68,7 @@ pub struct ScannerOutcome {
     pub counts: MergeCounts,
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct ScanSummary {
     pub member_id: String,
     pub unit_id: Id,
@@ -116,7 +116,7 @@ pub struct ScanSource<'a> {
     pub scanner: &'a str,
 }
 
-#[derive::orca_struct(no_schema, default, verbatim, no_clone)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 pub struct FindingsStore {
     findings: Vec<Finding>,
 }
@@ -357,7 +357,68 @@ pub fn record(
         retention,
     );
     store.save(path)?;
+    alert(&store, &source);
     Ok(counts)
+}
+
+fn alert_key(f: &Finding) -> String {
+    format!(
+        "security:{}:{}:{}:{}",
+        f.unit_id,
+        f.scanner,
+        f.finding.id,
+        f.finding.package.as_deref().unwrap_or_default()
+    )
+}
+
+const fn alert_severity(s: Severity) -> notifications::dismissable::Severity {
+    match s {
+        Severity::Unknown | Severity::Low => notifications::dismissable::Severity::Info,
+        Severity::Medium => notifications::dismissable::Severity::Warn,
+        Severity::High => notifications::dismissable::Severity::Error,
+        Severity::Critical => notifications::dismissable::Severity::Critical,
+    }
+}
+
+fn alert(store: &FindingsStore, source: &ScanSource<'_>) {
+    for f in store
+        .findings()
+        .iter()
+        .filter(|f| f.unit_id == *source.unit_id && f.scanner == source.scanner)
+    {
+        let key = alert_key(f);
+        let outcome = if f.resolved_ms.is_some() {
+            notifications::dismissable::dismiss(&key).map(|_| ())
+        } else {
+            notifications::dismissable::raise(&notifications::dismissable::RaiseInput {
+                key,
+                source: format!("security:{}", f.scanner),
+                source_ref: None,
+                severity: alert_severity(f.finding.severity),
+                actionable: f.finding.fixed_version.is_some(),
+                fix: None,
+                title: f
+                    .finding
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| f.finding.id.clone()),
+                body: Some(format!(
+                    "{} on unit {}{}",
+                    f.finding.id,
+                    f.unit_id,
+                    f.finding
+                        .fixed_version
+                        .as_deref()
+                        .map_or_else(String::new, |v| format!("; fixed in {v}"))
+                )),
+                user_id: None,
+            })
+            .map(|_| ())
+        };
+        if let Err(e) = outcome {
+            tracing::warn!(error = %e, "raising a security finding as an alert failed");
+        }
+    }
 }
 
 pub async fn scan_into(

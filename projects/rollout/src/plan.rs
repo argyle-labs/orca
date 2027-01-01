@@ -8,7 +8,7 @@ use crate::policy::{
 };
 use crate::release::{Artifact, SignatureCheck, Verification, toolkit_compatible};
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -52,22 +52,9 @@ impl PlanState {
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Skipped | Self::Superseded)
     }
-
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Scheduled => "scheduled",
-            Self::Rolling => "rolling",
-            Self::Paused => "paused",
-            Self::Halted => "halted",
-            Self::Completed => "completed",
-            Self::Skipped => "skipped",
-            Self::Superseded => "superseded",
-        }
-    }
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca::object(copy, eq, rename_all = "snake_case")]
 pub enum RollTargetStatus {
     Pending,
     #[orca(description = "The update was sent; its health gate has not answered yet.")]
@@ -98,7 +85,7 @@ impl RollTargetStatus {
     }
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct PlanTarget {
     pub system_id: SystemId,
     pub host: String,
@@ -116,7 +103,7 @@ pub struct PlanTarget {
     pub updated_at: Option<utils::time::Timestamp>,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct PlanRing {
     pub name: String,
     #[orca(description = "Minutes this ring must stay healthy before the next ring starts.")]
@@ -140,7 +127,7 @@ impl PlanRing {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -165,7 +152,7 @@ pub enum PlanHold {
     Unsigned,
 }
 
-#[derive::orca_struct(eq)]
+#[orca::object(eq)]
 pub struct HeldSystem {
     pub system_id: SystemId,
     #[orca(optional)]
@@ -175,7 +162,7 @@ pub struct HeldSystem {
     pub detail: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "A recorded roll of one verified release to the systems that follow its channel, ring by ring."
 )]

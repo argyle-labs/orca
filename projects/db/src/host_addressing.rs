@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct HostAddressingRow {
     pub kind: String,
     pub value: String,

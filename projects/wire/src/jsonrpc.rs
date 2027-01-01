@@ -1,7 +1,7 @@
 use utils::json::JsonRpcValue;
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(omit_empty, no_schema, verbatim, eq)]
+#[orca(deny_unknown_fields)]
 pub struct Request {
     pub jsonrpc: String,
     pub id: JsonRpcValue,
@@ -24,8 +24,8 @@ impl Request {
     }
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(omit_empty, no_schema, verbatim, eq)]
+#[orca(deny_unknown_fields)]
 pub struct Notification {
     pub jsonrpc: String,
     pub method: String,
@@ -42,7 +42,7 @@ impl Notification {
     }
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
+#[orca_macros::object(omit_empty, no_schema, verbatim, eq)]
 pub struct ErrorObject {
     pub code: i64,
     pub message: String,
@@ -78,8 +78,8 @@ impl ErrorObject {
     }
 }
 
-#[derive::orca_struct(omit_empty, no_schema, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(omit_empty, no_schema, verbatim, eq)]
+#[orca(deny_unknown_fields)]
 pub struct RpcResponse {
     pub jsonrpc: String,
     pub id: JsonRpcValue,
@@ -114,8 +114,8 @@ impl RpcResponse {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
-#[serde(untagged)]
+#[orca_macros::object(no_schema, verbatim, eq)]
+#[orca(untagged)]
 pub enum Message {
     Response(RpcResponse),
     Notification(Notification),

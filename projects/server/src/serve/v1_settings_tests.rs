@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use utils::mime::ContentType;
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
@@ -17,7 +18,6 @@ use crate::mcp::{FederatedTools, RpcCaller, RpcContext, build_tool_ctx, handle_j
 
 struct Channels {
     ctx: ToolCtx,
-    config: Config,
     pool: ::mcp::client::McpPool,
 }
 
@@ -25,17 +25,18 @@ impl Channels {
     fn new() -> Self {
         ::model::ensure_crypto_provider();
         let config = Config::sandboxed();
-        let mut ctx = build_tool_ctx(Arc::new(config.clone()));
-        ctx.register_service(DaemonEndpoint::at("http://127.0.0.1:1"));
         let pool = ::mcp::client::McpPool::new_with_db(config.db_path.clone(), &config.env);
-        Self { ctx, config, pool }
+        let mut ctx = build_tool_ctx(Arc::new(config));
+        ctx.set_owner_cli(true);
+        ctx.register_service(DaemonEndpoint::at("http://127.0.0.1:1"));
+        Self { ctx, pool }
     }
 
     async fn rest(&self, method: &str, uri: &str, body: &str) -> (StatusCode, Vec<u8>) {
         let request = Request::builder()
             .method(method)
             .uri(uri)
-            .header("content-type", "application/json")
+            .header(axum::http::header::CONTENT_TYPE, ContentType::Json.as_str())
             .body(Body::from(body.to_owned()))
             .unwrap();
         let response = dispatch::v1::router(
@@ -64,7 +65,6 @@ impl Channels {
             &RpcContext {
                 tool_ctx: &self.ctx,
                 pool: &self.pool,
-                config: &self.config,
             },
             &mut FederatedTools::default(),
             RpcCaller {
@@ -241,7 +241,7 @@ fn the_spec_names_the_settings_schemas() {
     let ops = &spec.paths["/v1/settings"];
     let reply = serde_json::to_value(&ops["get"].responses["200"]).unwrap();
     assert_eq!(
-        reply["content"]["application/json"]["schema"]["$ref"],
+        reply["content"][ContentType::Json.as_str()]["schema"]["$ref"],
         "#/components/schemas/Settings"
     );
     let settings = serde_json::to_value(&spec.components.schemas["Settings"]).unwrap();
@@ -260,16 +260,28 @@ fn every_spec_field_is_recorded_in_the_since_baseline() {
         .keys()
         .filter(|path| !recorded.contains_key(*path))
         .collect();
-    let mut regenerated = recorded.clone();
-    regenerated.extend(fields.clone());
-    std::fs::write(
-        std::env::temp_dir().join("since.json"),
-        serde_json::to_string_pretty(&regenerated).unwrap_or_default() + "\n",
-    )
-    .expect("write the regenerated baseline");
+    let mut by_type: std::collections::BTreeMap<&str, tool_registry::resource::SinceBaseline> =
+        std::collections::BTreeMap::new();
+    for (path, since) in recorded.iter().chain(&fields) {
+        let owner = path.split('.').next().unwrap_or(path);
+        by_type
+            .entry(owner)
+            .or_default()
+            .entry(path.clone())
+            .or_insert_with(|| since.clone());
+    }
+    let out = std::env::temp_dir().join("since");
+    std::fs::create_dir_all(&out).expect("create the regenerated baseline dir");
+    for (owner, entries) in &by_type {
+        std::fs::write(
+            out.join(format!("{owner}.json")),
+            serde_json::to_string_pretty(entries).unwrap_or_default() + "\n",
+        )
+        .expect("write the regenerated baseline");
+    }
     assert!(
         missing.is_empty(),
-        "fields missing from projects/tool-registry/spec/since.json: {missing:?}; copy the regenerated baseline from since.json in the temp dir"
+        "fields missing from projects/tool-registry/spec/since/: {missing:?}; copy the regenerated files from since/ in the temp dir"
     );
 }
 
@@ -290,10 +302,10 @@ async fn every_routed_v1_operation_is_in_the_spec() {
         assert!(!declared.is_empty());
         for entry in declared {
             assert!(
-                served["paths"][entry.served_path()][entry.method.as_str()].is_object(),
+                served["paths"][entry.path][entry.method.as_str()].is_object(),
                 "{} {} is declared but missing from /v1/openapi.json",
                 entry.method.as_str(),
-                entry.served_path()
+                entry.path
             );
         }
         let routes: Vec<_> = rest_routes().collect();

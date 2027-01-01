@@ -27,7 +27,7 @@ const RENAMED_IMPORT = /\b(Serialize|Deserialize)\s+as\s+([A-Za-z_]\w*)/g;
 const DERIVE_LIST = /\bderive\s*\(([^()]*)\)/g;
 const TOKEN_MACRO = /\b(?:quote|quote_spanned|parse_quote)\s*!\s*[({[]/g;
 const CLOSER: Record<string, string> = { "(": ")", "{": "}", "[": "]" };
-const MACRO_IMPLEMENTATION = /^projects\/derive(?:-support|-resource|-tool)?\/src\/[^/]+\.rs$/;
+const MACRO_IMPLEMENTATION = /^projects\/orca-macros-impl\/src\/.+\.rs$/;
 
 function serdeAliases(code: string): Set<string> {
   const aliases = new Set(SERDE_TRAITS);

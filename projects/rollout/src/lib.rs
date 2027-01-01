@@ -2,7 +2,6 @@ pub mod fleet;
 pub mod machine;
 pub mod plan;
 pub mod policy;
-pub mod promote;
 pub mod release;
 pub mod roll;
 pub mod roster;

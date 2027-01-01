@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use contract::ToolCtx;
 use contract::backup::BackupRecord;
-use derive_tool::orca_tool;
 use plugin_toolkit::storage::ReplicationAudit;
 
 use super::provider::{self, BackupProvider};
@@ -13,7 +12,7 @@ use super::tools::{configured_target_refs, instances_of, open_targets};
 const MIN_COPIES: usize = 3;
 const MIN_MEDIA: usize = 2;
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct BackupSafetyArgs {
     #[arg(long)]
@@ -24,67 +23,7 @@ pub struct BackupSafetyArgs {
     pub instance: Option<String>,
 }
 
-#[derive::orca_struct(
-    omit_empty,
-    no_clone,
-    description = "One test restore `backup.verify` ran."
-)]
-pub struct BackupVerifyRow {
-    pub kind: String,
-    pub instance: String,
-    #[orca(description = "Target the backup was restored from (`<kind>/<name>`).")]
-    pub target: String,
-    pub verification: Option<BackupVerification>,
-    pub error: Option<String>,
-}
-
-#[derive::orca_struct(default, no_clone)]
-pub struct BackupVerifyOutput {
-    pub verified: Vec<BackupVerifyRow>,
-}
-
-#[orca_tool(
-    id = "01a2bb38-2d40-7d3c-8743-c87e8a5d417d",
-    domain = "backup",
-    verb = "verify",
-    role = "admin",
-    core_planned = false,
-    local_only = true,
-    description = "Test-restore the newest backup of every kind/instance on THIS host: copy its payload from each configured target into scratch, compare the copy's digest with the `payloadDigest` recorded at commit, record the result beside the backup and remove the scratch copy. Live state is never touched. Schedule it with a `schedule` row whose job is `backup.verify`; `backup.audit` reports the last result."
-)]
-async fn backup_verify(
-    args: BackupSafetyArgs,
-    ctx: &ToolCtx,
-) -> anyhow::Result<BackupVerifyOutput> {
-    let scratch_root = contract::config::state_dir()?.join("backup-scratch");
-    let stores = open_targets(&configured_target_refs(), ctx, true).await;
-    let mut verified = Vec::new();
-    for (kind, instance) in selected(&args).await {
-        for (r, store) in &stores {
-            let scratch = scratch_root.join(utils::id::new());
-            let (store, k, i) = (store.clone(), kind.clone(), instance.clone());
-            let result = utils::task::blocking(
-                || "backup verify".to_owned(),
-                move || store.verify_latest(&k, &i, &scratch),
-            )
-            .await?;
-            let (verification, error) = match result {
-                Ok(v) => (Some(v), None),
-                Err(e) => (None, Some(format!("{e:#}"))),
-            };
-            verified.push(BackupVerifyRow {
-                kind: kind.clone(),
-                instance: instance.clone(),
-                target: format!("{}/{}", r.kind, r.name),
-                verification,
-                error,
-            });
-        }
-    }
-    Ok(BackupVerifyOutput { verified })
-}
-
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -96,7 +35,7 @@ pub enum SafetyState {
     Gap,
 }
 
-#[derive::orca_struct(omit_empty, no_clone)]
+#[orca::object(omit_empty, no_clone)]
 pub struct SafetyCheck {
     pub state: SafetyState,
     pub detail: Option<String>,
@@ -133,7 +72,7 @@ impl SafetyCheck {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     no_clone,
     description = "Backup safety of one kind/instance across every target configured on this host."
 )]
@@ -145,12 +84,12 @@ pub struct BackupAuditEntry {
     #[orca(description = "A backup sits on a target marked shared storage.")]
     pub shared_storage: SafetyCheck,
     #[orca(
-        description = "The shared target lies under a mounted share whose replication relationship passes `storage.replication.audit`."
+        description = "The shared target lies under a mounted share whose replication relationship passes the replication audit."
     )]
     pub replicated: SafetyCheck,
     #[orca(description = "The newest backup recorded a payload digest at commit.")]
     pub checksum: SafetyCheck,
-    #[orca(description = "The newest `backup.verify` test restore of this kind/instance passed.")]
+    #[orca(description = "The newest test restore of this kind/instance passed.")]
     pub test_restore: SafetyCheck,
     #[orca(
         description = "3-2-1: at least 3 copies (the live data plus every verified holder of a backup)."
@@ -164,22 +103,12 @@ pub struct BackupAuditEntry {
     pub passed: bool,
 }
 
-#[derive::orca_struct(default, no_clone)]
-pub struct BackupAuditOutput {
-    pub entries: Vec<BackupAuditEntry>,
-}
+pub const SAFETY_AUDIT: &str = contract::diagnostics::audits::BACKUP_SAFETY;
 
-#[orca_tool(
-    id = "01a2bb38-2d43-7acc-814b-ab9447c33d53",
-    domain = "backup",
-    verb = "audit",
-    role = "admin",
-    core_planned = false,
-    data_mutation = false,
-    local_only = true,
-    description = "Audit backup safety for every kind/instance on THIS host: on shared storage, replication healthy (via `storage.replication.audit`), checksum recorded, last test restore passed, and 3-2-1 (3 copies, 2 storage members, 1 offsite). Offsite is reported as a `gap` until an offsite storage provider exists."
-)]
-async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<BackupAuditOutput> {
+async fn audit_entries(
+    args: &BackupSafetyArgs,
+    ctx: &ToolCtx,
+) -> anyhow::Result<Vec<BackupAuditEntry>> {
     let mut held = Vec::new();
     for (r, store) in open_targets(&configured_target_refs(), ctx, false).await {
         let replication =
@@ -198,7 +127,7 @@ async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<B
     }
     let held = Arc::new(held);
     let mut entries = Vec::new();
-    for (kind, instance) in selected(&args).await {
+    for (kind, instance) in selected(args).await {
         let held = Arc::clone(&held);
         entries.push(
             utils::task::blocking(
@@ -208,7 +137,47 @@ async fn backup_audit(args: BackupSafetyArgs, ctx: &ToolCtx) -> anyhow::Result<B
             .await?,
         );
     }
-    Ok(BackupAuditOutput { entries })
+    Ok(entries)
+}
+
+fn failures(entry: &BackupAuditEntry) -> Vec<String> {
+    [
+        ("shared storage", &entry.shared_storage),
+        ("replicated", &entry.replicated),
+        ("checksum", &entry.checksum),
+        ("test restore", &entry.test_restore),
+        ("copies", &entry.copies),
+        ("media", &entry.media),
+    ]
+    .iter()
+    .filter(|(_, c)| c.state == SafetyState::Fail)
+    .map(|(name, c)| format!("{name}: {}", c.detail.as_deref().unwrap_or_default()))
+    .collect()
+}
+
+fn safety_findings()
+-> utils::BoxFuture<'static, anyhow::Result<Vec<contract::diagnostics::Finding>>> {
+    Box::pin(async {
+        let ctx = contract::diagnostics::system_ctx()?;
+        let entries = audit_entries(&BackupSafetyArgs::default(), &ctx).await?;
+        Ok(entries
+            .iter()
+            .filter(|e| !e.passed)
+            .map(|e| {
+                contract::diagnostics::finding(
+                    SAFETY_AUDIT,
+                    format!("{}:{}", e.kind, e.instance),
+                    contract::diagnostics::Severity::Warn,
+                    format!("backups of {} {} are not safe", e.kind, e.instance),
+                    failures(e).join("; "),
+                )
+            })
+            .collect())
+    })
+}
+
+pub fn register_audit() {
+    contract::diagnostics::register_audit(SAFETY_AUDIT, safety_findings);
 }
 
 struct HeldTarget {
@@ -257,7 +226,7 @@ fn audit_entry(held: &[HeldTarget], kind: String, instance: String) -> BackupAud
             "the newest backup has no payload digest",
         ),
         test_restore: tested.map_or_else(
-            || SafetyCheck::fail("no test restore has run (`backup.verify`)"),
+            || SafetyCheck::fail("no test restore has run"),
             |v| {
                 SafetyCheck::when(
                     v.passed,
@@ -352,12 +321,12 @@ fn holders(copies: &[HeldCopy<'_>]) -> BTreeSet<String> {
 async fn selected(args: &BackupSafetyArgs) -> Vec<(String, String)> {
     let mut out = Vec::new();
     for p in provider::providers() {
-        if args.kind.as_deref().is_some_and(|k| k != p.kind()) {
+        if args.kind.as_deref().is_some_and(|k| k != p.name()) {
             continue;
         }
         for instance in instances_or_warn(&p).await {
             if args.instance.as_deref().is_none_or(|i| i == instance) {
-                out.push((p.kind().to_owned(), instance));
+                out.push((p.name().to_owned(), instance));
             }
         }
     }
@@ -366,7 +335,7 @@ async fn selected(args: &BackupSafetyArgs) -> Vec<(String, String)> {
 
 async fn instances_or_warn(p: &Arc<dyn BackupProvider>) -> Vec<String> {
     instances_of(p).await.unwrap_or_else(|e| {
-        tracing::warn!("[backup] {}: enumerate instances: {e:#}", p.kind());
+        tracing::warn!("[backup] {}: enumerate instances: {e:#}", p.name());
         Vec::new()
     })
 }

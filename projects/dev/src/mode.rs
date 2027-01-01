@@ -403,7 +403,7 @@ fn dev_sync(env: &DevEnv) -> Result<DevSyncResult> {
     })
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct DevOverlay {
     pub checkout: PathBuf,
     pub bin_dir: PathBuf,
@@ -412,7 +412,7 @@ pub struct DevOverlay {
     pub https_port: u16,
     pub mesh_port: u16,
     pub pid: u32,
-    #[serde(default)]
+    #[orca(default)]
     pub pgid: u32,
     pub started_at: utils::time::Timestamp,
 }
@@ -851,7 +851,7 @@ fn configured_build_target(
 }
 
 fn checkout_target_dir(cargo_bin: &Path, checkout: &Path) -> Result<PathBuf> {
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Metadata {
         target_directory: PathBuf,
     }

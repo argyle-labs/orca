@@ -1,5 +1,7 @@
 # The mesh
 
+Every systems operation is generated: see [`docs/api/`](api/) and [`docs/cli/`](cli/).
+
 The **mesh** is a small group of orca systems that trust each other because
 they are members. Members can ping each other, federate state, and share
 secrets; secure members also hold the mesh CA.
@@ -11,33 +13,32 @@ leave, and the security model.
 
 | You want to | Run |
 |---|---|
-| Start a brand-new mesh (one-time, on the "first" host) | `orca system join --action init` |
-| See what's on the network | `orca system list --discovery` |
-| See incoming pairing offers on this host | `orca system list --pending` |
-| Accept an offer | `orca system join --action accept <6-char-code>` |
-| List mesh members | `orca system list` |
-| Promote a member to secure (run on a secure member) | `orca system mesh tier update --action promote --id <system-id>` |
-| Verify a peer end-to-end | `orca system health --id <system-id>` |
-| Show cert expiry / rotation status | `orca system certs list` |
-| Rotate the mesh CA (with overlap) | `orca system mesh update --action recover [--overlap-days 14]` |
-| Leave the mesh (keep local data) | `orca system mesh delete --action leave` |
-| Leave + wipe stored secrets | `orca system mesh delete --action leave --wipe-secrets` |
-| Leave + factory-reset (everything but binary + bootstrap identity) | `orca system mesh delete --action leave --wipe-all` |
+| Start a brand-new mesh (one-time, on the "first" host) | `orca mesh init` |
+| See what's on the network | `orca mesh discover` |
+| See incoming pairing offers on this host | `orca mesh pending` |
+| Accept an offer | `orca systems accept create --id <this-id> --code <6-char-code>` |
+| List mesh members | `orca systems list` |
+| Promote a member to secure (run on a secure member) | `orca systems patch --id <system-id> --tier secure` |
+| Verify a peer end-to-end | `orca systems get --id <system-id>` |
+| Show this system's cert serial, expiry and next renewal | `orca systems get --id <system-id>` (`cert`) |
+| Set the mesh leaf lifetime (1–48 h) | `orca systems patch --id <secure-id> --leaf-lifetime-hours 12` |
+| Rotate the mesh CA (with overlap) | `orca systems rotate_ca create --id <secure-id> --reason <why> [--overlap-days 30]` |
+| Leave the mesh (keep local data) | `orca mesh leave` |
+| Leave + wipe stored secrets | `orca mesh leave --wipe-secrets` |
+| Leave + factory-reset (everything but binary + bootstrap identity) | `orca mesh leave --wipe-all` |
 
 A `<system-id>` is the system's UUID, never its hostname or address. Look one
-up in the `id` column of `orca system list`. To run a verb with no id argument,
-such as `orca system certs list`, on another system, address the call with the
-interim selector (`--peer <system-id>` on the CLI, `peer` in MCP arguments, the
-`X-Orca-Peer` header on REST) until verbs address systems by id themselves
-(orca#815).
+up in the `id` column of `orca systems list`. A verb with no id argument runs on
+the system that receives it.
 
 ## What the mesh is
 
 The mesh is one or more orca systems that have exchanged mesh-CA-signed client
 + server TLS certificates. Membership unlocks:
 
-* **mTLS peer-to-peer**: every mesh-internal call (e.g. `mesh/ping`,
-  federated tool calls) is mTLS-authenticated by the shared mesh CA.
+* **mTLS only**: every mesh-internal call (e.g. `mesh/ping`, federated tool
+  calls) is mTLS-authenticated by the shared mesh CA. There is no plaintext or
+  certless path.
 * **Membership is trust**: a peer is trusted when its leaf cert chains to the
   mesh CA, is unexpired, carries the CN pinned to that member, and the member
   has not departed or been forgotten. There are no per-peer trust levels.
@@ -50,63 +51,45 @@ mesh CA key. The first host is just the one that started the mesh.
 
 ## Joining the mesh
 
-The fast path is fully automatic on a shared LAN.
+1. **On the inviter**, `orca systems join_token create --id <inviter-id>`
+   issues a single-use token and opens the join window on the join listener
+   (mesh port + 1, SNI `mesh-bootstrap.orca.local`, no client cert).
+2. **On the joiner**, `orca systems create --addr <ip[:port]> --token <token>`
+   pulls its offer from that listener (`mesh/request-offer`). The offer
+   carries the mesh CA cert, the mesh id and the pairing code.
+3. The joiner accepts it (`mesh/join-confirm`, TLS pinned to the inviter's
+   bootstrap key), sends two CSRs (client + server) and installs the signed
+   certs. If the offer carries no code, finish with
+   `orca systems accept create --id <this-id> --code <code>`; `orca mesh pending`
+   shows the waiting offer.
 
-1. **Start orca on the joiner.** On first boot it generates a per-host
-   Ed25519 *bootstrap key* and begins advertising itself on mDNS
-   (`_orca._tcp.local.`) as `unclaimed`.
-2. **Any secure mesh member on the LAN sees the advertisement** and
-   automatically pushes a `mesh/offer` over the bootstrap channel (a
-   dedicated TLS SNI, `mesh-bootstrap.orca.local`, that doesn't require a
-   client cert). The offer carries the mesh CA cert, the mesh id, and the
-   hash of a 6-character pairing code. The inviter prints the code in its
-   daemon log so the user can read it on screen.
-3. **On the joiner, `orca system list --pending`** shows the offer.
-4. **`orca system join --action accept <code>`** dials the inviter (TLS pinned to the
-   inviter's bootstrap pubkey from the offer), sends two CSRs (client +
-   server) plus the raw code, and receives signed certs back. The joiner
-   installs the certs, records the inviter in `mesh` peer rows, and is now a
-   full mesh member.
+The joiner never listens and the inviter never dials it. `--addr` takes
+`host`, `ip`, `host:port`, `ip:port`, or `[ipv6]:port`; the default port is the
+orca plugin port (12002 on default installs).
 
 After this:
 
-* `orca system health --id <inviter-id>` should succeed both directions
-  (`orca system list` shows the inviter's `id`).
-* `orca system list` on both hosts shows the other.
+* `orca systems get --id <inviter-id>` succeeds in both directions.
+* `orca systems list` on both hosts shows the other.
 * The joiner is **insecure** until a secure member promotes it with
-  `orca system mesh tier update --action promote --id <joiner-id>`.
+  `orca systems patch --id <joiner-id> --tier secure`.
 
-### Manual fallback (no mDNS)
-
-mDNS is link-local. If the joiner is on a different subnet, blocked by a
-firewall, or you just want to be explicit:
-
-* On the joiner: `orca system join --action connect <ip[:port]>` — asks the addressed host
-  whether there's an offer for this joiner.
-* On the inviter: `orca system join --action offer <ip[:port]>` — pushes an offer to a
-  specific address.
-
-Both commands take `host`, `ip`, `host:port`, `ip:port`, or
-`[ipv6]:port` — the default port is the orca plugin port (12002 on
-default installs).
-
-> Cross-subnet *discovery* (gossiping offers across already-paired peers)
-> is on the roadmap. v1 supports cross-subnet pairing only via the manual
-> address path above.
+mDNS (opt-in, see [mDNS](#mdns)) only lists candidates in `orca mesh discover`;
+it never admits a peer.
 
 ## Secrets tiers (secure / insecure)
 
 ```
-orca system mesh tier update --action promote --id <system-id>   # on a secure member holding the mesh CA key
-orca system mesh tier update --action demote                     # demote this member
-orca system mesh update --action settings                        # current tier
+orca systems patch --id <system-id> --tier secure   # on a secure member holding the mesh CA key
+orca systems patch --id <this-id> --tier insecure                     # demote this member
+orca systems get --id <this-id>                        # current tier
 ```
 
 * **insecure** (default for every joiner): stores and resolves only its own
   secrets — names of the form `<plugin>.<...>` where `<plugin>` is installed
   on this member (e.g. `opnsense.main.api_key` on the member running the
   opnsense plugin). Any other name is refused, and it never serves secret
-  values (`secrets.reveals.create`) to mesh peers.
+  values (`POST /v1/secrets/{id}/reveals`) to mesh peers.
 * **secure**: may additionally hold other members' secrets and act as a
   secret source for peers.
 
@@ -159,7 +142,7 @@ role checks pass, so a refused token does not use up store space.
 | `mesh/push-ca-state` | mesh CA key | receiver id |
 | `mesh/replicate-push` | sender's pinned bootstrap key (active members only) | receiver id |
 | `mesh/replicate-export` | exporter's pinned bootstrap key | requester id + the requester's nonce |
-| `mesh/refresh-cert`, `mesh/refresh-cert-bootstrap` | requester's pinned bootstrap key | signer id |
+| `mesh/refresh-cert` | requester's pinned bootstrap key | signer id |
 | `mesh/exec` caller tokens | caller's pinned bootstrap key | target id; payload carries user, tool and args hash |
 
 A clock-based refusal carries the receiver's time (`[receiver_time=…]`). The
@@ -172,10 +155,10 @@ advertises support, or has sent a bound envelope, is marked in
 `mesh_peers.bound_envelopes`, and from then on its unbound envelopes are
 refused. Unbound envelopes from members that have never advertised support
 are accepted until a CA holder runs
-`orca system mesh update --action require_bound`. That switch is refused
+`orca systems require_bound create --id <this-id>`. That switch is refused
 while any active member has not yet advertised support. Once on, it is a
 CA-signed, replicated, one-way policy, and every unbound envelope is refused.
-Until then, `system.list` still emits `local_secure`/`peer_secure` = true on
+Until then, `GET /v1/systems` still emits `local_secure`/`peer_secure` = true on
 joined rows for daemons that predate membership-as-trust; once the switch is
 on, it stops.
 
@@ -190,11 +173,11 @@ replicated copy can never change or delete an existing row.
 - `promote` records a grant. A secure CA holder that the registry does not
   list yet (a founder, or a holder from before the registry) registers itself
   at startup.
-- `orca system mesh tier update --action demote --id <member>` (run on a CA
+- `orca systems patch --id <member> --tier insecure` (run on a CA
   holder) records a revocation. The member does not need to take part. As
   soon as a merge brings in its own revocation, it demotes itself and purges
   its CA key, with no restart needed.
-- `orca mesh ca rotate` and the CA key push after a promotion go only to
+- `POST /v1/systems/{id}/rotate_ca` and the CA key push after a promotion go only to
   members that hold a grant with no revocation under the same or a newer CA,
   and that also prove the claim right then. For a rotation, the member must
   sign a fresh nonce with the outgoing CA key. For a key push, it must have
@@ -210,32 +193,32 @@ replicated copy can never change or delete an existing row.
 If the mesh refuses a member (for example, it lost its bootstrap key, or a
 binding change shut it out):
 
-1. On a CA holder, run `orca system mesh delete --action forget --id <member>`.
-2. On the same holder, run `orca system mesh update --action join_token`.
+1. Run `orca systems forget create --id <member>`.
+2. On the same holder, run `orca systems join_token create --id <holder-id>`.
 3. On the locked-out member, run
-   `orca system mesh update --action rejoin --addr <holder> --token <token>`.
+   `orca systems rejoin create --id <this-id> --addr <holder> --token <token>`.
 
 `rejoin` is local-only. It checks the token, drops this member's local mesh
 membership, and joins again through the holder. Joining clears the forget
 tombstone.
 
-`system.mesh.tier.update` (`promote`, `demote`) is super-admin,
+`PATCH /v1/systems/{id}` with `tier` is super-admin,
 sensitive and local-only: it needs a verified second factor (the owner's local
 CLI is exempt), an admin is refused, and a remote peer can never drive it over
 `mesh/exec`. The target of a `promote` receives its grant through
-`system.mesh.update --action settings --secure true`, which is an admin,
+`systems/{id}/grant`, which is an admin,
 remote-callable verb. A grant's issue time tolerates 30 s of clock skew, and a member
 refuses any grant consumed within one grant lifetime (10 min) of its last
 demotion.
 
 A `mesh/exec` caller token acts with the lower of the named user's role and
 the token's role. Every role-gated tool is a custody tool unless it is marked
-`remote_admin = true` in `#[orca_tool]` or in its plugin manifest entry. A
+`remote_admin = true` in `#[orca::tool]` or in its plugin manifest entry. A
 custody call is refused unless the signing peer proves it holds the mesh CA key
 by signing the token nonce with it. A host relaying a mesh call onward forwards
 the verified caller and never attaches its own proof. A schedule saved over the
-mesh without a proof never runs a custody job, and `schedule.create` refuses to
-run one for a mesh caller without a proof.
+mesh without a proof never runs a custody job, and creating a schedule refuses
+to run one for a mesh caller without a proof.
 
 A demotion or the post-startup
 CA-key purge counts another member as a CA holder only when it signs a fresh
@@ -243,16 +226,16 @@ nonce with the mesh CA key; a bare "has key" reply is not enough. A grant must
 be relayed by the secure member that issued it. Rotating the mesh CA
 invalidates every grant still in flight, since grants are verified against the
 current CA cert; re-run `promote` after a rotation.
-`orca system join --action init` makes the first host secure.
+`orca mesh init` makes the first host secure.
 
 ## Leaving the mesh
 
 Three flavors, in increasing destructiveness:
 
 ```
-orca system mesh delete --action leave                  # notify peers, drop mesh PKI + mesh tables
-orca system mesh delete --action leave --wipe-secrets   # above + TRUNCATE secrets
-orca system mesh delete --action leave --wipe-all       # above + plugin_data, oauth_tokens,
+orca mesh leave                  # notify peers, drop mesh PKI + mesh tables
+orca mesh leave --wipe-secrets   # above + TRUNCATE secrets
+orca mesh leave --wipe-all       # above + plugin_data, oauth_tokens,
                                 # plugin_credentials, profile_credentials
 ```
 
@@ -274,23 +257,6 @@ flow — the bootstrap identity is preserved, so a returning host appears
 to peers as the *same* identity (their `mesh` peer rows row will exist as
 `departed`, re-pairing clears the marker).
 
-> **On names.** The mesh used to be called a "pod". That concept is gone —
-> from the CLI, the crates, the wire frames (`mesh/ping`, `mesh/offer`, …), the
-> TLS SNI values (`mesh.orca.local`), and the tables. Two transition
-> affordances remain, both with a deletion trigger: the listener still ANSWERS
-> to the old SNI, and every mesh cert is issued carrying both DNS names, so a
-> system still on a pre-rename build can reach one that has upgraded. A daemon
-> whose cert predates the rename reissues it on its first rotation tick, so the
-> fleet converges without operator action. Once every system has started on a
-> build carrying this change, `LEGACY_SERVER_SAN` / `LEGACY_BOOTSTRAP_SAN` and
-> the dual-SAN issuance can go.
->
-> **Rolling this release:** the wire frame names and the signed caller token
-> changed together, so a new controller cannot drive a pre-rename system, and
-> vice versa. Roll every system in one pass. A system that is powered off
-> during the roll (dev-11) stays on the old names until it is brought up and
-> rolled.
-
 ## Security model
 
 ### Identities
@@ -298,9 +264,9 @@ to peers as the *same* identity (their `mesh` peer rows row will exist as
 | Identity | Algorithm | Lifetime | Purpose |
 |---|---|---|---|
 | Bootstrap key | Ed25519 | host-lifetime | Pre-mesh identity; backs `mesh-bootstrap.orca.local` TLS cert and signs offer/confirm envelopes |
-| Mesh CA | Ed25519, **1y** validity | per-rotation (manual) | Signs all mesh member certs |
-| Peer client cert | Ed25519, **30d** validity | auto-rotated daily when <7d remaining | Authenticates outbound mTLS dials |
-| Peer server cert | Ed25519, **30d** validity | auto-rotated daily when <7d remaining | Authenticates inbound `mesh.orca.local` SNI |
+| Mesh CA | Ed25519, **1y** validity | rotated with overlap | Signs all mesh member certs |
+| Peer client cert | Ed25519, **12h** default (1–48h) | renewed at half-life by a CA holder | Authenticates outbound mTLS dials |
+| Peer server cert | Ed25519, **12h** default (1–48h) | renewed at half-life by a CA holder | Authenticates inbound `mesh.orca.local` SNI |
 
 All certs are Ed25519 — modern, fast, constant-time, side-channel-resistant
 by construction. SHA-512 is built into the signature; SHA-256 is used for
@@ -355,22 +321,13 @@ fingerprints and pairing-code hashes.
 The joiner has no CA when it accepts its first offer. Trust is anchored
 on:
 
-1. **mDNS-advertised bootstrap pubkey fingerprint.** The inviter
-   publishes its bootstrap-key fingerprint as a TXT record. The joiner
-   pins the inviter's bootstrap-TLS cert to that fp when dialing back
-   for `mesh/join-confirm`.
-2. **Signed offer envelopes.** The offer payload itself is Ed25519-signed
-   by the inviter's bootstrap key. The joiner verifies the signature
-   matches the same fp before recording the offer.
-3. **The pairing code.** The 6-char code is the human-verification
-   anchor: same code visible on both screens means the user has the
-   right two hosts. The code is single-use (one accept consumes the
-   pending offer) and short-lived (10 minute default TTL).
-
-Compromise of any single one of these is not enough on its own:
-* Spoofed mDNS without the bootstrap private key → cert pin fails.
-* Forged offer without the bootstrap private key → signature check fails.
-* Correct cert + signature but wrong code → server refuses to sign CSRs.
+1. **The join token.** Single-use and short-lived (10 minute default TTL);
+   the inviter serves `mesh/request-offer` only to a valid token.
+2. **The inviter's bootstrap key.** The offer is Ed25519-signed by it, and
+   the joiner pins the inviter's bootstrap TLS cert to that fingerprint for
+   `mesh/join-confirm`.
+3. **The pairing code.** Single-use (one accept consumes the pending offer);
+   without it the inviter refuses to sign CSRs.
 
 ### Caller identity on `mesh/exec`
 
@@ -387,72 +344,134 @@ Only an admin can run them across the mesh.
 Both leaf certs (peer client/server) and the mesh CA rotate. The mechanisms
 are different.
 
-### Leaf certs (auto, seamless)
+### Leaf certs
 
-Peer certs are issued for **30 days**. A daily scheduler checks every cert
-on disk; if any has less than **7 days** remaining, it's reissued:
+Leaves live 12 hours by default; `PATCH /v1/systems/{id}` `leaf_lifetime_hours` sets the
+mesh-wide lifetime (1–48), a CA-signed `mesh_policy` row. `GET /v1/systems/{id}`
+reports the answering system's `cert` (`serial`, `notAfter`, `nextRenewalAt`). Every node checks its
+leaves each minute and renews at half its lifetime, minus up to 10% jitter,
+over mTLS with the still-valid leaf (`mesh/refresh-cert`) to another CA holder.
+A node never signs its own renewal, except a sole secure member, which raises
+`mesh.single_ca_holder` until a second member is promoted. A failed renewal
+backs off from 1 to 30 minutes and raises `mesh.cert_renewal` in the last
+quarter of the lifetime.
 
-* **Secure peers** (`has_mesh_ca_key`): self-sign locally. No network.
-* **Non-secure peers**: dial any member with the CA key,
-  call `mesh/refresh-cert` with fresh CSRs, install the returned certs.
+Revocation is instant: kicking, forgetting or demoting a member records a
+revocation by subject and serial that replicates and is installed into every
+verifier, so the next handshake is refused without waiting for expiry.
 
-The TLS resolver caches the loaded cert+key and reloads it when a file's
-mtime or size changes, so rotation is seamless and an unauthenticated
-ClientHello costs a `stat`, not a key parse — `atomic_write_pem` does a
-tmp-write + `rename(2)`, which
-means readers see either the old file or the new file but never a
-half-written one. In-flight connections finish on whatever cert they
-started with; new connections pick up the fresh cert immediately. **Zero
-connections dropped.**
+The TLS resolver reloads a renewed cert when its file changes
+(`atomic_write_pem` writes and renames), so renewals drop no connections. Every
+issued cert is backdated 5 minutes for clock skew.
 
-5-minute `not_before` backdate on every issued cert absorbs reasonable
-clock skew across the mesh.
+### Re-enrolment
 
-### Mesh CA (manual, with overlap)
+A node offline longer than its leaf lifetime rejoins on its own, with backoff.
+Over the join listener it calls `mesh/re-enroll` for a one-time nonce from a CA
+holder, then sends CSRs in an envelope signed by its pinned identity key (the
+bootstrap key the roster pins as `pubkey_fp`) and bound to that nonce. The
+holder issues a fresh leaf only when the key matches the pin, the system is
+active and not revoked since its current join, and it was last seen within the
+max-offline window (`PATCH /v1/systems/{id}` `max_offline_days`, default 90, 1–365).
+Past that, the node needs a fresh join token and `POST /v1/systems/{id}/rejoin`; a token
+rejoin clears an earlier kick. Six re-enrolments for one key within an hour
+raise `mesh.re_enroll_spike:<id>`.
+
+`POST /v1/systems/{id}/rotate_identity` (`orca systems rotate_identity create --id <this-id>
+--reason <why>`; super-admin, step-up, second factor, audited)
+replaces the identity key; members re-pin it and the old key is dropped once a
+CA holder has re-pinned.
+
+### Mesh CA rotation (with overlap)
 
 ```
-orca system mesh update --action recover [--overlap-days 14]
+orca systems rotate_ca create --id <secure-id> --reason <why> [--overlap-days 30]
 ```
 
-This is a more deliberate operation. It:
+`POST /v1/systems/{id}/rotate_ca` is super-admin only, `step_up` and `second_factor`, and
+audited with its `reason`. It:
 
 1. Slides the current CA into the **previous** slot
    (`mesh/ca.previous.{cert,key}.pem`).
 2. Generates a fresh CA and writes it to the **current** slot.
-3. Re-issues this host's own peer certs under the new CA immediately.
-4. Replicates both slots + the overlap deadline to every secure member via
-   a signed `mesh/push-ca-state`.
+3. Replicates both slots and the overlap deadline (1–90 days, default 30) to
+   every secure member via a signed `mesh/push-ca-state`.
+4. Renews this host's leaves under the new CA through a peer CA holder.
 
-During the overlap window, both CAs are in every peer's trust store — old
-peer certs (signed by what's now `previous`) and new peer certs (signed
-by `current`) all validate. Peer leaf certs auto-refresh under the new CA
-on their normal rotation schedule. When the deadline expires, the daemon
-drops the previous slot from disk and trust automatically (see
-`mesh_self.ca_previous_expires_at`).
+During the overlap both CAs are trusted, so leaves from either verify; leaves
+move to the new CA at their next renewal. When the deadline passes, the daemon
+drops the previous slot (`mesh_self.ca_previous_expires_at`).
 
-### What you can verify
-
-```
-orca system certs list
-```
-
-Shows days-remaining for the CA, mesh server, mesh client, and bootstrap
-TLS certs, with rotation status (ok / due / EXPIRED). Run on every host
-in the mesh after a rotation event to confirm everyone caught up.
+The mesh CA also rotates itself once it has 65 days or less left, with a 30-day
+overlap. One CA-key holder does it: the one whose machine id sorts lowest among
+the holders. It is skipped while a previous CA is still in its overlap.
 
 ## Internals
 
 ### Surfaces
 
-- `mesh-bootstrap.orca.local` serves the pre-join methods. TLS is
-  unauthenticated; every request is a signed envelope verified at the
-  application layer. `mesh/offer` (inviter to joiner) stores a pending offer;
-  `mesh/join-confirm` (joiner to inviter) carries the raw code and CSRs and
-  returns signed certs.
-- `mesh.orca.local` requires a mesh-CA-signed client cert for every method.
+- **Mesh port** (`mesh.orca.local`, the configured mesh port). mTLS is
+  mandatory: a peer without a mesh-CA-signed client cert fails the
+  handshake. A node without a mesh CA has no mesh port.
+- **Join listener** (`mesh-bootstrap.orca.local`, mesh port + 1). Always bound
+  to the mesh-facing routes, with its own per-source and global rate limit.
+  Roster sources may always call `mesh/re-enroll`, so a member offline longer
+  than its leaf rejoins on its own. The join exchange (`mesh/ca-attest`,
+  `mesh/request-offer`, `mesh/join-confirm`) is served only while a join token
+  or an outbound offer is outstanding, authenticated by the one-time token and
+  the pinned inviter fingerprint; with no window open, a non-roster source is
+  dropped before TLS. The joiner pulls its offer from this listener; the
+  inviter never dials the joiner.
+- **Federation invite listener** (mesh port + 2). Open only while a
+  `meshes/{id}/invite` window is outstanding, pinned to the invite's expected
+  remote CA fingerprint; it takes only the first handshake and closes on redeem
+  or expiry. Linked meshes then use the mesh port.
 - `mesh/exec` dispatches in-process through the shared `ToolCtx` the daemon
   installs at startup. There is no loopback HTTP hop and no token
   impersonation; authorization is the caller's role, not the relaying peer's.
+
+### Wire
+
+Every mesh connection carries JSON-RPC `Request`, `Response` and
+`Notification` messages through `wire::mesh_frame`. ALPN picks the codec:
+`orca-mesh/cbor1` selects binary, and `orca-mesh/json` or no ALPN selects
+JSON, so an N peer and an N+1 peer still talk.
+
+A binary frame is a 4-byte big-endian length, a 1-byte tag (`1` request,
+`2` response, `3` notification), a 1-byte version (`1`), then a CBOR payload.
+The reader refuses a frame before allocating if its length is above the
+global 16 MiB cap or its tag's cap: request 8 MiB, response 16 MiB,
+notification 1 MiB. Decoding is strict. Unknown tags, unknown versions,
+trailing bytes and nesting deeper than 64 levels are refused.
+
+A JSON frame is a length-prefixed JSON body under the same caps and depth
+limit. It lives in `wire::mesh_frame::json` and is deleted in N+2.
+
+### Binding and admission
+
+- The mesh port binds only to the routes marked mesh-facing by route id
+  (`PATCH /v1/systems/{id}` `mesh_routes`, ids such as `lan_v4:10.0.20.5` from
+  `transport.dialable_routes`), and rebinds when routes change. Unmarked, it
+  binds every dialable LAN and tailnet route and raises the
+  `mesh-transport/mesh-routes-unnarrowed` finding suggesting the mesh VLAN or
+  tailnet. With no mesh-facing route it binds nothing, never `0.0.0.0`, and
+  raises `mesh-transport/no-mesh-route` with its remediation.
+- Every accepted TCP connection is checked against `admission::admitted_peers()`
+  (roster addresses plus linked meshes' routes) and dropped before TLS when the
+  source is not in it. At most four handshakes per source run at once, each
+  bounded to 10 s.
+- Sources from a linked mesh get a federation acceptor that trusts only the
+  CA fingerprints `federation::admitted_peers()` admits; they may send only
+  `mesh/federation` frames.
+- The reconcile loop keeps a firewall in step with the roster: an allow and a
+  deny rule through every registered `rules` provider (the router), and the
+  `inet orca_mesh` nftables table through the root helper
+  `orca admin mesh-firewall-apply`, which takes a `MeshFirewallIntent`. The
+  router rules rely on providers applying the allow before the deny; the
+  OPNsense order is verified during its plugin cutover.
+- `GET /v1/systems/{id}` on the answering system carries `transport`: listener state,
+  bound routes, whether the join listener is open, the admitted-peer count,
+  firewall sync state, the mDNS setting and the mesh route kinds.
 
 ### Dial targets
 
@@ -468,31 +487,17 @@ the peer's known addresses. Callers try the returned list in order:
 
 ### mDNS
 
-Service type `_orca._tcp.local.`, TXT version `txtvers=2`. Every key is
-public; no secret is advertised.
+mDNS is off by default; turn it on per system with `PATCH /v1/systems/{id}` `mdns`
+(applies on restart). Service type `_orca._tcp.local.`, instance and host
+name `orca-<first 8 of pubkey_fp>`. The TXT carries only:
 
 | Key | Value |
 | --- | --- |
-| `txtvers` | `2` |
-| `peer_id` | the full `machine_id` UUID, never the OS hostname |
-| `state` | `unjoined`, or `mesh:<mesh_id>` for a member |
-| `mesh_id` | the mesh's UUIDv7 (members only) |
-| `mesh_fp` | SHA-256 (hex) of the mesh CA certificate (members only) |
-| `mesh_name` | the `mesh.name` setting, when set (members only) |
-| `api` | the preferred reachable URL (first entry of the endpoint list) |
-| `endpoints` | comma-separated URLs, in preference order, cut to fit one TXT value |
-| `discovery` | `/api/discovery`, where the full endpoint list is served |
-| `ui` | the web UI URL, when the UI is enabled |
-| `signin` | `/signin` |
-| `api_version` | `1` |
-| `tls_fp` | SHA-256 (hex) of the HTTPS certificate's SubjectPublicKeyInfo, for pinning |
-| `can_invite` | `1` when this host holds the CA key and is secure |
 | `pubkey_fp` | first 16 bytes of the bootstrap key's SHA-256, hex |
-| `port` | the mesh port |
+| `mesh_id` | the mesh's UUIDv7 (members only) |
 
 Readers accept both `unjoined` and the older `unclaimed`. Discovery rows only
-resolve targets for an operator-pushed `orca mesh offer`; discovery never
-admits a peer.
+resolve candidates for an operator; discovery never admits a peer.
 
 ### Mesh identity
 
@@ -504,7 +509,7 @@ adverts with the same `mesh_id` but different `mesh_fp` are different meshes.
 * A CA-key holder with no valid id derives one from the mesh CA (UUIDv7 from
   the CA's issue time, random bits from the CA fingerprint) and stores it.
   Inviters never send a placeholder.
-* Every `system.list` answer carries the answering member's `mesh` identity.
+* Every `systems/{id}/roster` answer carries the answering member's `mesh` identity.
   Roster sync runs every minute over mTLS; a member whose stored id is missing
   or not a UUID adopts the id from a peer whose `mesh_fp` equals its own. It
   adopts `mesh_name` the same way when it has none. After adoption the mDNS
@@ -545,7 +550,7 @@ public_fqdn = "orca.example.net"
 
 `name` becomes `mesh_name` (it wins over the local `mesh.name` setting).
 `public_fqdn` is recorded as this host's `public_fqdn` route (source
-`fleet_config`), so `system.list` shows it, and it leads
+`fleet_config`), so `GET /v1/systems` shows it, and it leads
 the endpoint list. Unknown keys are refused.
 
 ### `GET /api/discovery`
@@ -603,7 +608,7 @@ addresses; `api` there is the first non-tailnet endpoint.
 
 ### Neighbours
 
-`orca system mesh neighbour list` (REST `system.mesh.neighbour.list`, MCP the
+`orca workloads list --member false` (REST `/v1/workloads`, MCP the
 same tool) lists the orca instances this host sees over mDNS that are not in
 its mesh:
 
@@ -632,7 +637,7 @@ queries about itself; consumers fetch on demand and cache in memory with a
 short per-datum TTL. Nothing is persisted, and the cache is trimmed as peers
 retire. A host writes only its own `host_status` rows.
 
-Roster sync pulls `system.list` membership from every known peer each tick and
+Roster sync pulls `systems/{id}/roster` membership from every known peer each tick and
 merges joined entries into `mesh_peers`. It needs no CA signing: every paired
 host already holds the CA cert, so any two members can mTLS-dial once they know
 each other's addresses. It never re-pairs, signs certs, or replicates secrets.
@@ -647,31 +652,16 @@ work ends; concurrent work for one member shares one wake.
 
 ## Troubleshooting
 
-**`system list --pending` is empty even though I started the daemon.**
-Verify the daemon log says `[mesh] mDNS responder + discoverer up` and
-`[mesh] auto-offer scheduler armed`. If mDNS is blocked on your LAN
-(some "guest" VLANs do this), use `orca system join --action offer <joiner-addr>` from a
-secure peer.
+**`systems create --token` cannot reach the inviter.**
+The inviter's join exchange is open only while a token is outstanding, on its
+mesh-facing routes at the mesh port + 1. Check the inviter's `transport` on
+`GET /v1/systems/{id}` for `join_open` and `bound_routes`, and issue a fresh token if the
+old one expired (default TTL 10 minutes).
 
-**`system join --action accept <code>` says "no pending offer matches".**
-* Code typo? Codes are case-sensitive and use Crockford-style
-  base32 (no I/L/O/U).
-* Code expired? Default TTL is 10 minutes; rerun the discovery cycle
-  by toggling state with `system list --discovery`. (A new offer will be pushed on
-  the next scheduler tick.)
-* Inviter restarted? A daemon restart drops in-memory offer state but
-  not DB rows; check `system list --pending` is still showing the offer.
-
-**pairing succeeds but `system health --id <id>` fails.**
+**Pairing succeeds but `systems get --id <id>` fails.**
 Almost always a clock skew issue — the certs have `not_before` set to
 the inviter's wall time. NTP should keep this aligned. Confirm with
 `date -u` on both hosts.
 
 **Wrong port?**
-mDNS TXT carries the actual port the peer is listening on; commands
-that take `<addr>` accept `host:port` so you can override the default.
-
-**Different subnets?**
-Use `system join --action offer <ip[:port]>` from the inviter side. Cross-subnet
-auto-discovery is on the roadmap (will gossip offers between
-already-paired peers).
+`--addr` accepts `host:port` to override the default.

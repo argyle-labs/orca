@@ -4,7 +4,7 @@ pub(crate) fn i64_to_f64(n: i64) -> f64 {
     n.to_f64().unwrap_or_default()
 }
 
-#[derive::orca_struct(copy, eq, verbatim)]
+#[orca_macros::object(copy, eq, verbatim)]
 pub struct NumberRange {
     pub from: i64,
     pub to: i64,
@@ -23,7 +23,7 @@ impl NumberRange {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, verbatim, partial_eq)]
+#[orca_macros::object(no_schema, copy, verbatim, partial_eq)]
 pub enum SeqNumber {
     Whole(NumberRange),
     Fraction(f64),
@@ -36,27 +36,27 @@ impl SeqNumber {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, default, verbatim)]
 pub struct SeriesSize {
     pub entries: usize,
     pub expected: Option<usize>,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, default, verbatim)]
 pub enum Fractional {
     #[default]
     Ignore,
     Truncate,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, default, verbatim)]
 pub enum GapStart {
     #[default]
     Lowest,
     FromOneWithin(i64),
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
 pub struct SparsePolicy {
     pub slack: u64,
     pub small_series: usize,
@@ -75,7 +75,7 @@ impl Default for SparsePolicy {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
+#[orca_macros::object(no_schema, copy, eq, default, verbatim)]
 pub struct GapPolicy {
     pub min_entries: usize,
     pub below: Option<i64>,
@@ -85,7 +85,7 @@ pub struct GapPolicy {
     pub max_ranges: Option<usize>,
 }
 
-#[derive::orca_struct(eq, default, verbatim)]
+#[orca_macros::object(eq, default, verbatim)]
 pub struct SequenceGaps {
     pub missing: Vec<NumberRange>,
     pub missing_count: usize,

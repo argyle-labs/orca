@@ -1,0 +1,6 @@
+{
+  "PowerConfig.modelPorts": "0.2.28",
+  "PowerConfig.sleepAfterIdleSecs": "0.2.28",
+  "PowerConfig.wakeFor": "0.2.28",
+  "PowerConfig.wakeWaitSecs": "0.2.28"
+}

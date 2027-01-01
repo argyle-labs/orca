@@ -39,7 +39,12 @@ impl IsolatedEnv {
     pub(crate) fn scoped_router(&self, dev: bool) -> anyhow::Result<Router> {
         let db_path = self.db_path.clone();
         let router = db::with_thread_db_path(&self.db_path, || {
-            orca::serve::build_router_with(dev, &self.db_path, self.config(), &self.specs_dir())
+            orca_server::serve::build_router_with(
+                dev,
+                &self.db_path,
+                self.config(),
+                &self.specs_dir(),
+            )
         })?;
         Ok(router.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
@@ -159,7 +164,10 @@ pub(crate) async fn oneshot_with_headers(
         builder = builder.header(*name, value.clone());
     }
     if request.json_body.is_some() {
-        builder = builder.header(axum::http::header::CONTENT_TYPE, "application/json");
+        builder = builder.header(
+            axum::http::header::CONTENT_TYPE,
+            utils::mime::ContentType::Json.as_str(),
+        );
     }
     let mut req = builder.body(request.json_body.map_or_else(Body::empty, Body::from))?;
     req.extensions_mut().insert(ConnectInfo(peer));

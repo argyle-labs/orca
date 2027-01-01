@@ -8,16 +8,15 @@ static GLOBAL: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 use contract::config::{Config, DevMode, EntryPoint, OrcaEnv};
 use dev::dev_serve as dev_serve_cmd;
 use dev::mode as dev_mode;
-use orca::mcp;
-use orca::serve;
-use orca::serve::openapi::orca_spec_json;
+use orca_server::mcp;
+use orca_server::serve;
 use system_lifecycle::hook::{self as hook_cmd, HookAction};
 
 #[derive(Parser)]
 #[command(
     name = "orca",
     about = "Manage a fleet of machines from one CLI, REST API and MCP server",
-    after_help = "Fleet and plugin verbs run as `orca <domain> <verb>`; plugin domains appear once the plugin is loaded (`orca plugin list`).",
+    after_help = "Every /v1 resource is a command: `orca <resource> <verb>`, printed with `--output table|json`.",
     version = env!("ORCA_VERSION"),
     arg_required_else_help = true
 )]
@@ -70,7 +69,7 @@ enum Command {
 
     #[command(
         about = "Serve a locally built linux binary so fleet members can hot-reload it.",
-        long_about = "Serve a locally built linux binary so fleet members can hot-reload it.\n\nRun this on the dev machine after `cargo build --release --target x86_64-unknown-linux-gnu`. On each peer: `orca system update --dev-source http://<dev-ip>:12009` The daemon auto-polls and restarts when a new build lands."
+        long_about = "Serve a locally built linux binary so fleet members can hot-reload it.\n\nRun this on the dev machine after `cargo build --release --target x86_64-unknown-linux-gnu`. A peer whose dev source is `http://<dev-ip>:12009` polls it and restarts when a new build lands."
     )]
     DevServe {
         #[arg(long, value_name = "PATH")]
@@ -90,17 +89,37 @@ enum Command {
     },
 
     #[command(
-        about = "Handlers invoked by Claude Code hooks (session-start, bash-guard, pii-scan, …)"
+        about = "Handlers invoked by agent host hooks (session-start, bash-guard, pii-scan, …)"
     )]
     Hook {
         #[command(subcommand)]
         action: HookAction,
     },
 
+    #[command(
+        about = "Install orca on this host: binary, PKI, agent hosts and the daemon supervisor"
+    )]
+    Install(system_lifecycle::commands::SystemInstallArgs),
+
+    #[command(about = "Uninstall orca from this host, or reap stale orca processes")]
+    Uninstall(system_lifecycle::commands::SystemDeleteArgs),
+
     #[command(about = "Print orca's OpenAPI 3 spec to stdout as raw JSON, with no envelope")]
     Openapi {
         #[command(subcommand)]
         action: OpenapiAction,
+    },
+
+    #[command(about = "Schema migrations generated from the declared tables")]
+    Db {
+        #[command(subcommand)]
+        action: DbAction,
+    },
+
+    #[command(about = "Generate the REST, MCP, CLI and seam references")]
+    Docs {
+        #[command(subcommand)]
+        action: DocsAction,
     },
 
     #[command(
@@ -181,25 +200,8 @@ enum MeshAction {
     },
     #[command(about = "Issue a single-use, short-lived join token for one joiner")]
     Token,
-    #[command(
-        about = "Manually push an offer to a known address (inviter side, when mDNS doesn't see the joiner)"
-    )]
-    Offer { addr: String },
-    #[command(
-        about = "One-shot inviter flow: push an offer to `addr`, print the pairing code, and block until the joiner accepts (or the offer expires). Wraps `orca mesh offer` + the wait the operator would otherwise do manually."
-    )]
-    Pair { addr: String },
     #[command(about = "List known peers")]
     List,
-    #[command(about = "Show days-remaining + rotation status for every cert on this host")]
-    CertStatus,
-    #[command(
-        about = "Rotate the mesh CA. Both old (`previous`) and new (`current`) CAs are trusted during the overlap window; existing peer certs stay valid until they auto-rotate or the overlap expires."
-    )]
-    CaRotate {
-        #[arg(long, default_value_t = 14)]
-        overlap_days: i64,
-    },
     #[command(
         about = "Leave the mesh. Notifies peers, wipes mesh PKI + mesh tables. Use `--wipe-secrets` to also truncate the secrets table; `--wipe-all` for a near-fresh-install state (also wipes plugin_data, oauth tokens, profile credentials). Bootstrap identity (host pubkey) is preserved."
     )]
@@ -212,15 +214,47 @@ enum MeshAction {
 }
 
 #[derive(Subcommand)]
+enum DbAction {
+    #[command(
+        about = "Diff the declared tables against schema.lock, write the up and down migration, and update the lock. Run from the repo root."
+    )]
+    Migrate {
+        #[arg(
+            long,
+            required_unless_present = "check",
+            help = "The migration's snake_case name"
+        )]
+        name: Option<String>,
+        #[arg(
+            long,
+            help = "Write nothing; fail when the declarations and schema.lock disagree"
+        )]
+        check: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum OpenapiAction {
     #[command(about = "Print the live OpenAPI 3 JSON spec to stdout (no envelope, no server boot)")]
-    Emit {
+    Emit,
+}
+
+#[derive(Subcommand)]
+enum DocsAction {
+    #[command(about = "Write docs/api, docs/mcp, docs/cli and docs/seams from the registrations")]
+    Generate {
         #[arg(
-            long = "plugin-manifest",
-            value_name = "PATH",
-            help = "Plugin tool manifest (the JSON array a plugin prints under ORCA_PLUGIN_DUMP_MANIFEST=1) whose tools to include; repeatable"
+            long,
+            default_value = "openapi.json",
+            help = "The OpenAPI 3.1 JSON spec the REST reference renders"
         )]
-        plugin_manifests: Vec<std::path::PathBuf>,
+        spec: std::path::PathBuf,
+        #[arg(
+            long,
+            default_value = "docs",
+            help = "The directory that holds the four reference trees"
+        )]
+        out: std::path::PathBuf,
     },
 }
 
@@ -262,6 +296,10 @@ enum AdminAction {
         about = "Move orca's `orca.service` system unit onto `orca-daemon.service` as root. Takes no input; invoked by the daemon via `sudo -n` at startup. Never exposed over REST/MCP/peer."
     )]
     UnitMigrate,
+    #[command(
+        about = "Apply the mesh-port firewall as root: reads a JSON `MeshFirewallIntent` (mesh port, listen addresses, admitted peers) from stdin, capped in size, and replaces the `inet orca_mesh` nftables table so only admitted peers reach the mesh port. Invoked by the daemon via `sudo -n`; never exposed over REST/MCP/peer."
+    )]
+    MeshFirewallApply,
     #[command(
         about = "Generic privileged seam for plugins: reads `{plugin, op, payload}` JSON from stdin, resolves `plugin` only in the installed-plugin dir, checks its binary (owned by the invoking user) against the sha256 in the root-owned trust store written by `admin plugin-trust`, and runs it as root as `<plugin> --privileged-op` with `{op, payload}` on stdin, a clean env, its own process group and a timeout. Relays the plugin's JSON reply and exit status. Invoked via `sudo -n`; never exposed over REST/MCP/peer."
     )]
@@ -383,6 +421,22 @@ fn prompt(text: &str) -> Result<()> {
     Ok(())
 }
 
+fn cmd_db_migrate(name: Option<&str>, check: bool) -> Result<()> {
+    let root = std::env::current_dir()?;
+    if check {
+        return db::schema::check(&root);
+    }
+    let name = name.ok_or_else(|| anyhow::anyhow!("give the migration a `--name`"))?;
+    match db::schema::migrate(&root, name)? {
+        Some(stem) => say(format_args!(
+            "wrote {}.{{up,down}}.sql and schema.lock",
+            stem.display()
+        ))?,
+        None => say("no schema change; schema.lock is current")?,
+    }
+    Ok(())
+}
+
 fn main() -> Result<std::process::ExitCode> {
     tls::ensure_crypto_provider();
     utils::capabilities::clear_inherited_ambient();
@@ -419,24 +473,8 @@ fn log_tee_path() -> Option<String> {
     daemon_log_path()
 }
 
-const BUILTIN_COMMANDS: &[&str] = &[
-    "mcp-serve",
-    "serve",
-    "daemon",
-    "dev",
-    "dev-serve",
-    "mesh",
-    "openapi",
-    "admin",
-    "hook",
-    "help",
-];
-
 fn names_static_op(rest_args: &[String]) -> bool {
-    let Some(first) = rest_args.first() else {
-        return false;
-    };
-    let names_domain = (1..=rest_args.len()).any(|depth| {
+    (1..=rest_args.len()).any(|depth| {
         let Some(domain_words) = rest_args.get(..depth) else {
             return false;
         };
@@ -447,27 +485,13 @@ fn names_static_op(rest_args: &[String]) -> bool {
             o.domain == dom
                 && (is_domain_help || verb_opt.is_none() || verb_opt.is_some_and(|v| o.verb == v))
         })
-    });
-    names_domain || dispatch::cli::alias_target(first).is_some()
-}
-
-async fn names_registered_op(rest_args: &[String], env: &OrcaEnv) -> bool {
-    if names_static_op(rest_args) {
-        return true;
-    }
-    let Some(first) = rest_args.first() else {
-        return false;
-    };
-    !first.starts_with('-')
-        && !BUILTIN_COMMANDS.contains(&first.as_str())
-        && dispatch::cli::is_dynamic_domain(first, &dispatch::cli::DaemonEndpoint::from_env(env))
-            .await
+    })
 }
 
 async fn route_registered_op(env: &OrcaEnv, dev_mode: DevMode) -> Option<Result<()>> {
     let argv: Vec<String> = std::env::args().collect();
     let rest_args = argv.get(1..).filter(|rest| !rest.is_empty())?;
-    if !names_registered_op(rest_args, env).await {
+    if !names_static_op(rest_args) {
         return None;
     }
     Some(run_registered_op(rest_args.to_vec(), env.clone(), dev_mode).await)
@@ -496,7 +520,6 @@ async fn run() -> Result<()> {
     } else {
         DevMode::Off
     };
-    dispatch::install_dev_mode(dev_mode);
     utils::privileged::ensure_shippable()?;
     let tee = log_tee_path();
     plugin_toolkit::logging::init(&plugin_toolkit::logging::LogInit {
@@ -507,9 +530,19 @@ async fn run() -> Result<()> {
         tee_keep: None,
     })?;
 
-    orca::daemon_client::HttpDaemonClient::install();
+    orca_server::daemon_client::HttpDaemonClient::install();
     dispatch::init()?;
     system::init()?;
+
+    if let Ok(Cli {
+        command:
+            Some(Command::Db {
+                action: DbAction::Migrate { name, check },
+            }),
+    }) = Cli::try_parse()
+    {
+        return cmd_db_migrate(name.as_deref(), check);
+    }
 
     if let Some(result) = route_registered_op(&env, dev_mode).await {
         return result;
@@ -529,8 +562,11 @@ async fn run() -> Result<()> {
     if let Err(e) = bootstrap_default_profile(&config) {
         tracing::warn!("profile bootstrap failed: {e}");
     }
+    run_command(cli.command, config).await
+}
 
-    match cli.command {
+async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -> Result<()> {
+    match command {
         Some(Command::McpServe) => {
             serve::install_panic_hook();
             mcp::serve(&config).await
@@ -553,9 +589,19 @@ async fn run() -> Result<()> {
             dev_serve_cmd::cmd_dev_serve(binary.as_deref(), port).await
         }
         Some(Command::Mesh { action }) => cmd_mesh(action, &config.env).await,
+        Some(Command::Install(install)) => run_local(config, |ctx| {
+            system_lifecycle::commands::system_create(install, ctx)
+        }),
+        Some(Command::Uninstall(uninstall)) => run_local(config, |ctx| {
+            system_lifecycle::commands::system_delete(uninstall, ctx)
+        }),
+        Some(Command::Db { .. }) => anyhow::bail!("`orca db` runs before startup"),
         Some(Command::Openapi {
-            action: OpenapiAction::Emit { plugin_manifests },
-        }) => cmd_openapi_emit(&plugin_manifests),
+            action: OpenapiAction::Emit,
+        }) => cmd_openapi_emit(),
+        Some(Command::Docs {
+            action: DocsAction::Generate { spec, out },
+        }) => cmd_docs_generate(&spec, &out),
         None => anyhow::bail!("no command given; run `orca --help`"),
     }
 }
@@ -579,14 +625,10 @@ async fn cmd_mesh(action: MeshAction, env: &OrcaEnv) -> Result<()> {
             say(&out.token)?;
             say_err(format_args!(
                 "  single-use; expires at {} — on the joiner run `orca mesh join <this-host> --token -` and paste it",
-                out.expires_at
+                out.expires_at.to_rfc3339()
             ))
         }
-        MeshAction::Offer { addr } => mesh::cli::cmd_mesh_offer(&addr).await,
-        MeshAction::Pair { addr } => mesh::cli::cmd_mesh_pair(&addr).await,
         MeshAction::List => mesh::cli::cmd_mesh_list(),
-        MeshAction::CertStatus => mesh::cli::cmd_mesh_cert_status(),
-        MeshAction::CaRotate { overlap_days } => mesh::cli::cmd_mesh_ca_rotate(overlap_days).await,
         MeshAction::Leave {
             wipe_secrets,
             wipe_all,
@@ -624,79 +666,57 @@ fn cmd_mesh_init() -> Result<()> {
     say("  tier: secure (may hold other members' secrets)")?;
     say(
         "  next: start the daemon, then admit a host with `orca mesh token` here + \
-         `orca mesh join <this-host> --token <token>` on the joiner, or \
-         `orca mesh offer <addr>` here + `orca mesh accept <code>` there.",
+         `orca mesh join <this-host> --token <token>` on the joiner.",
     )
 }
 
-fn cmd_openapi_emit(plugin_manifests: &[std::path::PathBuf]) -> Result<()> {
-    let mut spec = orca_spec_json();
-    inject_plugin_manifests(&mut spec, plugin_manifests)?;
-    if let Some(info) = spec.get_mut("info").and_then(|info| info.as_object_mut()) {
-        info.insert("version".to_owned(), mesh::discovery::API_VERSION.into());
-    }
-    spec.sort_all_objects();
-    say(serde_json::to_string_pretty(&spec)?)
+fn cli_command() -> clap::Command {
+    let mut command = dispatch::cli::build_root(<Cli as clap::CommandFactory>::command());
+    command.build();
+    command
 }
 
-#[expect(
-    clippy::disallowed_types,
-    reason = "plugin manifests are spliced into the dynamic OpenAPI document"
-)]
-fn inject_plugin_manifests(
-    spec: &mut serde_json::Value,
-    paths: &[std::path::PathBuf],
-) -> Result<()> {
-    let mut tools: Vec<serde_json::Value> = Vec::new();
-    for path in paths {
-        for tool in read_plugin_manifest(path)? {
-            tools.push(serde_json::to_value(tool)?);
-        }
-    }
-    let conflicts = dispatch::openapi::inject_plugin_tool_paths(spec, &tools);
-    if !conflicts.is_empty() {
-        anyhow::bail!("plugin manifests conflict: {}", conflicts.join("; "));
-    }
-    dispatch::openapi::replace_boolean_schemas(spec);
-    Ok(())
+fn mcp_tools() -> Result<Vec<api_docs::mcp::DocTool>> {
+    dispatch::mcp_definitions()
+        .into_iter()
+        .map(|definition| {
+            let mut definition: api_docs::mcp::McpDefinition = serde_json::from_value(definition)?;
+            let source = definition.name.clone();
+            if tool_registry::resource::is_resource_tool(&source) {
+                definition.name = tool_registry::resource::mcp_name(&source);
+            }
+            let operation_id = tool_registry::resource::mcp_name(&source);
+            Ok(api_docs::mcp::DocTool::new(
+                definition,
+                source,
+                operation_id,
+            ))
+        })
+        .collect()
 }
 
-fn read_plugin_manifest(path: &std::path::Path) -> Result<Vec<plugin_toolkit::abi::ToolDef>> {
-    let text = std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-    let tools: Vec<plugin_toolkit::abi::ToolDef> = serde_json::from_str(&text)
-        .with_context(|| format!("parse plugin manifest {}", path.display()))?;
-    if tools.is_empty() {
-        anyhow::bail!("plugin manifest {} declares no tools", path.display());
-    }
-    for tool in &tools {
-        validate_manifest_tool(tool)
-            .with_context(|| format!("plugin manifest {}", path.display()))?;
-    }
-    Ok(tools)
+fn docs_tree(api_spec: &str) -> Result<api_docs::DocTree> {
+    let live_spec = api_docs::parse_spec(&serve::openapi::committed_spec()?)?;
+    let mcp_tools = mcp_tools()?;
+    let seams = contract::seam::seam_docs()
+        .map(api_docs::seams::Seam::from_doc)
+        .collect::<Result<Vec<_>>>()?;
+    api_docs::render_tree(&api_docs::Sources {
+        api_spec,
+        live_spec: &live_spec,
+        mcp_tools: &mcp_tools,
+        cli: &cli_command(),
+        seams: &seams,
+    })
 }
 
-fn validate_manifest_tool(tool: &plugin_toolkit::abi::ToolDef) -> Result<()> {
-    let name = &tool.name;
-    let valid_segment = |seg: &str| {
-        !seg.is_empty()
-            && seg
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-    };
-    if !name.split('.').all(valid_segment) {
-        anyhow::bail!(
-            "invalid tool name {name:?}: expected dot-separated segments of [A-Za-z0-9_-]"
-        );
-    }
-    for (side, schema) in [
-        ("input", &tool.input_schema),
-        ("output", &tool.output_schema),
-    ] {
-        if schema.as_object().is_none() {
-            anyhow::bail!("tool {name}: {side}_schema must be a JSON object");
-        }
-    }
-    Ok(())
+fn cmd_docs_generate(spec: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    let text = std::fs::read_to_string(spec).with_context(|| format!("read {}", spec.display()))?;
+    api_docs::write_tree(out, &docs_tree(&text)?)
+}
+
+fn cmd_openapi_emit() -> Result<()> {
+    say(serve::openapi::committed_spec()?)
 }
 
 fn stamp_system_id_and_reconcile_config(config: &Config) {
@@ -723,9 +743,22 @@ fn bootstrap_default_profile(config: &Config) -> Result<()> {
     Ok(())
 }
 
+fn run_local<O: serde::Serialize>(
+    config: std::sync::Arc<Config>,
+    run: impl FnOnce(&contract::ToolCtx) -> O,
+) -> Result<()> {
+    let mut ctx = mcp::build_local_tool_ctx(config);
+    ctx.set_owner_cli(true);
+    let out = serde_json::to_value(run(&ctx))?;
+    Ok(dispatch::cli::print(
+        &out,
+        dispatch::cli::OutputFormat::Json,
+    )?)
+}
+
 fn unknown_command(name: &str) -> anyhow::Error {
     anyhow::anyhow!(
-        "unknown command '{name}'. Plugin verbs run as `orca <domain> <verb>` once the plugin is loaded on the daemon; `orca plugin list` shows loaded plugins and `orca --help` lists commands."
+        "unknown command '{name}'. Resources run as `orca <resource> <verb>`; `orca --help` lists commands."
     )
 }
 
@@ -922,32 +955,8 @@ async fn cmd_dev(port: u16, config: &Config) -> Result<()> {
     result
 }
 
-fn command_tree(
-    unit_ops: Vec<dispatch::unit_surface::UnitOp>,
-    plugin_ops: Vec<dispatch::cli::PluginVerbOp>,
-) -> (clap::Command, Vec<String>, Vec<String>) {
-    use dispatch::cli as op_cli;
-
-    let root = op_cli::build_root(clap::Command::new("orca"));
-    let (mut root, unit_routes) = dispatch::unit_surface::register_unit_commands(root, unit_ops);
-    for cmd in [
-        dispatch::diagnostics_surface::diagnostics_cli_command(),
-        dispatch::ups_surface::ups_cli_command(),
-        dispatch::tunnel_surface::tunnel_cli_command(),
-        dispatch::vpn_surface::vpn_cli_command(),
-    ] {
-        if root.find_subcommand(cmd.get_name()).is_none() {
-            root = root.subcommand(cmd);
-        }
-    }
-    let mut plugin_domains = Vec::new();
-    for cmd in op_cli::plugin_verb_cli_commands_from(plugin_ops) {
-        if root.find_subcommand(cmd.get_name()).is_none() {
-            plugin_domains.push(cmd.get_name().to_owned());
-            root = root.subcommand(cmd);
-        }
-    }
-    (root, unit_routes, plugin_domains)
+fn command_tree() -> clap::Command {
+    dispatch::cli::build_root(clap::Command::new("orca"))
 }
 
 fn parse_op(
@@ -965,64 +974,13 @@ fn parse_op(
 }
 
 async fn dispatch_op(argv: Vec<String>, config: std::sync::Arc<Config>) -> Result<()> {
-    use dispatch::cli as op_cli;
-    use std::sync::Arc;
-
-    let daemon = op_cli::DaemonEndpoint::from_env(&config.env);
-    let plugin_ops = op_cli::fetch_plugin_verb_ops(&daemon).await;
-    let plugin_input_schemas: std::collections::HashMap<_, _> = plugin_ops
-        .iter()
-        .map(|op| {
-            (
-                format!("{}.{}", op.domain, op.verb),
-                op.input_schema.clone(),
-            )
-        })
-        .collect();
-    let unit_ops = op_cli::fetch_unit_ops(&daemon).await;
-    let unit_input_schemas: std::collections::HashMap<_, _> = unit_ops
-        .iter()
-        .map(|op| (op.name.clone(), op.input_schema.clone()))
-        .collect();
-    let (tree, unit_routes, plugin_domains) = command_tree(unit_ops, plugin_ops);
-    let matches = parse_op(tree, &argv)?.unwrap_or_else(|e| e.exit());
+    let matches = parse_op(command_tree(), &argv)?.unwrap_or_else(|e| e.exit());
 
     contract::swr::set_first_fill_budget(contract::fanout::SYSTEM_DEADLINE);
     let mut ctx = mcp::build_local_tool_ctx(config);
     ctx.set_owner_cli(true);
-    let ctx = Arc::new(ctx);
 
-    if let Some(r) = op_cli::dispatch_unit(
-        &matches,
-        Arc::clone(&ctx),
-        &unit_routes,
-        &unit_input_schemas,
-    )
-    .await
-    {
-        return r;
-    }
-    if let Some(r) = op_cli::dispatch_diagnostics(&matches, Arc::clone(&ctx)).await {
-        return r;
-    }
-    if let Some(r) = op_cli::dispatch_ups(&matches, Arc::clone(&ctx)).await {
-        return r;
-    }
-    if let Some(r) = op_cli::dispatch_tunnel(&matches, Arc::clone(&ctx)).await {
-        return r;
-    }
-    if let Some(r) = op_cli::dispatch_plugin_verb(
-        &matches,
-        Arc::clone(&ctx),
-        &plugin_domains,
-        &plugin_input_schemas,
-    )
-    .await
-    {
-        return r;
-    }
-
-    op_cli::try_dispatch(&matches, ctx)
+    dispatch::cli::try_dispatch(&matches, std::sync::Arc::new(ctx))
         .await
         .unwrap_or_else(|| Err(unknown_command(argv.first().map_or("", String::as_str))))
 }
@@ -1074,6 +1032,7 @@ async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
             | AdminAction::LxcDevPassthrough
             | AdminAction::CronApply
             | AdminAction::UnitMigrate
+            | AdminAction::MeshFirewallApply
             | AdminAction::PluginApply
             | AdminAction::PluginTrustSigned
     );
@@ -1088,6 +1047,7 @@ async fn run_admin_action(action: AdminAction, config: &Config) -> Result<()> {
         AdminAction::LxcDevPassthrough => cmd_admin_lxc_dev_passthrough().await,
         AdminAction::CronApply => cmd_admin_cron_apply(config.env.sudo_uid).await,
         AdminAction::UnitMigrate => system_lifecycle::daemon::admin_unit_migrate(),
+        AdminAction::MeshFirewallApply => cmd_admin_mesh_firewall_apply().await,
         AdminAction::PluginApply => cmd_admin_plugin_apply(config).await,
         AdminAction::PluginTrust { name, unsigned } => {
             cmd_admin_plugin_trust(&name, unsigned, config)
@@ -1115,6 +1075,9 @@ const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time:
             Some(("plugin-trust-signed", p::ROOT_PLUGIN_TRUST_TIMEOUT))
         }
         AdminAction::UnitMigrate => Some(("unit-migrate", p::ROOT_UNIT_MIGRATE_TIMEOUT)),
+        AdminAction::MeshFirewallApply => {
+            Some(("mesh-firewall-apply", p::ROOT_MESH_FIREWALL_APPLY_TIMEOUT))
+        }
         AdminAction::ResetPassword { .. }
         | AdminAction::LxcExec
         | AdminAction::CronApply
@@ -1247,6 +1210,38 @@ async fn cmd_admin_lxc_dev_passthrough() -> Result<()> {
     Ok(())
 }
 
+async fn cmd_admin_mesh_firewall_apply() -> Result<()> {
+    use std::io::Read;
+    use system_lifecycle::mesh_firewall::{MESH_FIREWALL_OP_MAX_BYTES, MeshFirewallResult};
+    let mut buf = String::new();
+    std::io::stdin()
+        .take(u64::try_from(MESH_FIREWALL_OP_MAX_BYTES)?)
+        .read_to_string(&mut buf)
+        .context("read MeshFirewallIntent from stdin")?;
+    let result = if buf.len() >= MESH_FIREWALL_OP_MAX_BYTES {
+        MeshFirewallResult::refused(format!(
+            "request exceeds {MESH_FIREWALL_OP_MAX_BYTES} bytes"
+        ))
+    } else {
+        match serde_json::from_str(&buf) {
+            Ok(intent) => {
+                system_lifecycle::mesh_firewall::execute_privileged_mesh_firewall(intent).await
+            }
+            Err(e) => MeshFirewallResult::refused(format!("parse MeshFirewallIntent JSON: {e}")),
+        }
+    };
+    if result.success {
+        tracing::info!("mesh-firewall-apply ran");
+    } else {
+        tracing::warn!(error = %result.error, "mesh-firewall-apply refused");
+    }
+    say(format_args!(
+        "{}",
+        serde_json::to_string(&result).context("serialize MeshFirewallResult")?
+    ))?;
+    Ok(())
+}
+
 async fn cmd_admin_cron_apply(sudo_uid: Option<u32>) -> Result<()> {
     use std::io::Read;
     use system_lifecycle::cron::{CRON_OP_MAX_BYTES, CronOp, CronOpResult};
@@ -1286,7 +1281,7 @@ async fn cmd_admin_cron_apply(sudo_uid: Option<u32>) -> Result<()> {
             op = %op_name,
             user = %user,
             caller_uid = %caller_uid,
-            error = %result.error,
+            error = ?result.error,
             "cron-apply refused"
         );
     }
@@ -1479,15 +1474,39 @@ mod tests {
         ));
     }
     use clap::CommandFactory;
+
+    const BUILTIN_COMMANDS: &[&str] = &[
+        "mcp-serve",
+        "serve",
+        "daemon",
+        "dev",
+        "dev-serve",
+        "mesh",
+        "install",
+        "uninstall",
+        "openapi",
+        "docs",
+        "admin",
+        "hook",
+        "db",
+        "help",
+    ];
     use contract::config::{Config, DevMode, Model, Ports};
     use std::path::PathBuf;
 
     #[test]
-    fn no_plugin_manifests_leave_the_emitted_spec_byte_identical() {
-        let mut spec = orca_spec_json();
-        let before = serde_json::to_string_pretty(&spec).unwrap();
-        inject_plugin_manifests(&mut spec, &[]).unwrap();
-        assert_eq!(serde_json::to_string_pretty(&spec).unwrap(), before);
+    fn committed_docs_match_the_registrations() {
+        dispatch::init().unwrap();
+        let root = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../.."));
+        let spec = std::fs::read_to_string(root.join("openapi.json")).unwrap();
+        let rendered = docs_tree(&spec).unwrap();
+        let committed = api_docs::read_tree(&root.join("docs")).unwrap();
+        for dir in api_docs::DOC_DIRS {
+            assert!(
+                rendered.get(dir) == committed.get(dir),
+                "docs/{dir} is out of date with the registrations; run `orca docs generate`"
+            );
+        }
     }
 
     #[test]
@@ -1550,7 +1569,7 @@ mod tests {
         assert_eq!(argv, ["unraid", "--help"]);
         let msg = unknown_command(&argv[0]).to_string();
         assert!(msg.starts_with("unknown command 'unraid'"), "got: {msg}");
-        assert!(msg.contains("orca <domain> <verb>"), "got: {msg}");
+        assert!(msg.contains("orca <resource> <verb>"), "got: {msg}");
     }
 
     #[test]
@@ -1562,47 +1581,20 @@ mod tests {
         );
     }
 
-    fn plugin_op(domain: &str, verb: &str) -> dispatch::cli::PluginVerbOp {
-        dispatch::cli::PluginVerbOp {
-            domain: domain.into(),
-            verb: verb.into(),
-            description: format!("{domain} {verb}"),
-            input_schema: serde_json::json!({}),
-            core_planned: false,
-        }
-    }
-
     fn args(words: &[&str]) -> Vec<String> {
         words.iter().map(ToString::to_string).collect()
     }
 
     #[test]
-    fn fixed_surfaces_parse_without_the_daemon() {
-        for words in [
-            &["diagnostics", "diagnose"][..],
-            &["ups", "--help"],
-            &["tunnel", "--help"],
-            &["vpn", "--help"],
-        ] {
-            let (tree, _, _) = command_tree(vec![], vec![]);
-            let parsed = parse_op(tree, &args(words)).unwrap();
-            assert!(
-                parsed.is_ok() || parsed.unwrap_err().kind() == clap::error::ErrorKind::DisplayHelp,
-                "{words:?} must reach its domain"
-            );
-        }
-    }
-
-    #[test]
     fn a_static_domain_parses_without_the_daemon() {
-        let (tree, _, _) = command_tree(vec![], vec![]);
-        assert!(parse_op(tree, &args(&["system", "--help"])).is_ok());
+        let tree = command_tree();
+        assert!(parse_op(tree, &args(&["users", "--help"])).is_ok());
     }
 
     #[test]
     fn a_bad_verb_is_judged_by_its_domain() {
-        let (tree, _, _) = command_tree(vec![], vec![]);
-        let err = parse_op(tree, &args(&["system", "bogus"]))
+        let tree = command_tree();
+        let err = parse_op(tree, &args(&["users", "bogus"]))
             .unwrap()
             .unwrap_err();
         assert_eq!(err.kind(), clap::error::ErrorKind::InvalidSubcommand);
@@ -1610,7 +1602,7 @@ mod tests {
 
     #[test]
     fn an_unknown_first_word_is_an_unknown_command() {
-        let (tree, _, _) = command_tree(vec![], vec![]);
+        let tree = command_tree();
         let err = parse_op(tree, &args(&["unraid", "list"])).unwrap_err();
         assert!(
             err.to_string().starts_with("unknown command 'unraid'"),
@@ -1618,19 +1610,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn plugin_domains_route_through_the_tree() {
-        let (tree, _, plugin_domains) = command_tree(vec![], vec![plugin_op("fakeplug", "sync")]);
-        assert_eq!(plugin_domains, ["fakeplug"]);
-        let matches = parse_op(tree, &args(&["fakeplug", "sync"]))
-            .unwrap()
-            .unwrap();
-        assert_eq!(matches.subcommand_name(), Some("fakeplug"));
-    }
-
     fn test_config(db_path: PathBuf, memory_root: PathBuf) -> Config {
         Config {
-            anthropic_api_key: None,
             lmstudio_url: String::new(),
             ollama_url: String::new(),
             default_model: Model::LMStudio {

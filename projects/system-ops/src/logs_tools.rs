@@ -1,14 +1,13 @@
 use contract::config::{APP_DAEMON_JSONL_FILE, APP_LOGS_SUBDIR, APP_STATE_DIR};
-use derive_tool::orca_tool;
 use std::io::{Read, Seek, SeekFrom};
 
 const DEFAULT_TAIL: usize = 200;
 const MIN_TAIL: usize = 1;
 const MAX_TAIL: usize = 5_000;
 
-const DEFAULT_MAX_BYTES: u64 = 4 * 1024 * 1024;
+const DEFAULT_MAX_BYTES: u64 = 4 * utils::bytes::MIB;
 const MIN_MAX_BYTES: u64 = 64 * 1024;
-const MAX_MAX_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_MAX_BYTES: u64 = 64 * utils::bytes::MIB;
 
 const CHUNK: usize = 64 * 1024;
 
@@ -114,7 +113,7 @@ fn resolve_log_path(home: &std::path::Path) -> String {
     format!("{logs_dir}/{APP_DAEMON_JSONL_FILE}")
 }
 
-#[derive::orca_struct]
+#[orca::object]
 pub struct LogLine {
     #[orca(
         description = "Best-effort parsed severity (`error`|`warn`|`info`|`debug`|`trace`), or `None` for lines with no recognizable level token."
@@ -124,7 +123,7 @@ pub struct LogLine {
     pub message: String,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct LogsArgs {
     #[arg(long)]
@@ -152,7 +151,7 @@ pub struct LogsArgs {
     pub cursor: Option<String>,
 }
 
-#[derive::orca_struct(no_clone)]
+#[orca::object(no_clone)]
 pub struct LogsOutput {
     #[orca(description = "The resolved log path that was read.")]
     pub path: String,
@@ -263,14 +262,7 @@ fn keep_line(line: &str, show_audit: bool, grep: Option<&str>, min_level: Option
     !matches!((min_level, parse_level(line)), (Some(min), Some(lvl)) if lvl < min)
 }
 
-#[orca_tool(
-    id = "be00a854-5c32-745d-af20-e2e448ae9e74",
-    domain = "system",
-    verb = "logs",
-    role = "admin",
-    description = "Read the orca daemon log tail on this system, filtered by level and substring and paginated by cursor.\n\nMissing log file → empty `lines` with the resolved path and `truncated=false` (a host may not have logged yet), never an error."
-)]
-fn system_logs(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
+pub fn daemon_log(args: LogsArgs, ctx: &contract::ToolCtx) -> anyhow::Result<LogsOutput> {
     let base = resolve_log_path(&ctx.config.env.home.clone().unwrap_or_default());
     let show_audit = ctx.owner_cli()
         || ctx
@@ -370,7 +362,7 @@ mod tests {
         let p = resolve_log_path(std::path::Path::new("/home/orca"));
         assert!(
             p.ends_with("daemon.jsonl"),
-            "system.logs must read the structured log, got {p}"
+            "the daemon log must be the structured log, got {p}"
         );
         assert!(
             !p.ends_with("daemon.log"),
@@ -433,7 +425,7 @@ mod tests {
     }
 
     fn page(ctx: &contract::ToolCtx, cursor: Option<String>) -> LogsOutput {
-        system_logs(
+        daemon_log(
             LogsArgs {
                 tail: Some(2),
                 cursor,
@@ -480,11 +472,6 @@ mod tests {
         assert_eq!(LogCursor::parse("3:7").unwrap().render(), "3:7");
         assert!(LogCursor::parse("65:0").is_err());
         assert!(LogCursor::parse("x:1").is_err());
-    }
-
-    #[test]
-    fn system_logs_is_admin_only() {
-        assert_eq!(dispatch::required_role("system.logs"), Some("admin"));
     }
 
     #[test]

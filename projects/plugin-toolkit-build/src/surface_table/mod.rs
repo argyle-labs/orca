@@ -38,7 +38,7 @@ pub fn write(surface: &ApiSurface, out_dir: &Path) -> Result<PathBuf> {
 }
 
 pub(crate) fn derived_policy(tail: &str, is_write: bool, tool: ToolPolicy) -> Policy {
-    let read_shaped = verb_shape::is_read_shaped(tail);
+    let read_shaped = orca_macros_impl::verb_shape::is_read_shaped(tail);
     let role = if tool.role.is_empty() && read_shaped {
         ToolRole::Read
     } else {

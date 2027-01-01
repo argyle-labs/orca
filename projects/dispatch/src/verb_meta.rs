@@ -5,14 +5,13 @@
 
 use contract::Risk;
 use plugin_abi::{ToolFlag, ToolRole};
-use schemars::JsonSchema;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use tool_registry::ErasedTool;
 
 use crate::tool_roles::PluginToolPolicy;
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     description = "How a verb is gated and what it does, as core enforces it. Every operation in the spec carries these as `x-orca-*` extensions and every catalog entry carries them as fields."
@@ -32,7 +31,7 @@ pub struct VerbMeta {
     pub scope: TargetScope,
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum VerbEffect {
     #[orca(description = "The verb only reads.")]
     Reads,
@@ -42,7 +41,7 @@ pub enum VerbEffect {
     Mutates,
 }
 
-#[derive::orca_struct(copy, eq)]
+#[orca::object(copy, eq)]
 pub enum TargetScope {
     #[orca(
         description = "The verb runs on any system: name it with `systemId` or `X-Orca-Peer`, or omit both to run it here."
@@ -68,12 +67,10 @@ impl TargetScope {
     }
 }
 
-pub const ROLE_EXTENSION: &str = "x-orca-role";
-pub const RISK_EXTENSION: &str = "x-orca-risk";
-pub const SECOND_FACTOR_EXTENSION: &str = "x-orca-second-factor";
-pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
-pub const MUTATES_EXTENSION: &str = "x-orca-mutates";
-pub const LOCAL_ONLY_EXTENSION: &str = "x-orca-local-only";
+pub use utils::extension::{
+    LOCAL_ONLY_EXTENSION, MUTATES_EXTENSION, RISK_EXTENSION, ROLE_EXTENSION,
+    SECOND_FACTOR_EXTENSION, SENSITIVE_EXTENSION,
+};
 
 impl VerbMeta {
     #[must_use]
@@ -87,7 +84,7 @@ impl VerbMeta {
                 tool.core_planned()
                     || tool.dry_run_aware()
                     || tool.data_mutation()
-                    || !verb_shape::is_read_shaped(tool.name()),
+                    || !orca_macros_impl::verb_shape::is_read_shaped(tool.name()),
             ),
             scope: TargetScope::of(!tool.remote_ok()),
         }
@@ -102,10 +99,6 @@ impl VerbMeta {
             .get(name)
             .and_then(|d| PluginVerbDecl::parse(d).ok())
             .map(|decl| decl.meta())
-            .or_else(|| {
-                crate::unit_surface::unit_policy(name)
-                    .map(|(_, mutates)| Self::of_surface(name, mutates))
-            })
     }
 
     #[must_use]
@@ -136,7 +129,7 @@ impl VerbMeta {
         let mutates = policy.is_core_planned()
             || policy.is_dry_run_aware()
             || policy.is_data_mutation()
-            || !verb_shape::is_read_shaped(&decl.name);
+            || !orca_macros_impl::verb_shape::is_read_shaped(&decl.name);
         Self {
             role: role_of(policy.role),
             risk: decl
@@ -152,18 +145,6 @@ impl VerbMeta {
                     .is_some_and(tool_registry::carries_secret),
             effect: VerbEffect::of(mutates),
             scope: TargetScope::of(policy.is_local_only()),
-        }
-    }
-
-    #[must_use]
-    pub fn of_surface(name: &str, mutates: bool) -> Self {
-        Self {
-            role: role_of(crate::tool_roles::required_role(name)),
-            risk: Risk::derived(!mutates),
-            second_factor: crate::tool_roles::requires_fresh_second_factor(name),
-            sensitive: false,
-            effect: VerbEffect::of(mutates),
-            scope: TargetScope::AnySystem,
         }
     }
 
@@ -213,22 +194,19 @@ fn role_of(role: &str) -> ToolRole {
     ToolRole::parse(role).unwrap_or(ToolRole::Admin)
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim)]
+#[orca::object(deserialize_only, no_schema, verbatim)]
 pub struct PluginVerbDecl {
     pub name: String,
-    #[serde(default)]
     pub id: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub description: String,
-    #[serde(default = "object_schema")]
+    #[orca(default = serde_json::json!({ "type": "object" }))]
     pub input_schema: Value,
-    #[serde(default)]
     pub output_schema: Option<Value>,
     #[orca(default = ToolRole::Admin)]
     pub role: ToolRole,
-    #[serde(default)]
     pub risk: Option<Risk>,
-    #[serde(default)]
+    #[orca(default)]
     pub flags: Vec<ToolFlag>,
 }
 
@@ -249,37 +227,6 @@ impl PluginVerbDecl {
     pub fn has(&self, flag: ToolFlag) -> bool {
         self.flags.contains(&flag)
     }
-}
-
-fn object_schema() -> Value {
-    serde_json::json!({ "type": "object" })
-}
-
-pub(crate) fn schema_value<T: JsonSchema>() -> Value {
-    strip_meta(schemars::schema_for!(T).into())
-}
-
-pub(crate) fn strip_meta(mut v: Value) -> Value {
-    if let Some(m) = v.as_object_mut() {
-        m.remove("$schema");
-        m.remove("title");
-    }
-    v
-}
-
-pub(crate) fn mutation_schema<T: JsonSchema>(dry_run_description: &str) -> Value {
-    let mut v = schema_value::<T>();
-    if let Some(props) = v.get_mut("properties").and_then(Value::as_object_mut) {
-        props.insert(
-            contract::plan::DRY_RUN_FIELD.into(),
-            serde_json::json!({
-                "type": "boolean",
-                "default": false,
-                "description": dry_run_description,
-            }),
-        );
-    }
-    v
 }
 
 #[cfg(test)]
@@ -359,7 +306,7 @@ mod tests {
     fn a_secret_field_makes_a_plugin_verb_sensitive_and_never_read_only() {
         let meta = decl(&json!({
             "name": "gizmo.key.get",
-            "role": "admin",
+            "role": ToolRole::Admin.as_str(),
             "flags": ["ungated"],
             "output_schema": { "properties": { "key": { "type": "string", "x-orca-secret": true } } },
         }))
@@ -388,7 +335,7 @@ mod tests {
         let ext = decl(&json!({ "name": "gizmo.a", "role": "admin", "risk": "high" }))
             .meta()
             .openapi_extensions();
-        assert_eq!(ext[ROLE_EXTENSION], "admin");
+        assert_eq!(ext[ROLE_EXTENSION], ToolRole::Admin.as_str());
         assert_eq!(ext[RISK_EXTENSION], "high");
         assert_eq!(ext[MUTATES_EXTENSION], true);
         assert_eq!(ext[LOCAL_ONLY_EXTENSION], true);

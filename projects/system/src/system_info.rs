@@ -573,7 +573,7 @@ fn collect_intel_gpus() -> Vec<GpuInfo> {
         .collect()
 }
 
-const MIB: u64 = 1024 * 1024;
+const MIB: u64 = utils::bytes::MIB;
 const GIB: u64 = 1024 * MIB;
 const MIN_USABLE_FS_BYTES: u64 = GIB;
 

@@ -1,78 +1,31 @@
 #!/usr/bin/env bash
-
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 . scripts/sccache-env.sh
 
-BASE="${BASE:-main}"
-INCLUDE_DEPS=0
 for arg in "$@"; do
   case "$arg" in
-    --include-deps) INCLUDE_DEPS=1 ;;
-    -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
-    *) echo "unknown arg: $arg" >&2; exit 2 ;;
+    --include-deps) echo "test-changed: reverse deps are always included; drop --include-deps" >&2; exit 2 ;;
   esac
 done
 
-mapfile -t CHANGED < <({
-  git diff --name-only "$BASE"... 2>/dev/null || true
-  git status --porcelain | awk '{ print $NF }'
-} | sort -u | sed '/^$/d')
+base="$(git merge-base "${BASE:-origin/main}" HEAD)"
+index="$(mktemp)"
+trap 'rm -f "$index"' EXIT
+cp "$(git rev-parse --git-path index)" "$index"
+GIT_INDEX_FILE="$index" git add -A
+worktree="$(git commit-tree "$(GIT_INDEX_FILE="$index" git write-tree)" -p HEAD -m "working tree")"
+mapfile -t crates < <(./scripts/prepush-scope.sh "$base" "$worktree" | awk '$1 == "crate" && $3 == "for=test" { print $2 }')
 
-if [[ ${#CHANGED[@]} -eq 0 ]]; then
-  echo "no changes vs $BASE — nothing to test"
+if [ "${#crates[@]}" -eq 0 ]; then
+  echo "no crate affected since $base; nothing to test"
   exit 0
 fi
 
-for f in "${CHANGED[@]}"; do
-  case "$f" in
-    Cargo.toml|Cargo.lock|rust-toolchain*|.cargo/*|Makefile|deny.toml)
-      echo "→ tripwire ($f) — running full workspace test"
-      exec make test
-      ;;
-  esac
+args=()
+for crate in "${crates[@]}"; do
+  args+=(-p "$crate")
 done
-
-declare -A PKGS=()
-
-owner_pkg() {
-  local p="$1" dir
-  dir="$(dirname "$p")"
-  while [[ "$dir" != "." && "$dir" != "/" ]]; do
-    if [[ -f "$dir/Cargo.toml" ]] && grep -q '^\[package\]' "$dir/Cargo.toml"; then
-      awk '/^\[package\]/{p=1; next} p && /^name *= */{ gsub(/[" ]/,""); sub(/name=/,""); print; exit }' "$dir/Cargo.toml"
-      return
-    fi
-    dir="$(dirname "$dir")"
-  done
-}
-
-for f in "${CHANGED[@]}"; do
-  [[ -e "$f" || -e "$(dirname "$f")" ]] || continue
-  name="$(owner_pkg "$f" || true)"
-  [[ -n "$name" ]] && PKGS["$name"]=1
-done
-
-if [[ $INCLUDE_DEPS -eq 1 && ${#PKGS[@]} -gt 0 ]]; then
-  for p in "${!PKGS[@]}"; do
-    while IFS= read -r dep; do
-      [[ -n "$dep" ]] && PKGS["$dep"]=1
-    done < <(cargo tree --invert -p "$p" --depth 1 --prefix none 2>/dev/null \
-              | awk '{ print $1 }' | sed '/^$/d' | sort -u)
-  done
-fi
-
-
-if [[ ${#PKGS[@]} -eq 0 ]]; then
-  echo "no Rust packages changed"
-  exit 0
-fi
-
-ARGS=()
-for p in "${!PKGS[@]}"; do
-  ARGS+=(-p "$p")
-done
-
-echo "→ cargo nextest for: ${!PKGS[*]}"
-cargo nextest run --all-features --no-fail-fast "${ARGS[@]}"
+echo "==> nextest for: ${crates[*]}"
+cargo-slot nextest run --all-features --no-fail-fast "${args[@]}" "$@"

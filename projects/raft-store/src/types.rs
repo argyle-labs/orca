@@ -1,18 +1,18 @@
 use std::fmt;
 
-#[derive::orca_struct(no_schema, verbatim, copy, eq)]
+#[orca_macros::object(no_schema, verbatim, copy, eq)]
 pub(crate) struct RequestId {
     pub(crate) client: u64,
     pub(crate) serial: u64,
 }
 
-#[derive::orca_struct(no_schema, verbatim, eq)]
+#[orca_macros::object(no_schema, verbatim, eq)]
 pub enum StoreOp {
     Put { key: String, value: String },
     Delete { key: String },
 }
 
-#[derive::orca_struct(no_schema, verbatim, eq)]
+#[orca_macros::object(no_schema, verbatim, eq)]
 pub(crate) struct StoreCommand {
     pub(crate) request: RequestId,
     pub(crate) op: StoreOp,
@@ -28,7 +28,7 @@ impl fmt::Display for StoreCommand {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, copy, eq)]
+#[orca_macros::object(no_schema, verbatim, copy, eq)]
 pub enum Written {
     Applied { index: u64 },
     Duplicate { index: u64 },
@@ -43,13 +43,13 @@ impl Written {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, copy, eq)]
+#[orca_macros::object(no_schema, verbatim, copy, eq)]
 pub(crate) enum Applied {
     Written(Written),
     UnknownSession,
 }
 
-#[derive::orca_struct(no_schema, verbatim, eq)]
+#[orca_macros::object(no_schema, verbatim, eq)]
 pub struct MeshNode {
     pub addr: String,
     pub system: String,

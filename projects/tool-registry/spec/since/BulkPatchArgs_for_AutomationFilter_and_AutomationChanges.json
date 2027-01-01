@@ -1,0 +1,6 @@
+{
+  "BulkPatchArgs_for_AutomationFilter_and_AutomationChanges.changes": "0.2.27",
+  "BulkPatchArgs_for_AutomationFilter_and_AutomationChanges.filter": "0.2.27",
+  "BulkPatchArgs_for_AutomationFilter_and_AutomationChanges.maxConcurrent": "0.2.27",
+  "BulkPatchArgs_for_AutomationFilter_and_AutomationChanges.planId": "0.2.27"
+}

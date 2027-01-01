@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -23,7 +23,7 @@ pub enum ResourceKind {
     BuildCache,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -41,7 +41,7 @@ pub enum ResourceState {
     Present,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -60,7 +60,7 @@ pub enum OwnerKind {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "One engine resource a host could reclaim space from."
 )]
@@ -110,7 +110,7 @@ pub struct ReclaimResource {
     pub protected_reason: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Every reclaimable resource one provider sees on its host."
 )]
@@ -124,7 +124,7 @@ pub struct HostInventory {
     pub warnings: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Capacity of one filesystem the provider stores data on."
 )]
@@ -135,7 +135,7 @@ pub struct HostFilesystem {
     pub available_bytes: u64,
 }
 
-#[derive::orca_struct(copy, eq, description = "Engine totals for one resource kind.")]
+#[orca_macros::object(copy, eq, description = "Engine totals for one resource kind.")]
 pub struct EngineUsage {
     pub kind: ResourceKind,
     pub count: u64,
@@ -144,20 +144,20 @@ pub struct EngineUsage {
     pub reclaimable_bytes: u64,
 }
 
-#[derive::orca_struct(eq, description = "Disk use of a provider's host and engine.")]
+#[orca_macros::object(eq, description = "Disk use of a provider's host and engine.")]
 pub struct HostUsage {
     pub provider: String,
     pub filesystems: Vec<HostFilesystem>,
     pub engine: Vec<EngineUsage>,
 }
 
-#[derive::orca_struct(eq, hash, description = "One resource to remove.")]
+#[orca_macros::object(eq, hash, description = "One resource to remove.")]
 pub struct ResourceRef {
     pub kind: ResourceKind,
     pub id: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     description = "Resources to remove, each removed independently."
 )]
@@ -165,7 +165,7 @@ pub struct RemoveRequest {
     pub resources: Vec<ResourceRef>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
 pub enum RemoveOutcome {
     Removed,
     #[orca(description = "Already gone when removal ran.")]
@@ -175,7 +175,7 @@ pub enum RemoveOutcome {
     Failed,
 }
 
-#[derive::orca_struct(eq, description = "What happened to one resource in a remove.")]
+#[orca_macros::object(eq, description = "What happened to one resource in a remove.")]
 pub struct RemovalResult {
     pub kind: ResourceKind,
     pub id: String,
@@ -189,12 +189,12 @@ pub struct RemovalResult {
     pub message: Option<String>,
 }
 
-#[derive::orca_struct(copy, eq, default, description = "Shrink the build cache to a cap.")]
+#[orca_macros::object(copy, eq, default, description = "Shrink the build cache to a cap.")]
 pub struct BuildCachePruneRequest {
     pub keep_bytes: u64,
 }
 
-#[derive::orca_struct(eq, description = "A build cache prune, measured before and after.")]
+#[orca_macros::object(eq, description = "A build cache prune, measured before and after.")]
 pub struct BuildCachePruneResult {
     pub before_bytes: u64,
     pub after_bytes: u64,
@@ -207,9 +207,13 @@ pub struct BuildCachePruneResult {
     pub message: Option<String>,
 }
 
-#[derive::orca_seam(domain = "host_reclaim", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    description = "Inventories the disk a provider can reclaim on this host and frees it down to a budget.",
+    domain = "host_reclaim",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait HostReclaimProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn inventory(&self) -> BoxFuture<'_, Result<HostInventory>>;
@@ -258,17 +262,17 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        HostReclaimProviderOp::INVENTORY => {
+        HostReclaimProviderSeam::INVENTORY => {
             encode_reply(&provider.inventory().await.map_err(op_failed)?)
         }
-        HostReclaimProviderOp::USAGE => encode_reply(&provider.usage().await.map_err(op_failed)?),
-        HostReclaimProviderOp::REMOVE => encode_reply(
+        HostReclaimProviderSeam::USAGE => encode_reply(&provider.usage().await.map_err(op_failed)?),
+        HostReclaimProviderSeam::REMOVE => encode_reply(
             &provider
                 .remove(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
-        HostReclaimProviderOp::PRUNE_BUILD_CACHE => encode_reply(
+        HostReclaimProviderSeam::PRUNE_BUILD_CACHE => encode_reply(
             &provider
                 .prune_build_cache(decode_args(op, args)?)
                 .await
@@ -349,7 +353,7 @@ mod tests {
         let p = Empty("hr-wire");
         let removed = dispatch_op(
             &p,
-            HostReclaimProviderOp::REMOVE,
+            HostReclaimProviderSeam::REMOVE,
             serde_json::json!({ "resources": [{ "kind": "build_cache", "id": "x" }] }),
         )
         .await
@@ -359,7 +363,7 @@ mod tests {
         assert_eq!(removed[0].bytes_freed, Some(7));
         let pruned = dispatch_op(
             &p,
-            HostReclaimProviderOp::PRUNE_BUILD_CACHE,
+            HostReclaimProviderSeam::PRUNE_BUILD_CACHE,
             serde_json::json!({ "keepBytes": 4 }),
         )
         .await
@@ -369,7 +373,7 @@ mod tests {
         assert!(
             dispatch_op(
                 &p,
-                HostReclaimProviderOp::INVENTORY,
+                HostReclaimProviderSeam::INVENTORY,
                 serde_json::Value::Null
             )
             .await

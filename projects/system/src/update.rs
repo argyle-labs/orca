@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, bail};
 use contract::config::APP_NAME;
 use std::path::PathBuf;
+use utils::mime::ContentType;
 
 use crate::update_state::{Channel, base_version, is_newer_full};
 
@@ -167,21 +168,21 @@ pub struct UpdateInfo {
     pub checksum_url: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct Release {
     pub tag_name: String,
-    #[serde(default)]
+    #[orca(default)]
     pub prerelease: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub draft: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub assets: Vec<Asset>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone)]
 pub struct Asset {
     pub name: String,
-    #[serde(rename = "browser_download_url")]
+    #[orca(rename = "browser_download_url")]
     pub url: String,
 }
 
@@ -272,11 +273,11 @@ async fn check_for_update_from(
     }))
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
-    description = "Single entry in the version-picker list. Tag is the GitHub release tag (with or without `v` prefix as returned by GitHub). Callers compare `tag` against the response's `current_version` to mark the running build — the entry no longer carries a redundant `is_current` flag."
+    description = "Single entry in the version-picker list. Tag is the GitHub release tag (with or without `v` prefix as returned by GitHub). Callers compare `tag` against the response's `current_version` to mark the running build — the entry no longer carries a redundant `is_current` flag.",
 )]
 #[orca(default)]
 pub struct VersionEntry {
@@ -285,16 +286,15 @@ pub struct VersionEntry {
     pub published_at: Option<String>,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct ReleaseMeta {
     tag_name: String,
-    #[serde(default)]
+    #[orca(default)]
     prerelease: bool,
-    #[serde(default)]
+    #[orca(default)]
     draft: bool,
-    #[serde(default)]
+    #[orca(default)]
     assets: Vec<serde::de::IgnoredAny>,
-    #[serde(default)]
     published_at: Option<String>,
 }
 
@@ -306,7 +306,7 @@ fn versions_cache_path(home: &std::path::Path, api: &str, channel: Channel) -> P
     home.join("cache")
         .join("versions")
         .join(source)
-        .join(format!("{}.json", channel.as_marker()))
+        .join(format!("{}.json", channel.as_str()))
 }
 
 fn read_cached_versions(
@@ -859,7 +859,7 @@ pub async fn download_asset(client: &net::http::Client, url: &str, token: &str) 
     const MAX_ASSET_BYTES: usize = 128 * 1024 * 1024;
     let req = client
         .get(url)
-        .header("Accept", "application/octet-stream")
+        .header("Accept", ContentType::OctetStream.as_str())
         .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
         .header(
             "User-Agent",
@@ -975,7 +975,7 @@ pub fn verify_on_disk(path: &std::path::Path, expected_bytes: &[u8], version: &s
     Ok(())
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     description = "The sha256 a release asset was verified with before it was rolled out. A pinned apply refuses any downloaded bytes that match none of the pinned digests."
 )]
@@ -2460,7 +2460,7 @@ mod tests {
             Mock::given(method("GET"))
                 .and(path("/asset/1"))
                 .and(header("Authorization", "Bearer tok"))
-                .and(header("Accept", "application/octet-stream"))
+                .and(header("Accept", ContentType::OctetStream.as_str()))
                 .respond_with(ResponseTemplate::new(200).set_body_bytes(b"BINARYBYTES".to_vec()))
                 .mount(&server)
                 .await;

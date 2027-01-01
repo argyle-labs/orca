@@ -91,7 +91,6 @@ mod tests {
 
     fn test_config(memory_root: PathBuf) -> Config {
         Config {
-            anthropic_api_key: None,
             lmstudio_url: "http://localhost:1234".into(),
             ollama_url: "http://localhost:11434".into(),
             default_model: Model::LMStudio {

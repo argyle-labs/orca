@@ -1,0 +1,6 @@
+shares.bulk_patch
+shares.create
+shares.delete
+shares.get
+shares.list
+shares.patch

@@ -1,0 +1,7 @@
+{
+  "PostArgs_for_UserKey_and_UserTokenBody.canMutate": "0.2.27",
+  "PostArgs_for_UserKey_and_UserTokenBody.expiresInDays": "0.2.27",
+  "PostArgs_for_UserKey_and_UserTokenBody.id": "0.2.27",
+  "PostArgs_for_UserKey_and_UserTokenBody.name": "0.2.27",
+  "PostArgs_for_UserKey_and_UserTokenBody.role": "0.2.27"
+}

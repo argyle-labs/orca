@@ -11,14 +11,12 @@ path = "src/lib.rs"
 
 
 [dependencies]
-macro-runtime = { workspace = true }
+orca = { workspace = true }
 mesh = { workspace = true }
 db = { workspace = true, default-features = true }
+notifications = { workspace = true, default-features = true }
 inventory = { workspace = true }
-tool-registry = { workspace = true }
 contract = { workspace = true }
-derive = { workspace = true }
-derive-tool = { workspace = true }
 
 system = { workspace = true }
 utils = { workspace = true }
@@ -26,7 +24,9 @@ scrub = { workspace = true }
 
 
 anyhow = { workspace = true }
-clap = { workspace = true }
+rusqlite = { workspace = true }
+serde_json = { workspace = true }
+tokio = { workspace = true }
 tracing = { workspace = true }
 orca-workspace-hack = { version = "0.1", path = "../workspace-hack" }
 
@@ -37,6 +37,3 @@ tempfile = { workspace = true }
 
 [lints]
 workspace = true
-
-[package.metadata.cargo-machete]
-ignored = ["clap", "macro-runtime"]

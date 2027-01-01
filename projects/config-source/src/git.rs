@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use contract::config_format::FormatProblem;
 use utils::secret::Secret;
 
-use crate::repo::{ConfigRepo, Scheme};
+use crate::repo::ConfigRepo;
 
 pub const MAX_FILE_BYTES: u64 = 1 << 20;
 pub const MAX_TREE_BYTES: u64 = 16 << 20;
@@ -837,17 +837,6 @@ fn read_blob(reader: &mut impl BufRead) -> Result<Vec<u8>> {
     let mut newline = [0u8; 1];
     reader.read_exact(&mut newline)?;
     Ok(bytes)
-}
-
-impl Scheme {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Https => "https",
-            Self::Ssh => "ssh",
-            Self::File => "file",
-        }
-    }
 }
 
 #[cfg(test)]

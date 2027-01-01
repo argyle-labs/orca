@@ -18,7 +18,7 @@ const COLUMNS: &[&str] = &[
 ];
 const SELECT_LIVE: &str = "SELECT id, instance_id, url, protocol, tags, label, origin_system_id FROM service_endpoints WHERE deleted_at IS NULL";
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 pub struct ServiceEndpointRow {
     pub id: String,
     pub instance_id: String,

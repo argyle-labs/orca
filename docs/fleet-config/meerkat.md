@@ -4,14 +4,14 @@ This page explains how a private config repo publishes [meerkat](https://github.
 
 Status: Proposal.
 
-meerkat has the same layout, types and tree as the private config repo it is produced from, with every identifying value replaced. It passes `orca config lint` on its own, so you can clone it and use it as a starting point.
+meerkat has the same layout, types and tree as the private config repo it is produced from, with every identifying value replaced. It passes the config lint on its own, so you can clone it and use it as a starting point.
 
 ## The publish pipeline
 
 On every merge to the private config repo's main branch:
 
 1. **Lint.** The config repo's CI runs stage 1.
-2. **Anonymize.** `orca config anonymize` rewrites the tree with a keyed, deterministic mapping. The same real value always becomes the same placeholder, so references still line up and diffs between publishes stay small. The rewrite covers path segments as well as file contents: folders and file names named after a system, device, app or person are renamed too (a node folder becomes `node-a/`, a switch file becomes `core-switch.toml`).
+2. **Anonymize.** Anonymization rewrites the tree with a keyed, deterministic mapping. The same real value always becomes the same placeholder, so references still line up and diffs between publishes stay small. The rewrite covers path segments as well as file contents: folders and file names named after a system, device, app or person are renamed too (a node folder becomes `node-a/`, a switch file becomes `core-switch.toml`).
 3. **Lint the result.** meerkat must pass stage 1. If anonymizing broke a reference, the publish stops.
 4. **Leak scan.** The publish is blocked if any value from the private config repo's real-value set appears in the output: an IP, MAC, hostname, domain, vault name, item path, username, email or serial.
 5. **Publish.** The result is pushed as a signed commit to `argyle-labs/meerkat`, mirrored, and tagged with the orca schema version it matches.

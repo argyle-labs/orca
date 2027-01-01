@@ -3,14 +3,14 @@ use anyhow::Result;
 use crate::time::Timestamp;
 use std::path::{Path, PathBuf};
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum DaemonMode {
     Daemon,
     Parked,
     Dev,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct DaemonState {
     pub daemon_pid: u32,
     pub active_pid: u32,

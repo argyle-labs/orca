@@ -6,15 +6,9 @@ use contract::backup::wire::{CAP_SYNCABLE, OP_TITLE, OpenReply};
 use contract::seam::{BackendTarget, SeamBinding, SeamCallError};
 use plugin_loader::BackendInvoke;
 
-use super::provider::{self, BackupProviderOp};
+use super::provider;
 use super::store::BackupStore;
-use super::target::{self, BackupTargetProviderOp};
-
-#[must_use]
-#[inline(never)]
-pub fn link() -> Vec<&'static str> {
-    [BackupProviderOp::link(), BackupTargetProviderOp::link()].concat()
-}
+use super::target;
 
 fn refuse_taken(domain: &str, kind: &str, taken: bool) -> Result<()> {
     if taken {
@@ -197,7 +191,7 @@ mod tests {
         r.insert(OP_INSTANCES, serde_json::json!(["a", "b"]));
         let seen = Arc::new(Mutex::new(Vec::new()));
         let p = kind_proxy("vm", "vm", r, seen);
-        assert_eq!(p.kind(), "vm");
+        assert_eq!(p.name(), "vm");
         assert_eq!(p.instances().unwrap(), vec!["a".to_owned(), "b".to_owned()]);
         assert_eq!(
             p.layout("100"),
@@ -495,7 +489,7 @@ mod tests {
             HashMap::default(),
             Arc::new(Mutex::new(Vec::new())),
         );
-        assert_eq!(p.kind(), "nfs");
+        assert_eq!(p.name(), "nfs");
         assert_eq!(p.title(), "NFS Share");
     }
 
@@ -789,7 +783,12 @@ mod tests {
 
     #[test]
     fn link_submits_both_domains() {
-        for domain in link() {
+        for domain in [
+            provider::BackupProviderSeam::link(),
+            target::BackupTargetProviderSeam::link(),
+        ]
+        .concat()
+        {
             assert!(SeamDomain::find(domain).is_some(), "{domain}");
         }
     }

@@ -1,11 +1,11 @@
-#[derive::orca_struct(no_schema, eq, rename_all = "camelCase")]
+#[orca::object(no_schema, eq, rename_all = "camelCase")]
 pub struct Destination {
     pub kind: String,
     pub instance: String,
     pub backing_key: String,
     pub subpath: String,
     pub target: String,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(default, skip_if = "std::ops::Not::not")]
     pub shared: bool,
 }
 

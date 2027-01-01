@@ -112,7 +112,7 @@ mod tests {
                             "200": {
                                 "description": "ok",
                                 "content": {
-                                    "application/json": {
+                                    utils::mime::ContentType::Json.as_str(): {
                                         "schema": { "$ref": "#/components/schemas/Used" }
                                     }
                                 }
@@ -126,7 +126,7 @@ mod tests {
                             "200": {
                                 "description": "ok",
                                 "content": {
-                                    "application/json": {
+                                    utils::mime::ContentType::Json.as_str(): {
                                         "schema": { "$ref": "#/components/schemas/Unused" }
                                     }
                                 }

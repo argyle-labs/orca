@@ -8,7 +8,7 @@ pub const CONFIG_NOUN: &str = "host.reclaim";
 
 const HOUR_SECS: i64 = 3_600;
 const DAY_SECS: i64 = 86_400;
-const GIB: u64 = 1024 * 1024 * 1024;
+const GIB: u64 = 1024 * utils::bytes::MIB;
 const DEFAULT_NEVER_STARTED_HOURS: u64 = 24;
 const DEFAULT_UNUSED_CONTAINER_DAYS: u64 = 14;
 const DEFAULT_UNUSED_IMAGE_DAYS: u64 = 30;
@@ -21,7 +21,7 @@ const DEFAULT_WARN_RECLAIMABLE_GIB: u64 = 20;
 const MAX_FREE_PCT: u8 = 90;
 const RESERVED_LABEL_PREFIX: &str = "orca.";
 
-#[derive::orca_struct(
+#[orca::object(
     omit_empty,
     args,
     eq,
@@ -88,7 +88,7 @@ pub struct ReclaimPolicy {
     pub warn_reclaimable_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     copy,
     eq,
     hash,
@@ -105,7 +105,7 @@ pub enum ReclaimRule {
     UnusedNetwork,
 }
 
-#[derive::orca_struct(eq, description = "One resource and what the policy decided for it.")]
+#[orca::object(eq, description = "One resource and what the policy decided for it.")]
 pub struct Classified {
     pub kind: ResourceKind,
     pub id: String,

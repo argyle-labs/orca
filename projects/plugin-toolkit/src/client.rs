@@ -1,4 +1,5 @@
 use std::collections::VecDeque;
+use utils::mime::ContentType;
 
 use anyhow::{Result, anyhow, bail};
 
@@ -46,7 +47,7 @@ impl Request {
     pub fn json<T: serde::Serialize>(mut self, value: &T) -> Result<Self> {
         self.body = serde_json::to_vec(value)?;
         self.headers
-            .push(("content-type".into(), "application/json".into()));
+            .push(("content-type".into(), ContentType::Json.as_str().into()));
         Ok(self)
     }
 
@@ -409,7 +410,7 @@ mod tests {
         assert!(
             w.headers
                 .iter()
-                .any(|(n, v)| n == "content-type" && v == "application/json")
+                .any(|(n, v)| n == "content-type" && v == ContentType::Json.as_str())
         );
     }
 
@@ -447,7 +448,7 @@ mod tests {
 
     #[test]
     fn response_json_deserializes() {
-        #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+        #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
         struct Payload {
             n: i32,
         }
@@ -604,7 +605,7 @@ mod tests {
     fn stream_assembles_head_and_body_chunks() {
         let head = serde_json::to_string(&HttpStreamChunk::Head {
             status: 200,
-            headers: vec![("ct".into(), "text/plain".into())],
+            headers: vec![("ct".into(), ContentType::Text.as_str().into())],
         })
         .unwrap();
         let body = serde_json::to_string(&HttpStreamChunk::Body {
@@ -626,7 +627,10 @@ mod tests {
         })
         .unwrap();
         assert_eq!(bs.status(), 200);
-        assert_eq!(bs.headers(), &[("ct".to_owned(), "text/plain".to_owned())]);
+        assert_eq!(
+            bs.headers(),
+            &[("ct".to_owned(), ContentType::Text.as_str().to_owned())]
+        );
         assert_eq!(bs.next_chunk(), Some(b"chunk".to_vec()));
         assert_eq!(bs.next_chunk(), None);
     }

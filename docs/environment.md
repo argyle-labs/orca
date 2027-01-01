@@ -55,7 +55,7 @@ or surface, which needs no socket.
 
 `ORCA_PLUGIN_DUMP_MANIFEST` makes a plugin print its tool manifest as JSON and
 exit without a socket; the release gate fails on an empty manifest, which
-catches a linker dead-strip of the `#[orca_tool]` inventory.
+catches a linker dead-strip of the `#[orca::tool]` inventory.
 `ORCA_PLUGIN_DUMP_SURFACE` prints the full declared surface (tools, and
 backends with their capabilities) so a release gate can compare the declared
 capabilities with the target orca release (#605). They stay separate because
@@ -146,6 +146,7 @@ explicit list built from `OrcaEnv` fields:
 | `RUSTFLAGS` | `rustflags` | `Option<String>` | UTF-8 text | unset | - |  |
 | `CARGO_BUILD_RUSTFLAGS` | `cargo_build_rustflags` | `Option<String>` | UTF-8 text | unset | - |  |
 | `OUT_DIR` | `out_dir` | `Option<PathBuf>` | a filesystem path | unset | - |  |
+| `TARGET` | `target` | `Option<String>` | UTF-8 text | unset | - |  |
 | `NEXTEST` | `nextest` | `bool` | any value (presence is the signal) | false | - |  |
 | `NEXTEST_RUN_ID` | `nextest_run_id` | `bool` | any value (presence is the signal) | false | - |  |
 | `NEXTEST_BIN_EXE_orca` | `nextest_bin_exe_orca` | `Option<PathBuf>` | a filesystem path | unset | - |  |

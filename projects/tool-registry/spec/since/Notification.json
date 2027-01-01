@@ -1,0 +1,16 @@
+{
+  "Notification.actionable": "0.2.27",
+  "Notification.audience": "0.2.27",
+  "Notification.body": "0.2.27",
+  "Notification.createdAt": "0.2.27",
+  "Notification.fix": "0.2.27",
+  "Notification.id": "0.2.27",
+  "Notification.key": "0.2.27",
+  "Notification.severity": "0.2.27",
+  "Notification.source": "0.2.27",
+  "Notification.sourceRef": "0.2.27",
+  "Notification.state": "0.2.27",
+  "Notification.title": "0.2.27",
+  "Notification.updatedAt": "0.2.27",
+  "Notification.userId": "0.2.27"
+}

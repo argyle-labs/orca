@@ -6,7 +6,7 @@ Orca has two ways to extend the tool surface. Both are first-class.
    the daemon spawns and speaks to over a Unix socket (`plugin-proto` wire
    protocol, capability-delegated). This is the model for first-party
    integrations. The author depends on a single gateway crate,
-   `plugin-toolkit`, registers tools with `#[orca_tool]`, and serves them via
+   `plugin-toolkit`, registers tools with `#[orca::tool]`, and serves them via
    `plugin_toolkit::serve`. See
    [docs/plugin-authoring/README.md](docs/plugin-authoring/README.md) and
    [docs/plugin-loading.md](docs/plugin-loading.md).
@@ -20,20 +20,19 @@ Orca has two ways to extend the tool surface. Both are first-class.
 ## Quick start
 
 ```bash
-# Register a manifest plugin
-orca plugin create ~/code/my-plugin/orca-plugin.toml
-
-# List registered plugins
-orca plugin list
-
-# Remove a plugin
-orca plugin delete my-plugin
+orca plugins list                              # every plugin and its state
+orca plugins create --source catalog --from <entry>
+orca plugins create --source manifest --from ~/code/my-plugin/orca-plugin.toml
+orca plugins updates create --id <id>          # update one plugin
+orca plugins delete --id <id>
 ```
+
+A plugin's credentials are secrets named `<plugin>.<key>`.
 
 ## Guides
 
 - **[Writing an Orca plugin](docs/plugin-authoring/README.md)** — both the native
-  subprocess model (`plugin-toolkit` + `#[orca_tool]` + `serve`) and the
+  subprocess model (`plugin-toolkit` + `#[orca::tool]` + `serve`) and the
   `orca-plugin.toml` manifest model.
 - **[Plugin loading](docs/plugin-loading.md)** — how the daemon loads and
   runs plugins at runtime.

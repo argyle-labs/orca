@@ -1,14 +1,15 @@
-# Registering tools
+# Plugin tools
 
-A tool is an `async fn` under `#[orca_tool]`. Its **first** parameter is a typed
-args struct, its **second** is `&ToolCtx`, and it returns **`anyhow::Result<T>`**
-— a plugin never names a bespoke error type. (The prelude re-exports
-`anyhow::Result`; there is no `OrcaError` in the authoring surface.)
+A plugin tool is a verb core calls, such as an access coverage check
+([action items](action-required.md)). It is never a `/v1` operation. A tool is
+an `async fn` under `#[orca::tool]`. Its **first** parameter is a typed
+args struct, its **second** is `&ToolCtx`, and it returns `anyhow::Result<T>`
+(the prelude's `Result`).
 
 ```rust
 use plugin_toolkit::prelude::*;
 
-#[orca_tool(
+#[orca::tool(
     id = "c717bcfc-013e-7202-a0b2-4243e3dc8109",
     domain = "jellyfin",
     verb = "server_info",
@@ -22,42 +23,28 @@ pub async fn server_info(_args: ServerInfoArgs, _ctx: &ToolCtx) -> anyhow::Resul
 }
 ```
 
-`id` and `description` are required. A missing `id`, a missing or empty
-`description`, or a `///` doc comment on the fn is a compile error.
+`description` is required. A missing or empty `description`, or a `///` doc
+comment on the fn, is a compile error.
 
-`id` is the tool's stable identity: a lowercase canonical UUIDv7 that never
-changes, even when the tool is renamed. The compile error for a missing `id`
-prints the exact line to add, derived from `<domain>.<verb>` with
-`derive_support::derived_tool_id`, the same id that generated tools (GraphQL and
-OpenAPI surfaces, `#[endpoint_resource]` CRUD) carry. Commit that literal and
-keep it. Describe args and output fields the same way:
-an `#[orca_struct]` type takes `description = "..."` in its one
-`#[orca_struct(...)]` line, and its fields and variants take
-`#[orca(description = "...")]`; both feed the JSON schema and the clap `--help`.
-A doc comment on an `#[orca_struct]` item is a compile error. `#[orca_struct(args)]`
-structs refuse unknown fields; see [data types](../dev/02-patterns.md#8-data-types-orca_struct).
+`id` is optional. It defaults to `orca_macros_impl::derived_tool_id` of
+`<domain>.<verb>`. Set `id = "..."` only to keep an
+existing id after a rename. Describe args and output fields the same way:
+an `#[orca::object]` type takes `description = "..."` in its one
+`#[orca::object(...)]` line, and its fields and variants take
+`#[orca(description = "...")]`; both feed the JSON schema.
+A doc comment on an `#[orca::object]` item is a compile error. `#[orca::object(args)]`
+structs refuse unknown fields; see [data types](../dev/02-patterns.md#8-data-types-orcaobject).
 
 The macro emits an `OrcaTool` impl and an `inventory::submit!` registration named
 `jellyfin.server_info`. That signature is compile-pinned by the
 [drift anchor](README.md#keeping-this-doc-honest). Worked example: jellyfin's
 tool surface (`argyle-labs/jellyfin`, `src/tools.rs`).
 
-## Dev-only tools
+## Which mechanism
 
-`dev_only = true` registers a tool only when the process resolved
-`DevMode::On`. Outside dev mode the tool is absent from MCP `tools/list`, the
-CLI tree and OpenAPI, and calling it returns `unknown tool`. The gate is applied
-once, where the registry builds the tool set; see
-[Dev mode](../dev/06-dev-mode.md).
-
-## Three surfaces, three mechanisms — do not conflate them
-
-| You want… | Use | Page |
+| You want... | Use | Page |
 |---|---|---|
-| Ad-hoc typed tools (calls, actions, queries) | `#[orca_tool]` (above) | this page |
-| A stored `{list,detail,create,update,delete}` resource | `#[endpoint_resource]` | [CRUD resources](endpoint-resource-crud.md) |
-| A unit-shaped resource (`orca <kind> <verb>`: containers, VMs) | `contract::unit::UnitProvider` | [Unit-shaped resources](unit-provider.md) |
-| A typed backend (secrets/service/storage/backup) | a `BackendDef` + serve macro | [Backend plugins](backends.md) |
-
-CRUD and unit-shaped are **separate surfaces** — `#[endpoint_resource]` is not
-for containers/VMs, and unit-shaped resources are not `#[endpoint_resource]`.
+| To feed a v1 resource | a seam facet on the `Plugin` builder | [Backend plugins](backends.md) |
+| Containers or VMs as workloads | `contract::unit::UnitProvider` | [Unit-shaped resources](unit-provider.md) |
+| Stored config rows | `#[orca::object(table(...))]` | [Plugin config tables](endpoint-resource-crud.md) |
+| A verb core calls back | `#[orca::tool]` | this page |

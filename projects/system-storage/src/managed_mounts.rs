@@ -1,10 +1,8 @@
-use plugin_toolkit::endpoint_resource;
-
-#[endpoint_resource(
+#[orca::object(table(
     plugin = "storage_mount",
     table = "managed_mounts",
     skip = "list,detail,create,update,delete"
-)]
+))]
 pub struct ManagedMount {
     pub name: String,
     pub backend: String,

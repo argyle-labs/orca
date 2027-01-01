@@ -1,0 +1,11 @@
+{
+  "PostArgs_for_WorkloadKey_and_GuestWriteBody.allowUnparseable": "0.2.28",
+  "PostArgs_for_WorkloadKey_and_GuestWriteBody.contents": "0.2.28",
+  "PostArgs_for_WorkloadKey_and_GuestWriteBody.id": "0.2.28",
+  "PostArgs_for_WorkloadKey_and_GuestWriteBody.mode": "0.2.28",
+  "PostArgs_for_WorkloadKey_and_GuestWriteBody.node": "0.2.28",
+  "PostArgs_for_WorkloadKey_and_GuestWriteBody.owner": "0.2.28",
+  "PostArgs_for_WorkloadKey_and_GuestWriteBody.path": "0.2.28",
+  "PostArgs_for_WorkloadKey_and_GuestWriteBody.reason": "0.2.28",
+  "PostArgs_for_WorkloadKey_and_GuestWriteBody.scope": "0.2.28"
+}

@@ -1,14 +1,31 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+. "$(dirname "${BASH_SOURCE[0]}")/prepush-gate-lib.sh"
+
 base="$1"
 sha="$2"
-actions_dir="${ORCA_ACTIONS_DIR:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")/../.github}"
-manifest_inputs="$actions_dir/.github/actions/crate-hashes/manifest-inputs.sh"
-embeds_script="$actions_dir/.github/actions/crate-hashes/embeds.sh"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+sibling_actions="$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")/../.github/.github/actions"
+if [ -n "${ORCA_ACTIONS_DIR:-}" ]; then
+  actions="$ORCA_ACTIONS_DIR/.github/actions"
+elif [ -d "$sibling_actions/crate-hashes" ]; then
+  actions="$sibling_actions"
+else
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/orca/argyle-labs-github"
+  origin="$(git -C "$here" remote get-url origin)"
+  if [ -d "$cache/.git" ]; then
+    git -C "$cache" pull -q --ff-only || echo "prepush-scope: could not refresh $cache; using it as is" >&2
+  else
+    git clone -q --depth 1 "${origin%/*}/.github.git" "$cache"
+  fi
+  actions="$cache/.github/actions"
+fi
+manifest_inputs="$actions/crate-hashes/manifest-inputs.sh"
+embeds_script="$actions/crate-hashes/embeds.sh"
 for script in "$manifest_inputs" "$embeds_script"; do
   [ -f "$script" ] || {
-    echo "prepush-scope: $script not found; check out a current argyle-labs/.github beside orca or set ORCA_ACTIONS_DIR" >&2
+    echo "prepush-scope: $script not found" >&2
     exit 1
   }
 done
@@ -58,12 +75,17 @@ if [ -z "$toolchain" ] && [ -f rust-toolchain.toml ]; then
 fi
 
 resolved_graph() {
-  local meta toolchain_env=()
-  [ -z "$toolchain" ] || toolchain_env=(RUSTUP_TOOLCHAIN="$toolchain")
-  meta="$(env "${toolchain_env[@]}" cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>&1)" || {
-    printf 'cargo metadata failed at %s: %s\n' "$2" "$(tail -1 <<<"$meta")" >&2
+  local meta errors
+  errors="$(mktemp)"
+  meta="$(
+    [ -z "$toolchain" ] || export RUSTUP_TOOLCHAIN="$toolchain"
+    gate_cargo metadata --format-version 1 --locked --manifest-path "$1/Cargo.toml" 2>"$errors"
+  )" || {
+    printf 'cargo metadata failed at %s: %s\n' "$2" "$(tail -1 "$errors")" >&2
+    rm -f "$errors"
     return 1
   }
+  rm -f "$errors"
   scope_jq resolved_graph <<<"$meta"
 }
 
@@ -113,7 +135,7 @@ if grep -qE '^Cargo\.(toml|lock)$' <<<"$changed"; then
   fi
 fi
 
-meta="$(cargo metadata --no-deps --format-version 1 --locked)"
+meta="$(gate_cargo metadata --no-deps --format-version 1 --locked)"
 embeds="$(scope_jq -r --arg root "$PWD/" members_tsv <<<"$meta" | bash "$embeds_script")"
 selection="$(printf '%s\n' "$meta" | scope_jq -r --arg root "$PWD/" --arg files "$changed" --argjson graph "$graph_changed" --arg embeds "$embeds" \
   --arg every_clippy "$every_clippy" --arg every_crate "$every_crate" selection)"

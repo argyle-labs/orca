@@ -1,4 +1,3 @@
-use derive::orca_async;
 use serde::Serialize;
 use std::sync::{Arc, LazyLock, RwLock};
 use thiserror::Error;
@@ -46,7 +45,7 @@ pub use replication_status::{
     resolve as resolve_replication_status, status_providers,
 };
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -102,7 +101,7 @@ pub fn is_valid_secret_file_path(path: &str) -> bool {
     !slug.is_empty() && slug.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A root-owned secret file a backend needs materialized on the host before its mount runs (an SMB `credentials=<path>` file, a keytab, …). The generic secret-file seam: the owning backend resolves its own [`SecretRef`] and renders `contents`; core writes the bytes to `path` (mode `0600`, path validated via [`is_valid_secret_file_path`]) before mounting and reaps it on teardown, never knowing the file's grammar. `path` must be a legal secret-file path under [`SECRET_FILE_DIR`] — typically [`secret_file_path`] of the mount target."
@@ -112,7 +111,7 @@ pub struct SecretFile {
     pub contents: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "The validated option set core carries between a backend's `validate_spec` and `render_options`. Core is fstype-agnostic: it holds only the opaque, already comma-joined option string a backend produced — every backend owns the grammar of its own options entirely inside its plugin (parsing at declare time, rendering — including any safety floor — locally). Core neither parses nor interprets these bytes; it round-trips them verbatim."
@@ -122,13 +121,10 @@ pub enum OptionSet {
     #[orca(
         description = "The raw comma string a backend rendered (or the declared string verbatim for an un-migrated backend). The only form core knows."
     )]
-    Raw {
-        #[orca(default)]
-        options: Option<String>,
-    },
+    Raw { options: Option<String> },
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A declarative mount as the core store holds it, in typed form — the input to [`StorageBackend::validate_spec`]. Core builds this from a `managed_mounts` row (whose `options`/`kind`/`credential` are still strings) and hands it to the owning backend to validate. Plain serde so it crosses the plugin boundary."
@@ -149,25 +145,20 @@ pub struct MountSpec {
         description = "Ordered failover sources (secondaries), tried after `source`."
     )]
     pub failover_sources: Vec<String>,
-    #[orca(
-        default,
-        description = "Raw option string as declared in the store (`vers=4.2,hard,_netdev`)."
-    )]
+    #[orca(description = "Raw option string as declared in the store (`vers=4.2,hard,_netdev`).")]
     pub options: Option<String>,
     #[orca(
-        default,
         description = "Credential reference the secrets domain resolves. Never a plaintext secret."
     )]
     pub credential: Option<SecretRef>,
     #[orca(
-        default,
         description = "Typed remount policy (the backend carries it through; core owns the engine)."
     )]
     pub remount_policy: Option<RemountPolicy>,
     pub enabled: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A [`MountSpec`] a backend has validated and normalized: the raw option string parsed into a typed [`OptionSet`] the backend guarantees it can render. Carries the same identity fields as the spec so downstream consumers (the autofs renderer) need only the normalized form."
@@ -181,19 +172,16 @@ pub struct NormalizedSpec {
     pub failover_sources: Vec<String>,
     #[orca(description = "The validated, typed option set.")]
     pub options: OptionSet,
-    #[orca(default)]
     pub credential: Option<SecretRef>,
     #[orca(
-        default,
         description = "A root-owned secret-file the backend needs materialized before mounting (inline-SMB creds). The backend resolves its own [`SecretRef`] and renders `contents` here; core writes it 0600 and reaps it, never parsing it. `None` for NFS and file/guest-SMB."
     )]
     pub secret_file: Option<SecretFile>,
-    #[orca(default)]
     pub remount_policy: Option<RemountPolicy>,
     pub enabled: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -212,7 +200,7 @@ pub enum StorageKind {
     Object,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -248,7 +236,7 @@ pub enum StorageCapability {
 
 pub type Capability = StorageCapability;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Outcome of a [`StorageBackend::recover_stale`] sweep: a stale-mount health-probe → force-release → remount → re-probe cycle, plus recovery of declared-but-absent mounts. The reconciler logs this and continues its own recovery (e.g. a hypervisor lifecycle restart) regardless of the result.\n\nDomain-owned so consumers (proxmox's wedge recovery) depend only on the `storage` domain, never on a concrete network-share backend."
@@ -272,7 +260,7 @@ pub struct RecoverOutcome {
     pub no_stale_found: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "A storage provider as registered with orca: a named backend, its kind, and the capabilities it advertises. This is the row `storage.list` surfaces and the topology aggregator turns into nodes/edges."
 )]
@@ -291,7 +279,7 @@ pub type Provider = StorageProvider;
 
 pub type Health = MountHealth;
 
-#[derive::orca_struct(verbatim, description = "A single share/volume exposed by a backend.")]
+#[orca_macros::object(verbatim, description = "A single share/volume exposed by a backend.")]
 pub struct Share {
     #[orca(description = "Stable id within the backend (export path, share name, storage id).")]
     pub id: String,
@@ -299,10 +287,7 @@ pub struct Share {
         description = "Source as it would appear in a mount command / fstab (`host:/export`, `//server/share`, …)."
     )]
     pub source: String,
-    #[orca(
-        default,
-        description = "Where it is (or should be) mounted, when known."
-    )]
+    #[orca(description = "Where it is (or should be) mounted, when known.")]
     pub target: Option<String>,
     #[orca(description = "Filesystem / transport type (`nfs`, `nfs4`, `cifs`, `zfs`, `dir`, …).")]
     pub fstype: String,
@@ -314,7 +299,6 @@ pub struct Share {
     #[orca(default)]
     pub kind: ShareKind,
     #[orca(
-        default,
         description = "Path the share holds on the serving side (export path, folder root, bucket prefix), when known."
     )]
     pub path: Option<String>,
@@ -329,7 +313,7 @@ pub struct Share {
     pub health: ShareHealth,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -344,7 +328,7 @@ pub enum ShareKind {
     Bucket,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -358,7 +342,7 @@ pub enum ShareAccess {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     default,
@@ -372,7 +356,7 @@ pub enum ShareHealth {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A single export this host *serves* to the network — one NFS `/etc/exports` line or one SMB share definition. The read-side inverse of a [`Share`]: a [`Share`] is something a host can mount, an [`ExportEntry`] is something a host publishes for others to mount. Modeled from the fields an export definition carries; the owning backend fills what it can read and leaves the rest empty/`None`."
@@ -390,14 +374,11 @@ pub struct ExportEntry {
         description = "Export options as the server declares them (`rw,sync,no_subtree_check`, SMB share flags). Empty when none/unknown."
     )]
     pub options: Vec<String>,
-    #[orca(
-        default,
-        description = "NFS filesystem id (`fsid=`), when the backend knows it."
-    )]
+    #[orca(description = "NFS filesystem id (`fsid=`), when the backend knows it.")]
     pub fsid: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Result of a mount/unmount operation. `recovered` is set when the backend had to run its stale-handle recovery sequence (lazy unmount + remount) to reach the requested state — surfaced so the reconciler can record self-healing."
 )]
@@ -406,12 +387,10 @@ pub struct MountOutcome {
     pub mounted: bool,
     #[orca(default)]
     pub recovered: bool,
-    #[orca(default)]
     pub detail: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(description = "Capacity/usage snapshot for a volume.")]
+#[orca_macros::object(aliases = snake, description = "Capacity/usage snapshot for a volume.")]
 pub struct Usage {
     pub id: String,
     pub total_bytes: u64,
@@ -431,7 +410,7 @@ pub enum StorageError {
     Other(String),
 }
 
-#[orca_async]
+#[orca_macros::seam]
 pub trait StorageBackend: Send + Sync {
     fn name(&self) -> &str;
     fn kind(&self) -> StorageKind;
@@ -586,7 +565,7 @@ pub fn deregister_backend(name: &str) -> bool {
     before != g.len()
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A network-share mount to be realized INSIDE a guest (an LXC or VM), rather than on a host. Core's mount convergence builds one per guest-targeted placement (resolving the referenced share's source/options/credential) and hands it to a [`GuestMountApplier`]. The applier owns the *how* — e.g. the proxmox plugin renders an `lxc.mount.entry` into the CT config so an unprivileged guest gets the mount, lifecycle-tied to the guest."
@@ -614,7 +593,7 @@ pub struct GuestMountSpec {
     pub credential: Option<String>,
 }
 
-#[orca_async]
+#[orca_macros::seam]
 pub trait GuestMountApplier: Send + Sync {
     fn name(&self) -> &str;
 
@@ -652,14 +631,14 @@ pub fn deregister_guest_applier(name: &str) -> bool {
     before != g.len()
 }
 
+#[orca_macros::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 #[cfg(feature = "in-process")]
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct GuestApplyArgs {
     spec: GuestMountSpec,
 }
 
+#[orca_macros::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 #[cfg(feature = "in-process")]
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 struct GuestRemoveArgs {
     guest: String,
     target: String,
@@ -704,7 +683,7 @@ impl GuestApplierProxy {
 }
 
 #[cfg(feature = "in-process")]
-#[orca_async]
+#[orca_macros::seam]
 impl GuestMountApplier for GuestApplierProxy {
     fn name(&self) -> &str {
         &self.name
@@ -819,47 +798,27 @@ pub fn register_from_def_styled(
 
 #[cfg(feature = "in-process")]
 fn parse_mount_style(s: &str) -> Result<MountStyle, StorageError> {
-    match s {
-        "" | "kernel_mount" => Ok(MountStyle::KernelMount),
-        "userspace_process" => Ok(MountStyle::UserspaceProcess),
-        other => Err(StorageError::Other(format!(
-            "unknown storage mount_style `{other}`"
-        ))),
+    if s.is_empty() {
+        return Ok(MountStyle::KernelMount);
     }
+    MountStyle::parse(s).map_err(|e| StorageError::Other(e.to_string()))
 }
 
 #[cfg(feature = "in-process")]
 fn parse_kind(s: &str) -> Result<StorageKind, StorageError> {
-    match s {
-        "network_share" => Ok(StorageKind::NetworkShare),
-        "disk_storage" => Ok(StorageKind::DiskStorage),
-        "object" => Ok(StorageKind::Object),
-        other => Err(StorageError::Other(format!(
-            "unknown storage kind `{other}`"
-        ))),
-    }
+    StorageKind::parse(s).map_err(|e| StorageError::Other(e.to_string()))
 }
 
 #[cfg(feature = "in-process")]
 fn parse_capability(s: &str) -> Result<StorageCapability, StorageError> {
-    match s {
-        "list" => Ok(StorageCapability::List),
-        "exports" => Ok(StorageCapability::Exports),
-        "export_write" => Ok(StorageCapability::ExportWrite),
-        "mount" => Ok(StorageCapability::Mount),
-        "unmount" => Ok(StorageCapability::Unmount),
-        "usage" => Ok(StorageCapability::Usage),
-        "create" => Ok(StorageCapability::Create),
-        "remove" => Ok(StorageCapability::Remove),
-        "recover_stale" => Ok(StorageCapability::RecoverStale),
-        other => Err(StorageError::Other(format!(
-            "unknown storage capability `{other}` — this plugin declares a capability \
-             orca {orca} does not implement, which normally means it was built \
-             against a newer orca than this host runs. Install a plugin release built \
-             for this orca, or update orca first (#605).",
+    StorageCapability::parse(s).map_err(|unknown| {
+        StorageError::Other(format!(
+            "{unknown} — this plugin declares a capability orca {orca} does not implement, which \
+             normally means it was built against a newer orca than this host runs. Install a \
+             plugin release built for this orca, or update orca first (#605).",
             orca = utils::build_info::version()
-        ))),
-    }
+        ))
+    })
 }
 
 #[cfg(feature = "in-process")]
@@ -888,7 +847,7 @@ impl StorageProxy {
 }
 
 #[cfg(feature = "in-process")]
-#[orca_async]
+#[orca_macros::seam]
 impl StorageBackend for StorageProxy {
     fn name(&self) -> &str {
         &self.name
@@ -1004,45 +963,45 @@ impl StorageBackend for StorageProxy {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct MountArgs {
     id: String,
     target: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct UnmountArgs {
     target: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct UpsertExportArgs {
     entry: ExportEntry,
-    #[serde(default)]
+    #[orca(default)]
     allow_unsafe: bool,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct RemoveExportArgs {
     path: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct IdArg {
     id: String,
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct RecoverArgs {
     watch: Vec<String>,
     health_timeout_secs: f64,
 }
 
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 #[cfg(feature = "in-process")]
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
 struct EmptyProviderArgs {}
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct ValidateSpecArgs {
     spec: MountSpec,
 }
@@ -1170,7 +1129,7 @@ mod tests {
         name: String,
     }
 
-    #[orca_async]
+    #[orca_macros::seam]
     impl StorageBackend for FakeNas {
         fn name(&self) -> &str {
             &self.name

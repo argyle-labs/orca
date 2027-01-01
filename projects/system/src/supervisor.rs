@@ -1,5 +1,4 @@
 use anyhow::Result;
-use derive_tool::orca_tool;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Init {
@@ -10,7 +9,7 @@ pub enum Init {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     eq,
     verbatim,
     description = "One service the init system considers broken."
@@ -153,7 +152,8 @@ fn run(argv: &[&str]) -> Option<String> {
     Some(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn run_step(argv: &[String]) -> Option<String> {
+#[must_use]
+pub fn run_step(argv: &[String]) -> Option<String> {
     let (program, rest) = argv.split_first()?;
     match utils::command::new(program).args(rest).output() {
         Ok(out) if out.status.success() => None,
@@ -168,71 +168,6 @@ fn run_step(argv: &[String]) -> Option<String> {
         }
         Err(e) => Some(format!("`{}`: {e}", argv.join(" "))),
     }
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct ServiceRestartArgs {
-    #[arg(long)]
-    #[orca(description = "Service name as the init system spells it (e.g. `act_runner`).")]
-    #[arg(help = "Service name as the init system spells it (e.g. `act_runner`).")]
-    pub name: String,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
-pub struct ServiceRestartOutput {
-    pub name: String,
-    #[orca(description = "Service manager that ran the restart.")]
-    pub init: String,
-    #[orca(description = "The commands actually run, in order — so the answer says what it did.")]
-    pub steps: Vec<String>,
-    pub restarted: bool,
-    #[orca(optional, description = "Why not, when `restarted` is false.")]
-    pub error: Option<String>,
-}
-
-#[orca_tool(
-    id = "66e095c1-b042-7630-bd94-2a436417d35f",
-    domain = "system",
-    verb = "service.restart",
-    description = "Restart a service this host's init system manages.\n\nExists because `system.detail` can now name a crashed service but nothing could act on it without SSH, which our own operating rule treats as break-glass (#631). The OpenRC `zap`-before-`start` dance is in [`restart_plan`], so the caller never has to know it."
-)]
-fn service_restart(
-    args: ServiceRestartArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<ServiceRestartOutput> {
-    let ServiceRestartArgs { name } = args;
-    let name = name.trim();
-    if name.is_empty() {
-        anyhow::bail!("service name is required");
-    }
-    let init = detect_init();
-    let plan = restart_plan(init, name);
-    if plan.is_empty() {
-        anyhow::bail!("cannot restart services under {init:?} — no supported command");
-    }
-    let mut steps = Vec::new();
-    let last = plan.len() - 1;
-    for (i, argv) in plan.iter().enumerate() {
-        steps.push(argv.join(" "));
-        if let Some(err) = run_step(argv)
-            && i == last
-        {
-            return Ok(ServiceRestartOutput {
-                name: name.to_owned(),
-                init: format!("{init:?}"),
-                steps,
-                restarted: false,
-                error: Some(err),
-            });
-        }
-    }
-    Ok(ServiceRestartOutput {
-        name: name.to_owned(),
-        init: format!("{init:?}"),
-        steps,
-        restarted: true,
-        error: None,
-    })
 }
 
 #[cfg(test)]

@@ -16,7 +16,7 @@ in-process = []
 
 [dependencies]
 async-trait = { workspace = true }
-derive = { workspace = true }
+orca-macros = { workspace = true }
 plugin-abi = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 serde = { workspace = true }

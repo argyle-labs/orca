@@ -4,10 +4,15 @@ use rusqlite::{Connection, OptionalExtension};
 
 pub mod neighbours;
 pub mod peerdb;
+pub mod reenroll;
 pub mod registry;
+pub mod revocation;
+pub mod row_seal;
 pub use neighbours::*;
 pub use peerdb::*;
+pub use reenroll::*;
 pub use registry::*;
+pub use revocation::*;
 
 static ROSTER_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -46,7 +51,7 @@ pub(crate) fn watch_roster_writes(conn: &mut Connection) {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct PeerSummary {
     pub peer_id: String,
     pub hostname: String,
@@ -54,9 +59,8 @@ pub struct PeerSummary {
     pub port: u16,
     pub last_seen_at: i64,
     pub status: String,
-    #[serde(default)]
+    #[orca(default)]
     pub routes: Routes,
-    #[serde(default)]
     pub pubkey_fp: Option<String>,
 }
 

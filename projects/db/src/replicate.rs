@@ -68,6 +68,9 @@ pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, ReplicaJson>
                     if n > 0 && reg.name == "mesh_peers" {
                         crate::mesh::roster_written();
                     }
+                    if n > 0 {
+                        ::replicate::run_apply_hooks(conn, reg.name);
+                    }
                 }
                 Err(e) => tracing::warn!("[replicate] merge of '{}' failed: {e:#}", reg.name),
             }
@@ -96,6 +99,49 @@ pub fn merge_bundle(conn: &Connection, mut bundle: BTreeMap<String, ReplicaJson>
     }
 
     Ok(total)
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct PeerVersionGate {
+    pub table: &'static str,
+    pub since: &'static str,
+}
+
+inventory::collect!(PeerVersionGate);
+
+static PEER_VERSIONS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+pub fn note_peer_version(conn: &Connection, peer_id: &str, version: &str) -> Result<()> {
+    let roster: std::collections::BTreeSet<String> = conn
+        .prepare("SELECT peer_id FROM mesh_peers")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut versions = PEER_VERSIONS.locked();
+    versions.retain(|peer, _| roster.contains(peer));
+    if roster.contains(peer_id) {
+        versions.insert(peer_id.to_owned(), version.to_owned());
+    }
+    drop(versions);
+    Ok(())
+}
+
+#[must_use]
+pub fn withheld_from(peer_id: &str) -> Vec<&'static str> {
+    let version = PEER_VERSIONS.locked().get(peer_id).cloned();
+    inventory::iter::<PeerVersionGate>()
+        .filter(|gate| {
+            version
+                .as_deref()
+                .is_none_or(|v| utils::version::below(v, gate.since))
+        })
+        .map(|gate| gate.table)
+        .collect()
+}
+
+pub fn withhold<V>(peer_id: &str, bundle: &mut BTreeMap<String, V>) {
+    for table in withheld_from(peer_id) {
+        bundle.remove(table);
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -257,6 +303,31 @@ mod tests {
     fn notify_test_lock() -> &'static tokio::sync::Mutex<()> {
         static L: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
         L.get_or_init(|| tokio::sync::Mutex::new(()))
+    }
+
+    #[test]
+    fn a_peer_removed_from_the_roster_loses_its_recorded_version() {
+        let conn = test_conn().unwrap();
+        let join = |peer: &str| {
+            conn.execute(
+                "INSERT INTO mesh_peers (peer_id, peer_hostname, ca_cert_pem, first_seen_at, last_seen_at)
+                 VALUES (?1, ?1, '', 0, 0)",
+                rusqlite::params![peer],
+            )
+            .unwrap();
+        };
+        join("gone");
+        join("kept");
+        note_peer_version(&conn, "gone", "0.2.28").unwrap();
+        assert!(PEER_VERSIONS.locked().contains_key("gone"));
+        conn.execute("DELETE FROM mesh_peers WHERE peer_id = 'gone'", [])
+            .unwrap();
+        note_peer_version(&conn, "kept", "0.2.28").unwrap();
+        note_peer_version(&conn, "stranger", "0.2.28").unwrap();
+        let versions = PEER_VERSIONS.locked().clone();
+        assert!(!versions.contains_key("gone"));
+        assert!(!versions.contains_key("stranger"));
+        assert!(versions.contains_key("kept"));
     }
 
     #[test]

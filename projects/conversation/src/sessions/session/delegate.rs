@@ -8,15 +8,15 @@ use tokio_util::sync::CancellationToken;
 
 const MAX_DELEGATION_ROUNDS: usize = 20;
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 struct DelegateArgs {
     agent: String,
     task: String,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
-#[serde(default)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca(default)]
 struct ConfirmArgs {
     question: Option<String>,
 }

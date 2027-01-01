@@ -2,60 +2,15 @@ mod schema;
 pub mod surfaces;
 
 use anyhow::{Context, Result, anyhow};
-use derive_tool::orca_tool;
 
-use db::openapi_specs_registry::{
-    self as registry, RegisterSpecResult, SpecMetaRow, SyncMcpSpecsResult,
-};
+use db::openapi_specs_registry::{self as registry, RegisterSpecResult, SyncMcpSpecsResult};
 use graphql::introspection::{
     GraphQlEnum as GqlEnum, GraphQlInfo as GqlInfo, GraphQlOperation as GqlOp,
     GraphQlType as GqlType,
 };
 use graphql::shopify_proxy::GraphqlProxyResult;
 
-#[derive::orca_struct(args, no_clone)]
-#[orca(default)]
-pub struct ListSpecsArgs {
-    #[arg(long)]
-    #[orca(description = "Max items to return this page (clamped to [1, 200]; default 50).")]
-    pub limit: Option<u32>,
-    #[arg(long)]
-    #[orca(
-        description = "Opaque cursor from a previous page's `nextCursor`. Omit for the first page."
-    )]
-    pub cursor: Option<String>,
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(no_clone)]
-pub struct ListSpecsOutput {
-    pub specs: Vec<SpecMetaRow>,
-    #[orca(
-        skip_if_none,
-        description = "Opaque cursor for the next page, or absent on the last page."
-    )]
-    pub next_cursor: Option<String>,
-    #[orca(skip_if_none, description = "Total rows across all pages.")]
-    pub total: Option<u64>,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct RegisterSpecArgs {
-    pub name: String,
-    pub url: String,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct UnregisterSpecArgs {
-    pub name: String,
-}
-
-#[derive::orca_struct(copy, verbatim)]
-pub struct UnregisterSpecOutput {
-    pub removed: bool,
-}
-
-#[derive::orca_struct(verbatim, no_clone)]
+#[orca::object(verbatim, no_clone)]
 pub struct GraphQlInfoData {
     pub repo: String,
     pub queries: Vec<GqlOp>,
@@ -76,172 +31,6 @@ fn map_info(info: GqlInfo) -> GraphQlInfoData {
         inputs: info.inputs,
         enums: info.enums,
     }
-}
-
-#[expect(
-    clippy::disallowed_types,
-    reason = "MCP tool responses are arbitrary upstream JSON"
-)]
-mod mcp_sync {
-    use super::{Context, Result, SyncMcpSpecsResult, anyhow};
-    use serde_json::{Value, json};
-
-    pub(crate) async fn sync_mcp_specs(
-        server: &str,
-        config: &contract::config::Config,
-    ) -> Result<SyncMcpSpecsResult> {
-        let pool = ::mcp::client::McpPool::new_with_db(config.db_path.clone(), &config.env);
-        let prefix = server.split('-').next().unwrap_or(server).to_owned();
-        let list_tool = format!("{prefix}_spec_list");
-        let client = pool
-            .get_or_connect(server)
-            .await
-            .with_context(|| format!("connect MCP server '{server}'"))?;
-
-        let list_result = client
-            .call_tool(&list_tool, json!({}), "sync-mcp")
-            .await
-            .with_context(|| format!("{list_tool} failed"))?;
-
-        let text = first_text_content(&list_result).unwrap_or_default();
-        let repos = parse_repo_list(&text);
-
-        if repos.is_empty() {
-            return Err(anyhow!("MCP spec list returned no repos"));
-        }
-
-        let schema_tool = format!("{prefix}_spec_schema");
-        let conn = db::open_default()?;
-        let mut synced = 0u32;
-        let mut errors: Vec<String> = Vec::new();
-
-        for repo in &repos {
-            if repo.is_empty() {
-                continue;
-            }
-            match client
-                .call_tool(&schema_tool, json!({ "repo": repo }), "sync-mcp")
-                .await
-            {
-                Err(e) => errors.push(format!("{repo}: {e}")),
-                Ok(r) => {
-                    let spec_text = first_text_content(&r);
-                    let Some(spec_text) = spec_text else {
-                        errors.push(format!("{repo}: empty schema response"));
-                        continue;
-                    };
-                    if serde_json::from_str::<Value>(&spec_text).is_err() {
-                        errors.push(format!("{repo}: non-JSON schema"));
-                        continue;
-                    }
-                    let row = db::openapi_specs::OpenApiSpecRow {
-                        name: repo.clone(),
-                        url: None,
-                        source_mcp: Some(prefix.clone()),
-                        spec_json: Some(spec_text),
-                        cached_at: Some(utils::time::now_rfc3339()),
-                        enabled: true,
-                    };
-                    match db::openapi_specs::upsert(&conn, &row) {
-                        Ok(()) => synced += 1,
-                        Err(e) => errors.push(format!("{repo}: db error: {e}")),
-                    }
-                }
-            }
-        }
-
-        Ok(SyncMcpSpecsResult {
-            server: server.to_owned(),
-            synced,
-            errors,
-        })
-    }
-
-    fn first_text_content(result: &Value) -> Option<String> {
-        result
-            .get("content")?
-            .as_array()?
-            .iter()
-            .find_map(|c| c.get("text").and_then(Value::as_str).map(str::to_owned))
-    }
-
-    fn parse_repo_list(text: &str) -> Vec<String> {
-        serde_json::from_str::<Vec<Value>>(text).map_or_else(
-            |_| {
-                text.lines()
-                    .map(|l| {
-                        l.trim()
-                            .trim_start_matches("• ")
-                            .split_whitespace()
-                            .next()
-                            .unwrap_or("")
-                            .to_owned()
-                    })
-                    .filter(|s| !s.is_empty() && !s.contains(':'))
-                    .collect()
-            },
-            |arr| {
-                arr.into_iter()
-                    .filter_map(|v| {
-                        v.get("repo")
-                            .and_then(Value::as_str)
-                            .or_else(|| v.get("name").and_then(Value::as_str))
-                            .or_else(|| v.as_str())
-                            .map(str::to_owned)
-                    })
-                    .collect()
-            },
-        )
-    }
-}
-
-#[orca_tool(
-    id = "d287de48-fbed-7f58-b650-0b436a27f27d",
-    domain = "spec",
-    verb = "list",
-    description = "List every registered OpenAPI / GraphQL spec — filesystem-resident, DB-backed, and plugin-declared — with per-source metadata."
-)]
-async fn list_specs(args: ListSpecsArgs, ctx: &contract::ToolCtx) -> Result<ListSpecsOutput> {
-    let mut specs = registry::list_specs_in(&SpecsDir::for_ctx(ctx).0).await?;
-    specs.sort_by(|a, b| a.repo.cmp(&b.repo));
-    let params = contract::paging::PageParams {
-        limit: args.limit,
-        cursor: args.cursor,
-    };
-    let page = contract::paging::Page::from_slice(specs, &params);
-    Ok(ListSpecsOutput {
-        specs: page.items,
-        next_cursor: page.next_cursor,
-        total: page.total,
-    })
-}
-
-#[orca_tool(
-    id = "936eb0a1-3a46-74d4-938b-3e4123749981",
-    domain = "spec",
-    verb = "create",
-    description = "Fetch a JSON OpenAPI spec from `url` and persist it under `name` in orca.db."
-)]
-async fn spec_create(
-    args: RegisterSpecArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<RegisterSpecResult> {
-    registry::register_spec(&args.name, &args.url).await
-}
-
-#[orca_tool(
-    id = "d1ee7969-c098-744b-b1f9-10ecc82e1646",
-    domain = "spec",
-    verb = "delete",
-    description = "Remove a spec from orca.db. Returns `removed: true` when a row was deleted."
-)]
-async fn spec_delete(
-    args: UnregisterSpecArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<UnregisterSpecOutput> {
-    Ok(UnregisterSpecOutput {
-        removed: registry::unregister_spec(&args.name).await?,
-    })
 }
 
 #[derive(Debug, Clone)]
@@ -273,7 +62,7 @@ pub fn graphql_detail(specs_dir: &SpecsDir, repo: &str) -> Result<GraphQlInfoDat
     Ok(map_info(info))
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -286,7 +75,7 @@ pub enum SpecFormat {
     Graphql,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -308,7 +97,7 @@ mod spec_update_args_mod {
     use super::{SpecFormat, SpecUpdateAction};
     use serde_json::Value;
 
-    #[derive::orca_struct(args, no_clone)]
+    #[orca::object(args, no_clone)]
     #[orca(default)]
     pub struct SpecUpdateArgs {
         #[arg(long, value_enum, default_value = "openapi")]
@@ -322,11 +111,9 @@ mod spec_update_args_mod {
         )]
         pub action: Option<SpecUpdateAction>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`action=refresh`: the registered spec name to re-fetch.")]
         pub name: Option<String>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`action=sync_mcp`: the MCP server to sync specs from.")]
         pub server: Option<String>,
         #[arg(long)]
@@ -336,15 +123,12 @@ mod spec_update_args_mod {
         )]
         pub repo: Option<String>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`format=graphql`: the Shopify shop domain.")]
         pub shop: Option<String>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`format=graphql`: the Shopify Admin API token.")]
         pub token: Option<String>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`format=graphql`: the GraphQL query to send.")]
         pub query: Option<String>,
         #[arg(skip)]
@@ -352,7 +136,6 @@ mod spec_update_args_mod {
         #[orca(description = "`format=graphql`: GraphQL variables (JSON object). MCP/REST only.")]
         pub variables: Option<Value>,
         #[arg(long)]
-        #[orca(default)]
         #[orca(description = "`format=graphql`: the GraphQL operation name.")]
         pub operation_name: Option<String>,
     }
@@ -360,7 +143,7 @@ mod spec_update_args_mod {
 
 pub use spec_update_args_mod::SpecUpdateArgs;
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     no_debug,
@@ -379,66 +162,6 @@ impl std::fmt::Debug for SpecUpdateOutput {
             Self::Registry(r) => f.debug_tuple("Registry").field(r).finish(),
             Self::SyncMcp(r) => f.debug_tuple("SyncMcp").field(r).finish(),
             Self::Graphql(_) => f.debug_tuple("Graphql").finish_non_exhaustive(),
-        }
-    }
-}
-
-#[orca_tool(
-    id = "8b074d46-be21-7bf1-ba34-fc4f706171d0",
-    domain = "spec",
-    verb = "update",
-    description = "Update a spec surface. `format=openapi` (default) drives the registry: `action=refresh` re-fetches a registered OpenAPI spec from its stored URL; `action=sync_mcp` connects to an MCP server and upserts every advertised repo. `format=graphql` proxies a GraphQL request to a Shopify shop using the supplied shop+token and returns the raw upstream JSON body."
-)]
-async fn spec_update(args: SpecUpdateArgs, ctx: &contract::ToolCtx) -> Result<SpecUpdateOutput> {
-    match args.format {
-        SpecFormat::Graphql => {
-            let repo = args
-                .repo
-                .ok_or_else(|| anyhow!("`repo` is required for format=graphql"))?;
-            let shop = args
-                .shop
-                .ok_or_else(|| anyhow!("`shop` is required for format=graphql"))?;
-            let token = args
-                .token
-                .ok_or_else(|| anyhow!("`token` is required for format=graphql"))?;
-            let query = args
-                .query
-                .ok_or_else(|| anyhow!("`query` is required for format=graphql"))?;
-            let result = graphql::shopify_proxy::proxy_graphql(
-                graphql::shopify_proxy::ShopifyTarget {
-                    repo: &repo,
-                    shop: &shop,
-                    token: &token,
-                },
-                &query,
-                args.variables,
-                args.operation_name.as_deref(),
-            )
-            .await?;
-            Ok(SpecUpdateOutput::Graphql(result))
-        }
-        SpecFormat::Openapi => {
-            let action = args.action.ok_or_else(|| {
-                anyhow!("`action` is required for format=openapi (refresh|sync_mcp)")
-            })?;
-            match action {
-                SpecUpdateAction::Refresh => {
-                    let name = args
-                        .name
-                        .ok_or_else(|| anyhow!("`name` is required for action=refresh"))?;
-                    Ok(SpecUpdateOutput::Registry(
-                        registry::refresh_spec(&name).await?,
-                    ))
-                }
-                SpecUpdateAction::SyncMcp => {
-                    let server = args
-                        .server
-                        .ok_or_else(|| anyhow!("`server` is required for action=sync_mcp"))?;
-                    Ok(SpecUpdateOutput::SyncMcp(
-                        mcp_sync::sync_mcp_specs(&server, &ctx.config).await?,
-                    ))
-                }
-            }
         }
     }
 }
@@ -540,76 +263,6 @@ mod tests {
         assert_eq!(out.repo, "empty");
         assert!(out.queries.is_empty());
         assert!(out.mutations.is_empty());
-    }
-
-    #[test]
-    fn list_specs_args_default_is_empty() {
-        let args = ListSpecsArgs::default();
-        assert!(args.limit.is_none());
-        assert!(args.cursor.is_none());
-    }
-
-    #[test]
-    fn list_specs_args_deserializes_camel_case() {
-        let args: ListSpecsArgs =
-            serde_json::from_str(r#"{"limit":25,"cursor":"abc"}"#).expect("parse");
-        assert_eq!(args.limit, Some(25));
-        assert_eq!(args.cursor.as_deref(), Some("abc"));
-    }
-
-    #[test]
-    fn list_specs_args_deserializes_empty_object() {
-        let args: ListSpecsArgs = serde_json::from_str("{}").expect("parse");
-        assert!(args.limit.is_none());
-        assert!(args.cursor.is_none());
-    }
-
-    #[test]
-    fn list_specs_output_omits_absent_cursor_and_total() {
-        let out = ListSpecsOutput {
-            specs: vec![],
-            next_cursor: None,
-            total: None,
-        };
-        let s = serde_json::to_string(&out).expect("serialize");
-        assert_eq!(s, r#"{"specs":[]}"#);
-    }
-
-    #[test]
-    fn list_specs_output_includes_present_cursor_and_total() {
-        let out = ListSpecsOutput {
-            specs: vec![],
-            next_cursor: Some("next".to_owned()),
-            total: Some(7),
-        };
-        let s = serde_json::to_string(&out).expect("serialize");
-        assert!(s.contains(r#""nextCursor":"next""#));
-        assert!(s.contains(r#""total":7"#));
-    }
-
-    #[test]
-    fn register_spec_args_roundtrip() {
-        let args: RegisterSpecArgs =
-            serde_json::from_str(r#"{"name":"foo","url":"https://x/y.json"}"#).expect("parse");
-        assert_eq!(args.name, "foo");
-        assert_eq!(args.url, "https://x/y.json");
-        let s = serde_json::to_string(&args).expect("serialize");
-        assert!(s.contains(r#""name":"foo""#));
-        assert!(s.contains(r#""url":"https://x/y.json""#));
-    }
-
-    #[test]
-    fn unregister_spec_args_parse() {
-        let args: UnregisterSpecArgs = serde_json::from_str(r#"{"name":"bar"}"#).expect("parse");
-        assert_eq!(args.name, "bar");
-    }
-
-    #[test]
-    fn unregister_spec_output_serializes_bool() {
-        let s = serde_json::to_string(&UnregisterSpecOutput { removed: true }).expect("serialize");
-        assert_eq!(s, r#"{"removed":true}"#);
-        let s = serde_json::to_string(&UnregisterSpecOutput { removed: false }).expect("serialize");
-        assert_eq!(s, r#"{"removed":false}"#);
     }
 
     #[test]
@@ -723,111 +376,6 @@ mod tests {
         assert!(s.contains(r#""boom""#));
     }
 
-    fn test_ctx() -> contract::ToolCtx {
-        use contract::config::Config;
-        use std::sync::Arc;
-        contract::ToolCtx::new(Arc::new(Config::under(std::path::Path::new("/tmp"))))
-    }
-
-    fn block_on<F: Future>(fut: F) -> F::Output {
-        use std::task::{Context, Poll, Waker};
-        let mut cx = Context::from_waker(Waker::noop());
-        let mut fut = Box::pin(fut);
-        loop {
-            if let Poll::Ready(v) = fut.as_mut().poll(&mut cx) {
-                return v;
-            }
-        }
-    }
-
-    fn run_update_err(args: SpecUpdateArgs) -> String {
-        use contract::OrcaTool;
-        block_on(SpecUpdate::run(args, &test_ctx()))
-            .expect_err("expected an error")
-            .to_string()
-    }
-
-    #[test]
-    fn spec_update_openapi_requires_action() {
-        let err = run_update_err(SpecUpdateArgs::default());
-        assert!(
-            err.contains("`action` is required for format=openapi"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn spec_update_refresh_requires_name() {
-        let err = run_update_err(SpecUpdateArgs {
-            action: Some(SpecUpdateAction::Refresh),
-            ..Default::default()
-        });
-        assert!(
-            err.contains("`name` is required for action=refresh"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn spec_update_sync_mcp_requires_server() {
-        let err = run_update_err(SpecUpdateArgs {
-            action: Some(SpecUpdateAction::SyncMcp),
-            ..Default::default()
-        });
-        assert!(
-            err.contains("`server` is required for action=sync_mcp"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn spec_update_graphql_requires_repo() {
-        let err = run_update_err(SpecUpdateArgs {
-            format: SpecFormat::Graphql,
-            ..Default::default()
-        });
-        assert!(
-            err.contains("`repo` is required for format=graphql"),
-            "{err}"
-        );
-    }
-
-    #[test]
-    fn spec_update_graphql_requires_shop_then_token_then_query() {
-        let err = run_update_err(SpecUpdateArgs {
-            format: SpecFormat::Graphql,
-            repo: Some("shopify".into()),
-            ..Default::default()
-        });
-        assert!(
-            err.contains("`shop` is required for format=graphql"),
-            "{err}"
-        );
-
-        let err = run_update_err(SpecUpdateArgs {
-            format: SpecFormat::Graphql,
-            repo: Some("shopify".into()),
-            shop: Some("s.myshopify.com".into()),
-            ..Default::default()
-        });
-        assert!(
-            err.contains("`token` is required for format=graphql"),
-            "{err}"
-        );
-
-        let err = run_update_err(SpecUpdateArgs {
-            format: SpecFormat::Graphql,
-            repo: Some("shopify".into()),
-            shop: Some("s.myshopify.com".into()),
-            token: Some("t".into()),
-            ..Default::default()
-        });
-        assert!(
-            err.contains("`query` is required for format=graphql"),
-            "{err}"
-        );
-    }
-
     #[test]
     fn graphql_detail_rejects_invalid_repo() {
         let err = graphql_detail(&SpecsDir(std::env::temp_dir()), "../etc/passwd")
@@ -848,31 +396,6 @@ mod tests {
         let dir = temp_path("test", tag);
         std::fs::create_dir_all(&dir).expect("mkdir temp specs dir");
         dir
-    }
-
-    fn temp_db(tag: &str) -> std::path::PathBuf {
-        temp_path("db", tag).with_extension("db")
-    }
-
-    struct ThreadDb;
-
-    impl ThreadDb {
-        fn at(path: &std::path::Path) -> Self {
-            db::set_thread_db_path(path.to_str());
-            Self
-        }
-    }
-
-    impl Drop for ThreadDb {
-        fn drop(&mut self) {
-            db::set_thread_db_path(None);
-        }
-    }
-
-    fn ctx_with_specs(dir: &std::path::Path) -> contract::ToolCtx {
-        let mut ctx = test_ctx();
-        ctx.register_service(SpecsDir(dir.to_path_buf()));
-        ctx
     }
 
     #[test]
@@ -909,188 +432,5 @@ enum Color { RED GREEN }
         );
         assert!(info.inputs.iter().any(|t| t.name == "ShopInput"));
         assert!(info.enums.iter().any(|e| e.name == "Color"));
-    }
-
-    #[test]
-    fn list_specs_tool_returns_empty_for_empty_dir() {
-        use contract::OrcaTool;
-        let dir = temp_specs_dir("list-empty");
-        let _db = ThreadDb::at(&temp_db("list-empty"));
-        let ctx = ctx_with_specs(&dir);
-        let out = block_on(ListSpecs::run(ListSpecsArgs::default(), &ctx))
-            .expect("list should succeed on empty dir");
-        assert!(out.specs.is_empty(), "{:?}", out.specs.len());
-        assert!(out.next_cursor.is_none());
-        assert_eq!(out.total, Some(0));
-    }
-
-    #[test]
-    fn list_specs_tool_surfaces_ondisk_graphql_repo_sorted() {
-        use contract::OrcaTool;
-        let dir = temp_specs_dir("list-graphql");
-        let _db = ThreadDb::at(&temp_db("list-graphql"));
-        let ctx = ctx_with_specs(&dir);
-        std::fs::write(dir.join("zeta.graphql"), "type Query { a: String }").unwrap();
-        std::fs::write(dir.join("alpha.graphql"), "type Query { b: String }").unwrap();
-        let out =
-            block_on(ListSpecs::run(ListSpecsArgs::default(), &ctx)).expect("list should succeed");
-        let repos: Vec<&str> = out.specs.iter().map(|s| s.repo.as_str()).collect();
-        assert_eq!(repos, vec!["alpha", "zeta"], "{repos:?}");
-        assert!(out.specs.iter().all(|s| s.has_graphql));
-        assert_eq!(out.total, Some(2));
-    }
-
-    #[test]
-    fn list_specs_tool_paginates_with_limit_and_cursor() {
-        use contract::OrcaTool;
-        let dir = temp_specs_dir("list-page");
-        let _db = ThreadDb::at(&temp_db("list-page"));
-        let ctx = ctx_with_specs(&dir);
-        for repo in ["a", "b", "c"] {
-            std::fs::write(dir.join(format!("{repo}.graphql")), "type Query { x: Int }").unwrap();
-        }
-        let first = block_on(ListSpecs::run(
-            ListSpecsArgs {
-                limit: Some(2),
-                cursor: None,
-            },
-            &ctx,
-        ))
-        .expect("first page");
-        assert_eq!(first.specs.len(), 2);
-        assert_eq!(first.total, Some(3));
-        let cursor = first.next_cursor.expect("a second page must exist");
-        let second = block_on(ListSpecs::run(
-            ListSpecsArgs {
-                limit: Some(2),
-                cursor: Some(cursor),
-            },
-            &ctx,
-        ))
-        .expect("second page");
-        assert_eq!(second.specs.len(), 1);
-        assert!(second.next_cursor.is_none());
-    }
-
-    #[test]
-    fn spec_delete_tool_reports_false_for_unknown_and_true_after_insert() {
-        use contract::OrcaTool;
-        let dir = temp_specs_dir("delete");
-        let _db = ThreadDb::at(&temp_db("delete"));
-        let ctx = ctx_with_specs(&dir);
-
-        let out = block_on(SpecDelete::run(
-            UnregisterSpecArgs {
-                name: "ghost".into(),
-            },
-            &ctx,
-        ))
-        .expect("delete of unknown should succeed");
-        assert!(!out.removed);
-
-        let conn = db::open_default().expect("open temp db");
-        db::openapi_specs::upsert(
-            &conn,
-            &db::openapi_specs::OpenApiSpecRow {
-                name: "petstore".into(),
-                url: Some("https://x/y.json".into()),
-                source_mcp: None,
-                spec_json: Some("{}".into()),
-                cached_at: None,
-                enabled: true,
-            },
-        )
-        .expect("insert row");
-        drop(conn);
-
-        let out = block_on(SpecDelete::run(
-            UnregisterSpecArgs {
-                name: "petstore".into(),
-            },
-            &ctx,
-        ))
-        .expect("delete of existing should succeed");
-        assert!(out.removed);
-    }
-
-    #[test]
-    fn spec_delete_tool_rejects_invalid_name() {
-        use contract::OrcaTool;
-        let dir = temp_specs_dir("delete-invalid");
-        let _db = ThreadDb::at(&temp_db("delete-invalid"));
-        let ctx = ctx_with_specs(&dir);
-        let err = block_on(SpecDelete::run(
-            UnregisterSpecArgs {
-                name: "../oops".into(),
-            },
-            &ctx,
-        ))
-        .expect_err("invalid name must error")
-        .to_string();
-        assert!(err.contains("invalid spec name"), "{err}");
-    }
-
-    #[test]
-    fn spec_create_tool_rejects_empty_name_and_url() {
-        use contract::OrcaTool;
-        let err = block_on(SpecCreate::run(
-            RegisterSpecArgs {
-                name: String::new(),
-                url: String::new(),
-            },
-            &test_ctx(),
-        ))
-        .expect_err("empty args must error")
-        .to_string();
-        assert!(err.contains("name and url are required"), "{err}");
-    }
-
-    fn run_update_refresh_err(name: &str) -> String {
-        use contract::OrcaTool;
-        block_on(SpecUpdate::run(
-            SpecUpdateArgs {
-                action: Some(SpecUpdateAction::Refresh),
-                name: Some(name.to_owned()),
-                ..Default::default()
-            },
-            &test_ctx(),
-        ))
-        .expect_err("expected an error")
-        .to_string()
-    }
-
-    #[test]
-    fn spec_update_refresh_rejects_invalid_name() {
-        let _db = ThreadDb::at(&temp_db("refresh-invalid"));
-        let err = run_update_refresh_err("../oops");
-        assert!(err.contains("invalid spec name"), "{err}");
-    }
-
-    #[test]
-    fn spec_update_refresh_unknown_name_errors() {
-        let _db = ThreadDb::at(&temp_db("refresh-unknown"));
-        let err = run_update_refresh_err("ghost");
-        assert!(err.contains("no spec named"), "{err}");
-    }
-
-    #[test]
-    fn spec_update_refresh_spec_without_url_errors() {
-        let _db = ThreadDb::at(&temp_db("refresh-nourl"));
-        let conn = db::open_default().expect("open temp db");
-        db::openapi_specs::upsert(
-            &conn,
-            &db::openapi_specs::OpenApiSpecRow {
-                name: "nourl".into(),
-                url: None,
-                source_mcp: None,
-                spec_json: Some("{}".into()),
-                cached_at: None,
-                enabled: true,
-            },
-        )
-        .expect("insert row");
-        drop(conn);
-        let err = run_update_refresh_err("nourl");
-        assert!(err.contains("no URL"), "{err}");
     }
 }

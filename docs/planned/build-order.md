@@ -98,9 +98,8 @@ Internal order by dependency:
    as-built on the dedicated `backup` domain, `../BACKUP-SUBSYSTEM.md`).
 7. **§1.7 network reconciler + DNS convergence self-heal** — `resolution-target`
    crate mirroring deploy-target; `dns_converge.rs` pure `plan()`; producers for
-   OPNsense Unbound then AdGuard; split-DNS multi-resolver. Incident-driven
-   (gitea.example.com NXDOMAIN negative-cache).
-8. **§1.8 host lifecycle** — `system.doctor`, `system.uninstall`, decommission
+   OPNsense Unbound then AdGuard; split-DNS multi-resolver.
+8. **§1.8 host lifecycle** — doctor, uninstall, decommission
    (drain → deregister → wipe secrets/certs).
 9. **Plugin self-heal + correlation** (directive, woven across plugins as they're
    touched) — every plugin Detect/Notify/Offer-fix/Point-to-root-cause via
@@ -184,19 +183,19 @@ Design of record: [`../design/unified-media-acquisition.md`](../design/unified-m
   (version-pinnable builds) + channel-based fleet-roll (rc→beta, stable→both;
   fleet update pulls PUBLIC GitHub assets).
 - **Plugin registry discovery** — 2FA-gated third-party manifests (first-party
-  org-topic membership + release-derived availability have landed). See
+  org-topic membership + release-derived availability exist). See
   [`plugin-registry-discovery.md`](plugin-registry-discovery.md).
 - **Deploy-target provisioning (opt-in)** — any host opts in to become a deploy
   target; generic Linux hosts get a provisioned docker/podman runtime via one
   scoped sudoers bootstrap. First target = dev-11.
-- **Notification transports** — extend the shipped `notify.send` typed dispatcher
+- **Notification transports** — extend the typed notification dispatcher
   (`projects/notifications`) with pluggable delivery channels beyond ntfy:
   **email (SMTP) now** — reliable, per-user address from the identity directory,
   templated typed events; **push later** — APNs/FCM, gated on the native app
   (deferred). Delivery is a transport plug-in behind the one dispatcher; the
   media `needs-human` / self-heal / drift events are all consumers.
 - **Peacock web UI** — the SvelteKit web-UI plugin (external repo
-  `argyle-labs/peacock`) orca proxies `/` to via `peacock.render`. It serves **two
+  `argyle-labs/peacock`) orca proxies `/` to via the `WebProvider` `render` op. It serves **two
   surfaces** over the same OpenAPI tool spec: the **application UI** and the
   **Scalar API-docs viewer**. The orca-side seam is built: the `contract::web`
   provider registry, the `/` proxy handler, persisted-owner replay, and the
@@ -207,7 +206,7 @@ Design of record: [`../design/unified-media-acquisition.md`](../design/unified-m
   (`projects/server/src/serve/openapi.rs`); serving that Scalar page is peacock's
   responsibility (core emits the spec, does not host the viewer). The UI is a
   **continuous surface, not a gated phase**: every program that adds
-  `#[orca_tool]` endpoints extends the OpenAPI spec, and peacock regenerates one
+  `#[orca::tool]` endpoints extends the OpenAPI spec, and peacock regenerates one
   SDK method per endpoint and re-renders Scalar automatically. UI work tracks the
   backend tiers rather than following them. Milestone ladder:
   - **Now** — read-oriented dashboard over the current tool surface (fleet, hosts,
@@ -222,7 +221,7 @@ Design of record: [`../design/unified-media-acquisition.md`](../design/unified-m
     networking-admins).
   - **On B2 (media)** — the media views: unified search, add-request submission,
     the `media-admins` approval queue, purchase flows.
-  The OpenAPI tool surface is the UI contract: keep `#[orca_tool]` endpoints and
+  The OpenAPI tool surface is the UI contract: keep `#[orca::tool]` endpoints and
   their schemas clean as each program lands, since peacock generates directly from
   them (raw `fetch()` is disallowed).
 

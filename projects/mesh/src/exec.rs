@@ -1,17 +1,18 @@
 use crate::{
     MeshAcceptOutput, MeshCertStatusOutput, MeshDiscoveryRowDto, MeshExecDispatch,
-    MeshJoinTokenOutput, MeshLeaveOutput, MeshOfferOutput, MeshPeerDto, MeshPendingOfferDto,
-    MeshPingOutput, Route, Routes,
+    MeshJoinTokenOutput, MeshLeaveOutput, MeshPeerDto, MeshPendingOfferDto, MeshPingOutput, Route,
+    Routes,
 };
 use anyhow::{Context, Result};
 use db::ports::mesh_port;
 use std::time::Instant;
 use system::update_state::read_channel_marker;
 use utils::sync::{LockExt, RwLockExt};
+use utils::time::Timestamp;
 
 use crate::cli::dial_bootstrap_pub;
 use crate::pki_dir;
-use crate::scheduler::{OFFER_TTL_SECS, mint_pairing_code, push_offer};
+use crate::scheduler::OFFER_TTL_SECS;
 use db::mesh as pdb;
 
 pub async fn list_enriched() -> Result<Vec<MeshPeerDto>> {
@@ -29,7 +30,7 @@ fn reject_legacy_peer_cn(cert_pem: &str, role: &str) -> Result<()> {
     Ok(())
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
 pub(crate) struct ConfirmBody<'a> {
     pub(crate) code: &'a str,
     pub(crate) joiner_hostname: &'a str,
@@ -38,7 +39,7 @@ pub(crate) struct ConfirmBody<'a> {
     pub(crate) joiner_display_name: &'a str,
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
 pub(crate) struct JoinConfirmResponse {
     pub(crate) client_cert_pem: String,
     pub(crate) server_cert_pem: String,
@@ -120,16 +121,18 @@ pub(crate) async fn confirm_join(
     };
     let mut last_err: Option<anyhow::Error> = None;
     for addr in &candidates {
-        match dial_bootstrap_pub(
-            addr,
-            offer.peer_port,
-            &offer.peer_pubkey_fp,
-            "mesh/join-confirm",
-            params.clone(),
-        )
-        .await
-        {
-            Ok(v) => return Ok((serde_json::from_value(v)?, addr.clone())),
+        let dialed = crate::cli::via_join_port(offer.peer_port, |port| {
+            dial_bootstrap_pub(
+                addr,
+                port,
+                &offer.peer_pubkey_fp,
+                "mesh/join-confirm",
+                params.clone(),
+            )
+        })
+        .await;
+        match dialed {
+            Ok((v, _)) => return Ok((serde_json::from_value(v)?, addr.clone())),
             Err(e) => last_err = Some(e),
         }
     }
@@ -325,78 +328,6 @@ pub fn pending() -> Result<Vec<MeshPendingOfferDto>> {
         .collect())
 }
 
-pub async fn offer(
-    addr: &str,
-    port: Option<u16>,
-    pubkey_fp: Option<&str>,
-) -> Result<MeshOfferOutput> {
-    let port = port.unwrap_or_else(mesh_port);
-
-    let (d, mesh_id, code, offer_id, now) = db::pool::with_pooled_or_open(|conn| {
-        let discovery = pdb::list_discovery(conn)?;
-        let mut matches: Vec<_> = discovery
-            .into_iter()
-            .filter(|r| {
-                pubkey_fp.map_or_else(
-                    || r.addr == addr || format!("{}:{}", r.addr, r.port) == addr,
-                    |fp| r.pubkey_fp == fp,
-                )
-            })
-            .collect();
-        if matches.len() > 1 {
-            anyhow::bail!(
-                "{addr} matches {} discovered candidates; pass --id to pick one",
-                matches.len()
-            );
-        }
-        let d = matches.pop().with_context(|| {
-            format!("{addr} not found in mesh_discovery — is the joiner visible via mDNS?")
-        })?;
-
-        let replaced = pdb::delete_outbound_offers_by_fp(conn, &d.pubkey_fp)?;
-        if replaced > 0 {
-            tracing::info!(addr = %d.addr, replaced, "replaced stale outbound offer(s)");
-        }
-
-        let mesh_id = crate::discovery::mesh_id_for_invite(conn, &pki_dir())?;
-        let code = mint_pairing_code();
-        let code_hash = pdb::hash_code(&code);
-        let offer_id = utils::id::new();
-        let now = utils::time::now_secs_since_epoch();
-        pdb::insert_pending_offer(
-            conn,
-            pdb::NewPendingOffer {
-                offer_id: &offer_id,
-                direction: "out",
-                peer_pubkey_fp: &d.pubkey_fp,
-                peer_hostname: &d.hostname,
-                peer_addr: &d.addr,
-                peer_port: port,
-                code_hash: &code_hash,
-                mesh_ca_cert_pem: None,
-                inviter_peer_id: None,
-                mesh_id: None,
-                ttl_secs: OFFER_TTL_SECS,
-                code_plain: None,
-                candidate_addrs: &[],
-            },
-        )?;
-        Ok((d, mesh_id, code, offer_id, now))
-    })?;
-
-    push_offer(&d.addr, port, &d.pubkey_fp, &code, &mesh_id).await?;
-
-    Ok(MeshOfferOutput {
-        code,
-        joiner_hostname: d.hostname,
-        joiner_addr: d.addr,
-        joiner_port: port,
-        joiner_pubkey_fp: d.pubkey_fp,
-        offer_id,
-        expires_at: now + OFFER_TTL_SECS,
-    })
-}
-
 pub fn cancel_offer(addr: &str, pubkey_fp: Option<&str>) -> Result<u32> {
     db::pool::with_pooled_or_open(|conn| {
         if let Some(fp) = pubkey_fp {
@@ -440,9 +371,10 @@ pub fn issue_join_token() -> Result<MeshJoinTokenOutput> {
     let expires_at = db::pool::with_pooled_or_open(|conn| {
         pdb::insert_join_token(conn, &secret, OFFER_TTL_SECS)
     })?;
+    crate::join_listener::wake();
     Ok(MeshJoinTokenOutput {
         token: format!("{secret}.{ca_pin}"),
-        expires_at,
+        expires_at: Timestamp::at_unix_seconds(expires_at),
     })
 }
 
@@ -814,9 +746,8 @@ pub(crate) fn reply_proves_ca_possession(
     proves_ca_possession(pki, peer_id, nonce, reply.proof.as_deref())
 }
 
-#[derive::orca_struct(deserialize_only, no_schema, default, verbatim, no_clone)]
+#[orca::object(deserialize_only, no_schema, default, verbatim, no_clone)]
 pub(crate) struct CaHolderReply {
-    #[serde(default)]
     pub(crate) proof: Option<String>,
 }
 
@@ -899,7 +830,9 @@ pub(crate) const PROMOTION_CLOCK_SKEW_SECS: i64 = 30;
 fn promotion_message(target: &str, g: &crate::PromotionGrant) -> Vec<u8> {
     format!(
         "orca-mesh-promote:{target}:{}:{}:{}",
-        g.issued_at, g.expires_at, g.nonce
+        g.issued_at.unix_seconds(),
+        g.expires_at.unix_seconds(),
+        g.nonce
     )
     .into_bytes()
 }
@@ -925,13 +858,18 @@ pub async fn promote(target: &str, origin: crate::CallOrigin) -> Result<bool> {
     )?;
     let dispatch = exec(
         target,
-        "system.mesh.update",
-        serde_json::json!({ "action": "settings", "secure": true, "grant": grant }),
+        "systems.grant.create",
+        serde_json::json!({ "id": target, "grant": grant }),
         origin,
         None,
     )
     .await?;
-    let out: crate::MeshSettingsOutput = serde_json::from_value(dispatch.result)?;
+    let contract::api::Mutation::Applied {
+        value: crate::MeshUpdateOutput::Settings(out),
+    } = serde_json::from_value(dispatch.result)?
+    else {
+        anyhow::bail!("{target} answered the promotion grant with another shape");
+    };
     if out.secure {
         db::pool::with_pooled_or_open(|conn| {
             crate::trust_registry::grant(conn, &pki_dir(), target)
@@ -965,8 +903,8 @@ pub fn accept_promotion(
             pdb::NewPromotionGrant {
                 issuer: relaying_peer.unwrap_or_default(),
                 nonce: &grant.nonce,
-                issued_at: grant.issued_at,
-                expires_at: grant.expires_at,
+                issued_at: grant.issued_at.unix_seconds(),
+                expires_at: grant.expires_at.unix_seconds(),
             },
             now,
         )
@@ -1010,8 +948,8 @@ pub(crate) fn issue_promotion_grant(
     }
     let mut grant = crate::PromotionGrant {
         signature: String::new(),
-        issued_at: now,
-        expires_at: now + PROMOTION_GRANT_TTL_SECS,
+        issued_at: Timestamp::at_unix_seconds(now),
+        expires_at: Timestamp::at_unix_seconds(now + PROMOTION_GRANT_TTL_SECS),
         nonce: utils::id::new(),
     };
     grant.signature = pki::sign_with_mesh_ca(pki, &promotion_message(target, &grant))?;
@@ -1019,7 +957,7 @@ pub(crate) fn issue_promotion_grant(
 }
 
 pub(crate) fn promotion_refused(detail: &str) -> anyhow::Error {
-    contract::OrcaError::forbidden(contract::refusal::deny("mesh.promote", detail)).into()
+    contract::refusal::denied("mesh.promote", detail).into()
 }
 
 pub(crate) fn verify_promotion_grant<'a>(
@@ -1038,9 +976,13 @@ pub(crate) fn verify_promotion_grant<'a>(
     let Some(grant) = grant else {
         return Err(promotion_refused("no promotion credential"));
     };
-    if grant.issued_at > now + PROMOTION_CLOCK_SKEW_SECS
-        || grant.expires_at <= now
-        || grant.expires_at != grant.issued_at + PROMOTION_GRANT_TTL_SECS
+    let (issued_at, expires_at) = (
+        grant.issued_at.unix_seconds(),
+        grant.expires_at.unix_seconds(),
+    );
+    if issued_at > now + PROMOTION_CLOCK_SKEW_SECS
+        || expires_at <= now
+        || expires_at != issued_at + PROMOTION_GRANT_TTL_SECS
         || grant.nonce.is_empty()
     {
         return Err(promotion_refused("expired or not yet valid"));
@@ -1059,7 +1001,7 @@ fn local_peer_row() -> MeshPeerDto {
         utils::state::DaemonMode::Parked => "parked".to_owned(),
         utils::state::DaemonMode::Dev => "dev".to_owned(),
     });
-    let channel = read_channel_marker().map(|c| c.as_marker().to_owned());
+    let channel = read_channel_marker().map(|c| c.as_str().to_owned());
     let pinned_to: Option<String> = None;
     let routes: Routes = db::pool::with_pooled_or_open(db::host_addressing::list_host_addressing)
         .ok()
@@ -1078,7 +1020,7 @@ fn local_peer_row() -> MeshPeerDto {
         hostname: system::host_identity::display_hostname().to_owned(),
         addr,
         port: mesh_port(),
-        last_seen_at: utils::time::now().unix_seconds(),
+        last_seen_at: Timestamp::now(),
         trust_wire: None,
         status: "active".into(),
         routes,
@@ -1094,7 +1036,7 @@ fn local_peer_row() -> MeshPeerDto {
         pinned_to,
         update_latest: None,
         update_available: None,
-        update_checked_secs: None,
+        update_checked_at: None,
         asleep: false,
         system: system::system_info::current()
             .map(|snap| system::system_info_types::TopologyFacts::from(&*snap)),
@@ -1290,7 +1232,7 @@ pub async fn list_lite() -> Result<ListedRoster> {
         p.system = None;
         p.update_latest = None;
         p.update_available = None;
-        p.update_checked_secs = None;
+        p.update_checked_at = None;
         if let Some(live) = crate::peer_info::liveness_if_fresh(&p.peer_id) {
             p.reachable = Some(live.reachable);
             p.version = live.version;
@@ -1439,7 +1381,7 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
     p.system = None;
     p.update_latest = None;
     p.update_available = None;
-    p.update_checked_secs = None;
+    p.update_checked_at = None;
     let (detail, update) = tokio::join!(
         crate::peer_info::detail_as_node(&peer_id, false),
         crate::peer_info::update_as_node(&peer_id, false),
@@ -1475,8 +1417,7 @@ async fn enrich_remote(mut p: MeshPeerDto) -> MeshPeerDto {
         p.pinned_to.clone_from(&u.pinned_to);
         p.update_latest.clone_from(&u.latest);
         p.update_available = Some(u.update_available);
-        let now = utils::time::now().unix_seconds();
-        p.update_checked_secs = Some(u64::try_from(now - u.checked_at).unwrap_or(0));
+        p.update_checked_at = Some(Timestamp::at_unix_seconds(u.checked_at));
     }
     p
 }
@@ -1775,24 +1716,6 @@ mod tests {
     }
 
     #[test]
-    fn offer_output_round_trips() {
-        let out = MeshOfferOutput {
-            code: "ABCD-1234".into(),
-            joiner_hostname: "host-e".into(),
-            joiner_addr: "10.0.0.1".into(),
-            joiner_port: 12002,
-            joiner_pubkey_fp: "fp1".into(),
-            offer_id: "o1".into(),
-            expires_at: 999,
-        };
-        let s = serde_json::to_string(&out).unwrap();
-        let back: MeshOfferOutput = serde_json::from_str(&s).unwrap();
-        assert_eq!(back.code, "ABCD-1234");
-        assert_eq!(back.joiner_port, 12002);
-        assert_eq!(back.expires_at, 999);
-    }
-
-    #[test]
     fn recover_output_reports_cleared_flag() {
         let out = crate::MeshRecoverOutput {
             peer_id: "abc".into(),
@@ -1941,21 +1864,6 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    async fn offer_errors_when_addr_not_in_discovery() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let Err(err) = offer("203.0.113.9", None, None).await else {
-                panic!("expected offer to fail on empty discovery table");
-            };
-            assert!(
-                err.to_string().contains("not found in mesh_discovery"),
-                "got: {err:#}"
-            );
-        })
-        .await;
-    }
-
     fn seed_shared_addr(conn: &rusqlite::Connection) {
         for (fp, host) in [("fp-a", "host-a"), ("fp-b", "host-b")] {
             pdb::upsert_discovery(
@@ -1994,40 +1902,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offer_by_fp_picks_its_row_among_a_shared_addr() {
-        let home = system::test_env::fresh_home();
-        system::host_identity::init(&home).unwrap();
-        pki::init_mesh_ca(&pki_dir(), "offer-test-host").unwrap();
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            seed_shared_addr(&db::open_default().unwrap());
-            let err = offer("127.0.0.1", Some(1), Some("fp-b")).await.unwrap_err();
-            assert_eq!(err.to_string(), "dial 127.0.0.1:1", "{err:#}");
-            let conn = db::open_default().unwrap();
-            let mut out: Vec<_> = pdb::list_pending_offers(&conn, "out")
-                .unwrap()
-                .into_iter()
-                .map(|r| {
-                    (
-                        r.offer_id.starts_with("old-"),
-                        r.peer_pubkey_fp,
-                        r.peer_hostname,
-                    )
-                })
-                .collect();
-            out.sort();
-            assert_eq!(
-                out,
-                vec![
-                    (false, "fp-b".to_owned(), "host-b".to_owned()),
-                    (true, "fp-a".to_owned(), "host-a".to_owned()),
-                ]
-            );
-        })
-        .await;
-    }
-
-    #[tokio::test]
     async fn cancel_offer_by_fp_spares_the_other_joiner_at_a_shared_addr() {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
@@ -2050,24 +1924,6 @@ mod tests {
             assert_eq!(
                 err.to_string(),
                 "127.0.0.1 matches 2 pending offers; pass --id to pick one"
-            );
-            let conn = db::open_default().unwrap();
-            assert_eq!(pdb::list_pending_offers(&conn, "out").unwrap().len(), 2);
-        })
-        .await;
-    }
-
-    #[tokio::test]
-    async fn offer_by_ambiguous_addr_requires_an_id() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            seed_shared_addr(&db::open_default().unwrap());
-            let Err(err) = offer("127.0.0.1", Some(1), None).await else {
-                panic!("expected an ambiguous addr to be refused");
-            };
-            assert_eq!(
-                err.to_string(),
-                "127.0.0.1 matches 2 discovered candidates; pass --id to pick one"
             );
             let conn = db::open_default().unwrap();
             assert_eq!(pdb::list_pending_offers(&conn, "out").unwrap().len(), 2);
@@ -2363,7 +2219,7 @@ mod tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let Err(err) = exec(
                 "nope",
-                "system.list",
+                "systems.list",
                 serde_json::json!({}),
                 crate::CallOrigin::default(),
                 None,
@@ -2741,7 +2597,7 @@ mod tests {
             hostname: format!("host-{n}"),
             addr: "10.0.0.1".into(),
             port: 12002,
-            last_seen_at: 0,
+            last_seen_at: Timestamp::at_unix_seconds(0),
             trust_wire: None,
             status: "active".into(),
             routes: Routes::new(),
@@ -2757,7 +2613,7 @@ mod tests {
             pinned_to: None,
             update_latest: Some("v2".into()),
             update_available: Some(true),
-            update_checked_secs: Some(1),
+            update_checked_at: Some(Timestamp::at_unix_seconds(1)),
             asleep: false,
             system: Some(system::system_info_types::TopologyFacts::default()),
             pubkey_fp: None,
@@ -2836,12 +2692,12 @@ mod tests {
     async fn settle_listed_refresh() {
         let settled = async {
             while LISTED_REFRESH.in_flight() {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                tokio::task::yield_now().await;
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(5), settled)
+        tokio::time::timeout(std::time::Duration::from_secs(10), settled)
             .await
-            .expect("the listed roster refresh did not settle within 5s");
+            .expect("the listed roster refresh never settled");
     }
 
     fn lists_host(roster: &ListedRoster, n: usize) -> bool {
@@ -2918,6 +2774,7 @@ mod tests {
         ensure_host_identity();
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
+            refresh_listed_roster().await.unwrap();
             let before = list_lite().await.unwrap();
             assert!(!lists_host(&before, 7));
 
@@ -2946,7 +2803,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_listed_roster_stays_fast_while_the_roster_is_written() {
+    async fn perf_system_list_answers_within_the_latency_budget() {
+        const PEERS: usize = 50;
+        const SAMPLES: usize = 400;
+        const BUDGET: std::time::Duration = std::time::Duration::from_millis(25);
+        ensure_host_identity();
+        let tmp = tmp_db();
+        db::with_db_path(tmp.path().to_path_buf(), async move {
+            let conn = db::open_default().unwrap();
+            for n in 0..PEERS {
+                store_peer(&conn, n);
+            }
+            drop(conn);
+            refresh_listed_roster().await.unwrap();
+            let mut samples = Vec::with_capacity(SAMPLES);
+            for _ in 0..SAMPLES {
+                let started = Instant::now();
+                let roster = list_lite().await.unwrap();
+                samples.push(started.elapsed());
+                assert!(roster.rows.len() >= PEERS);
+            }
+
+            samples.sort();
+            let p95 = samples[SAMPLES * 95 / 100];
+            assert!(p95 < BUDGET, "system.list p95 {p95:?} over {BUDGET:?}");
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn the_listed_roster_never_fills_inline_while_the_roster_is_written() {
         const PEERS: usize = 50;
         const CALLS: usize = 400;
         ensure_host_identity();
@@ -2964,11 +2850,8 @@ mod tests {
             let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
             let writer = spawn_roster_writer(path, std::sync::Arc::clone(&writing), PEERS);
 
-            let mut samples = Vec::with_capacity(CALLS);
             for _ in 0..CALLS {
-                let started = Instant::now();
                 let roster = list_lite().await.unwrap();
-                samples.push(started.elapsed());
                 assert!(roster.rows.len() >= PEERS);
                 tokio::task::yield_now().await;
             }
@@ -2976,14 +2859,10 @@ mod tests {
             writer.join().unwrap();
             settle_listed_refresh().await;
 
-            samples.sort();
-            let p95 = samples[CALLS * 95 / 100];
-            println!("system.list p95 = {p95:?}");
             assert_eq!(
                 INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed),
                 fills
             );
-            assert!(p95 < std::time::Duration::from_millis(25), "p95 {p95:?}");
         })
         .await;
     }

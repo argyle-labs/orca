@@ -63,6 +63,8 @@ privileged_timeouts! {
         "plugin-trust-signed", root = Duration::from_secs(25), caller = Duration::from_secs(30);
     ROOT_UNIT_MIGRATE_TIMEOUT / UNIT_MIGRATE_TIMEOUT =>
         "unit-migrate", root = Duration::from_secs(100), caller = Duration::from_mins(2);
+    ROOT_MESH_FIREWALL_APPLY_TIMEOUT / MESH_FIREWALL_APPLY_TIMEOUT =>
+        "mesh-firewall-apply", root = Duration::from_secs(25), caller = Duration::from_secs(30);
 }
 
 pub const TERM_GRACE: Duration = Duration::from_secs(10);

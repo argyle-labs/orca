@@ -2,25 +2,25 @@ use crate::common::{
     CredentialDecl, DatasetName, MountAccess, PluginConfig, RetentionCounts, SecretRefDecl, Slug,
 };
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum DatasetKind {
     Files,
     Bucket,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct WorkloadProvider {
     pub workload: String,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct ExternalProvider {
     pub provider: Slug,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "Who holds a dataset: a system name, `{ workload }` (e.g. an S3 server), or `{ provider }` for an external service."
@@ -32,7 +32,7 @@ pub enum DatasetHost {
     External(ExternalProvider),
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum ExportProtocol {
     Smb,
     Nfs,
@@ -41,7 +41,7 @@ pub enum ExportProtocol {
     Webdav,
 }
 
-#[derive::orca_struct(partial_eq, rename_all = "snake_case")]
+#[orca_macros::object(partial_eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Export {
     pub name: Slug,
@@ -62,7 +62,7 @@ pub struct Export {
     pub options: Option<PluginConfig>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum ReplicationMethod {
     Rsync,
     Syncthing,
@@ -71,7 +71,7 @@ pub enum ReplicationMethod {
     PbsSync,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Replicate {
     pub schedule: String,
@@ -86,7 +86,7 @@ pub struct Replicate {
     pub conflicts: Option<String>,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum CleanupMatch {
     Imported,
     Partial,
@@ -94,14 +94,14 @@ pub enum CleanupMatch {
     Orphan,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum CleanupAction {
     Delete,
     Remediate,
     Quarantine,
 }
 
-#[derive::orca_struct(partial_eq, rename_all = "snake_case")]
+#[orca_macros::object(partial_eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct KeepSeeding {
     pub client: String,
@@ -109,7 +109,7 @@ pub struct KeepSeeding {
     pub max_age: String,
 }
 
-#[derive::orca_struct(partial_eq, rename_all = "snake_case")]
+#[orca_macros::object(partial_eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct CleanupRule {
     #[orca(rename = "match")]
@@ -120,7 +120,7 @@ pub struct CleanupRule {
     pub keep_seeding: Option<KeepSeeding>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct CleanupQuota {
     pub max: String,
@@ -130,7 +130,7 @@ pub struct CleanupQuota {
     pub on_full: Option<String>,
 }
 
-#[derive::orca_struct(partial_eq, rename_all = "snake_case")]
+#[orca_macros::object(partial_eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Cleanup {
     pub schedule: String,
@@ -140,7 +140,7 @@ pub struct Cleanup {
     pub quota: Option<CleanupQuota>,
 }
 
-#[derive::orca_struct(partial_eq, rename_all = "snake_case")]
+#[orca_macros::object(partial_eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct Dataset {
     pub name: DatasetName,
@@ -172,7 +172,7 @@ pub struct Dataset {
     pub cleanup: Option<Cleanup>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     partial_eq,
     rename_all = "snake_case",
     description = "`datasets/<path>.toml`: one dataset. A child inherits its parent's providers, exports and replication unless it declares its own."
@@ -182,7 +182,7 @@ pub struct DatasetFile {
     pub dataset: Dataset,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "kebab-case")]
+#[orca_macros::object(copy, eq, rename_all = "kebab-case")]
 pub enum TargetMethod {
     Restic,
     Rsync,
@@ -190,7 +190,7 @@ pub enum TargetMethod {
     Copy,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct BackupTarget {
     pub name: Slug,
@@ -206,7 +206,7 @@ pub struct BackupTarget {
     pub password: Option<SecretRefDecl>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "`backups/targets/<name>.toml`: where backups go — a dataset plus a method."
@@ -216,7 +216,7 @@ pub struct BackupTargetFile {
     pub target: BackupTarget,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct BackupDefaults {
     #[orca(optional)]
@@ -225,7 +225,7 @@ pub struct BackupDefaults {
     pub retain: Option<RetentionCounts>,
 }
 
-#[derive::orca_struct(eq, rename_all = "snake_case")]
+#[orca_macros::object(eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct BackupType {
     pub name: Slug,
@@ -236,7 +236,7 @@ pub struct BackupType {
     pub defaults: Option<BackupDefaults>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "`backups/types/<name>.toml`: how a kind of thing is backed up, with defaults."
@@ -247,7 +247,7 @@ pub struct BackupTypeFile {
     pub backup_type: BackupType,
 }
 
-#[derive::orca_struct(copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
 #[orca(deny_unknown)]
 pub struct CopyPolicy {
     pub copies: u32,
@@ -255,7 +255,7 @@ pub struct CopyPolicy {
     pub offsite: u32,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",

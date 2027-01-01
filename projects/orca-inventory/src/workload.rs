@@ -1,3 +1,4 @@
+use contract::diagnostics::audits;
 use std::collections::HashMap;
 use std::sync::RwLock;
 use utils::sync::RwLockExt;
@@ -39,11 +40,11 @@ async fn defaults(ctx: &ToolCtx) -> Result<InheritedSettings> {
     (source.load)(ctx).await
 }
 
-#[derive::orca_struct(eq, ord, description = "The id of a workload.")]
+#[orca::object(eq, ord, description = "The id of a workload.")]
 #[orca(transparent)]
 pub struct WorkloadId(pub StoredId);
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -69,7 +70,7 @@ pub enum WorkloadKind {
     Unknown,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -88,21 +89,21 @@ pub enum WorkloadState {
     Unknown,
 }
 
-#[derive::orca_struct(eq, description = "A share mounted into a workload.")]
+#[orca::object(eq, description = "A share mounted into a workload.")]
 pub struct WorkloadMount {
     pub source: String,
     pub target: String,
     pub read_only: bool,
 }
 
-#[derive::orca_struct(eq, description = "A disk attached to a workload.")]
+#[orca::object(eq, description = "A disk attached to a workload.")]
 pub struct WorkloadDisk {
     pub name: String,
     #[orca(optional)]
     pub size_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(eq, default, copy, description = "The compute a workload has.")]
+#[orca::object(eq, default, copy, description = "The compute a workload has.")]
 pub struct WorkloadHardware {
     #[orca(optional)]
     pub cpus: Option<u32>,
@@ -110,7 +111,7 @@ pub struct WorkloadHardware {
     pub memory_bytes: Option<u64>,
 }
 
-#[derive::orca_struct(eq, description = "What sort of host device is passed through.")]
+#[orca::object(eq, description = "What sort of host device is passed through.")]
 pub enum PassthroughKind {
     Usb,
     Pci,
@@ -122,16 +123,19 @@ pub enum PassthroughKind {
     Other(String),
 }
 
-#[derive::orca_struct(eq, description = "A host device passed through to a workload.")]
+#[orca::object(eq, description = "A host device passed through to a workload.")]
 pub struct WorkloadPassthrough {
     pub device: String,
     pub kind: PassthroughKind,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Anything orca runs or uses, in one tree linked by `parent`: machines, guests, containers, cloud and external services.",
     filter(name = WorkloadFilter, description = "Which workloads a list returns."),
-    sort(name = WorkloadSortKey, description = "What a workload list is ordered by.")
+    sort(name = WorkloadSortKey, description = "What a workload list is ordered by."),
+    resource = "workloads",
+    federated,
+    verbs(list, get, watch),
 )]
 pub struct Workload {
     #[orca(search)]
@@ -198,12 +202,8 @@ pub struct Workload {
     pub hardware: WorkloadHardware,
     #[orca(default)]
     pub passthrough: Vec<WorkloadPassthrough>,
-    #[orca(
-        optional,
-        description = "Unix seconds this workload was last observed.",
-        sort
-    )]
-    pub updated_at: Option<i64>,
+    #[orca(optional, description = "When this workload was last observed.", sort)]
+    pub updated_at: Option<utils::time::Timestamp>,
 }
 
 fn runs_on(workload: &Workload, parent: &str) -> bool {
@@ -221,14 +221,11 @@ impl SearchText for WorkloadId {
     }
 }
 
-#[derive::orca_struct(args, no_default, description = "Address a workload by id.")]
+#[orca::object(args, no_default, description = "Address a workload by id.")]
 pub struct WorkloadKey {
     #[arg(long)]
     pub id: Id,
 }
-
-tool_registry::orca_resource!(collection Workload = "workloads", [list, get]);
-tool_registry::orca_watch!(Workload = "workloads");
 
 impl Watchable for Workload {
     fn changes() -> Box<dyn ChangeFeed> {
@@ -280,10 +277,33 @@ fn remember_placements(workloads: &[Workload]) {
     *PLACEMENTS.write_now() = Some(index);
 }
 
-async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
+fn audited(workload: &Workload, provider: &str, finding: &str) -> bool {
+    let mut parts = finding.split(':');
+    let (first, second) = (parts.next(), parts.next());
+    match provider {
+        audits::DISK_LOGS => workload.member && first == Some(workload.name.as_str()),
+        audits::BACKUP_SAFETY | audits::CONTAINER_PUBLISH => second == Some(workload.name.as_str()),
+        _ => false,
+    }
+}
+
+pub(crate) async fn load(ctx: &ToolCtx) -> Result<Vec<Workload>> {
     let settings = defaults(ctx).await?;
     let instances = mesh::collect_mesh_instances().await?.members;
-    let workloads = assemble(&instances, settings);
+    let audits = notifications::dismissable::OpenAudits::load(&[
+        audits::CONTAINER_PUBLISH,
+        audits::BACKUP_SAFETY,
+        audits::DISK_LOGS,
+    ])?;
+    let workloads: Vec<Workload> = assemble(&instances, settings)
+        .into_iter()
+        .map(|mut w| {
+            w.health = audits.health(std::mem::take(&mut w.health), |provider, finding| {
+                audited(&w, provider, finding)
+            });
+            w
+        })
+        .collect();
     remember_placements(&workloads);
     Ok(workloads)
 }
@@ -328,7 +348,7 @@ struct WorkloadReading {
     available: Option<String>,
     pin: Option<String>,
     routes: Routes,
-    updated_at: Option<i64>,
+    updated_at: Option<utils::time::Timestamp>,
 }
 
 fn workload(
@@ -384,7 +404,10 @@ fn assemble(instances: &[MeshInstance], settings: InheritedSettings) -> Vec<Work
             .get(inst.peer_id.as_str())
             .map(|p| (*p).to_owned());
         let overrides = Overrides {
-            channel: inst.channel.as_deref().and_then(Channel::parse),
+            channel: inst
+                .channel
+                .as_deref()
+                .and_then(|c| Channel::from_marker(c).ok()),
             ..Overrides::NONE
         };
         workload(member(inst, parent, &guest_kinds), overrides, settings)
@@ -597,7 +620,7 @@ mod tests {
         guest_member.channel = Some("beta".into());
         guest_member.state = SystemState::Unreachable;
         let mut desk = inst("loki", "system", "loki");
-        desk.last_checked = Some(1_760_000_900);
+        desk.last_checked = Some(utils::time::Timestamp::at_unix_seconds(1_760_000_900));
         vec![hypervisor, guest_member, desk]
     }
 
@@ -609,6 +632,10 @@ mod tests {
             filter,
             sort: None,
         }
+    }
+
+    fn listed(all: Vec<Workload>, query: &Query<Workload>) -> Page<Workload> {
+        paged::<Workload>(all, query).expect("a page")
     }
 
     fn ids(page: &Page<Workload>) -> Vec<&str> {
@@ -696,7 +723,7 @@ mod tests {
     #[test]
     fn list_filters_searches_sorts_and_pages() {
         let all = assemble(&fleet(), settings());
-        let members = paged::<Workload>(
+        let members = listed(
             all.clone(),
             &query(WorkloadFilter {
                 member: Some(true),
@@ -705,7 +732,7 @@ mod tests {
         );
         assert_eq!(ids(&members), ["freyr", "loki", "thor"]);
 
-        let children = paged::<Workload>(
+        let children = listed(
             all.clone(),
             &query(WorkloadFilter {
                 parent: Some("thor".into()),
@@ -716,7 +743,7 @@ mod tests {
 
         let mut searched = query(WorkloadFilter::default());
         searched.q = Some("ADG".into());
-        assert_eq!(ids(&paged::<Workload>(all.clone(), &searched)), [APP_UUID]);
+        assert_eq!(ids(&listed(all.clone(), &searched)), [APP_UUID]);
 
         let mut by_update = query(WorkloadFilter {
             member: Some(true),
@@ -727,11 +754,86 @@ mod tests {
             dir: SortDir::Desc,
         });
         by_update.limit = Some(1);
-        let first = paged::<Workload>(all.clone(), &by_update);
+        let first = listed(all.clone(), &by_update);
         assert_eq!(ids(&first), ["loki"]);
         assert_eq!(first.total, Some(3));
         by_update.cursor = first.next_cursor;
-        assert_eq!(ids(&paged::<Workload>(all, &by_update)).len(), 1);
+        assert_eq!(ids(&listed(all, &by_update)).len(), 1);
+    }
+
+    #[test]
+    fn every_sort_pages_through_inserts_without_duplicates_or_skips() {
+        use orca::clap::ValueEnum;
+        for key in WorkloadSortKey::value_variants() {
+            for dir in [SortDir::Asc, SortDir::Desc] {
+                let mut all = assemble(&fleet(), settings());
+                let original: Vec<String> =
+                    all.iter().map(|w| w.id.0.as_str().to_owned()).collect();
+                let mut walking = query(WorkloadFilter::default());
+                walking.sort = Some(Sort { key: *key, dir });
+                walking.limit = Some(1);
+                let mut seen = Vec::new();
+                loop {
+                    let page = listed(all.clone(), &walking);
+                    seen.extend(ids(&page).into_iter().map(str::to_owned));
+                    let mut inserted = all[0].clone();
+                    inserted.id = WorkloadId(StoredId::stored(format!("inserted-{}", seen.len())));
+                    all.push(inserted);
+                    match page.next_cursor {
+                        Some(next) => walking.cursor = Some(next),
+                        None => break,
+                    }
+                }
+                let mut unique = seen.clone();
+                unique.sort();
+                unique.dedup();
+                assert_eq!(unique.len(), seen.len(), "{key:?} {dir:?}: {seen:?}");
+                assert!(
+                    original.iter().all(|id| seen.contains(id)),
+                    "{key:?} {dir:?}: {seen:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_cursor_from_another_order_or_garbage_is_an_invalid_cursor() {
+        let all = assemble(&fleet(), settings());
+        let mut by_name = query(WorkloadFilter::default());
+        by_name.limit = Some(1);
+        let cursor = listed(all.clone(), &by_name).next_cursor;
+        let rejected = |cursor: Option<String>, sort: Option<Sort<WorkloadSortKey>>| {
+            let mut asked = query(WorkloadFilter::default());
+            asked.cursor = cursor;
+            asked.sort = sort;
+            paged::<Workload>(all.clone(), &asked).err().and_then(|e| {
+                e.downcast_ref::<contract::OrcaError>()
+                    .and_then(|e| e.field.clone())
+            })
+        };
+        let cursor_field = Some("cursor".to_owned());
+        assert_eq!(
+            rejected(
+                cursor.clone(),
+                Some(Sort {
+                    key: WorkloadSortKey::UpdatedAt,
+                    dir: SortDir::Asc
+                })
+            ),
+            cursor_field
+        );
+        assert_eq!(
+            rejected(
+                cursor.clone(),
+                Some(Sort {
+                    key: WorkloadSortKey::Name,
+                    dir: SortDir::Desc
+                })
+            ),
+            cursor_field
+        );
+        assert_eq!(rejected(Some("garbage".to_owned()), None), cursor_field);
+        assert_eq!(rejected(cursor, None), None);
     }
 
     #[test]

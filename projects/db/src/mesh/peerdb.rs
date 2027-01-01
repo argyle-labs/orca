@@ -9,7 +9,7 @@ pub fn hash_code(raw: &str) -> String {
 
 use utils::time::now_secs_since_epoch as now_secs;
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim)]
+#[orca::object(serialize_only, no_schema, verbatim)]
 pub struct DiscoveryRow {
     pub pubkey_fp: String,
     pub candidate_id: String,
@@ -220,7 +220,7 @@ pub fn list_unclaimed_discovery(conn: &Connection) -> Result<Vec<DiscoveryRow>> 
         .collect())
 }
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim)]
+#[orca::object(serialize_only, no_schema, verbatim)]
 pub struct PendingOffer {
     pub offer_id: String,
     pub direction: String,
@@ -484,6 +484,37 @@ pub fn consume_join_token(conn: &Connection, raw: &str) -> Result<bool> {
     Ok(n == 1)
 }
 
+pub fn join_window_closes_at(conn: &Connection) -> Result<Option<i64>> {
+    let closes_at = conn.query_row(
+        "SELECT MAX(expires_at) FROM (
+             SELECT expires_at FROM mesh_join_tokens WHERE expires_at >= ?1
+             UNION ALL
+             SELECT expires_at FROM mesh_pending_offers WHERE direction = 'out' AND expires_at >= ?1
+         )",
+        params![now_secs()],
+        |r| r.get::<_, Option<i64>>(0),
+    )?;
+    Ok(closes_at)
+}
+
+pub fn roster_addresses(conn: &Connection) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT p.peer_id, a.value FROM mesh_peer_addresses a
+         JOIN mesh_peers p ON p.peer_id = a.peer_id
+         WHERE p.departed_at IS NULL",
+    )?;
+    let rows = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut addrs = Vec::with_capacity(rows.len());
+    for (peer_id, addr) in rows {
+        if !is_peer_forgotten(conn, &peer_id)? && !addrs.contains(&addr) {
+            addrs.push(addr);
+        }
+    }
+    Ok(addrs)
+}
+
 pub(crate) const PRIMARY_ROUTE: &str = "\
     SELECT peer_id, value FROM (\
         SELECT peer_id, value, ROW_NUMBER() OVER (\
@@ -495,7 +526,7 @@ pub(crate) const PRIMARY_ROUTE: &str = "\
         ) AS rn FROM mesh_peer_addresses\
     ) WHERE rn = 1";
 
-#[derive::orca_struct(serialize_only, no_schema, verbatim)]
+#[orca::object(serialize_only, no_schema, verbatim)]
 pub struct PeerRow {
     pub peer_id: String,
     pub peer_hostname: String,
@@ -773,6 +804,15 @@ pub fn peer_pubkey_fp_raw(conn: &Connection, peer_id: &str) -> Result<Option<Opt
         )
         .optional()?;
     Ok(row)
+}
+
+pub fn repin_peer_identity(conn: &Connection, peer_id: &str, pubkey_fp: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE mesh_peers SET pubkey_fp = ?1 WHERE peer_id = ?2 AND departed_at IS NULL",
+        params![pubkey_fp, peer_id],
+    )?;
+    crate::mesh::roster_written();
+    Ok(n > 0)
 }
 
 pub fn pin_peer_identity(conn: &Connection, peer_id: &str) -> Result<()> {
@@ -1129,11 +1169,7 @@ pub fn consume_promotion_grant(
         },
         now,
     )? {
-        return Err(contract::OrcaError::forbidden(contract::refusal::deny(
-            "mesh.promote",
-            "already used",
-        ))
-        .into());
+        return Err(contract::refusal::denied("mesh.promote", "already used").into());
     }
     tx.execute(
         "INSERT INTO mesh_self (id, secure, set_at) VALUES (1, 1, ?1)
@@ -1359,6 +1395,23 @@ mod tests {
             .unwrap();
         tx.rollback().unwrap();
         assert_eq!(crate::mesh::roster_generation(), before);
+    }
+
+    #[test]
+    fn the_roster_includes_peers_known_only_by_peer_addr() {
+        let (_d, c) = test_conn();
+        seed_port(&c, NODE_1, "node-1.lan:12002", 12002);
+        assert_eq!(roster_addresses(&c).unwrap(), ["node-1.lan:12002"]);
+    }
+
+    #[test]
+    fn the_roster_refuses_forgotten_peers() {
+        let (_d, c) = test_conn();
+        seed_port(&c, NODE_1, "192.0.2.1", 12002);
+        seed_port(&c, NAS_1, "192.0.2.2", 12002);
+        forget_peer(&c, NAS_1).unwrap();
+        seed_port(&c, NAS_1, "192.0.2.2", 12002);
+        assert_eq!(roster_addresses(&c).unwrap(), ["192.0.2.1"]);
     }
 
     #[test]

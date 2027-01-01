@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod grants;
 pub mod idle;
 pub mod keep_awake;
@@ -8,17 +9,10 @@ pub mod policy;
 pub mod provider;
 pub mod wake_on_demand;
 
-use std::sync::Arc;
-
 use anyhow::Result;
-use derive_tool::orca_tool;
 
 use crate::power_state::{self, AnnounceResult, PowerState, WakeTarget};
 use provider::{ArmReport, NicWol, PowerProvider};
-
-fn required_provider() -> Result<Arc<dyn PowerProvider>> {
-    provider::provider().ok_or_else(|| anyhow::anyhow!("power control is not available on this OS"))
-}
 
 pub(crate) async fn own_wake_target(provider: &dyn PowerProvider) -> Result<OwnWakeTarget> {
     let mut unreadable_nics = None;
@@ -171,127 +165,7 @@ pub(crate) async fn sleep_with_wake_target(
     })
 }
 
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct PowerWakeArgs {
-    #[arg(long)]
-    #[orca(description = "The system to wake.")]
-    #[arg(help = "The system to wake")]
-    pub id: system::system_id::SystemId,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct PowerWakeOutput {
-    pub id: String,
-    #[orca(flatten)]
-    pub sent: magic_packet::WakeSent,
-}
-
-#[orca_tool(
-    id = "aa0d08f8-96c6-780b-b524-c4bc800270aa",
-    domain = "system.power",
-    verb = "wake",
-    role = "admin",
-    core_planned = true,
-    description = "Wake a sleeping system with a magic packet broadcast on this member's LAN, to the MACs that system recorded as armed when it last went to sleep. Run it on a member on the same LAN; `--peer` picks one."
-)]
-async fn system_power_wake(
-    args: PowerWakeArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<PowerWakeOutput> {
-    let id = args.id.to_string();
-    let known = db::pool::with_pooled_or_open(db::mesh::list_peers)?
-        .into_iter()
-        .any(|p| p.peer_id == id && p.departed_at.is_none());
-    anyhow::ensure!(known, "no system with id {id} in this mesh");
-    anyhow::ensure!(
-        id != system::host_identity::machine_id(),
-        "{id} is this system; it is already awake"
-    );
-    let target = power_state::wake_target(&id)?.ok_or_else(|| {
-        anyhow::anyhow!(
-            "no wake MAC is recorded for {id}; it records one when it goes to sleep with wake-on-LAN armed (system.power.arm)"
-        )
-    })?;
-    let sent = tokio::task::spawn_blocking(move || {
-        magic_packet::send_wake(
-            &target,
-            &magic_packet::local_nets(),
-            &magic_packet::UdpBroadcast,
-        )
-    })
-    .await??;
-    Ok(PowerWakeOutput { id, sent })
-}
-
-#[derive::orca_struct(args, no_clone, no_default)]
-pub struct PowerForgetAsleepArgs {
-    #[arg(long)]
-    #[orca(description = "The system to stop treating as asleep.")]
-    #[arg(help = "The system to stop treating as asleep")]
-    pub id: system::system_id::SystemId,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct PowerForgetAsleepOutput {
-    pub id: String,
-    pub was_asleep: bool,
-}
-
-#[orca_tool(
-    id = "cc0f5760-270e-76dd-8373-fe01cb03dfea",
-    domain = "system.power",
-    verb = "forget_asleep",
-    role = "admin",
-    core_planned = true,
-    description = "Stop treating a system as asleep on this member, so it is contacted again. For a member that went away without announcing it woke."
-)]
-fn system_power_forget_asleep(
-    args: PowerForgetAsleepArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<PowerForgetAsleepOutput> {
-    let PowerForgetAsleepArgs { id } = args;
-    let id = id.to_string();
-    let was_asleep = db::reachability::is_asleep(&id);
-    power_state::forget(&id)?;
-    Ok(PowerForgetAsleepOutput { id, was_asleep })
-}
-
-#[derive::orca_struct(omit_empty, args, no_clone)]
-#[orca(default)]
-pub struct PowerArmArgs {
-    #[arg(long)]
-    #[orca(description = "Only this interface. Default: every wired interface.")]
-    pub iface: Option<String>,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct PowerArmOutput {
-    pub interfaces: Vec<ArmReport>,
-}
-
-#[orca_tool(
-    id = "7729d7b4-4cc9-7fcb-a5d5-9435abbb6c8c",
-    domain = "system.power",
-    verb = "arm",
-    role = "admin",
-    core_planned = true,
-    description = "Arm wake-on-LAN for magic packets only on this system's wired interfaces, so no other traffic can wake it, and persist the mode through NetworkManager when it manages the link or a systemd `.link` file when it does not."
-)]
-async fn system_power_arm(args: PowerArmArgs, _ctx: &contract::ToolCtx) -> Result<PowerArmOutput> {
-    let interfaces = required_provider()?.arm_wol(args.iface.as_deref()).await?;
-    record_armed_macs(&interfaces)?;
-    Ok(PowerArmOutput { interfaces })
-}
-
-#[derive::orca_struct(args, copy)]
-#[orca(default)]
-pub struct PowerSleepArgs {
-    #[arg(long)]
-    #[orca(description = "Sleep even when no member could wake this system.")]
-    pub force: bool,
-}
-
-#[derive::orca_struct(no_clone)]
+#[orca::object]
 pub struct PowerSleepOutput {
     pub announced_to: Vec<AnnounceResult>,
     #[orca(
@@ -304,92 +178,6 @@ pub struct PowerSleepOutput {
         description = "Why no member can wake this system; set only when `force` slept anyway."
     )]
     pub no_wake_path: Option<String>,
-}
-
-#[orca_tool(
-    id = "db5f886a-d654-7f2e-a767-c1b7e049b45d",
-    domain = "system.power",
-    verb = "sleep",
-    role = "admin",
-    core_planned = true,
-    description = "Tell every member this system is going to sleep, then suspend it. Members send it nothing until it wakes."
-)]
-async fn system_power_sleep(
-    args: PowerSleepArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<PowerSleepOutput> {
-    let provider = required_provider()?;
-    go_to_sleep(provider.as_ref(), args.force).await
-}
-
-#[derive::orca_struct(args, copy)]
-#[orca(default)]
-pub struct PowerStatusArgs {}
-
-#[derive::orca_struct(no_clone)]
-pub struct AsleepSystem {
-    pub id: String,
-    pub hostname: String,
-    #[orca(skip_if_none)]
-    pub since_unix: Option<i64>,
-    pub wake_macs: Vec<String>,
-}
-
-#[derive::orca_struct(no_clone)]
-pub struct PowerStatusOutput {
-    pub id: String,
-    pub supported: bool,
-    #[orca(description = "Wake-on-LAN mode of each wired interface.")]
-    pub wol: Vec<NicWol>,
-    #[orca(
-        description = "Interfaces whose mode is unknown, which is not the same as unarmed; null when every mode was read."
-    )]
-    pub wol_unreadable_reason: Option<String>,
-    #[orca(description = "Members this one knows are asleep and sends nothing to.")]
-    pub asleep_systems: Vec<AsleepSystem>,
-    pub policy: policy::ResolvedPolicy,
-}
-
-#[orca_tool(
-    id = "f091cb7b-235f-75bd-852a-a86303c7b924",
-    domain = "system.power",
-    verb = "status",
-    role = "read",
-    description = "This system's wake-on-LAN modes and the members it sees asleep."
-)]
-async fn system_power_status(
-    _args: PowerStatusArgs,
-    _ctx: &contract::ToolCtx,
-) -> Result<PowerStatusOutput> {
-    let provider = provider::provider();
-    let wol = match &provider {
-        Some(p) => p.wol().await?,
-        None => Vec::new(),
-    };
-    let peers = db::pool::with_pooled_or_open(db::mesh::list_peers)?;
-    let mut asleep_systems = Vec::new();
-    for p in peers
-        .into_iter()
-        .filter(|p| db::reachability::is_asleep(&p.peer_id))
-    {
-        asleep_systems.push(AsleepSystem {
-            since_unix: power_state::asleep_since(&p.peer_id)?,
-            wake_macs: power_state::wake_target(&p.peer_id)?
-                .map(|t| t.macs)
-                .unwrap_or_default(),
-            id: p.peer_id,
-            hostname: p.peer_hostname,
-        });
-    }
-    let wol_unreadable_reason = unreadable_reason(&wol);
-    Ok(PowerStatusOutput {
-        id: system::host_identity::machine_id().to_owned(),
-        supported: provider.is_some(),
-        wol_unreadable_reason,
-        wol,
-        asleep_systems,
-        policy: policy::resolve()?,
-    })
 }
 
 #[cfg(test)]
@@ -617,35 +405,6 @@ mod tests {
             assert_eq!(*power.suspended.lock().unwrap(), 1);
             assert!(out.no_wake_path.unwrap().contains("armed for magic packet"));
         });
-    }
-
-    #[test]
-    fn sleep_is_an_core_planned_admin_verb() {
-        assert_eq!(dispatch::required_role("system.power.sleep"), Some("admin"));
-        assert!(dispatch::core_planned_names().contains(&"system.power.sleep"));
-    }
-
-    #[tokio::test(flavor = "current_thread")]
-    async fn a_read_caller_cannot_force_sleep() {
-        let power = Arc::new(FakePower::default());
-        let _fake = provider::TestProvider::install(Arc::clone(&power));
-        let installed = provider::provider().unwrap();
-        assert!(std::ptr::addr_eq(
-            Arc::as_ptr(&installed),
-            Arc::as_ptr(&power)
-        ));
-        let dir = tempfile::tempdir().unwrap();
-        let ctx = system::test_caller::ctx_as(dir.path(), "read");
-        let err = dispatch::dispatch(
-            "system.power.sleep",
-            serde_json::json!({ "force": true }),
-            &ctx,
-        )
-        .await
-        .unwrap_err()
-        .to_string();
-        assert!(err.contains("permission denied"), "{err}");
-        assert_eq!(*power.suspended.lock().unwrap(), 0);
     }
 
     fn sleeper(nics: Vec<NicWol>, refuse_suspend: bool) -> FakePower {

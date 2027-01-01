@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Filter for a `list` fan-out. `None` = every tunnel."
@@ -17,7 +17,7 @@ pub struct TunnelQuery {
     pub id: Option<String>,
 }
 
-#[derive::orca_struct(verbatim, description = "Live state of one peer on a tunnel.")]
+#[orca_macros::object(verbatim, description = "Live state of one peer on a tunnel.")]
 pub struct PeerState {
     pub id: String,
     pub endpoint: String,
@@ -29,7 +29,7 @@ pub struct PeerState {
     pub latest_handshake: Option<u64>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Live state of one tunnel, as read from a provider."
 )]
@@ -47,7 +47,7 @@ pub struct TunnelState {
     pub peers: Vec<PeerState>,
 }
 
-#[derive::orca_struct(verbatim, description = "The remote peer a tunnel is pointed at.")]
+#[orca_macros::object(verbatim, description = "The remote peer a tunnel is pointed at.")]
 pub struct PeerSpec {
     pub pubkey: String,
     pub endpoint_host: String,
@@ -58,7 +58,7 @@ pub struct PeerSpec {
     pub keepalive_secs: Option<u16>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Settings to apply to one tunnel, routed to the named provider."
 )]
@@ -73,7 +73,7 @@ pub struct TunnelApply {
     pub dns: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Result of a [`TunnelProvider::apply`]."
@@ -87,7 +87,7 @@ pub struct TunnelApplyOutcome {
     pub applied: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Set a firewall port alias to exactly `ports`."
 )]
@@ -97,7 +97,7 @@ pub struct PortAliasSet {
     pub ports: Vec<u16>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     default,
     verbatim,
@@ -107,7 +107,7 @@ pub struct PortAliasOutcome {
     pub changed: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Arguments to set a port alias, routed to the named provider."
 )]
@@ -117,7 +117,7 @@ pub struct PortAliasSetArgs {
     pub set: PortAliasSet,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "One provider whose `list` failed during a fan-out."
 )]
@@ -126,7 +126,7 @@ pub struct TunnelListError {
     pub error: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Result of a `list` fan-out: every tunnel that was read, plus the providers that failed."
@@ -137,9 +137,13 @@ pub struct TunnelList {
     pub errors: Vec<TunnelListError>,
 }
 
-#[derive::orca_seam(domain = "tunnel", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    description = "Brings a tunnel to a peer up and down.",
+    domain = "tunnel",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait TunnelProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn list(&self, query: TunnelQuery) -> BoxFuture<'_, Result<Vec<TunnelState>>>;
@@ -216,21 +220,21 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        TunnelProviderOp::LIST => {
+        TunnelProviderSeam::LIST => {
             let out = provider
                 .list(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        TunnelProviderOp::APPLY => {
+        TunnelProviderSeam::APPLY => {
             let out = provider
                 .apply(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        TunnelProviderOp::PORT_ALIAS_SET => {
+        TunnelProviderSeam::PORT_ALIAS_SET => {
             let out = provider
                 .port_alias_set(decode_args(op, args)?)
                 .await
@@ -455,7 +459,7 @@ mod tests {
     #[tokio::test]
     async fn subprocess_structured_error_and_bad_json_are_rendered() {
         let invoke: InvokeThunk = Arc::new(|op: &str, _args, _call| match op {
-            TunnelProviderOp::LIST => Err(serde_json::json!({"code": 7})),
+            TunnelProviderSeam::LIST => Err(serde_json::json!({"code": 7})),
             _ => Ok(serde_json::json!("not an outcome")),
         });
         register_from_def("tunnel-rt-raw".into(), invoke).unwrap();
@@ -487,7 +491,7 @@ mod tests {
         assert_eq!(err, serde_json::json!("unknown tunnel op: teardown"));
         let err = dispatch_op(
             &backend,
-            TunnelProviderOp::APPLY,
+            TunnelProviderSeam::APPLY,
             serde_json::json!({"provider": 1}),
         )
         .await

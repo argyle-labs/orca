@@ -1,0 +1,19 @@
+{
+  "ActivityItem.changes": "0.2.27",
+  "ActivityItem.code": "0.2.27",
+  "ActivityItem.confirmation": "0.2.27",
+  "ActivityItem.createdAt": "0.2.27",
+  "ActivityItem.detail": "0.2.27",
+  "ActivityItem.expiresAt": "0.2.27",
+  "ActivityItem.health": "0.2.27",
+  "ActivityItem.id": "0.2.27",
+  "ActivityItem.kind": "0.2.27",
+  "ActivityItem.outcome": "0.2.27",
+  "ActivityItem.principal": "0.2.27",
+  "ActivityItem.refusals": "0.2.27",
+  "ActivityItem.result": "0.2.27",
+  "ActivityItem.state": "0.2.27",
+  "ActivityItem.steps": "0.2.27",
+  "ActivityItem.tool": "0.2.27",
+  "ActivityItem.updatedAt": "0.2.27"
+}

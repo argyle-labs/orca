@@ -1,101 +1,16 @@
 #[must_use]
-pub fn detail_enabled() -> bool {
-    detail_enabled_at(&detail_flag_path())
-}
-
-#[must_use]
-pub const fn development_build() -> bool {
-    cfg!(debug_assertions)
-}
-
-fn detail_enabled_at(flag: &std::path::Path) -> bool {
-    development_build() && flag_cache::enabled_at(flag)
-}
-
-#[must_use]
-pub fn detail_flag_path() -> std::path::PathBuf {
-    utils::state::state_path().with_file_name("refusal_detail")
-}
-
-pub fn set_detail(enabled: bool) -> anyhow::Result<()> {
-    set_detail_at(&detail_flag_path(), enabled)
-}
-
-fn set_detail_at(flag: &std::path::Path, enabled: bool) -> anyhow::Result<()> {
-    let body: &[u8] = if enabled { b"on\n" } else { b"off\n" };
-    utils::atomic::write_mkdir(flag, body)?;
-    flag_cache::invalidate();
-    Ok(())
-}
-
-mod flag_cache {
-    use std::path::{Path, PathBuf};
-    use std::sync::Mutex;
-    use std::time::SystemTime;
-    use utils::sync::LockExt;
-
-    #[derive(PartialEq)]
-    struct Stamp {
-        mtime: Option<SystemTime>,
-        len: u64,
-        inode: u64,
-    }
-
-    struct Entry {
-        path: PathBuf,
-        stamp: Option<Stamp>,
-        enabled: bool,
-    }
-
-    fn stamp(path: &Path) -> Option<Stamp> {
-        #[cfg(unix)]
-        use std::os::unix::fs::MetadataExt;
-        let m = std::fs::metadata(path).ok()?;
-        #[cfg(unix)]
-        let inode = m.ino();
-        #[cfg(not(unix))]
-        let inode = 0;
-        Some(Stamp {
-            mtime: m.modified().ok(),
-            len: m.len(),
-            inode,
-        })
-    }
-
-    static CACHE: Mutex<Option<Entry>> = Mutex::new(None);
-
-    pub(super) fn invalidate() {
-        *CACHE.locked() = None;
-    }
-
-    pub(super) fn enabled_at(path: &Path) -> bool {
-        let stamp = stamp(path);
-        let mut cache = CACHE.locked();
-        if let Some(e) = cache.as_ref()
-            && e.path == path
-            && e.stamp == stamp
-        {
-            return e.enabled;
-        }
-        let enabled =
-            stamp.is_some() && std::fs::read_to_string(path).is_ok_and(|s| s.trim() == "on");
-        *cache = Some(Entry {
-            path: path.to_path_buf(),
-            stamp,
-            enabled,
-        });
-        enabled
-    }
-}
-
-#[must_use]
 pub fn deny(subject: &str, detail: &str) -> String {
     format!("{subject}: {}", reason(subject, detail))
 }
 
 #[must_use]
 pub fn reason(subject: &str, detail: &str) -> String {
-    render(detail_enabled(), subject, detail)
+    render(&REFUSALS, std::time::Instant::now(), subject, detail)
+}
+
+#[must_use]
+pub fn denied(subject: &str, detail: &str) -> crate::OrcaError {
+    crate::OrcaError::forbidden(deny(subject, detail)).with_detail(detail)
 }
 
 type RefusalThrottle = utils::time::SharedRepeatThrottle<(String, String)>;
@@ -104,20 +19,9 @@ const REFUSAL_WINDOW: std::time::Duration = std::time::Duration::from_mins(1);
 
 static REFUSALS: RefusalThrottle = RefusalThrottle::new(REFUSAL_WINDOW);
 
-fn render(detailed: bool, subject: &str, detail: &str) -> String {
-    render_into(
-        &REFUSALS,
-        std::time::Instant::now(),
-        detailed,
-        subject,
-        detail,
-    )
-}
-
-fn render_into(
+fn render(
     throttle: &RefusalThrottle,
     now: std::time::Instant,
-    detailed: bool,
     subject: &str,
     detail: &str,
 ) -> String {
@@ -126,11 +30,7 @@ fn render_into(
     if let Some(count) = throttle.admit((subject.to_owned(), detail.to_owned()), 1, now) {
         tracing::warn!(subject, detail, count, "authorization refusals");
     }
-    if detailed {
-        format!("permission denied: {detail} (ref {id})")
-    } else {
-        format!("permission denied (ref {id})")
-    }
+    format!("permission denied (ref {id})")
 }
 
 pub fn internal_error(subject: &str, detail: &str) -> String {
@@ -141,9 +41,9 @@ pub fn internal_error(subject: &str, detail: &str) -> String {
 
 #[must_use]
 pub fn is_audit_record(line: &str) -> bool {
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca_macros::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Target<'a> {
-        #[serde(borrow)]
+        #[orca(borrow)]
         target: Option<std::borrow::Cow<'a, str>>,
     }
     let Some(json) = line.find('{').and_then(|start| line.get(start..)) else {
@@ -166,49 +66,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_the_admin_flag_in_a_development_build_enables_detail() {
-        let dir = tempfile::tempdir().unwrap();
-        let flag = dir.path().join("refusal_detail");
-        flag_cache::invalidate();
-        assert!(!detail_enabled_at(&flag), "no flag must mean no detail");
-        std::fs::write(&flag, "yes").unwrap();
-        assert!(!detail_enabled_at(&flag), "unparseable flag must mean off");
-        set_detail_at(&flag, true).unwrap();
-        assert_eq!(detail_enabled_at(&flag), development_build());
-        assert_eq!(
-            render(detail_enabled_at(&flag), "t", DETAIL).contains(DETAIL),
-            development_build()
-        );
-        set_detail_at(&flag, false).unwrap();
-        assert!(!detail_enabled_at(&flag));
-    }
-
-    #[test]
-    fn a_release_profile_build_is_production_whatever_its_version() {
-        utils::build_info::set_version("9.9.9-dev+test");
-        assert_eq!(development_build(), cfg!(debug_assertions));
-    }
-
-    #[test]
-    fn cache_notices_a_rewrite_within_one_mtime_tick() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("refusal_detail");
-        let tmp = dir.path().join("refusal_detail.new");
-        std::fs::write(&tmp, "off\n").unwrap();
-        std::fs::write(&path, "on\n").unwrap();
-        let mtime = std::fs::metadata(&path).unwrap().modified().unwrap();
-        assert!(flag_cache::enabled_at(&path));
-        std::fs::File::options()
-            .write(true)
-            .open(&tmp)
-            .unwrap()
-            .set_modified(mtime)
-            .unwrap();
-        std::fs::rename(&tmp, &path).unwrap();
-        assert!(!flag_cache::enabled_at(&path));
-    }
-
-    #[test]
     fn audit_records_are_recognized_by_target_behind_any_prefix() {
         let record =
             r#"{"level":"WARN","target":"audit","fields":{"detail":"requires role 'admin'"}}"#;
@@ -225,13 +82,20 @@ mod tests {
 
     const DETAIL: &str = "requires role 'admin'; caller 'op' has 'user'";
 
-    fn deny_with(dev: bool, detail: &str) -> String {
-        format!("t: {}", render(dev, "t", detail))
+    fn deny_with(detail: &str) -> String {
+        format!("t: {}", reason("t", detail))
+    }
+
+    #[test]
+    fn a_denial_carries_its_detail_beside_a_generic_message() {
+        let err = denied("t", DETAIL);
+        assert_eq!(err.detail.as_deref(), Some(DETAIL));
+        assert!(!err.message.contains("admin"), "{}", err.message);
     }
 
     #[test]
     fn production_text_is_generic_with_correlation_id() {
-        let msg = deny_with(false, DETAIL);
+        let msg = deny_with(DETAIL);
         for leak in ["admin", "requires role", "op", "user"] {
             assert!(!msg.contains(leak), "{msg}");
         }
@@ -241,12 +105,6 @@ mod tests {
             Some(7),
             "{msg}"
         );
-    }
-
-    #[test]
-    fn dev_text_carries_detail() {
-        let msg = deny_with(true, DETAIL);
-        assert!(msg.contains(DETAIL) && msg.contains("(ref "), "{msg}");
     }
 
     #[test]
@@ -265,7 +123,7 @@ mod tests {
         let throttle = RefusalThrottle::new(REFUSAL_WINDOW);
         let msg = scrub::sink::within(scrub::sink::capture(&sink), || {
             tracing::callsite::rebuild_interest_cache();
-            render_into(&throttle, std::time::Instant::now(), false, "t", DETAIL)
+            render(&throttle, std::time::Instant::now(), "t", DETAIL)
         });
         let log = sink.contents();
         let id = msg.rsplit("(ref ").next().unwrap().trim_end_matches(')');
@@ -281,15 +139,9 @@ mod tests {
         scrub::sink::within(scrub::sink::capture(&sink), || {
             tracing::callsite::rebuild_interest_cache();
             for _ in 0..50 {
-                drop(render_into(&throttle, now, false, "t", DETAIL));
+                drop(render(&throttle, now, "t", DETAIL));
             }
-            drop(render_into(
-                &throttle,
-                now + REFUSAL_WINDOW,
-                false,
-                "t",
-                DETAIL,
-            ));
+            drop(render(&throttle, now + REFUSAL_WINDOW, "t", DETAIL));
         });
         let log = sink.contents();
         assert_eq!(log.matches("authorization refused").count(), 51, "{log}");

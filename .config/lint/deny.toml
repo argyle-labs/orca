@@ -1,7 +1,20 @@
+[graph]
+all-features = true
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
 [advisories]
+version = 2
+yanked = "deny"
+unmaintained = "all"
+unsound = "all"
 ignore = [
-    { id = "RUSTSEC-2025-0012", reason = "backoff via rust_socketio, unmaintained with no known vulnerability; cleared by #1402" },
-    { id = "RUSTSEC-2024-0384", reason = "instant via backoff via rust_socketio, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2025-0141", reason = "bincode via syntect, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2024-0320", reason = "yaml-rust via syntect, unmaintained with no known vulnerability; cleared by #1402" },
     { id = "RUSTSEC-2024-0436", reason = "paste via typst, utoipa-axum and tikv-jemalloc-ctl, unmaintained with no known vulnerability; cleared by #1402" },
@@ -12,21 +25,47 @@ ignore = [
     { id = "RUSTSEC-2024-0449", reason = "unsafe-libyaml via serde_yaml, unmaintained with no known vulnerability; replaced in #1402" },
 ]
 
+[licenses]
+version = 2
+confidence-threshold = 0.93
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "MPL-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "Zlib",
+]
+exceptions = [{ crate = "sqlcipher-src", allow = ["blessing", "WTFPL"] }]
+
+[licenses.private]
+ignore = true
+
 [bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+workspace-default-features = "allow"
+external-default-features = "allow"
 skip = [
-    { crate = "base64@0.21.7", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "base64@0.22.1", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "bitflags@1.3.2", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "block-buffer@0.10.4", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "cpufeatures@0.2.17", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "crypto-common@0.1.7", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "digest@0.10.7", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "fallible-iterator@0.2.0", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "fancy-regex@0.16.2", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "float-cmp@0.9.0", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "font-types@0.10.1", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "getrandom@0.2.17", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "getrandom@0.3.4", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "gif@0.13.3", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "icu_collections@1.5.0", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "icu_properties@1.5.1", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
@@ -41,12 +80,8 @@ skip = [
     { crate = "png@0.17.16", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "quick-xml@0.38.4", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "rand@0.8.8", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "rand@0.9.5", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "rand_chacha@0.3.1", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "rand_core@0.6.4", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "rand_core@0.9.5", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "read-fonts@0.35.0", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "reqwest@0.12.28", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "roxmltree@0.20.0", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "schemars@0.8.22", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "schemars_derive@0.8.22", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
@@ -59,11 +94,8 @@ skip = [
     { crate = "thiserror@1.0.69", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "thiserror-impl@1.0.69", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "tinystr@0.7.6", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "tokio-tungstenite@0.21.0", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "toml@0.8.23", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "toml_datetime@0.6.11", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "toml_edit@0.22.27", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
-    { crate = "tungstenite@0.21.0", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "winnow@0.7.15", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "writeable@0.5.5", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "yoke@0.7.5", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
@@ -74,3 +106,10 @@ skip = [
     { crate = "zune-core@0.4.12", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
     { crate = "zune-jpeg@0.4.21", reason = "existing transitive duplicate; new duplicates fail; cleared by #1402" },
 ]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+unused-allowed-source = "allow"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/argyle-labs/orca"]

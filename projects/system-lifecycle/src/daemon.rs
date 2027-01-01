@@ -9,12 +9,12 @@ use contract::config::{APP_DAEMON_STDERR_FILE, APP_LOGS_SUBDIR, APP_NAME, APP_ST
 use contract::config::{APP_SYSTEMD_SERVICE, APP_SYSTEMD_SERVICE_LEGACY};
 use utils::state::DaemonMode;
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     copy,
     default,
     verbatim,
-    description = "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here."
+    description = "Runtime snapshot of the orca daemon (pid/port/uptime + liveness).\n\nSurfaced as `system.detail.daemon`. The `version`, `mode`, and binary path fields callers might expect already live on the parent `SystemStatusReport` (sourced from the daemon state file) — don't duplicate them here.",
 )]
 pub struct DaemonRuntimeStatus {
     pub running: bool,
@@ -311,7 +311,7 @@ fn warn_about_the_orphaned_legacy_log(logs_dir: &str) {
     let Ok(meta) = std::fs::metadata(&legacy) else {
         return;
     };
-    let mb = meta.len() / (1024 * 1024);
+    let mb = meta.len() / (utils::bytes::MIB);
     crate::console::say!(
         "  note: {} ({} MB) is from before the log split and is no longer written.\n        Safe to delete.",
         legacy.display(),
@@ -451,7 +451,7 @@ fn owned_unit(unit_dir: &str, name: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 #[derive(Debug, PartialEq)]
-enum Step {
+enum DaemonStep {
     Run(Vec<String>),
     RemoveLegacy,
     Handoff,
@@ -475,20 +475,20 @@ enum Activation {
 }
 
 #[cfg(target_os = "linux")]
-fn activation_plan(user_mode: bool, activation: Activation) -> Vec<Step> {
+fn activation_plan(user_mode: bool, activation: Activation) -> Vec<DaemonStep> {
     let mut plan = vec![
-        Step::Run(systemctl(user_mode, &["daemon-reload"])),
-        Step::Run(systemctl(user_mode, &["enable", APP_SYSTEMD_SERVICE])),
+        DaemonStep::Run(systemctl(user_mode, &["daemon-reload"])),
+        DaemonStep::Run(systemctl(user_mode, &["enable", APP_SYSTEMD_SERVICE])),
     ];
     if activation == Activation::MigrateFromLegacy {
-        plan.push(Step::Run(systemctl(
+        plan.push(DaemonStep::Run(systemctl(
             user_mode,
             &["disable", APP_SYSTEMD_SERVICE_LEGACY],
         )));
-        plan.push(Step::RemoveLegacy);
-        plan.push(Step::Handoff);
+        plan.push(DaemonStep::RemoveLegacy);
+        plan.push(DaemonStep::Handoff);
     } else {
-        plan.push(Step::Run(systemctl(
+        plan.push(DaemonStep::Run(systemctl(
             user_mode,
             &["start", APP_SYSTEMD_SERVICE],
         )));
@@ -531,25 +531,25 @@ fn handoff_commands(user_mode: bool) -> [Vec<Vec<String>>; 2] {
 
 #[cfg(target_os = "linux")]
 fn run_plan(
-    plan: &[Step],
+    plan: &[DaemonStep],
     unit_dir: &str,
     user_mode: bool,
     run: &mut dyn FnMut(&[String]) -> bool,
 ) -> Result<()> {
     for step in plan {
         match step {
-            Step::Run(argv) => {
+            DaemonStep::Run(argv) => {
                 if !run(argv) {
                     anyhow::bail!("`{}` failed", argv.join(" "));
                 }
             }
-            Step::RemoveLegacy => {
+            DaemonStep::RemoveLegacy => {
                 if let Some(path) = owned_unit(unit_dir, APP_SYSTEMD_SERVICE_LEGACY) {
                     std::fs::remove_file(&path)?;
                     crate::console::say!("{} removed legacy {}", "✓".green(), path);
                 }
             }
-            Step::Handoff => {
+            DaemonStep::Handoff => {
                 let handed_off = handoff_commands(user_mode)
                     .iter()
                     .any(|cmds| cmds.iter().all(|argv| run(argv)));
@@ -984,21 +984,21 @@ mod tests {
     #[test]
     fn migration_enables_the_new_unit_before_removing_the_old() {
         let plan = activation_plan(true, Activation::MigrateFromLegacy);
-        let pos = |want: &Step| plan.iter().position(|s| s == want).unwrap();
-        let enable = pos(&Step::Run(systemctl(
+        let pos = |want: &DaemonStep| plan.iter().position(|s| s == want).unwrap();
+        let enable = pos(&DaemonStep::Run(systemctl(
             true,
             &["enable", APP_SYSTEMD_SERVICE],
         )));
-        let disable = pos(&Step::Run(systemctl(
+        let disable = pos(&DaemonStep::Run(systemctl(
             true,
             &["disable", APP_SYSTEMD_SERVICE_LEGACY],
         )));
-        let remove = pos(&Step::RemoveLegacy);
-        let handoff = pos(&Step::Handoff);
+        let remove = pos(&DaemonStep::RemoveLegacy);
+        let handoff = pos(&DaemonStep::Handoff);
         assert!(enable < disable && disable < remove && remove < handoff);
         assert!(plan.iter().all(|s| match s {
-            Step::Run(argv) => !argv.iter().any(|a| a == "--now"),
-            Step::RemoveLegacy | Step::Handoff => true,
+            DaemonStep::Run(argv) => !argv.iter().any(|a| a == "--now"),
+            DaemonStep::RemoveLegacy | DaemonStep::Handoff => true,
         }));
         let [primary, _] = handoff_commands(false);
         assert_eq!(primary[0][0], "systemd-run");
@@ -1009,10 +1009,10 @@ mod tests {
     #[test]
     fn fresh_install_starts_without_handoff() {
         let plan = activation_plan(false, Activation::Fresh);
-        assert!(!plan.contains(&Step::Handoff));
+        assert!(!plan.contains(&DaemonStep::Handoff));
         assert_eq!(
             plan.last(),
-            Some(&Step::Run(systemctl(
+            Some(&DaemonStep::Run(systemctl(
                 false,
                 &["start", APP_SYSTEMD_SERVICE]
             )))

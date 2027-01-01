@@ -1,43 +1,11 @@
-use crate::backend::{ClaudeBackend, LMStudioBackend, OllamaBackend};
+use crate::backend::{LMStudioBackend, OllamaBackend};
 use contract::config::Config;
+pub use contract::model_backend::TaskKind;
+use contract::model_backend::{CatalogQuery, ModelOffer};
 use futures_util::future::join_all;
 use std::time::Duration;
 
 const PROBE_DEADLINE: Duration = Duration::from_secs(5);
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum TaskKind {
-    Coding,
-    Reasoning,
-    ToolUse,
-    Analysis,
-    Chat,
-}
-
-impl TaskKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Coding => "coding",
-            Self::Reasoning => "reasoning",
-            Self::ToolUse => "tool_use",
-            Self::Analysis => "analysis",
-            Self::Chat => "chat",
-        }
-    }
-
-    #[must_use]
-    pub fn parse(s: &str) -> Option<Self> {
-        match s {
-            "coding" => Some(Self::Coding),
-            "reasoning" => Some(Self::Reasoning),
-            "tool_use" => Some(Self::ToolUse),
-            "analysis" => Some(Self::Analysis),
-            "chat" => Some(Self::Chat),
-            _ => None,
-        }
-    }
-}
 
 #[derive(Debug, Clone)]
 pub struct ModelCapabilities {
@@ -50,7 +18,6 @@ pub struct ModelCapabilities {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Trait {
-    Claude,
     Reasoning,
     Qwen,
     Code,
@@ -58,13 +25,9 @@ enum Trait {
     Embed,
 }
 
-fn traits_of(id_lower: &str, backend: &str) -> Vec<Trait> {
+fn traits_of(id_lower: &str) -> Vec<Trait> {
     let any = |needles: &[&str]| needles.iter().any(|n| id_lower.contains(n));
     [
-        (
-            backend == "claude" || id_lower.starts_with("claude"),
-            Trait::Claude,
-        ),
         (
             any(&[
                 "deepseek-r1",
@@ -94,30 +57,26 @@ fn traits_of(id_lower: &str, backend: &str) -> Vec<Trait> {
 }
 
 #[must_use]
-pub fn classify_model(id: &str, backend: &str) -> ModelCapabilities {
+pub fn classify_model(id: &str) -> ModelCapabilities {
     let id_lower = id.to_ascii_lowercase();
-    let traits = traits_of(&id_lower, backend);
+    let traits = traits_of(&id_lower);
     let has = |t: Trait| traits.contains(&t);
     let supports_tools = if has(Trait::Embed) {
         false
-    } else if has(Trait::Reasoning) {
-        has(Trait::Claude)
     } else {
-        true
+        !has(Trait::Reasoning)
     };
     ModelCapabilities {
         supports_tools,
         is_reasoning: has(Trait::Reasoning),
-        context_window: context_window_for(&id_lower, has(Trait::Claude)),
+        context_window: context_window_for(&id_lower),
         preferred_tasks: preferred_tasks_for(&traits),
         rank: rank_for(&traits),
     }
 }
 
-fn context_window_for(id_lower: &str, is_claude: bool) -> usize {
-    if is_claude {
-        200_000
-    } else if id_lower.contains("128k") {
+fn context_window_for(id_lower: &str) -> usize {
+    if id_lower.contains("128k") {
         131_072
     } else if id_lower.contains("32k") {
         32_768
@@ -132,14 +91,6 @@ fn preferred_tasks_for(traits: &[Trait]) -> Vec<TaskKind> {
     let has = |t: Trait| traits.contains(&t);
     if has(Trait::Embed) {
         vec![]
-    } else if has(Trait::Claude) {
-        vec![
-            TaskKind::Coding,
-            TaskKind::ToolUse,
-            TaskKind::Analysis,
-            TaskKind::Reasoning,
-            TaskKind::Chat,
-        ]
     } else if has(Trait::Reasoning) {
         vec![TaskKind::Reasoning, TaskKind::Analysis]
     } else if has(Trait::Code) {
@@ -162,8 +113,6 @@ fn rank_for(traits: &[Trait]) -> u8 {
         255
     } else if has(Trait::Small) {
         50
-    } else if has(Trait::Claude) {
-        5
     } else if has(Trait::Qwen) && !has(Trait::Reasoning) {
         10
     } else if has(Trait::Code) {
@@ -190,7 +139,7 @@ pub async fn discover_all(config: &Config) -> Vec<DiscoveredModel> {
         .filter_map(|probe| probe.models.ok())
         .flatten()
         .collect();
-    found.extend(claude_models(config));
+    found.extend(backend_models().await);
     found
 }
 
@@ -233,6 +182,15 @@ pub async fn probe_endpoints(config: &Config) -> Vec<EndpointProbe> {
             }
         }
     }
+    if let Ok(models) = crate::rows::all() {
+        for m in models.into_iter().filter(|m| m.enabled) {
+            if let Some(url) = m.endpoint.filter(|u| u.starts_with("http"))
+                && !endpoints.iter().any(|(_, u)| u == &url)
+            {
+                endpoints.push((m.provider.as_str().to_owned(), url));
+            }
+        }
+    }
 
     join_all(
         endpoints
@@ -257,7 +215,7 @@ async fn probe_endpoint(kind: String, url: String, deadline: Duration) -> Endpoi
         .map(|ids| {
             ids.into_iter()
                 .filter_map(|id| {
-                    let caps = classify_model(&id, &kind);
+                    let caps = classify_model(&id);
                     if caps.preferred_tasks.is_empty() {
                         return None;
                     }
@@ -277,20 +235,36 @@ async fn probe_endpoint(kind: String, url: String, deadline: Duration) -> Endpoi
     }
 }
 
-#[must_use]
-pub fn claude_models(config: &Config) -> Vec<DiscoveredModel> {
-    if config.anthropic_api_key.is_none() {
-        return Vec::new();
+fn offered(backend: &str, offer: ModelOffer) -> DiscoveredModel {
+    DiscoveredModel {
+        id: offer.id,
+        backend: backend.to_owned(),
+        url: String::new(),
+        capabilities: ModelCapabilities {
+            supports_tools: offer.supports_tools,
+            is_reasoning: offer.is_reasoning,
+            context_window: offer.context_window,
+            preferred_tasks: offer.preferred_tasks,
+            rank: offer.rank,
+        },
     }
-    ClaudeBackend::known_models()
-        .iter()
-        .map(|claude_id| DiscoveredModel {
-            id: claude_id.to_string(),
-            backend: "claude".into(),
-            url: String::new(),
-            capabilities: classify_model(claude_id, "claude"),
-        })
-        .collect()
+}
+
+pub async fn backend_models() -> Vec<DiscoveredModel> {
+    let backends = contract::model_backend::backends();
+    let catalogs = join_all(backends.iter().map(|backend| async move {
+        let offers = tokio::time::timeout(PROBE_DEADLINE, backend.catalog(CatalogQuery {}))
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default();
+        offers
+            .into_iter()
+            .map(|offer| offered(backend.name(), offer))
+            .collect::<Vec<_>>()
+    }))
+    .await;
+    catalogs.into_iter().flatten().collect()
 }
 
 #[must_use]
@@ -318,10 +292,17 @@ pub fn select_for_task(models: &[DiscoveredModel], task: TaskKind) -> Option<&Di
 #[must_use]
 pub fn to_config_model(discovered: &DiscoveredModel) -> contract::config::Model {
     match discovered.backend.as_str() {
-        "claude" => contract::config::Model::Claude(discovered.id.clone()),
         "ollama" => contract::config::Model::Ollama {
             id: discovered.id.clone(),
             url: discovered.url.clone(),
+        },
+        "lmstudio" => contract::config::Model::LMStudio {
+            id: discovered.id.clone(),
+            url: discovered.url.clone(),
+        },
+        backend if discovered.url.is_empty() => contract::config::Model::Backend {
+            backend: backend.to_owned(),
+            id: discovered.id.clone(),
         },
         _ => contract::config::Model::LMStudio {
             id: discovered.id.clone(),
@@ -347,19 +328,8 @@ mod tests {
     }
 
     #[test]
-    fn claude_model_full_capabilities() {
-        let caps = classify_model("claude-sonnet-4-6", "claude");
-        assert!(caps.supports_tools);
-        assert!(!caps.is_reasoning);
-        assert_eq!(caps.context_window, 200_000);
-        assert!(caps.preferred_tasks.contains(&TaskKind::ToolUse));
-        assert!(caps.preferred_tasks.contains(&TaskKind::Coding));
-        assert_eq!(caps.rank, 5);
-    }
-
-    #[test]
     fn qwen_chat_preferred_for_tool_use() {
-        let caps = classify_model("qwen/qwen3-8b", "lmstudio");
+        let caps = classify_model("qwen/qwen3-8b");
         assert!(caps.supports_tools);
         assert!(!caps.is_reasoning);
         assert_eq!(caps.preferred_tasks[0], TaskKind::ToolUse);
@@ -368,7 +338,7 @@ mod tests {
 
     #[test]
     fn deepseek_r1_is_reasoning_no_tools() {
-        let caps = classify_model("deepseek-r1-distill-qwen-14b", "lmstudio");
+        let caps = classify_model("deepseek-r1-distill-qwen-14b");
         assert!(caps.is_reasoning);
         assert!(!caps.supports_tools);
         assert!(caps.preferred_tasks.contains(&TaskKind::Reasoning));
@@ -378,7 +348,7 @@ mod tests {
 
     #[test]
     fn embed_model_excluded() {
-        let caps = classify_model("nomic-embed-text", "lmstudio");
+        let caps = classify_model("nomic-embed-text");
         assert!(caps.preferred_tasks.is_empty());
         assert!(!caps.supports_tools);
         assert_eq!(caps.rank, 255);
@@ -386,7 +356,7 @@ mod tests {
 
     #[test]
     fn code_model_preferred_for_coding() {
-        let caps = classify_model("codestral-22b", "lmstudio");
+        let caps = classify_model("codestral-22b");
         assert!(caps.preferred_tasks.contains(&TaskKind::Coding));
         assert!(caps.preferred_tasks.contains(&TaskKind::ToolUse));
         assert!(caps.rank < 30);
@@ -394,7 +364,7 @@ mod tests {
 
     #[test]
     fn small_model_deprioritized() {
-        let caps = classify_model("qwen2.5-0.5b-instruct", "lmstudio");
+        let caps = classify_model("qwen2.5-0.5b-instruct");
         assert!(
             caps.rank >= 50,
             "small model should rank low, got {}",
@@ -404,20 +374,20 @@ mod tests {
 
     #[test]
     fn o1_style_model_is_reasoning() {
-        let caps = classify_model("o1-mini", "lmstudio");
+        let caps = classify_model("o1-mini");
         assert!(caps.is_reasoning);
     }
 
     #[test]
     fn thinking_model_is_reasoning() {
-        let caps = classify_model("qwen3-thinking-14b", "lmstudio");
+        let caps = classify_model("qwen3-thinking-14b");
         assert!(caps.is_reasoning);
         assert!(!caps.supports_tools);
     }
 
     #[test]
     fn context_window_128k_parsed() {
-        let caps = classify_model("llama-3.1-8b-128k", "lmstudio");
+        let caps = classify_model("llama-3.1-8b-128k");
         assert_eq!(caps.context_window, 131_072);
     }
 
@@ -426,7 +396,7 @@ mod tests {
             id: id.to_owned(),
             backend: backend.to_owned(),
             url: String::new(),
-            capabilities: classify_model(id, backend),
+            capabilities: classify_model(id),
         }
     }
 
@@ -478,13 +448,22 @@ mod tests {
     }
 
     #[test]
-    fn claude_wins_over_small_local_for_tool_use() {
-        let models = vec![
-            make_model("tiny-llm-1b", "lmstudio"),
-            make_model("claude-sonnet-4-6", "claude"),
-        ];
+    fn an_offered_model_keeps_the_capabilities_its_backend_gave() {
+        let model = offered(
+            "remote",
+            ModelOffer {
+                id: "big".into(),
+                supports_tools: true,
+                is_reasoning: false,
+                context_window: 200_000,
+                preferred_tasks: vec![TaskKind::ToolUse],
+                rank: 5,
+            },
+        );
+        let models = vec![make_model("tiny-llm-1b", "lmstudio"), model];
         let selected = select_for_task(&models, TaskKind::ToolUse).unwrap();
-        assert_eq!(selected.backend, "claude");
+        assert_eq!(selected.backend, "remote");
+        assert_eq!(selected.capabilities.context_window, 200_000);
     }
 
     #[test]
@@ -513,20 +492,32 @@ mod tests {
             TaskKind::Analysis,
             TaskKind::Chat,
         ] {
-            assert_eq!(TaskKind::parse(kind.as_str()), Some(kind));
+            assert_eq!(TaskKind::parse(kind.as_str()), Ok(kind));
         }
     }
 
     #[test]
     fn task_kind_parse_unknown_returns_none() {
-        assert_eq!(TaskKind::parse("unknown_task"), None);
+        assert!(TaskKind::parse("unknown_task").is_err());
     }
 
     #[test]
-    fn claude_backend_maps_to_claude_model() {
-        let d = make_model("claude-sonnet-4-6", "claude");
+    fn a_plugin_backend_maps_to_a_backend_model() {
+        let d = make_model("big", "remote");
         let m = to_config_model(&d);
-        assert!(matches!(m, contract::config::Model::Claude(ref s) if s == "claude-sonnet-4-6"));
+        assert!(
+            matches!(m, contract::config::Model::Backend { ref backend, ref id } if backend == "remote" && id == "big")
+        );
+    }
+
+    #[tokio::test]
+    async fn no_registered_backend_offers_nothing() {
+        assert!(
+            backend_models()
+                .await
+                .iter()
+                .all(|m| m.backend != "no-such-backend")
+        );
     }
 
     #[test]

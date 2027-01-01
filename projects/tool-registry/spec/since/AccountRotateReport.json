@@ -1,0 +1,11 @@
+{
+  "AccountRotateReport.accountId": "0.2.28",
+  "AccountRotateReport.failure": "0.2.28",
+  "AccountRotateReport.name": "0.2.28",
+  "AccountRotateReport.rollbackErrors": "0.2.28",
+  "AccountRotateReport.rotationId": "0.2.28",
+  "AccountRotateReport.secretRef": "0.2.28",
+  "AccountRotateReport.status": "0.2.28",
+  "AccountRotateReport.targets": "0.2.28",
+  "AccountRotateReport.vaultRestored": "0.2.28"
+}

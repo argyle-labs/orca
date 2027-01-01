@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 pub const ENV_ORCA_HOME: &str = "ORCA_HOME";
+pub const ENV_ORCA_DB_PATH: &str = "ORCA_DB_PATH";
 pub const APP_STATE_DIR: &str = ".orca";
 
 #[derive(Debug, Clone, Default)]
@@ -15,7 +16,7 @@ impl HomeEnv {
     pub fn resolve(orca_home: Option<PathBuf>, home: Option<PathBuf>, under_cargo: bool) -> Self {
         let cargo_test = under_cargo_test(under_cargo);
         Self {
-            orca_home: orca_home.filter(|_| !cargo_test),
+            orca_home,
             home,
             cargo_test,
         }
@@ -82,7 +83,8 @@ pub fn orca_config_path() -> PathBuf {
 
 #[must_use]
 pub fn under_cargo_test(under_cargo: bool) -> bool {
-    under_cargo && std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
+    crate::TEST_SCOPE
+        || under_cargo && std::env::current_exe().is_ok_and(|exe| is_test_binary_path(&exe))
 }
 
 #[doc(hidden)]
@@ -184,5 +186,34 @@ mod tests {
             "/w/target/debug/build/orca-utils/out/orca_utils-0123abcd"
         )));
         assert!(!is_test_binary_path(Path::new("/usr/local/bin/orca")));
+    }
+
+    #[test]
+    fn a_test_run_keeps_an_explicit_temp_orca_home() {
+        let temp = std::env::temp_dir().join("explicit-orca-home");
+        let home = HomeEnv::resolve(
+            Some(temp.clone()),
+            Some(PathBuf::from("/Users/someone")),
+            true,
+        );
+        assert!(home.cargo_test);
+        assert_eq!(home.orca_home(), Some(temp));
+    }
+
+    #[cfg(feature = "test-scope")]
+    #[test]
+    fn a_test_scope_build_sandboxes_a_non_deps_exe_outside_cargo() {
+        let home = HomeEnv::resolve(
+            Some(PathBuf::from("/Users/someone/.orca")),
+            Some(PathBuf::from("/Users/someone")),
+            false,
+        );
+        assert!(home.cargo_test);
+        let resolved = home.orca_home().expect("sandbox home");
+        assert!(
+            resolved.starts_with(std::env::temp_dir()),
+            "{}",
+            resolved.display()
+        );
     }
 }

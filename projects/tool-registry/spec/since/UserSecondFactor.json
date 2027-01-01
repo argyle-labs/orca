@@ -1,0 +1,5 @@
+{
+  "UserSecondFactor.enrolled": "0.2.28",
+  "UserSecondFactor.otpauthUri": "0.2.28",
+  "UserSecondFactor.recoveryCodes": "0.2.28"
+}

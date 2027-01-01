@@ -5,7 +5,7 @@ use crate::kind::Document;
 use crate::problem::{LintProblem, ProblemKind};
 use crate::system::{Resources, Runs, WorkloadBody};
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "What a plugin's manifest fills in when a placement says nothing: its port, appdata path, mount-slot paths and resources."
@@ -22,7 +22,7 @@ pub struct PluginDefaults {
     pub resources: Option<Resources>,
 }
 
-#[derive::orca_struct(no_schema, partial_eq, verbatim)]
+#[orca_macros::object(no_schema, partial_eq, verbatim)]
 #[orca(transparent)]
 pub struct SettingValue(pub toml::Value);
 
@@ -38,7 +38,7 @@ impl utils::schemars::JsonSchema for SettingValue {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     partial_eq,
     rename_all = "snake_case",
     description = "One `[plugin.config]` setting: required before the plugin can run, or an optional override of `default`."
@@ -52,7 +52,7 @@ pub struct SettingSpec {
     pub default: Option<SettingValue>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -66,7 +66,7 @@ pub struct SlotFlags {
     pub generate: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     partial_eq,
     rename_all = "snake_case",
     description = "A plugin release's settings schema: its defaults, its settings, the runtimes it supports and its secret slots, each slot keyed by the name a placement's `[secrets]` binds."

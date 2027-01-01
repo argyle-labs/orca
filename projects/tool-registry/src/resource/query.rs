@@ -199,6 +199,40 @@ fn grouped(query: Vec<(String, String)>) -> Vec<(String, Vec<String>)> {
     groups
 }
 
+fn raw(value: &JsonRpcValue) -> Option<String> {
+    match value {
+        JsonRpcValue::String(text) => Some(text.clone()),
+        JsonRpcValue::Bool(_) | JsonRpcValue::Number(_) => Some(value.to_string()),
+        JsonRpcValue::Null | JsonRpcValue::Array(_) | JsonRpcValue::Object(_) => None,
+    }
+}
+
+fn encode_into(pairs: &mut Vec<(String, String)>, prefix: &str, level: &JsonRpcObject) {
+    for (key, value) in level {
+        let key = if prefix.is_empty() {
+            key.clone()
+        } else {
+            format!("{prefix}.{key}")
+        };
+        match value {
+            JsonRpcValue::Object(next) => encode_into(pairs, &key, next),
+            JsonRpcValue::Array(items) => {
+                pairs.extend(items.iter().filter_map(raw).map(|text| (key.clone(), text)));
+            }
+            scalar @ (JsonRpcValue::Null
+            | JsonRpcValue::Bool(_)
+            | JsonRpcValue::Number(_)
+            | JsonRpcValue::String(_)) => pairs.extend(raw(scalar).map(|text| (key, text))),
+        }
+    }
+}
+
+pub(super) fn encode(args: &JsonRpcObject) -> Vec<(String, String)> {
+    let mut pairs = Vec::new();
+    encode_into(&mut pairs, "", args);
+    pairs
+}
+
 pub(super) fn merge<T: JsonSchema>(
     args: &mut JsonRpcObject,
     query: Vec<(String, String)>,
@@ -247,18 +281,18 @@ mod tests {
 
     use super::*;
 
-    #[derive::orca_struct(description = "The deepest level.")]
+    #[orca_macros::object(description = "The deepest level.")]
     struct Leaf {
         level: u32,
         ratio: f64,
     }
 
-    #[derive::orca_struct(description = "The middle level.")]
+    #[orca_macros::object(description = "The middle level.")]
     struct Middle {
         leaf: Leaf,
     }
 
-    #[derive::orca_struct(description = "Every kind of query field.")]
+    #[orca_macros::object(description = "Every kind of query field.")]
     struct Probe {
         #[orca(optional)]
         name: Option<String>,

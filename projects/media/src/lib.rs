@@ -1,4 +1,3 @@
-use derive::orca_async;
 use std::sync::{Arc, LazyLock, RwLock};
 use thiserror::Error;
 use utils::op_wire::{decode_args, encode_reply, op_failed};
@@ -37,7 +36,8 @@ pub mod blocklist;
 pub use blocklist::{BlocklistPolicy, BlocklistRecommendation, FailureRow, recommend_blocklist};
 pub mod search_driver;
 pub use search_driver::{
-    Budget, MIN_REQUEST_PACE, RateState, SearchDecision, SearchPolicy, WaitReason, plan_search,
+    Budget, MIN_REQUEST_PACE, RateState, RequestPace, SearchDecision, SearchPolicy, WaitReason,
+    plan_search,
 };
 pub mod editions;
 pub use editions::{EditionGap, EditionPolicy, compute_edition_gaps};
@@ -65,9 +65,11 @@ pub use sequence::{
     SparsePolicy, sequence_gaps,
 };
 
-#[derive::orca_struct(
+#[orca_macros::object(
+    args,
     copy,
     eq,
+    ord,
     hash,
     rename_all = "snake_case",
     description = "The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`)."
@@ -82,22 +84,7 @@ pub enum MediaType {
     Comics,
 }
 
-impl MediaType {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Movies => "movies",
-            Self::Tv => "tv",
-            Self::Music => "music",
-            Self::Podcasts => "podcasts",
-            Self::Audiobooks => "audiobooks",
-            Self::Ebooks => "ebooks",
-            Self::Comics => "comics",
-        }
-    }
-}
-
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -111,17 +98,7 @@ pub enum MediaRole {
     ServedBy,
 }
 
-impl MediaRole {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::DownloadedBy => "downloaded_by",
-            Self::ServedBy => "served_by",
-        }
-    }
-}
-
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     hash,
@@ -187,44 +164,10 @@ pub enum MediaCapability {
 
 pub type Capability = MediaCapability;
 
-impl MediaCapability {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::DownloadedBy => "downloaded_by",
-            Self::ServedBy => "served_by",
-            Self::Url => "url",
-            Self::Credentials => "credentials",
-            Self::List => "list",
-            Self::Search => "search",
-            Self::LibraryAdd => "library_add",
-            Self::LibraryRemove => "library_remove",
-            Self::FixMatch => "fix_match",
-            Self::Status => "status",
-            Self::Units => "units",
-            Self::Rescan => "rescan",
-            Self::Scan => "scan",
-            Self::Collections => "collections",
-            Self::Metadata => "metadata",
-            Self::LibraryState => "library_state",
-            Self::Want => "want",
-            Self::Skip => "skip",
-            Self::WantedList => "wanted_list",
-            Self::WantedSearch => "wanted_search",
-            Self::ImportTrigger => "import_trigger",
-            Self::Blocklist => "blocklist",
-            Self::SeriesAudit => "series_audit",
-            Self::Dedupe => "dedupe",
-            Self::Renumber => "renumber",
-            Self::Parity => "parity",
-        }
-    }
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "A descriptor row for one registered media backend — the `media.*` list view."
+    description = "A descriptor row for one registered media backend — the `media.*` list view.",
 )]
 pub struct MediaProvider {
     #[orca(description = "App identity (`audiobookshelf`, `lazylibrarian`, `plex`).")]
@@ -244,7 +187,7 @@ pub struct MediaProvider {
     pub sign_in: Vec<SignInStep>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "One step of signing in to a media app. orca words each step."
@@ -262,7 +205,7 @@ pub enum SignInStep {
 
 pub type Provider = MediaProvider;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A reachable URL for a served-by backend, for device setup. `primary` is the best guess; `alternates` are additional reachable paths (LAN, tailscale, FQDN)."
@@ -273,16 +216,15 @@ pub struct MediaUrl {
     pub alternates: Vec<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Per-user credentials for a served-by backend, so a device can be set up. The password is a [`SecretRef`] the secrets domain resolves — the media backend never inlines a plaintext secret. orca owns/propagates the actual value."
+    description = "Per-user credentials for a served-by backend, so a device can be set up. The password is a [`SecretRef`] the secrets domain resolves — the media backend never inlines a plaintext secret. orca owns/propagates the actual value.",
 )]
 pub struct MediaCredentials {
     #[orca(description = "The username orca manages for this user on this backend.")]
     pub username: String,
     #[orca(
-        default,
         description = "Reference to the password secret (resolved via the secrets domain), if the backend uses a password. Never a plaintext value on the wire."
     )]
     pub password_ref: Option<SecretRef>,
@@ -292,7 +234,7 @@ pub struct MediaCredentials {
 
 pub use utils::secret::SecretRef;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "One item in a media library / search result. Deliberately minimal + generic across types; type-specific detail rides `extra`."
@@ -303,7 +245,6 @@ pub struct MediaItem {
     #[orca(description = "Display title.")]
     pub title: String,
     #[orca(
-        default,
         description = "Owning-backend-defined status (`downloaded`/`wanted`/`missing`/…), free text."
     )]
     pub status: Option<String>,
@@ -314,18 +255,17 @@ pub struct MediaItem {
     pub path: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "Outcome of a library mutation (add/remove/fix-match)."
 )]
 pub struct MediaMutation {
     pub ok: bool,
-    #[orca(default)]
     pub message: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -342,23 +282,11 @@ pub enum PathChange {
     Added,
 }
 
-impl PathChange {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Replaced => "replaced",
-            Self::Renamed => "renamed",
-            Self::Deleted => "deleted",
-            Self::Added => "added",
-        }
-    }
-}
-
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = camel,
     eq,
     verbatim,
-    description = "Which item to rescan, carrying BOTH locators because backends disagree on how they address an item: some refresh a path subtree, while identity-keyed servers only know external ids. Either locator alone is enough to act on — see [`RescanTarget::is_addressable`] — so an acquirer supplies whatever it has rather than the intersection."
+    description = "Which item to rescan, carrying BOTH locators because backends disagree on how they address an item: some refresh a path subtree, while identity-keyed servers only know external ids. Either locator alone is enough to act on — see [`RescanTarget::is_addressable`] — so an acquirer supplies whatever it has rather than the intersection.",
 )]
 pub struct RescanTarget {
     #[orca(description = "What changed. `Deleted` means \"drop/re-locate\", not \"re-read\".")]
@@ -369,17 +297,12 @@ pub struct RescanTarget {
     )]
     pub external_ids: Vec<ExternalId>,
     #[orca(
-        default,
         description = "Path locator, pre-mutation. Present for `Replaced`/`Renamed`/`Deleted` — this is the string a stale library row still holds, so it is what a path-keyed backend matches on."
     )]
     pub old_path: Option<String>,
-    #[orca(
-        default,
-        description = "Path locator, post-mutation. Present for `Replaced`/`Renamed`/`Added`."
-    )]
+    #[orca(description = "Path locator, post-mutation. Present for `Replaced`/`Renamed`/`Added`.")]
     pub new_path: Option<String>,
     #[orca(
-        default,
         description = "Human-readable title, for logs and for backends that can only fuzzy-match. Never a locator on its own."
     )]
     pub title: Option<String>,
@@ -392,7 +315,7 @@ impl RescanTarget {
     }
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     description = "Per-backend result of one path-invalidation fan-out. A backend that refused or was unreachable is a row here, not a failed call."
 )]
@@ -407,7 +330,7 @@ pub struct RescanOutcome {
     pub error: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     hash,
     verbatim,
@@ -421,39 +344,34 @@ pub struct ExternalId {
     pub id: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A series/sequence position, tying a unit to the cross-format reading-order convergence (e.g. Stormlight #1). Kept generic across media types."
 )]
 pub struct SeriesRef {
     pub name: String,
-    #[orca(default)]
     pub sequence: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "What a unit IS — the identity every variant resolves to."
+    description = "What a unit IS — the identity every variant resolves to.",
 )]
 pub struct MediaIdentity {
     pub title: String,
-    #[orca(default)]
     pub year: Option<u16>,
     #[orca(
         default,
         description = "Canonical external ids — the cross-server/\u{200B}cross-format merge keys."
     )]
     pub external_ids: Vec<ExternalId>,
-    #[orca(
-        default,
-        description = "Series/sequence position, when part of a series."
-    )]
+    #[orca(description = "Series/sequence position, when part of a series.")]
     pub series: Option<SeriesRef>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -466,59 +384,49 @@ pub enum TrackKind {
     Subtitle,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "One track (video / audio / subtitle) of a variant."
 )]
 pub struct Track {
     pub kind: TrackKind,
-    #[orca(
-        default,
-        description = "BCP-47/ISO language tag when known (`en`, `es`)."
-    )]
+    #[orca(description = "BCP-47/ISO language tag when known (`en`, `es`).")]
     pub language: Option<String>,
     #[orca(
         default,
         description = "Embedded in the container vs a sidecar file (e.g. an external `.srt`)."
     )]
     pub embedded: bool,
-    #[orca(
-        default,
-        description = "Sidecar file location, when the track is a separate file."
-    )]
+    #[orca(description = "Sidecar file location, when the track is a separate file.")]
     pub location: Option<Location>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Where bytes physically live — a reference into the storage domain. The same variant may exist in several locations (replicated across shares/hosts)."
+    description = "Where bytes physically live — a reference into the storage domain. The same variant may exist in several locations (replicated across shares/hosts).",
 )]
 pub struct Location {
     #[orca(
-        default,
         description = "Storage-domain provider name backing this path (`nfs` / `smb`), when known."
     )]
     pub storage_backend: Option<String>,
-    #[orca(default, description = "Host the path is realized on, when known.")]
+    #[orca(description = "Host the path is realized on, when known.")]
     pub host: Option<String>,
     #[orca(description = "Absolute path to the file on that storage.")]
     pub path: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "One concrete manifestation of a unit: a quality/format variant plus its tracks and where it lives. A 4K copy and a 1080p copy are two variants of one unit."
 )]
 pub struct Variant {
-    #[orca(
-        default,
-        description = "Quality/edition marker (`2160p` / `1080p` / `FLAC` / `epub` / `cbz`)."
-    )]
+    #[orca(description = "Quality/edition marker (`2160p` / `1080p` / `FLAC` / `epub` / `cbz`).")]
     pub quality: Option<String>,
-    #[orca(default, description = "Container/format (`mkv` / `m4b` / `epub`).")]
+    #[orca(description = "Container/format (`mkv` / `m4b` / `epub`).")]
     pub container: Option<String>,
     #[orca(
         default,
@@ -529,7 +437,7 @@ pub struct Variant {
     pub locations: Vec<Location>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -546,7 +454,7 @@ pub enum SourceKind {
     FileShare,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "One way a unit is served: by which server/share, over which method, at what URL."
@@ -558,16 +466,15 @@ pub struct Source {
     )]
     pub by: String,
     #[orca(
-        default,
         description = "Stream URL or share URL (`smb://host/share/path`, `nfs://host:/export/path`)."
     )]
     pub url: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "THE convergence object: a canonical piece of media with everything known about it — what it is, its variants (resolutions/formats/tracks), where the bytes live, and who serves it and how. Assembled by merging each backend's partial view (see [`merge_units`]) by [`MediaIdentity`] external ids."
+    description = "THE convergence object: a canonical piece of media with everything known about it — what it is, its variants (resolutions/formats/tracks), where the bytes live, and who serves it and how. Assembled by merging each backend's partial view (see [`merge_units`]) by [`MediaIdentity`] external ids.",
 )]
 pub struct MediaUnit {
     pub media_type: MediaType,
@@ -685,7 +592,7 @@ pub enum MediaError {
     Other(String),
 }
 
-#[orca_async]
+#[orca_macros::seam]
 pub trait MediaBackend: Send + Sync {
     fn name(&self) -> &str;
     fn media_type(&self) -> MediaType;
@@ -943,7 +850,7 @@ pub fn servers_for(media_type: MediaType) -> Vec<Arc<dyn MediaBackend>> {
         .collect()
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A library row whose media file is gone — the item a server still advertises as playable but cannot open."
@@ -1129,7 +1036,7 @@ impl MediaProxy {
 }
 
 #[cfg(feature = "in-process")]
-#[orca_async]
+#[orca_macros::seam]
 impl MediaBackend for MediaProxy {
     fn name(&self) -> &str {
         &self.name
@@ -1280,36 +1187,36 @@ impl MediaBackend for MediaProxy {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct CredentialsArgs {
     user: String,
 }
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct SearchArgs {
     query: String,
 }
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct ItemRefArg {
     item_ref: String,
 }
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct ItemIdArg {
     item_id: String,
 }
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct FixMatchArgs {
     item_id: String,
     target_ref: String,
 }
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct RescanArgs {
     target: RescanTarget,
 }
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct IdentityArg {
     identity: MediaIdentity,
 }
-#[derive::orca_struct(no_schema, verbatim, no_clone, no_debug)]
+#[orca_macros::object(no_schema, verbatim, no_clone, no_debug)]
 struct ScopeArg {
     scope: Scope,
 }
@@ -1518,7 +1425,7 @@ mod rescan_tests {
         }
     }
 
-    #[orca_async]
+    #[orca_macros::seam]
     impl MediaBackend for Spy {
         fn name(&self) -> &str {
             self.name
@@ -1642,7 +1549,7 @@ mod rescan_tests {
     #[tokio::test]
     async fn default_rescan_is_unsupported_so_existing_backends_do_not_break() {
         struct Bare;
-        #[orca_async]
+        #[orca_macros::seam]
         impl MediaBackend for Bare {
             fn name(&self) -> &'static str {
                 "bare"
@@ -1822,7 +1729,7 @@ mod seam_verb_tests {
     use super::*;
 
     struct Bare;
-    #[orca_async]
+    #[orca_macros::seam]
     impl MediaBackend for Bare {
         fn name(&self) -> &'static str {
             "bare"
@@ -1865,7 +1772,7 @@ mod seam_verb_tests {
     }
 
     struct Library;
-    #[orca_async]
+    #[orca_macros::seam]
     impl MediaBackend for Library {
         fn name(&self) -> &'static str {
             "library"

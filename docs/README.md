@@ -32,8 +32,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`CAPABILITY-REGISTRIES.md`](CAPABILITY-REGISTRIES.md) — canonical repo-wide capability-registry architecture.
 - [`MANAGED-UNIT.md`](MANAGED-UNIT.md) — the universal `contract::unit` capability surface.
 - [`auth.md`](auth.md) — sessions, API tokens, native client sign-in.
-- [`quick-view.md`](quick-view.md) — the compact panel thin clients render.
-- [`disk-guard.md`](disk-guard.md) — the low-disk monitor and the `disk.cleanup` plan.
+- [`disk-guard.md`](disk-guard.md) — the low-disk monitor and the cleanup plan.
 - [`host-reclaim.md`](host-reclaim.md) — reclaiming engine disk: inventory, policy, plan, apply and monitor.
 - [`mesh.md`](mesh.md) — the mesh: mutual-trust group of orca systems.
 - [`fleet-config/`](fleet-config/README.md) — the fleet config repo, fleet configuration as code: layout, every file type, lint rules, sync, and the meerkat example repo.
@@ -53,7 +52,14 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`dev/05-how-to-recipes.md`](dev/05-how-to-recipes.md) — step-by-step recipes for common tasks.
 - [`dev/01-primer/00-overview.md`](dev/01-primer/00-overview.md) — Rust primer index (ownership, enums, traits, async, errors, modules — files `01`–`06`).
 - [`learn/frontend-guide.md`](learn/frontend-guide.md) — where the web dashboard lives (the external **peacock** plugin) and how orca serves and exposes tools to it.
+- [`orca-macros.md`](orca-macros.md) — implementing with `#[orca::object]`, `#[orca::tool]`, `#[orca::seam]`, `#[orca::route]` and `orca::prelude`.
 - [`cli-reference.md`](cli-reference.md) — the `orca` command-line surface.
+- [`api/`](api/index.md) — the HTTP API reference, generated from `openapi.json`.
+- [`mcp/`](mcp/index.md) — the MCP tool reference, generated from the registered tools.
+- [`cli/`](cli/index.md) — the CLI reference, generated from the `orca` command tree.
+- [`seams/`](seams/index.md) — the plugin seam reference, generated from the `#[orca::seam]` registrations.
+
+`orca docs generate` writes all four.
 
 ## Runbooks
 
@@ -61,7 +67,7 @@ doesn't exist. How docs are written: [`DOCUMENTATION-GUIDELINES.md`](DOCUMENTATI
 - [`force-update-runbook.md`](force-update-runbook.md) — recover a host stuck on the wrong version.
 - [`self-update.md`](self-update.md) — how the daemon restarts itself after an in-place update.
 - [`ci-runner-health.md`](ci-runner-health.md) — how the CI-runner check finds the `act_runner` owner's home.
-- [`ci-runner-env.md`](ci-runner-env.md) — `ci.runner.env.set`: edit a runner's `runner.envs` and restart it once the forge reports it idle.
+- [`ci-runner-env.md`](ci-runner-env.md) — edit a runner's `runner.envs` and restart it once the forge reports it idle.
 - [`fleet-wipe-rejoin-runbook.md`](fleet-wipe-rejoin-runbook.md) — one-time re-key onto clean UUIDv7 identities.
 
 ## Design records

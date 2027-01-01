@@ -229,9 +229,26 @@ impl<R: IdRule> schemars::JsonSchema for Id<R> {
             schemars::json_schema!({ "type": "string" })
         };
         if let Some(reference) = R::REF {
-            schema.insert("x-orca-ref".into(), reference.into());
+            schema.insert(crate::extension::REF_EXTENSION.into(), reference.into());
         }
         schema
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl<R: IdRule> rusqlite::types::FromSql for Id<R> {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value
+            .as_str()?
+            .parse()
+            .map_err(|e: InvalidId| rusqlite::types::FromSqlError::Other(Box::new(e)))
+    }
+}
+
+#[cfg(feature = "sqlite")]
+impl<R> rusqlite::ToSql for Id<R> {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(rusqlite::types::ToSqlOutput::from(self.0.as_str()))
     }
 }
 
@@ -435,7 +452,9 @@ mod tests {
         assert_eq!(err.to_string(), "expected a lowercase word, got `Harlo`");
         let schema = schemars::schema_for!(Id<Lower>);
         assert_eq!(
-            schema.get("x-orca-ref").and_then(|r| r.as_str()),
+            schema
+                .get(crate::extension::REF_EXTENSION)
+                .and_then(|r| r.as_str()),
             Some("word")
         );
         assert!(schema.get("format").is_none());

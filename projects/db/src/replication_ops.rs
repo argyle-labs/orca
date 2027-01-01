@@ -189,6 +189,48 @@ struct OpKey<'a> {
     key_val: &'a str,
 }
 
+#[derive(Debug, Clone, Copy)]
+struct SealedOp<'a> {
+    op_id: &'a str,
+    entity: &'a str,
+    key_val: &'a str,
+    op: &'a str,
+    stamp_ms: i64,
+}
+
+impl SealedOp<'_> {
+    fn message(self, sealed_by: &str) -> Result<Vec<u8>> {
+        ::replicate::replicate_table::seal_message(
+            self.entity,
+            &[
+                ("op_id", self.op_id.into()),
+                ("key_val", self.key_val.into()),
+                ("op", self.op.into()),
+                ("stamp_ms", self.stamp_ms.into()),
+            ],
+            sealed_by,
+            "",
+        )
+    }
+
+    fn seal(self) -> Result<(String, String)> {
+        if !::replicate::is_signed(self.entity) {
+            return Ok((String::new(), String::new()));
+        }
+        let pki = contract::config::paths::pki_dir()?;
+        let sealed_by = crate::mesh::row_seal::member_in(&pki)?;
+        let seal = crate::mesh::row_seal::seal_in(&pki, &self.message(&sealed_by)?)?;
+        Ok((sealed_by, seal))
+    }
+
+    fn holds(self, conn: &Connection, sealed_by: &str, seal: &str) -> bool {
+        !::replicate::is_signed(self.entity)
+            || self.message(sealed_by).is_ok_and(|message| {
+                ::replicate::replicate_table::seal_holds(conn, sealed_by, &message, seal)
+            })
+    }
+}
+
 fn put(conn: &Connection, key: OpKey<'_>, op: &str, stamp_ms: i64) -> Result<()> {
     let OpKey {
         entity,
@@ -197,20 +239,30 @@ fn put(conn: &Connection, key: OpKey<'_>, op: &str, stamp_ms: i64) -> Result<()>
     } = key;
     let op_id = utils::id::new();
     let origin = origin(conn);
+    let (sealed_by, seal) = SealedOp {
+        op_id: &op_id,
+        entity,
+        key_val,
+        op,
+        stamp_ms,
+    }
+    .seal()?;
     conn.execute(
-        "INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms, local_origin)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1)
+        "INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms, local_origin, sealed_by, seal)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 1, ?8, ?9)
          ON CONFLICT(entity, key_val) DO UPDATE SET
              op_id    = excluded.op_id,
              key_col  = excluded.key_col,
              op       = excluded.op,
              origin   = excluded.origin,
              stamp_ms = excluded.stamp_ms,
-             local_origin = 1
+             local_origin = 1,
+             sealed_by = excluded.sealed_by,
+             seal     = excluded.seal
          WHERE excluded.stamp_ms > replication_ops.stamp_ms
             OR (excluded.stamp_ms = replication_ops.stamp_ms
                 AND excluded.op_id > replication_ops.op_id)",
-        params![op_id, entity, key_col, key_val, op, origin, stamp_ms],
+        params![op_id, entity, key_col, key_val, op, origin, stamp_ms, sealed_by, seal],
     )?;
     crate::replicate::notify_write(ENTITY);
     Ok(())
@@ -277,7 +329,7 @@ pub fn reap(conn: &Connection, now_ms: i64, ttl_ms: i64) -> Result<usize> {
 
 fn replicate_export(conn: &Connection) -> Result<ReplicaJson> {
     let mut stmt = conn.prepare(
-        "SELECT op_id, entity, key_col, key_val, op, origin, stamp_ms
+        "SELECT op_id, entity, key_col, key_val, op, origin, stamp_ms, sealed_by, seal
            FROM replication_ops WHERE op != 'refused' ORDER BY op_id",
     )?;
     let rows: Vec<ReplicaJson> = stmt
@@ -290,6 +342,8 @@ fn replicate_export(conn: &Connection) -> Result<ReplicaJson> {
                 "op":       r.get::<_, String>(4)?,
                 "origin":   r.get::<_, String>(5)?,
                 "stamp_ms": r.get::<_, i64>(6)?,
+                "sealed_by": r.get::<_, String>(7)?,
+                "seal":     r.get::<_, String>(8)?,
             }))
         })?
         .collect::<std::result::Result<_, _>>()?;
@@ -322,6 +376,24 @@ fn replicate_merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
         if op == "refused" {
             continue;
         }
+        let sealed_by = s("sealed_by");
+        let seal = s("seal");
+        if !(SealedOp {
+            op_id: &op_id,
+            entity: &entity,
+            key_val: &key_val,
+            op: &op,
+            stamp_ms,
+        })
+        .holds(conn, &sealed_by, &seal)
+        {
+            ::replicate::replicate_table::audit_reject(
+                ENTITY,
+                &(&entity, &key_col),
+                "unsealed op on a signed entity",
+            );
+            continue;
+        }
         if let Err(reason) = ::replicate::replicate_table::check_incoming_millis(stamp_ms)
             .map(drop)
             .and_then(|()| peer_op_allowed(conn, &entity, &key_col, &key_val, &op))
@@ -333,19 +405,21 @@ fn replicate_merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
             "refused".clone_into(&mut op);
         }
         let n = conn.execute(
-            "INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms, local_origin)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0)
+            "INSERT INTO replication_ops (op_id, entity, key_col, key_val, op, origin, stamp_ms, local_origin, sealed_by, seal)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, ?8, ?9)
              ON CONFLICT(entity, key_val) DO UPDATE SET
                  op_id    = excluded.op_id,
                  key_col  = excluded.key_col,
                  op       = excluded.op,
                  origin   = excluded.origin,
                  stamp_ms = excluded.stamp_ms,
-                 local_origin = 0
+                 local_origin = 0,
+                 sealed_by = excluded.sealed_by,
+                 seal     = excluded.seal
              WHERE excluded.stamp_ms > replication_ops.stamp_ms
                 OR (excluded.stamp_ms = replication_ops.stamp_ms
                     AND excluded.op_id > replication_ops.op_id)",
-            params![op_id, entity, key_col, key_val, op, origin, stamp_ms],
+            params![op_id, entity, key_col, key_val, op, origin, stamp_ms, sealed_by, seal],
         )?;
         if op != "refused" {
             merged += n;

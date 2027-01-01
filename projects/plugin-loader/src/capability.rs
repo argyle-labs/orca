@@ -157,7 +157,7 @@ fn api_call_reply(outcome: spec::surfaces::Outcome) -> Result<JsonRpcValue> {
     }
 }
 
-const MAX_BODY_CEILING: u64 = 64 * 1024 * 1024;
+const MAX_BODY_CEILING: u64 = 64 * utils::bytes::MIB;
 
 fn clamp_max_body(requested: u64) -> usize {
     usize::try_from(requested.min(MAX_BODY_CEILING)).unwrap_or(usize::MAX)
@@ -937,7 +937,7 @@ mod tests {
         assert_eq!(http.kind, Some(plugin_proto::HTTP_BODY_TOO_LARGE));
         assert!(
             err.to_string()
-                .contains(&format!("exceeded {} bytes", 8 * 1024 * 1024)),
+                .contains(&format!("exceeded {} bytes", 8 * utils::bytes::MIB)),
             "got: {err}"
         );
     }
@@ -948,7 +948,7 @@ mod tests {
         let url = oneshot_http(oversized_response(len));
         let reply = handle_cap_full(
             "http.request",
-            json!({"method": "GET", "url": url, "max_body_bytes": 16 * 1024 * 1024}),
+            json!({"method": "GET", "url": url, "max_body_bytes": 16 * utils::bytes::MIB}),
             "p",
         )
         .expect("request succeeds under raised cap");

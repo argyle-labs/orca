@@ -109,11 +109,11 @@ never gets `sudo`. See [`install-runbook.md`](install-runbook.md).
 | `deploy-host.sh` | Push install — controller ships bytes over SSH |
 | `build-host.sh` | Per-OS/arch release build |
 | `release-lib.sh` | Shared release logic (single source of truth) |
-| `release-local.sh` | Local release: Gitea draft, publish, `orca release promote` |
+| `release-local.sh` | Local release: Gitea draft, publish, promote |
 | `dev.sh` | Dev-mode launcher |
 | `setup.sh` | Repo bootstrap (`make init` / `make doctor`) |
 | `check-fast.sh` | Quick lint/format gate |
-| `test-changed.sh` | Run tests only for changed crates (`make test-changed`) |
+| `test-changed.sh` | nextest on the crates `prepush-scope.sh` selects (`make test-changed`) |
 | `linux-coverage.sh` | Linux llvm-cov coverage run |
 | `scaffold-plugin.sh` | Generate a new out-of-process plugin skeleton |
 | `unraid-install-plg.sh` | Build + install orca on an Unraid host via the plugin manager (`make unraid-install`) |
@@ -175,12 +175,12 @@ same dev marker.
 committed spec does not change per commit or per release. It sorts every object key, so the output is byte-stable
 across builds. `orca openapi emit > openapi.json` writes it at the repo root, and
 the `orca-server` integration test `the_committed_root_spec_matches_emit` fails
-when the committed file drifts. `orca package build` normalises the
+when the committed file drifts. `orca system build` normalises the
 version per format (deb `0.2.1~rc.21`, rpm release `0.rc.21`, apk `0.2.1_rc21`,
 pkgbuild `0.2.1rc21`).
 
 The daemon is installed as a launchd (macOS) / systemd (Linux) service via
-`orca system install` (run by `make deploy`); `orca system delete` removes it.
+`orca install` (run by `make deploy`); `orca uninstall` removes it.
 On port handoff the dev process parks the running daemon (SIGUSR1) and reclaims
 the port on exit — see `projects/system-lifecycle/src/daemon.rs`.
 

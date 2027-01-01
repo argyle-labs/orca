@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use utils::mime::ContentType;
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -10,52 +11,49 @@ pub use plugin_proto::API_SURFACE_FORMAT as FORMAT;
 
 const MAX_DEPTH: usize = 128;
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(no_schema, eq, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct ApiSurface {
     pub format: String,
     pub surface: String,
     pub kind: SurfaceKind,
-    #[serde(default)]
+    #[orca(default)]
     pub base: Base,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub auth: Option<Auth>,
-    #[serde(default)]
+    #[orca(default)]
     pub response: ResponseRules,
-    #[serde(default)]
+    #[orca(default)]
     pub endpoint: EndpointBinding,
-    #[serde(default)]
+    #[orca(default)]
     pub defs: Map<String, Value>,
     pub ops: Vec<ApiOp>,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum SurfaceKind {
     Openapi,
     Graphql,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(omit_empty, no_schema, eq, default, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct Base {
-    #[serde(default)]
+    #[orca(default)]
     pub api_root: String,
-    #[serde(default)]
     pub graphql_path: Option<String>,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(omit_empty, no_schema, eq, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct EndpointBinding {
     #[orca(default = "endpoints")]
     pub table: String,
     #[orca(default = "name")]
     pub key: String,
-    #[serde(default)]
-    pub fields: EndpointFields,
-    #[serde(default)]
+    #[orca(default)]
     pub columns: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub public_columns: Vec<String>,
 }
 
@@ -64,42 +62,27 @@ impl Default for EndpointBinding {
         Self {
             table: Self::orca_default_table(),
             key: Self::orca_default_key(),
-            fields: EndpointFields::default(),
             columns: Vec::new(),
             public_columns: Vec::new(),
         }
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
-pub struct EndpointFields {
-    #[orca(default = "routes")]
-    pub routes: String,
-    #[orca(default = "insecure")]
-    pub insecure: String,
-    #[orca(default = "enabled")]
-    pub enabled: String,
+#[orca_macros::object(no_schema, copy, eq, rename_all = "snake_case")]
+pub enum EndpointColumn {
+    Routes,
+    Insecure,
+    Enabled,
 }
 
-impl Default for EndpointFields {
-    fn default() -> Self {
-        Self {
-            routes: Self::orca_default_routes(),
-            insecure: Self::orca_default_insecure(),
-            enabled: Self::orca_default_enabled(),
-        }
-    }
-}
-
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum AuthScheme {
     Header,
     Query,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(no_schema, eq, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct Auth {
     pub scheme: AuthScheme,
     pub header: String,
@@ -121,39 +104,38 @@ where
     }
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, default, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(omit_empty, no_schema, eq, default, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct ResponseRules {
-    #[serde(default, deserialize_with = "envelope_key")]
+    #[orca(default, deserialize_with = "envelope_key")]
     pub envelope: Option<String>,
-    #[serde(default)]
     pub null_as: Option<Value>,
-    #[serde(default)]
+    #[orca(default)]
     pub lenient_bool: bool,
-    #[serde(default)]
+    #[orca(default)]
     pub lenient_number: bool,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(no_schema, eq, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct ApiOp {
     pub tool: String,
     pub method: String,
     pub path: String,
-    #[serde(default)]
+    #[orca(default)]
     pub params: Vec<Param>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub body: Option<OpBody>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[orca(optional)]
     pub output: Option<OpOutput>,
-    #[serde(default, skip_serializing_if = "ResponseKind::is_json")]
+    #[orca(default, skip_if = "ResponseKind::is_json")]
     pub response: ResponseKind,
     pub policy: Policy,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[orca(default, skip_if = "std::ops::Not::not")]
     pub internal: bool,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "lowercase")]
 pub enum ParamIn {
     Path,
     Query,
@@ -161,17 +143,16 @@ pub enum ParamIn {
     Body,
 }
 
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(omit_empty, no_schema, eq, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct Param {
     pub name: String,
-    #[serde(rename = "in")]
+    #[orca(rename = "in")]
     pub location: ParamIn,
-    #[serde(default)]
     pub wire: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub required: bool,
-    #[serde(default = "open_schema")]
+    #[orca(default = Value::Object(Map::new()))]
     pub schema: Value,
 }
 
@@ -182,29 +163,24 @@ impl Param {
     }
 }
 
-fn open_schema() -> Value {
-    Value::Object(Map::new())
-}
-
-#[derive::orca_struct(omit_empty, no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(omit_empty, no_schema, eq, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct OpBody {
-    #[serde(default = "open_schema")]
+    #[orca(default = Value::Object(Map::new()))]
     pub schema: Value,
     #[orca(default = "application/json")]
     pub content_type: String,
-    #[serde(default)]
     pub param: Option<String>,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(no_schema, eq, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct OpOutput {
     pub schema: Value,
 }
 
-#[derive::orca_struct(no_schema, eq, default, rename_all = "lowercase")]
-#[serde(tag = "kind", deny_unknown_fields)]
+#[orca_macros::object(no_schema, eq, default, rename_all = "lowercase")]
+#[orca(tag = "kind", deny_unknown_fields)]
 pub enum ResponseKind {
     #[default]
     Json,
@@ -221,8 +197,8 @@ impl ResponseKind {
     }
 }
 
-#[derive::orca_struct(no_schema, copy, eq, verbatim)]
-#[serde(deny_unknown_fields)]
+#[orca_macros::object(no_schema, copy, eq, verbatim)]
+#[orca(deny_unknown_fields)]
 pub struct Policy {
     pub role: ToolRole,
     pub core_planned: bool,
@@ -230,8 +206,8 @@ pub struct Policy {
     pub local_only: Reach,
 }
 
-#[derive::orca_struct(no_schema, copy, eq, default, verbatim)]
-#[serde(from = "bool", into = "bool")]
+#[orca_macros::object(no_schema, copy, eq, default, verbatim)]
+#[orca(from = "bool", into = "bool")]
 pub enum Reach {
     #[default]
     Mesh,
@@ -547,7 +523,7 @@ impl ApiSurface {
             SurfaceKind::Graphql => {
                 parts
                     .headers
-                    .push(("content-type".into(), "application/json".into()));
+                    .push(("content-type".into(), ContentType::Json.as_str().into()));
                 Ok(serde_json::to_vec(&serde_json::json!({
                     "query": op.path,
                     "variables": Value::Object(fields),
@@ -558,7 +534,7 @@ impl ApiSurface {
                 let content_type = op
                     .body
                     .as_ref()
-                    .map_or("application/json", |b| b.content_type.as_str());
+                    .map_or(ContentType::Json.as_str(), |b| b.content_type.as_str());
                 parts
                     .headers
                     .push(("content-type".into(), content_type.to_owned()));
@@ -923,9 +899,9 @@ mod tests {
                             {"name": "roleid", "in": "body", "required": true},
                             {"name": "privs", "in": "body"}
                         ],
-                        "body": {"schema": {"type": "object"}, "content_type": "application/x-www-form-urlencoded"},
+                        "body": {"schema": {"type": "object"}, "content_type": ContentType::Form.as_str()},
                         "output": {"schema": {"type": "object"}},
-                        "policy": {"role": "admin", "core_planned": true, "data_mutation": true, "local_only": false}
+                        "policy": {"role": ToolRole::Admin.as_str(), "core_planned": true, "data_mutation": true, "local_only": false}
                     }
                 ]
             })
@@ -953,18 +929,16 @@ mod tests {
         let s = ApiSurface::parse(
             &json!({
                 "format": FORMAT, "surface": "s", "kind": "openapi", "ops": [],
-                "endpoint": {"table": "hosts", "key": "id", "fields": {"routes": "addrs"}}
+                "endpoint": {"table": "hosts", "key": "id"}
             })
             .to_string(),
         )
         .unwrap();
         assert_eq!(s.endpoint.table, "hosts");
         assert_eq!(s.endpoint.key, "id");
-        assert_eq!(s.endpoint.fields.routes, "addrs");
-        assert_eq!(s.endpoint.fields.insecure, "insecure");
         let bad = json!({
             "format": FORMAT, "surface": "s", "kind": "openapi", "ops": [],
-            "endpoint": {"fields": {"bogus": "x"}}
+            "endpoint": {"fields": {"routes": "addrs"}}
         });
         assert!(ApiSurface::parse(&bad.to_string()).is_err());
     }
@@ -1221,10 +1195,10 @@ mod tests {
             .unwrap();
         assert_eq!(req.method, "POST");
         assert_eq!(req.url, "https://h/api2/json/access/roles");
-        assert!(req.headers.contains(&(
-            "content-type".into(),
-            "application/x-www-form-urlencoded".into()
-        )));
+        assert!(
+            req.headers
+                .contains(&("content-type".into(), ContentType::Form.as_str().into()))
+        );
         assert_eq!(
             String::from_utf8(req.body).unwrap(),
             "roleid=ops&privs=VM.Audit%2CVM.Monitor"
@@ -1242,7 +1216,7 @@ mod tests {
             .unwrap();
         assert!(
             req.headers
-                .contains(&("content-type".into(), "application/json".into()))
+                .contains(&("content-type".into(), ContentType::Json.as_str().into()))
         );
         assert_eq!(
             serde_json::from_slice::<Value>(&req.body).unwrap(),
@@ -1268,14 +1242,14 @@ mod tests {
                         {"name": "body", "in": "body", "required": true}
                     ],
                     "body": {"schema": {"type": "object"}, "param": "body"},
-                    "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+                    "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
                 }, {
                     "tool": "g.render",
                     "method": "POST",
                     "path": "/markdown/raw",
                     "params": [{"name": "body", "in": "body", "required": true}],
-                    "body": {"schema": {"type": "string"}, "content_type": "text/plain", "param": "body"},
-                    "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+                    "body": {"schema": {"type": "string"}, "content_type": ContentType::Text.as_str(), "param": "body"},
+                    "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
                 }]
             })
             .to_string(),
@@ -1310,7 +1284,7 @@ mod tests {
         assert_eq!(raw.body, b"# hi");
         assert!(
             raw.headers
-                .contains(&("content-type".into(), "text/plain".into()))
+                .contains(&("content-type".into(), ContentType::Text.as_str().into()))
         );
     }
 
@@ -1331,7 +1305,7 @@ mod tests {
             one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": "/",
                 "params": [{"name": "h", "wire": wire, "in": "header"}],
-                "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+                "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
             }))
         };
         assert!(header("X-Trace").is_ok());
@@ -1353,7 +1327,7 @@ mod tests {
                 .collect();
             one_op(&json!({
                 "tool": "s.t", "method": "GET", "path": path,
-                "params": params, "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+                "params": params, "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
             }))
         };
         assert!(path("/a/{x}/{y}", &["y", "x"]).is_ok());
@@ -1367,8 +1341,8 @@ mod tests {
         let s = one_op(&json!({
             "tool": "s.t", "method": "POST", "path": "/",
             "params": [{"name": "body", "in": "body"}],
-            "body": {"content_type": "application/x-www-form-urlencoded", "param": "body"},
-            "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+            "body": {"content_type": ContentType::Form.as_str(), "param": "body"},
+            "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
         }))
         .unwrap();
         let op = s.find("s.t").unwrap();
@@ -1386,7 +1360,7 @@ mod tests {
             .is_ok()
         );
         let mut text = op.clone();
-        text.body.as_mut().unwrap().content_type = "text/plain".into();
+        text.body.as_mut().unwrap().content_type = ContentType::Text.as_str().into();
         assert!(
             s.build_request(
                 &text,
@@ -1397,7 +1371,7 @@ mod tests {
             .is_err()
         );
         let mut octet = op.clone();
-        octet.body.as_mut().unwrap().content_type = "application/octet-stream".into();
+        octet.body.as_mut().unwrap().content_type = ContentType::OctetStream.as_str().into();
         assert!(
             s.build_request(&octet, "https://h", &args(&json!({"body": "x"})), Some("k"))
                 .is_err()
@@ -1427,7 +1401,7 @@ mod tests {
     #[test]
     fn writes_and_mutations_are_always_core_planned() {
         let s = one_op(&json!({
-            "tool": "s.t", "method": "DELETE", "path": "/", "policy": {"role": "admin", "core_planned": false, "data_mutation": false, "local_only": false}
+            "tool": "s.t", "method": "DELETE", "path": "/", "policy": {"role": ToolRole::Admin.as_str(), "core_planned": false, "data_mutation": false, "local_only": false}
         }))
         .unwrap();
         assert!(s.core_planned(&s.ops[0]));

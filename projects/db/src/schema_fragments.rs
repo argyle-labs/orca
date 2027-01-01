@@ -1,5 +1,5 @@
 use anyhow::Result;
-use macro_runtime::SchemaFragment;
+use orca::SchemaFragment;
 use rusqlite::{Connection, OptionalExtension};
 
 pub fn apply_fragments(conn: &Connection) -> Result<()> {

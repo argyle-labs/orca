@@ -26,21 +26,21 @@ mod tests {
 
     #[test]
     fn default_allow_with_local_only_denylist() {
-        assert!(is_allowed("system.detail"));
+        assert!(is_allowed("systems.get"));
         assert!(is_allowed("proxmox.cluster_list"));
         assert_eq!(snapshot_local_only(), Vec::<&str>::new());
 
-        install(["system.dev_enable", "system.dev_disable"]);
+        install(["systems.create", "systems.delete"]);
 
-        assert!(!is_allowed("system.dev_enable"));
-        assert!(!is_allowed("system.dev_disable"));
-        assert!(is_allowed("system.detail"));
+        assert!(!is_allowed("systems.create"));
+        assert!(!is_allowed("systems.delete"));
+        assert!(is_allowed("systems.get"));
         assert!(is_allowed("proxmox.cluster_list"));
         assert!(is_allowed("some.brand_new.plugin_tool"));
 
         let mut snap = snapshot_local_only();
         snap.sort_unstable();
-        assert_eq!(snap, vec!["system.dev_disable", "system.dev_enable"]);
+        assert_eq!(snap, vec!["systems.create", "systems.delete"]);
 
         install(["never_added"]);
         assert!(is_allowed("never_added"));

@@ -1,9 +1,10 @@
 use crate::lxc_exec::ORCA_BIN_ENV;
 
-#[derive::orca_struct(no_schema, default, verbatim)]
+#[orca::object(no_schema, default, verbatim, no_clone)]
 pub struct LxcPushResult {
     pub ok: bool,
-    pub error: String,
+    #[orca(optional)]
+    pub error: Option<orca::prelude::OrcaError>,
 }
 
 pub async fn lxc_push(
@@ -77,7 +78,7 @@ fn helper_result(
 mod tests {
     use super::*;
 
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct PushOp {
         vmid: u32,
         path: String,
@@ -89,7 +90,7 @@ mod tests {
     #[test]
     fn lxc_push_runs_over_the_cap() {
         let (out, cap, json) = crate::capsink::record_cap_call(
-            r#"{"success":true,"code":0,"stdout":"{\"ok\":true,\"error\":\"\"}","stderr":""}"#,
+            r#"{"success":true,"code":0,"stdout":"{\"ok\":true}","stderr":""}"#,
             || {
                 crate::reactor::block_on(lxc_push(
                     7,
@@ -121,11 +122,14 @@ mod tests {
         let r = helper_result(
             true,
             Some(0),
-            br#"{"ok":false,"error":"outside allowlist"}"#,
+            br#"{"ok":false,"error":{"kind":"forbidden","message":"outside allowlist"}}"#,
             "",
         )
         .unwrap();
         assert!(!r.ok);
-        assert_eq!(r.error, "outside allowlist");
+        assert_eq!(
+            r.error.map(|e| e.message).as_deref(),
+            Some("outside allowlist")
+        );
     }
 }

@@ -40,8 +40,8 @@ pub(crate) fn nfs_share_row(
     id: &str,
     name: &str,
     routes: Vec<plugin_toolkit::route::Route>,
-) -> crate::shares::EndpointRow {
-    crate::shares::EndpointRow {
+) -> crate::shares::ShareRow {
+    crate::shares::ShareRow {
         id: id.to_owned(),
         name: name.to_owned(),
         backend: "nfs".into(),
@@ -51,6 +51,7 @@ pub(crate) fn nfs_share_row(
         replication: None,
         sync_targets: "[]".to_owned(),
         fleet_export: false,
+        repaired: None,
         routes: plugin_toolkit::route::Routes::from(routes),
         enabled: true,
     }

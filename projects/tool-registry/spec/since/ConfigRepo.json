@@ -1,0 +1,13 @@
+{
+  "ConfigRepo.allowedSigners": "v1",
+  "ConfigRepo.branch": "v1",
+  "ConfigRepo.checkout": "v1",
+  "ConfigRepo.credential": "v1",
+  "ConfigRepo.credentialUsername": "v1",
+  "ConfigRepo.knownHosts": "v1",
+  "ConfigRepo.pollIntervalSecs": "v1",
+  "ConfigRepo.requireSigned": "v1",
+  "ConfigRepo.revocationFile": "v1",
+  "ConfigRepo.url": "v1",
+  "ConfigRepo.webhookSecret": "v1"
+}

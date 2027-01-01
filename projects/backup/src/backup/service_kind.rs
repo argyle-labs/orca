@@ -19,7 +19,7 @@ impl ServiceKindProvider {
 }
 
 impl BackupProvider for ServiceKindProvider {
-    fn kind(&self) -> &'static str {
+    fn name(&self) -> &'static str {
         "service"
     }
 
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn kind_and_title() {
         let p = ServiceKindProvider::new();
-        assert_eq!(p.kind(), "service");
+        assert_eq!(p.name(), "service");
         assert_eq!(p.title(), "Service backends");
     }
 

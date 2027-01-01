@@ -11,8 +11,7 @@ use utils::sync::LockExt;
 
 use anyhow::{Context, Result, bail};
 use plugin_proto::{
-    API_SURFACE_FORMAT, ApiSurfaceRef, Frame, MAX_API_SURFACE_BYTES, MAX_API_SURFACES,
-    PROTOCOL_VERSION, ToolDef, VerifiedCaller, check_protocol, read_frame, write_frame,
+    Frame, PROTOCOL_VERSION, ToolDef, VerifiedCaller, check_protocol, read_frame, write_frame,
 };
 
 use crate::capsink::{CapSink, CapStreamSink, with_cap_sink, with_cap_stream_sink};
@@ -28,7 +27,6 @@ pub struct PluginSpec {
     pub backends_json: String,
     pub schema_json: String,
     pub backend_dispatch: Option<BackendDispatch>,
-    pub api_surfaces: Vec<(String, &'static [u8])>,
     pub dispatcher: &'static tool_registry::ToolDispatcher,
 }
 
@@ -39,10 +37,6 @@ impl std::fmt::Debug for PluginSpec {
             .field("version", &self.version)
             .field("prefixes", &self.prefixes)
             .field("backend_dispatch", &self.backend_dispatch.is_some())
-            .field(
-                "api_surfaces",
-                &self.api_surfaces.iter().map(|(n, _)| n).collect::<Vec<_>>(),
-            )
             .finish_non_exhaustive()
     }
 }
@@ -85,7 +79,7 @@ fn check_capabilities(offered: &[String]) -> std::result::Result<(), MissingCapa
 }
 
 fn linked_tool_names(dispatcher: &tool_registry::ToolDispatcher) -> Result<Vec<String>> {
-    #[derive::orca_struct(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
+    #[orca::object(deserialize_only, no_schema, verbatim, no_clone, no_debug)]
     struct Linked {
         name: String,
     }
@@ -125,48 +119,12 @@ fn declared_surface(spec: &PluginSpec) -> Result<JsonRpcValue> {
     }))
 }
 
-fn surface_refs(surfaces: &[(String, &'static [u8])]) -> Result<Vec<ApiSurfaceRef>> {
-    if surfaces.len() > MAX_API_SURFACES {
-        bail!(
-            "{} api surfaces registered; at most {MAX_API_SURFACES}",
-            surfaces.len()
-        );
-    }
-    let mut refs: Vec<ApiSurfaceRef> = Vec::with_capacity(surfaces.len());
-    for (name, body) in surfaces {
-        if name.is_empty() {
-            bail!("api surface name is empty");
-        }
-        if body.len() > MAX_API_SURFACE_BYTES {
-            bail!("api surface `{name}` exceeds {MAX_API_SURFACE_BYTES} bytes");
-        }
-        if refs.iter().any(|r| &r.name == name) {
-            bail!("api surface `{name}` registered twice");
-        }
-        std::str::from_utf8(body).with_context(|| format!("api surface `{name}` is not UTF-8"))?;
-        refs.push(ApiSurfaceRef {
-            name: name.clone(),
-            sha256: crate::hash::sha256_hex(body),
-            format: API_SURFACE_FORMAT.to_owned(),
-        });
-    }
-    Ok(refs)
-}
-
-fn surface_reply(surfaces: &[(String, &'static [u8])], id: u64, name: &str) -> Frame {
-    match surfaces.iter().find(|(n, _)| n == name) {
-        Some((_, body)) => Frame::Surface {
-            id,
-            ok: true,
-            body: String::from_utf8_lossy(body).into_owned(),
-            error: None,
-        },
-        None => Frame::Surface {
-            id,
-            ok: false,
-            body: String::new(),
-            error: Some(format!("no api surface `{name}`")),
-        },
+fn surface_reply(id: u64, name: &str) -> Frame {
+    Frame::Surface {
+        id,
+        ok: false,
+        body: String::new(),
+        error: Some(format!("no api surface `{name}`")),
     }
 }
 
@@ -230,7 +188,7 @@ fn shared_provider_mismatches<'a>(
 ) -> Result<()> {
     let bad: Vec<&str> = providers.filter(|p| *p != name).collect();
     if !bad.is_empty() {
-        bail!("endpoint_resource plugin {bad:?} must equal the plugin id '{name}'");
+        bail!("table plugin {bad:?} must equal the plugin id '{name}'");
     }
     Ok(())
 }
@@ -284,7 +242,7 @@ fn handshake(
         manifest,
         backends,
         schema,
-        api_surfaces: surface_refs(&spec.api_surfaces)?,
+        api_surfaces: Vec::new(),
         inventory_count: linked_tool_names(spec.dispatcher)?.len(),
     };
     write_frame(stream, &hello)?;
@@ -334,10 +292,7 @@ impl<S: Read + Write + 'static> DaemonLink<S> {
                     self.invoke(id, &tool, args, &ctx)?;
                 }
                 Frame::SurfaceGet { id, name } => {
-                    write_frame(
-                        &mut *self.stream.borrow_mut(),
-                        &surface_reply(&self.spec.api_surfaces, id, &name),
-                    )?;
+                    write_frame(&mut *self.stream.borrow_mut(), &surface_reply(id, &name))?;
                 }
                 Frame::Shutdown => return Ok(()),
                 Frame::Hello { .. }
@@ -783,7 +738,6 @@ mod tests {
             backends_json: "[]".into(),
             schema_json: crate::backend_def::EMPTY_SCHEMAS.into(),
             backend_dispatch: None,
-            api_surfaces: Vec::new(),
             dispatcher: &tool_registry::INVENTORY_DISPATCHER,
         }
     }
@@ -1037,7 +991,6 @@ mod tests {
                 .into(),
             schema_json: String::new(),
             backend_dispatch: None,
-            api_surfaces: Vec::new(),
             dispatcher: &tool_registry::INVENTORY_DISPATCHER,
         };
 
@@ -1062,22 +1015,12 @@ mod tests {
         assert!(surface.get("tools").is_some(), "tools still included");
     }
 
-    const SURFACE: &[u8] =
-        br#"{"format":"orca.api-surface/v1","surface":"main","kind":"rest","ops":[]}"#;
-
-    fn welcomed(
-        surfaces: Vec<(String, &'static [u8])>,
-    ) -> (
-        thread::JoinHandle<Result<()>>,
-        UnixStream,
-        Vec<ApiSurfaceRef>,
-    ) {
+    fn welcomed() -> (thread::JoinHandle<Result<()>>, UnixStream) {
         let (plugin_end, mut orca) = UnixStream::pair().unwrap();
         let plugin = thread::spawn(move || {
             serve_on(
                 plugin_end,
                 PluginSpec {
-                    api_surfaces: surfaces,
                     dispatcher: &tool_registry::INVENTORY_DISPATCHER,
                     ..spec()
                 },
@@ -1086,6 +1029,7 @@ mod tests {
         let Frame::Hello { api_surfaces, .. } = read_frame(&mut orca).unwrap().unwrap() else {
             panic!("expected Hello")
         };
+        assert!(api_surfaces.is_empty());
         write_frame(
             &mut orca,
             &Frame::Welcome {
@@ -1094,62 +1038,12 @@ mod tests {
             },
         )
         .unwrap();
-        (plugin, orca, api_surfaces)
-    }
-
-    #[test]
-    fn hello_advertises_embedded_surfaces_with_their_sha256() -> Result<()> {
-        let (plugin, mut orca, refs) = welcomed(vec![("main".into(), SURFACE)]);
-        assert_eq!(
-            refs,
-            vec![ApiSurfaceRef {
-                name: "main".into(),
-                sha256: crate::hash::sha256_hex(SURFACE),
-                format: API_SURFACE_FORMAT.into(),
-            }]
-        );
-        write_frame(&mut orca, &Frame::Shutdown)?;
-        plugin
-            .join()
-            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
-        Ok(())
-    }
-
-    #[test]
-    fn surface_get_returns_the_embedded_body() -> Result<()> {
-        let (plugin, mut orca, _) = welcomed(vec![("main".into(), SURFACE)]);
-        write_frame(
-            &mut orca,
-            &Frame::SurfaceGet {
-                id: 3,
-                name: "main".into(),
-            },
-        )?;
-        let Frame::Surface {
-            id,
-            ok,
-            body,
-            error,
-        } = read_frame(&mut orca)?.context("peer closed")?
-        else {
-            panic!("expected Surface")
-        };
-        assert_eq!((id, ok, error), (3, true, None));
-        assert_eq!(body.as_bytes(), SURFACE);
-        assert_eq!(
-            crate::hash::sha256_hex(body.as_bytes()),
-            crate::hash::sha256_hex(SURFACE)
-        );
-        write_frame(&mut orca, &Frame::Shutdown)?;
-        plugin
-            .join()
-            .map_err(|_| anyhow::anyhow!("thread panicked"))??;
-        Ok(())
+        (plugin, orca)
     }
 
     #[test]
     fn surface_get_for_an_unknown_name_errors() -> Result<()> {
-        let (plugin, mut orca, _) = welcomed(vec![("main".into(), SURFACE)]);
+        let (plugin, mut orca) = welcomed();
         write_frame(
             &mut orca,
             &Frame::SurfaceGet {
@@ -1175,24 +1069,6 @@ mod tests {
             .join()
             .map_err(|_| anyhow::anyhow!("thread panicked"))??;
         Ok(())
-    }
-
-    #[test]
-    fn duplicate_or_empty_surface_names_are_rejected() {
-        assert!(surface_refs(&[("a".into(), SURFACE), ("a".into(), SURFACE)]).is_err());
-        assert!(surface_refs(&[(String::new(), SURFACE)]).is_err());
-        assert!(surface_refs(&[("a".into(), &[0xff])]).is_err());
-    }
-
-    #[test]
-    fn surface_count_and_size_are_capped() {
-        let too_many: Vec<(String, &'static [u8])> = (0..=MAX_API_SURFACES)
-            .map(|i| (format!("s{i}"), SURFACE))
-            .collect();
-        assert!(surface_refs(&too_many).is_err());
-        assert!(surface_refs(&too_many[..MAX_API_SURFACES]).is_ok());
-        let big: &'static [u8] = vec![b' '; MAX_API_SURFACE_BYTES + 1].leak();
-        assert!(surface_refs(&[("big".into(), big)]).is_err());
     }
 
     fn cap_calling(

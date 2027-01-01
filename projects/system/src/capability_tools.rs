@@ -1,6 +1,6 @@
 use hosts::host_capabilities::HostCapability;
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Flat, JsonSchema-friendly projection of [`HostCapability`]. `state` is a string at the boundary so consumers (UI / scripts) can match on the literal values without depending on an enum type, mirroring the `runtime` field on `containers.unhold` / `containers.unwedge`."
 )]
 pub struct CapabilityRow {
@@ -31,7 +31,7 @@ impl From<HostCapability> for CapabilityRow {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Read shape for `system.detail{view=capabilities}`: every provider this host has ever probed or had set by an operator. Empty before the first daemon startup probe runs."
 )]
 pub struct CapabilityListOutput {

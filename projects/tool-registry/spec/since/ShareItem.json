@@ -1,0 +1,16 @@
+{
+  "ShareItem.backend": "0.2.27",
+  "ShareItem.credentialMasked": "0.2.27",
+  "ShareItem.enabled": "0.2.27",
+  "ShareItem.exported": "0.2.27",
+  "ShareItem.fstype": "0.2.27",
+  "ShareItem.health": "0.2.27",
+  "ShareItem.id": "0.2.27",
+  "ShareItem.mounts": "0.2.27",
+  "ShareItem.name": "0.2.27",
+  "ShareItem.options": "0.2.27",
+  "ShareItem.repaired": "0.2.27",
+  "ShareItem.replication": "0.2.27",
+  "ShareItem.routes": "0.2.27",
+  "ShareItem.syncTargets": "0.2.27"
+}

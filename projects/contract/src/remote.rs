@@ -1,12 +1,12 @@
 use anyhow::Result;
 use utils::json::JsonRpcValue;
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub struct CallerIdentity {
     pub user_id: String,
     pub username: String,
     pub role: String,
-    #[serde(default)]
+    #[orca(default)]
     pub can_mutate: bool,
 }
 
@@ -132,7 +132,7 @@ mod tests {
         let out = t
             .exec(
                 "peerA",
-                "system.detail",
+                "systems.get",
                 json!({"x": 1}),
                 RemoteCallOrigin {
                     caller: Some(CallerIdentity {
@@ -147,7 +147,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out["peer"], "peerA");
-        assert_eq!(out["tool"], "system.detail");
+        assert_eq!(out["tool"], "systems.get");
         assert_eq!(out["args"], json!({"x": 1}));
         assert_eq!(out["caller_user"], "u1");
     }

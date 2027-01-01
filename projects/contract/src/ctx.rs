@@ -19,6 +19,7 @@ enum CallFlag {
     OwnerCli,
     InPerson,
     Mcp,
+    StepUp,
 }
 
 impl CallFlag {
@@ -31,6 +32,7 @@ impl CallFlag {
             Self::OwnerCli => 1 << 4,
             Self::InPerson => 1 << 5,
             Self::Mcp => 1 << 6,
+            Self::StepUp => 1 << 7,
         }
     }
 }
@@ -237,6 +239,26 @@ impl ToolCtx {
         self.flags.has(CallFlag::SecondFactor)
     }
 
+    pub const fn set_step_up(&mut self, fresh: bool) {
+        self.flags.set(CallFlag::StepUp, fresh);
+    }
+
+    #[must_use]
+    pub const fn step_up(&self) -> bool {
+        self.flags.has(CallFlag::StepUp)
+    }
+
+    #[must_use]
+    pub fn transport(&self) -> Option<crate::transport::CallerTransport> {
+        self.service::<crate::transport::CallerTransport>().ok()
+    }
+
+    pub fn reply_header(&self, name: &'static str, value: String) {
+        if let Ok(headers) = self.service::<crate::transport::ReplyHeaders>() {
+            headers.set(name, value);
+        }
+    }
+
     pub const fn set_owner_cli(&mut self, owner: bool) {
         self.flags.set(CallFlag::OwnerCli, owner);
     }
@@ -357,7 +379,7 @@ mod tests {
         let mut ctx = ToolCtx::new(cfg()).with_auth(id("ann")).with_peer("p");
         ctx.set_correlation_id(Some("cid-1".into()));
         ctx.set_dry_run(true);
-        ctx.set_call_chain(vec!["system.list".into()]);
+        ctx.set_call_chain(vec!["systems.list".into()]);
         let shared = ctx.for_shared_fetch();
         assert!(shared.call_chain().is_empty());
         assert_eq!(shared.correlation_id(), None);

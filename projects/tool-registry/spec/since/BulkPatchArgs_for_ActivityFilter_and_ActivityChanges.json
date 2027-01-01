@@ -1,0 +1,6 @@
+{
+  "BulkPatchArgs_for_ActivityFilter_and_ActivityChanges.changes": "0.2.27",
+  "BulkPatchArgs_for_ActivityFilter_and_ActivityChanges.filter": "0.2.27",
+  "BulkPatchArgs_for_ActivityFilter_and_ActivityChanges.maxConcurrent": "0.2.27",
+  "BulkPatchArgs_for_ActivityFilter_and_ActivityChanges.planId": "0.2.27"
+}

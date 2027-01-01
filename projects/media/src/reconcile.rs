@@ -84,23 +84,20 @@ pub fn compute_gaps(expected: &[MediaIdentity], owned: &[MediaIdentity]) -> Vec<
         .collect()
 }
 
-#[derive::orca_struct(no_schema, copy, eq, rename_all = "snake_case")]
+#[orca_macros::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum SkipReason {
     BudgetExhausted,
     Unrequestable,
     DeadlineReached,
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct GapAction {
     pub identity: MediaIdentity,
-    #[serde(default)]
+    #[orca(default)]
     pub sent: bool,
-    #[serde(default)]
     pub status: Option<RequestStatus>,
-    #[serde(default)]
     pub error: Option<String>,
-    #[serde(default)]
     pub skipped: Option<SkipReason>,
 }
 
@@ -116,7 +113,7 @@ impl GapAction {
     }
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca_macros::object(no_schema, eq, verbatim)]
 pub struct ReconcileOutcome {
     pub media_type: MediaType,
     pub server: String,
@@ -124,11 +121,11 @@ pub struct ReconcileOutcome {
     pub expected: usize,
     pub owned: usize,
     pub gaps: Vec<MediaIdentity>,
-    #[serde(default)]
+    #[orca(default)]
     pub actions: Vec<GapAction>,
-    #[serde(default)]
+    #[orca(default)]
     pub selected: usize,
-    #[serde(default)]
+    #[orca(default)]
     pub remaining: usize,
     pub dry_run: bool,
 }
@@ -267,7 +264,6 @@ mod tests {
     use crate::seam::{Collection, LibraryEntry, LibraryState, Metadata, RequestState};
     use crate::search_driver::SearchPolicy;
     use crate::{ExternalId, MediaMutation, SeriesRef};
-    use derive::orca_async;
 
     fn isbn(title: &str, isbn: &str) -> MediaIdentity {
         MediaIdentity {
@@ -334,7 +330,7 @@ mod tests {
     struct Srv {
         owned: Vec<MediaIdentity>,
     }
-    #[orca_async]
+    #[orca_macros::seam]
     impl LibraryServer for Srv {
         fn name(&self) -> &'static str {
             "calibre"
@@ -398,7 +394,7 @@ mod tests {
             unrequestable: None,
         }
     }
-    #[orca_async]
+    #[orca_macros::seam]
     impl Requester for Req {
         fn name(&self) -> &'static str {
             "lazylibrarian"
@@ -506,9 +502,9 @@ mod tests {
         assert!(req.added.lock().unwrap().is_empty());
     }
 
-    fn paced(pace: std::time::Duration) -> SearchPolicy {
+    fn paced(pace: crate::RequestPace) -> SearchPolicy {
         SearchPolicy {
-            request_pace_ms: u64::try_from(pace.as_millis()).unwrap_or(u64::MAX),
+            request_pace: pace,
             ..SearchPolicy::default()
         }
     }
@@ -612,8 +608,8 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn pace_is_clamped_to_the_minimum() {
-        let mut budget = Budget::new(2, &paced(std::time::Duration::ZERO)).unwrap();
+    async fn the_brisk_pace_is_the_minimum() {
+        let mut budget = Budget::new(2, &paced(crate::RequestPace::Brisk)).unwrap();
         budget.spend(1);
         let start = tokio::time::Instant::now();
         budget.pace().await;
@@ -623,8 +619,8 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn pacing_sleeps_between_requests_across_series_not_before_the_first() {
         let req = req();
-        let pace = std::time::Duration::from_secs(30);
-        let mut budget = Budget::new(100, &paced(pace)).unwrap();
+        let pace = crate::RequestPace::Patient.duration();
+        let mut budget = Budget::new(100, &paced(crate::RequestPace::Patient)).unwrap();
         let start = tokio::time::Instant::now();
         run(&[isbn("A", "1"), isbn("B", "2")], &req, &mut budget, false).await;
         run(&[isbn("C", "3")], &req, &mut budget, false).await;
@@ -635,7 +631,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn dry_run_never_sleeps() {
         let req = req();
-        let mut budget = Budget::new(100, &paced(std::time::Duration::from_secs(30))).unwrap();
+        let mut budget = Budget::new(100, &paced(crate::RequestPace::Patient)).unwrap();
         let start = tokio::time::Instant::now();
         run(&[isbn("A", "1"), isbn("B", "2")], &req, &mut budget, true).await;
         assert_eq!(start.elapsed(), std::time::Duration::ZERO);
@@ -647,8 +643,7 @@ mod tests {
             unrequestable: Some("A"),
             ..req()
         };
-        let pace = std::time::Duration::from_secs(30);
-        let mut budget = Budget::new(1, &paced(pace)).unwrap();
+        let mut budget = Budget::new(1, &paced(crate::RequestPace::Patient)).unwrap();
         let start = tokio::time::Instant::now();
         let expected = vec![isbn("A", "1"), isbn("B", "2"), isbn("C", "3")];
         let out = run(&expected, &req, &mut budget, false).await;
@@ -668,9 +663,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn deadline_stops_requesting_and_reports_the_rest() {
         let req = req();
-        let pace = std::time::Duration::from_secs(30);
+        let pace = crate::RequestPace::Patient.duration();
         let start = tokio::time::Instant::now();
-        let mut budget = Budget::new(3, &paced(pace))
+        let mut budget = Budget::new(3, &paced(crate::RequestPace::Patient))
             .unwrap()
             .with_deadline(pace + pace / 2);
         let expected: Vec<_> = ["A", "B", "C", "D"].iter().map(|t| isbn(t, t)).collect();
@@ -724,11 +719,11 @@ mod tests {
             unrequestable: Some("X"),
             ..req()
         };
-        let pace = std::time::Duration::from_secs(30);
+        let pace = crate::RequestPace::Patient.duration();
         let skips =
             |out: &ReconcileOutcome| -> Vec<_> { out.actions.iter().map(|a| a.skipped).collect() };
 
-        let mut capped = Budget::new(1, &paced(pace)).unwrap();
+        let mut capped = Budget::new(1, &paced(crate::RequestPace::Patient)).unwrap();
         let start = tokio::time::Instant::now();
         let gaps: Vec<_> = ["A", "B", "X"].iter().map(|t| isbn(t, t)).collect();
         let out = run(&gaps, &req, &mut capped, false).await;
@@ -743,7 +738,7 @@ mod tests {
         assert_eq!(capped.used(), 1);
         assert_eq!(start.elapsed(), std::time::Duration::ZERO);
 
-        let mut timed = Budget::new(10, &paced(pace))
+        let mut timed = Budget::new(10, &paced(crate::RequestPace::Patient))
             .unwrap()
             .with_deadline(pace + pace / 2);
         let start = tokio::time::Instant::now();

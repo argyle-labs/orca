@@ -50,7 +50,7 @@ pub enum Action {
 }
 
 pub fn desired_for_host(this_host: &str) -> anyhow::Result<Vec<DesiredMount>> {
-    let by_id: HashMap<String, shares::EndpointRow> = shares::endpoint_db::list()?
+    let by_id: HashMap<String, shares::ShareRow> = shares::endpoint_db::list()?
         .into_iter()
         .filter(|s| s.enabled)
         .map(|s| (s.id.clone(), s))
@@ -95,7 +95,7 @@ pub fn desired_for_host(this_host: &str) -> anyhow::Result<Vec<DesiredMount>> {
 pub fn desired_guest_mounts_for_host(
     this_host: &str,
 ) -> anyhow::Result<Vec<plugin_toolkit::storage::GuestMountSpec>> {
-    let by_id: HashMap<String, shares::EndpointRow> = shares::endpoint_db::list()?
+    let by_id: HashMap<String, shares::ShareRow> = shares::endpoint_db::list()?
         .into_iter()
         .filter(|s| s.enabled)
         .map(|s| (s.id.clone(), s))
@@ -174,7 +174,8 @@ async fn replication_health_by_target(desired: &[DesiredMount]) -> HashMap<Strin
     if !desired.iter().any(|d| d.replication.is_some()) {
         return HashMap::new();
     }
-    let by_id: HashMap<String, replication::EndpointRow> = match replication::endpoint_db::list() {
+    let by_id: HashMap<String, replication::ReplicationRow> = match replication::endpoint_db::list()
+    {
         Ok(rows) => rows.into_iter().map(|r| (r.id.clone(), r)).collect(),
         Err(e) => {
             warn!("replication: relationship list failed; failover gate holds: {e}");
@@ -206,7 +207,7 @@ async fn replication_health_by_target(desired: &[DesiredMount]) -> HashMap<Strin
     out
 }
 
-async fn gate_audit(rel: &replication::EndpointRow) -> Option<bool> {
+async fn gate_audit(rel: &replication::ReplicationRow) -> Option<bool> {
     let mode = match rel.replication_mode() {
         Ok(mode) => mode,
         Err(e) => {
@@ -1858,9 +1859,9 @@ fn hold_problems(holds: &Holds, desired_targets: &HashSet<String>) -> Vec<HoldPr
 }
 
 fn raised_keys() -> HashSet<String> {
-    notifications::dismissable::list(notifications::dismissable::ListFilter {
+    notifications::dismissable::list(&notifications::dismissable::AlertFilter {
         state: Some(State::Active),
-        audience: None,
+        ..notifications::dismissable::AlertFilter::default()
     })
     .map_or_else(
         |e| {
@@ -2001,7 +2002,7 @@ async fn tick(counters: &Counters, state_dir: Option<&Path>) -> anyhow::Result<(
     Ok(())
 }
 
-#[derive::orca_struct(no_schema, eq, verbatim)]
+#[orca::object(no_schema, eq, verbatim)]
 struct GuestLedgerEntry {
     guest: String,
     target: String,
@@ -3663,7 +3664,7 @@ mod tests {
             enabled: route_enabled,
             ..Route::new("lan_v4", "nfs", "10.0.0.1", Some(2049))
         };
-        let row = shares::EndpointRow {
+        let row = shares::ShareRow {
             enabled,
             ..crate::test_storage::nfs_share_row(id, &format!("share-{id}"), vec![route])
         };
@@ -3930,9 +3931,10 @@ mod tests {
                     "again".to_owned(),
                 );
             }
-            let all =
-                notifications::dismissable::list(notifications::dismissable::ListFilter::default())
-                    .unwrap();
+            let all = notifications::dismissable::list(
+                &notifications::dismissable::AlertFilter::default(),
+            )
+            .unwrap();
             let matching = all
                 .iter()
                 .filter(|n| n.key == "remediation:converge:dup")
@@ -3970,7 +3972,7 @@ mod tests {
         render_secret: Option<(String, String)>,
     }
 
-    #[derive::orca_async]
+    #[orca::seam]
     impl plugin_toolkit::storage::StorageBackend for SecretFileBackend {
         fn name(&self) -> &str {
             &self.name
@@ -4027,7 +4029,7 @@ mod tests {
         fail_remove: Arc<std::sync::atomic::AtomicBool>,
     }
 
-    #[derive::orca_async]
+    #[orca::seam]
     impl plugin_toolkit::storage::GuestMountApplier for RemovingGuestApplier {
         fn name(&self) -> &str {
             &self.name
@@ -4116,7 +4118,7 @@ mod tests {
     }
 
     fn insert_bind_share(id: &str, path: &str) {
-        let row = shares::EndpointRow {
+        let row = shares::ShareRow {
             id: id.to_owned(),
             name: format!("share-{id}"),
             backend: "bind".into(),
@@ -4126,6 +4128,7 @@ mod tests {
             replication: None,
             sync_targets: "[]".to_owned(),
             fleet_export: false,
+            repaired: None,
             routes: plugin_toolkit::route::Routes::from(vec![Route::new(
                 "local", "bind", path, None,
             )]),
@@ -4290,7 +4293,7 @@ mod tests {
         assert!(load_guest_ledger_at(&h.ledger).is_empty());
     }
 
-    #[derive::orca_async]
+    #[orca::seam]
     impl plugin_toolkit::storage::GuestMountApplier for RecordingGuestApplier {
         fn name(&self) -> &str {
             &self.name
@@ -4842,7 +4845,7 @@ mod tests {
     #[test]
     fn replication_health_present_relationship_unknown_without_provider() {
         with_db("repl_present.db", || {
-            let rel = replication::EndpointRow {
+            let rel = replication::ReplicationRow {
                 id: "rep-0000".to_owned(),
                 name: "media-replica".to_owned(),
                 provider: "syncthing".to_owned(),
@@ -4956,7 +4959,7 @@ mod tests {
                 enabled: false,
                 ..Route::new("lan_v4", "nfs", "10.0.0.2", Some(2049))
             };
-            let share = shares::EndpointRow {
+            let share = shares::ShareRow {
                 id: "sh-1".to_owned(),
                 name: "media".to_owned(),
                 backend: "nfs".into(),
@@ -4966,6 +4969,7 @@ mod tests {
                 replication: Some("rep-abc".to_owned()),
                 sync_targets: "[]".to_owned(),
                 fleet_export: false,
+                repaired: None,
                 routes: plugin_toolkit::route::Routes::from(vec![enabled_route, held_route]),
                 enabled: true,
             };

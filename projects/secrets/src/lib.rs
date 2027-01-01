@@ -231,6 +231,10 @@ pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
             "DELETE FROM secret_grants WHERE secret_name = ?1",
             rusqlite::params![name],
         )?;
+        conn.execute(
+            "DELETE FROM secret_user_grants WHERE secret_name = ?1",
+            rusqlite::params![name],
+        )?;
         if r.backend == "inline" {
             let _ = settings::secret_delete(conn, name)?;
         }
@@ -484,6 +488,39 @@ pub fn revoke(conn: &Connection, holder: &str, secret_name: &str) -> Result<bool
     Ok(n > 0)
 }
 
+pub fn grant_user(
+    conn: &Connection,
+    user_id: &str,
+    secret_name: &str,
+    granted_by: &str,
+) -> Result<bool> {
+    if get(conn, secret_name)?.is_none() {
+        anyhow::bail!("secret '{secret_name}' does not exist");
+    }
+    let n = conn.execute(
+        "INSERT INTO secret_user_grants (user_id, secret_name, granted_by) VALUES (?1, ?2, ?3)
+         ON CONFLICT(user_id, secret_name) DO NOTHING",
+        rusqlite::params![user_id, secret_name, granted_by],
+    )?;
+    Ok(n > 0)
+}
+
+pub fn revoke_user(conn: &Connection, user_id: &str, secret_name: &str) -> Result<bool> {
+    let n = conn.execute(
+        "DELETE FROM secret_user_grants WHERE user_id = ?1 AND secret_name = ?2",
+        rusqlite::params![user_id, secret_name],
+    )?;
+    Ok(n > 0)
+}
+
+pub fn list_user_grants(conn: &Connection) -> Result<Vec<(String, String)>> {
+    let mut stmt = conn.prepare(
+        "SELECT user_id, secret_name FROM secret_user_grants ORDER BY user_id, secret_name",
+    )?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    utils::rows::collect_readable(rows).map_err(Into::into)
+}
+
 pub fn list_grants(conn: &Connection) -> Result<Vec<SecretGrant>> {
     let mut stmt = conn.prepare(
         "SELECT holder, secret_name, granted_by, created_at FROM secret_grants
@@ -633,6 +670,53 @@ pub fn exec_secret_op_pooled(
     op: &plugin_abi::SecretOp,
 ) -> Result<plugin_abi::SecretReply> {
     exec_secret_op_via(principal, op, |f| db::pool::with_pooled_or_open(f))
+}
+
+struct ScopedSecrets;
+
+async fn scoped_value(record: &SecretRecord) -> Result<Option<String>> {
+    if record.backend == BACKEND_INLINE {
+        return db::pool::Db::process().read(|c| read_inline_value(c, &record.name));
+    }
+    match contract::secrets_backend::resolve(&record.backend, &record.ref_path).await {
+        Ok(value) => Ok(Some(value)),
+        Err(e) => {
+            let stored = db::pool::Db::process().read(|c| read_inline_value(c, &record.name))?;
+            if stored.is_none() {
+                return Err(e.context(format!(
+                    "secret '{}' (backend '{}')",
+                    record.name, record.backend
+                )));
+            }
+            Ok(stored)
+        }
+    }
+}
+
+impl contract::secret_resolver::SecretResolver for ScopedSecrets {
+    fn scoped<'a>(
+        &'a self,
+        scope: &'a str,
+    ) -> contract::BoxFuture<'a, Result<Vec<(String, String)>>> {
+        Box::pin(async move {
+            let prefix = format!("{scope}.");
+            let records = db::pool::Db::process().read(list)?;
+            let mut values = Vec::new();
+            for record in records {
+                let Some(key) = record.name.strip_prefix(&prefix) else {
+                    continue;
+                };
+                if let Some(value) = scoped_value(&record).await? {
+                    values.push((key.to_owned(), value));
+                }
+            }
+            Ok(values)
+        })
+    }
+}
+
+inventory::submit! {
+    contract::secret_resolver::SecretResolverRegistration(&ScopedSecrets)
 }
 
 #[cfg(test)]

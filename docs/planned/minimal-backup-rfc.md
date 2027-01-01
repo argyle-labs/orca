@@ -1,31 +1,22 @@
 # RFC: Universal Minimal Backup + Update-with-Backup Standard
 
-Status: Draft (originating RFC). For the **as-built** subsystem — the KIND/TARGET
-axes, taxonomy, target selection, and fleet-wide collision detection — see
-[BACKUP-SUBSYSTEM.md](../BACKUP-SUBSYSTEM.md). This RFC is retained here as the
-originating design record; the as-built subsystem diverged from the unit-action
-framing below onto a dedicated `backup` domain with provider/target registries.
+Status: Draft. The built subsystem (KIND/TARGET axes, taxonomy, target selection,
+collision detection) is a dedicated `backup` domain with provider/target registries;
+see [BACKUP-SUBSYSTEM.md](../BACKUP-SUBSYSTEM.md). This RFC covers what remains.
 Related: [MANAGED-UNIT.md](../MANAGED-UNIT.md), [CAPABILITY-REGISTRIES.md](../CAPABILITY-REGISTRIES.md)
 
 ## 1. Motivation
 
-Two failure modes, observed on real managed guests, motivate this work:
+Two gaps:
 
-1. **Wrong backup unit.** A community-scripts-style in-guest updater refused to run
-   until a container was re-provisioned, warning *"may cause data loss."* The safe
-   answer is "back up first" — but the only backup available was a **full-disk image**
-   (`vzdump`). One service VM presents a 140 GB disk of which only ~30 GB is used and
-   most of that is disposable (download cache, re-pullable container images, the OS).
-   Its irreplaceable state — the application config DBs — is a few hundred MB. Imaging
-   the whole disk to protect a few hundred MB of state is wasteful and slow, and it
-   discourages taking the backup at all.
+1. **Wrong backup unit.** The only guest backup is a full-disk image (`vzdump`). A
+   guest with a 140 GB disk may hold a few hundred MB of irreplaceable state (app
+   config DBs); imaging the whole disk is slow and discourages backing up first.
 
-2. **Inconsistent, gappy per-host scripts.** Two service hosts each grew a bespoke
-   `backup-appdata`-style script. One enumerated *all* services; the other hard-coded
-   two service names, one of which no longer existed — so it silently backed up nothing
-   useful while eight real services went uncovered. Per-host scripts drift and rot.
+2. **Per-host scripts.** Hand-maintained `backup-appdata`-style scripts drift: a
+   hard-coded service list silently misses services.
 
-The lesson: backups must be **minimal** (state, not bulk), **capability-aware** (use the
+Backups must be **minimal** (state, not bulk), **capability-aware** (use the
 right mechanism per unit), and **centrally owned by orca** (declared in the type system,
 not scattered across hand-maintained shell scripts).
 
@@ -148,12 +139,10 @@ Hand scripts are removed only after the orca path is proven per host.
 
 1. **Core:** `BackupSpec`/`BackupStrategy`, backup/restore unit actions, guard interceptor,
    policy type. Wire `service.backup/restore` as thin wrappers. (Pieces 1–3.)
-   - _1a (landed, #55/#56):_ `BackupSpec`/`BackupStrategy`, `BackupPolicy`
-     (schedule + `Retention`), `BackupGate`, `BackupRef`/`RestorePayload`. (The
-     early closed `BackupTarget`/`BackupBacking` enum was later retired in favour
-     of the pluggable target registry + `BackupTargetRef` — see
-     [BACKUP-SUBSYSTEM.md](../BACKUP-SUBSYSTEM.md).)
-   - _1b (landed):_ canonical `ACTION_BACKUP`/`ACTION_RESTORE` names,
+   - _1a (done):_ `BackupSpec`/`BackupStrategy`, `BackupPolicy`
+     (schedule + `Retention`), `BackupGate`, `BackupRef`/`RestorePayload`; targets
+     are `BackupTargetRef`s into the pluggable target registry.
+   - _1b (done):_ canonical `ACTION_BACKUP`/`ACTION_RESTORE` names,
      `action_is_guarded`, `BackupGate::decide`, and the `dispatch_guarded`
      interceptor (backup-before-mutation, abort-on-failure).
    - _1c (pending):_ wire `service.backup/restore` as thin wrappers over the

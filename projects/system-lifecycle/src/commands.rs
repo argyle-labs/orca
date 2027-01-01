@@ -1,4 +1,5 @@
 use anyhow::{Context, Result};
+use std::io::Write as _;
 
 use crate::dev::{
     apply_update_dev, check_for_update_dev, clear_dev_source_in, read_dev_source_in,
@@ -8,7 +9,11 @@ use crate::install::{InstallReport, cmd_install_report, cmd_uninstall_report};
 use crate::sysadmin::{SystemKillOutput, kill_stale};
 use backup::retention_tools::{RetentionSetArgs, RetentionSetOutput, apply_retention_set};
 use contract::RemoteExec;
-use derive_tool::orca_tool;
+use contract::api::Mutation;
+use contract::resource::SubResource;
+use mesh::systems::SystemKey;
+use orca::tool_registry::cli::{CliOp, CliRunFuture};
+use orca::tool_registry::resource::SubPostTool;
 use std::sync::Arc;
 use system::capability_tools::CapabilityRow;
 use system::fleet::{PendingRestart, SystemUpdateOutput};
@@ -19,7 +24,7 @@ use system::update::{
 };
 use system::update_state::{Channel, read_channel_marker, write_channel_marker};
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -33,11 +38,11 @@ pub enum SystemCreateAction {
     Install,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = snake,
     args,
     no_clone,
-    description = "Args for [`system_create`]. `action` defaults to `install`; the rest do the user-level install. Pass `service_user` (and optional `home_dir` / `admin_pubkey`) to also provision a system service user with SSH access (Linux, root)."
+    description = "Args for [`system_create`]. `action` defaults to `install`; the rest do the user-level install. Pass `service_user` (and optional `home_dir` / `admin_pubkey`) to also provision a system service user with SSH access (Linux, root).",
 )]
 pub struct SystemInstallArgs {
     #[orca(default)]
@@ -70,14 +75,8 @@ pub struct SystemInstallArgs {
     pub port: Option<u16>,
 }
 
-#[orca_tool(
-    id = "24e64726-4e2b-796d-aea5-d1ff5b3e6ba6",
-    domain = "system",
-    verb = "install",
-    local_only = true,
-    description = "Create/install orca on this host (`action=install`). Always wires the user-level install (binary, ~/.claude symlinks, MCP registration, PKI). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool. `local_only`: an install is a host-local action, never peer-dispatchable."
-)]
-fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallReport {
+#[must_use]
+pub fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallReport {
     let SystemCreateAction::Install = args.action;
     let mut report = cmd_install_report(&ctx.config.env);
     if let Some(user) = &args.service_user {
@@ -106,7 +105,7 @@ fn system_create(args: SystemInstallArgs, ctx: &contract::ToolCtx) -> InstallRep
     report
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -122,7 +121,7 @@ pub enum SystemDeleteAction {
     Kill,
 }
 
-#[derive::orca_struct(args, copy, verbatim)]
+#[orca::object(args, copy, verbatim)]
 pub struct SystemDeleteArgs {
     #[orca(default)]
     #[arg(long, value_enum, default_value = "remove")]
@@ -130,7 +129,7 @@ pub struct SystemDeleteArgs {
     pub action: SystemDeleteAction,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     no_clone,
     description = "Untagged so each variant serializes as its bare payload."
@@ -141,14 +140,8 @@ pub enum SystemDeleteOutput {
     Kill(SystemKillOutput),
 }
 
-#[orca_tool(
-    id = "e17ce6a4-395d-7590-8796-030a670dec73",
-    domain = "system",
-    verb = "uninstall",
-    local_only = true,
-    description = "Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, MCP registration, CLAUDE.md symlinks, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`). `local_only`: both act on host-local processes/state and are never peer-dispatchable."
-)]
-fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDeleteOutput {
+#[must_use]
+pub fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDeleteOutput {
     match args.action {
         SystemDeleteAction::Remove => {
             let mut report = cmd_uninstall_report(&ctx.config.env);
@@ -164,10 +157,56 @@ fn system_delete(args: SystemDeleteArgs, ctx: &contract::ToolCtx) -> SystemDelet
     }
 }
 
-#[derive::orca_struct(
+pub(crate) fn bootstrap_command<A: clap::Args>(
+    verb: &'static str,
+    about: &'static str,
+) -> clap::Command {
+    A::augment_args(clap::Command::new(verb).about(about))
+}
+
+pub(crate) fn bootstrap_run<
+    A: clap::FromArgMatches + Send + 'static,
+    O: serde::Serialize + 'static,
+>(
+    m: &clap::ArgMatches,
+    ctx: Arc<contract::ToolCtx>,
+    run: fn(A, &contract::ToolCtx) -> Result<O>,
+) -> CliRunFuture {
+    let args = A::from_arg_matches(m);
+    Box::pin(async move {
+        let text = serde_json::to_string_pretty(&run(args?, &ctx)?)?;
+        writeln!(std::io::stdout().lock(), "{text}")?;
+        Ok(())
+    })
+}
+
+const INSTALL_ABOUT: &str = "Install orca on this host before a daemon exists: the binary, PKI, every agent host, the daemon supervisor and, with `--service-user`, the service user.";
+
+const UNINSTALL_ABOUT: &str = "Remove orca from this host (`--action remove`), or reap stale orca processes for a binary swap (`--action kill`).";
+
+inventory::submit! {
+    CliOp {
+        domain: "system",
+        verb: "install",
+        summary: INSTALL_ABOUT,
+        build: || bootstrap_command::<SystemInstallArgs>("install", INSTALL_ABOUT),
+        run: |m, ctx, _| bootstrap_run(m, ctx, |a, ctx| Ok(system_create(a, ctx))),
+    }
+}
+
+inventory::submit! {
+    CliOp {
+        domain: "system",
+        verb: "uninstall",
+        summary: UNINSTALL_ABOUT,
+        build: || bootstrap_command::<SystemDeleteArgs>("uninstall", UNINSTALL_ABOUT),
+        run: |m, ctx, _| bootstrap_run(m, ctx, |a, ctx| Ok(system_delete(a, ctx))),
+    }
+}
+
+#[orca::object(
     args,
     verbatim,
-    no_clone,
     description = "Args for [`system_fetch_release_asset`]."
 )]
 pub struct FetchReleaseAssetArgs {
@@ -190,12 +229,11 @@ pub struct FetchReleaseAssetArgs {
     pub channel: Option<String>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     default,
     verbatim,
-    no_clone,
-    description = "Result of [`system_fetch_release_asset`]. `asset_b64` is base64-STANDARD of the raw binary bytes; `sha256` is the hex digest the holder verified against the release `.sha256` blob (callers MUST re-verify after decode before swapping)."
+    description = "Result of [`system_fetch_release_asset`]. `asset_b64` is base64-STANDARD of the raw binary bytes; `sha256` is the hex digest the holder verified against the release `.sha256` blob (callers MUST re-verify after decode before swapping).",
 )]
 pub struct FetchReleaseAssetOutput {
     pub asset_b64: String,
@@ -203,13 +241,45 @@ pub struct FetchReleaseAssetOutput {
     pub version: String,
 }
 
-#[orca_tool(
-    id = "ce50cc3a-8b02-7573-9fc4-3ce4728cba70",
-    domain = "system",
-    verb = "serve_release",
-    remote_admin = true,
-    description = "Serve a release asset from GitHub on behalf of a peer that lacks the `github_token` secret. Resolves the token locally, downloads the asset for the requested `target`, verifies sha256 against the release checksum blob, and returns the bytes base64-encoded."
-)]
+#[orca::object(plain, sub_of = "systems/release")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemsRelease;
+
+impl SubResource for SystemsRelease {
+    type Of = mesh::MeshInstance;
+    type Body = FetchReleaseAssetArgs;
+    type Output = FetchReleaseAssetOutput;
+
+    fn post(
+        _key: SystemKey,
+        body: FetchReleaseAssetArgs,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, Result<Mutation<FetchReleaseAssetOutput>>> {
+        Box::pin(async move {
+            Ok(Mutation::Applied {
+                value: system_serve_release(body, ctx).await?,
+            })
+        })
+    }
+}
+
+async fn release_from(
+    peer_id: &str,
+    body: FetchReleaseAssetArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<FetchReleaseAssetOutput> {
+    let key = SystemKey {
+        id: peer_id.parse()?,
+    };
+    let args = orca::tool_registry::resource::PostArgs { key, body };
+    match dispatch::cli::exec_remote::<SubPostTool<SystemsRelease>>(peer_id, args, ctx).await? {
+        Mutation::Applied { value } => Ok(value),
+        Mutation::Plan { .. } | Mutation::Unknown => {
+            anyhow::bail!("{peer_id} answered the release with another shape")
+        }
+    }
+}
+
 async fn system_serve_release(
     args: FetchReleaseAssetArgs,
     ctx: &contract::ToolCtx,
@@ -253,7 +323,7 @@ async fn system_serve_release(
 
 async fn channel_latest_version(channel: Option<&str>, token: &str) -> Result<String> {
     let ch_name = channel.unwrap_or("stable");
-    let channel = Channel::parse(ch_name)
+    let channel = Channel::from_marker(ch_name)
         .with_context(|| format!("unknown update channel `{ch_name}` (want stable or beta)"))?;
     let info = check_for_update(channel, token).await?.with_context(|| {
         format!("channel `{ch_name}` has no release newer than this peer to serve")
@@ -272,17 +342,16 @@ fn page_slice<T: Clone>(full: &[T], page: usize, per_page: usize) -> Vec<T> {
         .collect()
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     omit_empty,
     args,
     verbatim,
-    no_clone,
-    description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`"
+    description = "Args for [`system_update`]. Every field is optional; omit-all APPLIES the channel-latest update fleet-wide (every joined system, then every installed plugin on every one) — fire by default, `dryRun`/`--dry-run` is the opt-in preview (returns current_version / channel / channels / pinned_to / available_versions + pagination without changing anything).\n\nOne tool, many surfaces:\n  - orca binary: `channel`, `version` (one-shot, no pin), `dev_source`, `host_actions: [clear_dev_source]`\n  - system identity: `hostname`, `fqdn`\n  - addressing overrides: `lan_v4`, `lan_v6`, `tailscale_v4`, `tailscale_v6`\n  - OS package upgrade: `host_actions: [os_packages]`",
 )]
 pub struct SystemUpdateArgs {
     #[orca(optional)]
-    #[arg(long)]
+    #[arg(skip)]
     #[orca(
         description = "The system to update. Omit to update them ALL — every joined system's daemon, then every installed plugin on every one. Pass a system id to update exactly that one; orca resolves it and routes there itself, so this names the RESOURCE and is never a host selector (#647).\n\nHost-only args (hostname/fqdn/addressing/daemon/action/channel/ dev-source/release-source/…) configure THIS system and are rejected on a fleet-wide update rather than silently ignored."
     )]
@@ -345,7 +414,7 @@ pub struct SystemUpdateArgs {
     #[orca(optional)]
     #[arg(long)]
     #[orca(
-        description = "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `system.update` to roll."
+        description = "Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll."
     )]
     pub release_source: Option<String>,
 
@@ -392,7 +461,7 @@ pub struct SystemUpdateArgs {
     #[orca(optional)]
     #[arg(long)]
     #[orca(
-        description = "Toggle local (loopback) operator login on THIS host. `true` (default when unset) accepts `orca auth login`/MCP/REST login over loopback; `false` refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session."
+        description = "Toggle local (loopback) operator login on THIS host. `true` (default when unset) accepts `orca sessions create`/MCP/REST login over loopback; `false` refuses it so only browser/remote signin remains. Per-instance security control — disabling it on a host with no browser signin path can lock you out, so re-enable requires an existing session."
     )]
     pub local_login: Option<bool>,
 
@@ -426,14 +495,29 @@ pub struct SystemUpdateArgs {
     #[orca(optional)]
     #[arg(long)]
     #[orca(
-        description = "Daemon action: \"stop\" (SIGTERM), \"park\" (SIGUSR1, release port), or \"reclaim\" (SIGUSR2, take port back). Was the `system.daemon.{stop,park,reclaim}` family."
+        description = "Daemon action: \"stop\" (SIGTERM), \"park\" (SIGUSR1, release port), or \"reclaim\" (SIGUSR2, take port back)."
     )]
     pub daemon: Option<String>,
 
     #[orca(optional)]
     #[arg(long, value_enum)]
+    #[orca(description = "What to update; the orca binary and host when omitted.")]
+    pub component: Option<UpdateComponent>,
+
+    #[orca(optional)]
+    #[arg(long)]
+    #[orca(description = "`component=web`: the exact route path to give an owner, e.g. `/`.")]
+    pub web_path: Option<String>,
+
+    #[orca(optional)]
+    #[arg(long)]
+    #[orca(description = "`component=web`: the provider to serve `webPath`.")]
+    pub web_owner: Option<String>,
+
+    #[orca(optional)]
+    #[arg(long, value_enum)]
     #[orca(
-        description = "Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry (was `system.capability_{enable,disable,recheck}`); `set_retention` writes retention knobs (was `system.retention_set`)."
+        description = "Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry; `set_retention` writes retention knobs."
     )]
     pub action: Option<SystemUpdateAction>,
 
@@ -455,7 +539,7 @@ pub struct SystemUpdateArgs {
     pub retention: RetentionSetArgs,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -477,7 +561,7 @@ pub enum FleetOption {
     DaemonsOnly,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -497,12 +581,12 @@ pub enum HostAction {
     ClearDevSource,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
     rename_all = "snake_case",
-    description = "Narrowed response views for `system.update`."
+    description = "Narrowed response views for `systems.update.create`."
 )]
 pub enum UpdateView {
     #[orca(description = "Only the selectable channels plus the current channel/version.")]
@@ -583,12 +667,12 @@ fn fleet_incompatible_arg(args: &SystemUpdateArgs) -> Option<&'static str> {
     .find_map(|(name, present)| present.then_some(name))
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
     rename_all = "snake_case",
-    description = "Discrete `system.update` actions folded in from the retired imperative verbs. `None` (the default) runs the binary/host update flow."
+    description = "Discrete `systems.update.create` actions. `None` (the default) runs the binary/host update flow."
 )]
 pub enum SystemUpdateAction {
     #[orca(description = "Clear a `Disabled` capability row and immediately re-probe.")]
@@ -601,9 +685,8 @@ pub enum SystemUpdateAction {
     SetRetention,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
-    no_clone,
     description = "Untagged so the default (`action` omitted) `Update` variant serializes as a bare `SystemUpdateOutput` — preserving every existing wire decoder (the mesh `peer_update_state` cache decodes `SystemUpdateOutput` straight from a `{}` call)."
 )]
 #[orca(untagged)]
@@ -612,22 +695,125 @@ pub enum SystemUpdateResult {
         description = "Every system (no `--id`). Ordered BEFORE `Update`: every `FleetUpdateOutput` field is required, so a single-system payload can never decode as `Fleet`, whereas `SystemUpdateOutput` is all-`default` and would swallow a fleet payload if it came first."
     )]
     Fleet(Box<system::fleet::FleetUpdateOutput>),
+    #[orca(description = "`component=web`: the route table and the owner this call set.")]
+    Web(crate::web_routes::WebRouteReport),
     Update(Box<SystemUpdateOutput>),
     Capability(CapabilityRow),
     Retention(RetentionSetOutput),
 }
 
-#[orca_tool(
-    id = "1a7874cf-8e97-741f-bb79-e9abe23bf2ae",
-    domain = "system",
-    verb = "update",
-    refresh_runtime = true,
-    core_planned = false,
-    dry_run_aware = true,
-    dry_run_neutralize = neutralize_system_update,
-    description = "The single system-update tool. Covers orca binary updates, host identity (hostname/fqdn/addressing), and OS package upgrades. Fires by default — omit every arg to apply the channel-latest update; pass `dryRun`/`--dry-run` for a read-only preview instead.",
+#[orca::object(
+    args,
+    copy,
+    eq,
+    rename_all = "snake_case",
+    description = "What a system update changes."
 )]
-async fn system_update(
+pub enum UpdateComponent {
+    #[orca(description = "The orca binary, host identity and OS packages.")]
+    Orca,
+    #[orca(description = "Which provider serves each web route.")]
+    Web,
+}
+
+#[orca::object(plain, sub_of = "systems/update")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemsUpdate;
+
+impl SubResource for SystemsUpdate {
+    type Of = mesh::MeshInstance;
+    type Body = SystemUpdateArgs;
+    type Output = SystemUpdateResult;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: SystemKey,
+        mut body: SystemUpdateArgs,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, Result<Mutation<SystemUpdateResult>>> {
+        Box::pin(async move {
+            if ctx.dry_run() {
+                neutralize_system_update(&mut body);
+            }
+            body.id = Some(key.id);
+            Ok(Mutation::Applied {
+                value: system_update(body, ctx).await?,
+            })
+        })
+    }
+}
+
+#[orca::object(plain, sub_of = "systems/roll")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemsRoll;
+
+impl SubResource for SystemsRoll {
+    type Of = mesh::MeshInstance;
+    type Body = SystemUpdateArgs;
+    type Output = SystemUpdateResult;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        _key: SystemKey,
+        mut body: SystemUpdateArgs,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, Result<Mutation<SystemUpdateResult>>> {
+        Box::pin(async move {
+            if ctx.dry_run() {
+                neutralize_system_update(&mut body);
+            }
+            body.id = None;
+            body.self_only = false;
+            Ok(Mutation::Applied {
+                value: system_update(body, ctx).await?,
+            })
+        })
+    }
+}
+
+pub async fn update_on(
+    id: &system::system_id::SystemId,
+    body: SystemUpdateArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<SystemUpdateResult> {
+    let key = SystemKey { id: id.clone() };
+    let args = orca::tool_registry::resource::PostArgs { key, body };
+    match dispatch::cli::exec_remote::<SubPostTool<SystemsUpdate>>(id, args, ctx).await? {
+        Mutation::Applied { value } => {
+            if let Ok(remote) = ctx.service::<Arc<dyn RemoteExec>>() {
+                refresh_runtime(remote, id.to_string());
+            }
+            Ok(value)
+        }
+        Mutation::Plan { .. } | Mutation::Unknown => {
+            anyhow::bail!("{id} answered its update with another shape")
+        }
+    }
+}
+
+fn refresh_runtime(remote: Arc<dyn RemoteExec>, peer: String) {
+    utils::reactor::spawn_detached(async move {
+        for delay_ms in [500u64, 2000, 5000, 10_000, 20_000] {
+            tokio::time::sleep(std::time::Duration::from_millis(delay_ms)).await;
+            if remote.refresh_peer_runtime(&peer).await.is_ok() {
+                return;
+            }
+        }
+    });
+}
+
+pub async fn update_at(
+    t: &mesh::fleet_targets::Target,
+    body: SystemUpdateArgs,
+    ctx: &contract::ToolCtx,
+) -> Result<SystemUpdateResult> {
+    if t.is_local {
+        return system_update(body, ctx).await;
+    }
+    update_on(&t.peer_id.parse()?, body, ctx).await
+}
+
+pub(crate) async fn system_update(
     args: SystemUpdateArgs,
     ctx: &contract::ToolCtx,
 ) -> Result<SystemUpdateResult> {
@@ -666,13 +852,19 @@ async fn system_update(
             refuse_a_pinned_system(&id.to_string(), &args)?;
             if !crate::system::addresses_this_system(id, ctx)? {
                 let leg = forwarded_leg(args);
-                return dispatch::cli::exec_remote::<SystemUpdate>(id, leg, ctx).await;
+                return update_on(id, leg, ctx).await;
             }
             true
         }
         (None, false) => false,
     };
 
+    if this_system && args.component == Some(UpdateComponent::Web) {
+        return Ok(SystemUpdateResult::Web(crate::web_routes::apply(
+            args.web_path.as_deref(),
+            args.web_owner.as_deref(),
+        )?));
+    }
     if !this_system && fleet_incompatible_arg(&args).is_none() {
         return update_every_system(&args, ctx).await;
     }
@@ -691,7 +883,7 @@ fn refuse_a_pinned_system(id: &str, args: &SystemUpdateArgs) -> Result<()> {
     }
     crate::update_pin::pin_for(id)?.map_or(Ok(()), |pinned| {
         Err(invalid_args(format!(
-            "{id} is pinned to {pinned}; clear the pin with `orca system update pin clear \
+            "{id} is pinned to {pinned}; clear the pin with `orca systems pin create \
              --id {id}`, or pass `--version` explicitly"
         )))
     })
@@ -846,10 +1038,10 @@ async fn run_system_update(
 
     Ok(SystemUpdateOutput {
         current_version: utils::build_info::version().to_owned(),
-        channel: ch_marker.as_marker().to_owned(),
+        channel: ch_marker.as_str().to_owned(),
         channels: Channel::all()
             .iter()
-            .map(|c| c.as_marker().to_owned())
+            .map(|c| c.as_str().to_owned())
             .collect(),
         pinned_to: crate::update_pin::pin_for(local_id)?,
         available_versions: listing.page,
@@ -906,11 +1098,11 @@ fn apply_channel(raw: &str, log: &mut UpdateLog) -> Result<()> {
         return Ok(());
     }
     let prior = read_channel_marker().unwrap_or(Channel::Stable);
-    let ch = Channel::parse(raw)
+    let ch = Channel::from_marker(raw)
         .with_context(|| format!("unknown update channel `{raw}` (want stable or beta)"))?;
     write_channel_marker(&ch).context("write channel marker")?;
     if ch != prior {
-        log.notes.push(format!("channel set to {}", ch.as_marker()));
+        log.notes.push(format!("channel set to {}", ch.as_str()));
     }
     Ok(())
 }
@@ -948,7 +1140,7 @@ fn apply_release_source(raw: &str, log: &mut UpdateLog) {
 
 fn apply_plugin_signatures(raw: &str, log: &mut UpdateLog) {
     use system_plugins::plugin_fetch::{SIGNATURE_POLICY_KEY, SignaturePolicy};
-    let Some(policy) = SignaturePolicy::parse(raw) else {
+    let Ok(policy) = SignaturePolicy::parse(raw.trim()) else {
         log.errors.push(format!(
             "plugin_signatures must be `enforce` or `warn`, got `{raw}`"
         ));
@@ -1206,7 +1398,7 @@ async fn apply_channel_latest(
         },
         Ok(None) => {
             log.notes
-                .push(format!("already up to date on {}", ch_marker.as_marker()));
+                .push(format!("already up to date on {}", ch_marker.as_str()));
             None
         }
         Err(e) if can_delegate(token) => {
@@ -1379,10 +1571,9 @@ async fn delegate_fetch_and_apply(
         let args = FetchReleaseAssetArgs {
             version: pinned.clone(),
             target: target.clone(),
-            channel: Some(channel.as_marker().to_owned()),
+            channel: Some(channel.as_str().to_owned()),
         };
-        let peered = ctx.clone().with_peer(peer.peer_id.clone());
-        let out = match system_serve_release(args, &peered).await {
+        let out = match release_from(&peer.peer_id, args, ctx).await {
             Ok(o) => o,
             Err(e) => {
                 errs.push(format!("{}: {e}", peer.peer_hostname));
@@ -1466,7 +1657,7 @@ fn release_fetch_error(status: u16, v_tag: &str, api: &str, is_github: bool) -> 
     if is_github {
         msg.push_str(
             ". The GitHub mirror syncs git tags but not release assets — point orca \
-             at the Gitea release source: `orca system update --release-source \
+             at the Gitea release source: `orca settings patch --release-source \
              <gitea-api-base>` (e.g. http://<gitea-host>:3000/api/v1/repos/argyle-labs/orca)",
         );
     }
@@ -1689,9 +1880,9 @@ pub async fn startup_update_check(env: contract::config::OrcaEnv) {
     let channel = read_channel_marker().unwrap_or(Channel::Stable);
     if let Ok(Some(info)) = check_for_update(channel, &token).await {
         crate::console::say!(
-            "[orca] update available: v{} on '{}' — run `orca system update` to upgrade",
+            "[orca] update available: v{} on '{}' — run `orca systems update create --id <this-id>` to upgrade",
             info.version,
-            channel.as_marker()
+            channel.as_str()
         );
     }
 }
@@ -2362,7 +2553,8 @@ mod tests {
             }
             SystemUpdateResult::Fleet(_)
             | SystemUpdateResult::Capability(_)
-            | SystemUpdateResult::Retention(_) => panic!("expected Update variant"),
+            | SystemUpdateResult::Retention(_)
+            | SystemUpdateResult::Web(_) => panic!("expected Update variant"),
         }
     }
 
@@ -2379,7 +2571,8 @@ mod tests {
             }
             SystemUpdateResult::Fleet(_)
             | SystemUpdateResult::Capability(_)
-            | SystemUpdateResult::Retention(_) => panic!("expected Update variant"),
+            | SystemUpdateResult::Retention(_)
+            | SystemUpdateResult::Web(_) => panic!("expected Update variant"),
         }
     }
 
@@ -2519,7 +2712,8 @@ mod tests {
             }
             SystemUpdateResult::Fleet(_)
             | SystemUpdateResult::Capability(_)
-            | SystemUpdateResult::Retention(_) => panic!("expected Update variant"),
+            | SystemUpdateResult::Retention(_)
+            | SystemUpdateResult::Web(_) => panic!("expected Update variant"),
         }
     }
 
@@ -2841,14 +3035,7 @@ mod tests {
             "019f0000-0000-7000-8000-0000000000ad".parse().unwrap();
         let err = db::with_db_path(tmp.path().join("orca.db"), async {
             seed_local_id(&id.to_string());
-            crate::update_pin::update_pin_set(
-                crate::update_pin::UpdatePinSetArgs {
-                    version: "v1.0.0".into(),
-                    id: Some(id.clone()),
-                },
-                &ctx,
-            )
-            .expect("pin set");
+            crate::update_pin::set_pin("v1.0.0", Some(&id)).expect("pin set");
             let args = SystemUpdateArgs {
                 id: Some(id.clone()),
                 ..Default::default()
@@ -2869,6 +3056,7 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::under(tmp.path())));
         std::fs::write(tmp.path().join("machine_id"), utils::id::new()).expect("seed machine_id");
+        system::host_identity::init(tmp.path()).expect("init identity");
         let pins = db::with_db_path(tmp.path().join("orca.db"), async {
             let args = SystemUpdateArgs {
                 version: Some(utils::build_info::version().to_owned()),
@@ -2879,15 +3067,10 @@ mod tests {
                 panic!("a version leg returns the update shape");
             };
             assert!(out.pinned_to.is_none(), "{out:?}");
-            crate::update_pin::update_pin_list(
-                crate::update_pin::UpdatePinListArgs::default(),
-                &ctx,
-            )
-            .expect("pin list")
-            .pins
+            crate::update_pin::pin_for(system::host_identity::machine_id()).expect("pin lookup")
         })
         .await;
-        assert!(pins.is_empty());
+        assert!(pins.is_none());
         assert!(!system::update_state::pin_path_in(tmp.path()).exists());
     }
 
@@ -2903,14 +3086,7 @@ mod tests {
         let id = std::fs::read_to_string(ctx.config.app_dir.join("machine_id")).unwrap();
         let err = in_scratch_db(async {
             seed_local_id(&id);
-            crate::update_pin::update_pin_set(
-                crate::update_pin::UpdatePinSetArgs {
-                    version: "1.0.0".into(),
-                    id: None,
-                },
-                &ctx,
-            )
-            .expect("pin set");
+            crate::update_pin::set_pin("1.0.0", None).expect("pin set");
             let leg = forwarded_leg(SystemUpdateArgs::default());
             system_update(leg, &ctx).await.expect_err("refused")
         })
@@ -3212,9 +3388,8 @@ mod tests {
 
     #[tokio::test]
     async fn a_bare_call_takes_the_fleet_path_not_this_host_only() {
-        use contract::OrcaTool;
         let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
-        let err = SystemUpdate::run(SystemUpdateArgs::default(), &ctx)
+        let err = system_update(SystemUpdateArgs::default(), &ctx)
             .await
             .map(|_| ())
             .expect_err("a bare update addresses every system and needs the hook");
@@ -3225,11 +3400,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_stale_scope_key_is_rejected_rather_than_silently_widened() {
-        use contract::OrcaTool;
         let ctx = contract::ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
         let args: SystemUpdateArgs = serde_json::from_str(r#"{"scope":"host"}"#).unwrap();
         assert_eq!(args.scope.as_deref(), Some("host"));
-        let err = SystemUpdate::run(args, &ctx)
+        let err = system_update(args, &ctx)
             .await
             .map(|_| ())
             .expect_err("a stale scope key must be rejected");

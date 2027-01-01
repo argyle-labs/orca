@@ -122,7 +122,7 @@ pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> 
         let attr = f
             .attrs
             .iter()
-            .find(|a| a.path().is_ident("orca_tool"))
+            .find(|a| a.path().segments.last().is_some_and(|s| s.ident == "tool"))
             .unwrap();
         let mut kv: BTreeMap<String, String> = BTreeMap::new();
         attr.parse_nested_meta(|meta| {
@@ -133,14 +133,14 @@ pub(super) fn existing_tools(src: &str, flavor: &str) -> BTreeMap<String, Tool> 
             } else if let syn::Lit::Bool(b) = &lit {
                 b.value.to_string()
             } else {
-                return Err(meta.error("orca_tool value is neither a string nor a bool"));
+                return Err(meta.error("orca::tool value is neither a string nor a bool"));
             };
             kv.insert(key, val);
             Ok(())
         })
         .unwrap();
         let verb = kv["verb"].clone();
-        let read_shaped = verb_shape::is_read_shaped(&verb);
+        let read_shaped = orca_macros_impl::verb_shape::is_read_shaped(&verb);
         let role = match kv.get("role").map(String::as_str) {
             Some("any") => ToolRole::Read,
             Some(declared) => serde_json::from_value(serde_json::json!(declared)).unwrap(),
@@ -213,7 +213,11 @@ fn diff(raw: &str, flavor: &str, lists: Option<&GetLists>) -> (Vec<String>, BTre
         if !existing.contains_key(&op.tool) && !op.internal {
             let allowed = lists.is_some_and(|l| l.allow.contains(&op.path));
             let gated = write || lists.is_none_or(|l| l.gated.contains(&op.path));
-            let role = if allowed { "read" } else { "admin" };
+            let role = if allowed {
+                "read"
+            } else {
+                ToolRole::Admin.as_str()
+            };
             if op.policy.role.as_str() != role || op.policy.core_planned != gated {
                 problems.push(format!("{}: new tool policy {:?}", op.tool, op.policy));
             }

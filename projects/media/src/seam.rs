@@ -1,14 +1,13 @@
 use crate::{MediaError, MediaIdentity, MediaMutation, MediaType, MediaUnit, NumberRange};
-use derive::orca_async;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
 use utils::sync::RwLockExt;
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
     default,
-    description = "Quality / format policy for a request. Generic across media types: the tokens mean resolution for video (`2160p`), container/codec for audio (`m4b`, `flac`), or format for books/comics (`epub`, `cbz`). The adapter maps these onto its backend's native quality profile — orca never learns a backend's profile ids."
+    description = "Quality / format policy for a request. Generic across media types: the tokens mean resolution for video (`2160p`), container/codec for audio (`m4b`, `flac`), or format for books/comics (`epub`, `cbz`). The adapter maps these onto its backend's native quality profile — orca never learns a backend's profile ids.",
 )]
 pub struct QualityPolicy {
     #[orca(
@@ -28,7 +27,7 @@ pub struct QualityPolicy {
     pub upgrade_until_met: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A specific release/candidate a requester found or acted on. The unit of blocklisting (#501) and the \"what's acting\" pointer inside a status."
@@ -36,19 +35,14 @@ pub struct QualityPolicy {
 pub struct ReleaseRef {
     #[orca(description = "Requester-local release id.")]
     pub id: String,
-    #[orca(
-        default,
-        description = "Human release title (`Book.Title.2020.RETAIL.EPUB-GRP`), when known."
-    )]
+    #[orca(description = "Human release title (`Book.Title.2020.RETAIL.EPUB-GRP`), when known.")]
     pub title: Option<String>,
-    #[orca(
-        default,
-        description = "Indexer/source the release came from, when known."
-    )]
+    #[orca(description = "Indexer/source the release came from, when known.")]
     pub source: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
+    args,
     copy,
     eq,
     hash,
@@ -75,48 +69,25 @@ pub enum RequestState {
     Unknown,
 }
 
-impl RequestState {
-    #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Wanted => "wanted",
-            Self::Searching => "searching",
-            Self::Snatched => "snatched",
-            Self::Downloading => "downloading",
-            Self::Imported => "imported",
-            Self::Failed => "failed",
-            Self::Skipped => "skipped",
-            Self::Unmonitored => "unmonitored",
-            Self::Unknown => "unknown",
-        }
-    }
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Normalized status of one request, aggregated across ALL editions/rows the backend holds for the identity. This is the canonical read the generic completeness reconcile (#496) and verified-status read (#497) consume."
+    description = "Normalized status of one request, aggregated across ALL editions/rows the backend holds for the identity. This is the canonical read the generic completeness reconcile (#496) and verified-status read (#497) consume.",
 )]
 pub struct RequestStatus {
     pub identity: MediaIdentity,
     #[orca(description = "Edition-normalized state (aggregated across every edition/row).")]
     pub state: RequestState,
-    #[orca(
-        default,
-        description = "The release currently acting for this identity, if any."
-    )]
+    #[orca(description = "The release currently acting for this identity, if any.")]
     pub active_release: Option<ReleaseRef>,
-    #[orca(
-        default,
-        description = "Backend-native detail for display/debug (never parsed by the brain)."
-    )]
+    #[orca(description = "Backend-native detail for display/debug (never parsed by the brain).")]
     pub detail: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Args for [`Requester::add`] / [`crate::MediaBackend::want`] — add/monitor an item by identity under a policy."
+    description = "Args for [`Requester::add`] / [`crate::MediaBackend::want`] — add/monitor an item by identity under a policy.",
 )]
 pub struct AddRequest {
     pub identity: MediaIdentity,
@@ -128,32 +99,25 @@ pub struct AddRequest {
     pub dry_run: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "One search candidate. The rate-limit-aware search driver (#500) and strict matcher (#499) rank/filter over these before the brain decides to grab."
+    description = "One search candidate. The rate-limit-aware search driver (#500) and strict matcher (#499) rank/filter over these before the brain decides to grab.",
 )]
 pub struct SearchHit {
     pub release: ReleaseRef,
-    #[orca(
-        default,
-        description = "The identity the adapter believes this hit matches, when resolvable."
-    )]
+    #[orca(description = "The identity the adapter believes this hit matches, when resolvable.")]
     pub identity: Option<MediaIdentity>,
-    #[orca(
-        default,
-        description = "Quality/format token of the release (`1080p`, `epub`), when known."
-    )]
+    #[orca(description = "Quality/format token of the release (`1080p`, `epub`), when known.")]
     pub quality: Option<String>,
-    #[orca(default)]
     pub size_bytes: Option<u64>,
-    #[orca(default, description = "Torrent seeders, when applicable.")]
+    #[orca(description = "Torrent seeders, when applicable.")]
     pub seeders: Option<u32>,
-    #[orca(default, description = "Usenet age in seconds, when applicable.")]
+    #[orca(description = "Usenet age in seconds, when applicable.")]
     pub age_secs: Option<u64>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     rename_all = "snake_case",
     description = "The target of a scan/refresh or library-state read. Uniform across every library backend — the adapter maps it onto native section/path semantics."
@@ -172,7 +136,7 @@ pub enum Scope {
     Path(String),
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "snake_case",
@@ -187,7 +151,7 @@ pub enum CollectionKind {
     Readlist,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A collection/series/readlist with its ordered members (member order is the vec order). The uniform object `collection_get`/`collection_set` speak."
@@ -207,7 +171,7 @@ pub struct Collection {
     pub items: Vec<MediaIdentity>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "Generic item metadata as key/value. The adapter maps keys onto native fields (`title`, `sort_title`, `series`, `series_index`, `summary`, …); orca never learns a backend's metadata schema."
@@ -218,17 +182,14 @@ pub struct Metadata {
     pub fields: BTreeMap<String, String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "A lightweight library item — enough for completeness reconcile (#496) to compute owned-vs-wanted without pulling full [`crate::MediaUnit`]s."
 )]
 pub struct LibraryEntry {
     pub identity: MediaIdentity,
-    #[orca(
-        default,
-        description = "Backend-local item id, for targeted follow-up ops."
-    )]
+    #[orca(description = "Backend-local item id, for targeted follow-up ops.")]
     pub id: Option<String>,
     #[orca(
         default,
@@ -237,10 +198,10 @@ pub struct LibraryEntry {
     pub editions: Vec<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "The library-state read for a scope: what the server currently holds."
+    description = "The library-state read for a scope: what the server currently holds.",
 )]
 pub struct LibraryState {
     pub item_count: u64,
@@ -248,8 +209,7 @@ pub struct LibraryState {
     pub items: Vec<LibraryEntry>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq, description = "Args for [`crate::MediaBackend::scan`].")]
+#[orca_macros::object(aliases = snake, eq, description = "Args for [`crate::MediaBackend::scan`].")]
 pub struct MediaScanRequest {
     pub scope: Scope,
     #[orca(
@@ -259,23 +219,22 @@ pub struct MediaScanRequest {
     pub dry_run: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,
     description = "Args for [`crate::MediaBackend::collection_get`]. No `id` lists every collection, optionally narrowed to one `kind`."
 )]
 pub struct CollectionQuery {
-    #[orca(default, description = "Backend-local collection id; omit to list.")]
+    #[orca(description = "Backend-local collection id; omit to list.")]
     pub id: Option<String>,
-    #[orca(default)]
     pub kind: Option<CollectionKind>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Args for [`crate::MediaBackend::collection_set`]. An empty `collection.id` creates."
+    description = "Args for [`crate::MediaBackend::collection_set`]. An empty `collection.id` creates.",
 )]
 pub struct CollectionSet {
     pub collection: Collection,
@@ -283,18 +242,21 @@ pub struct CollectionSet {
     pub dry_run: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(eq, description = "Args for [`crate::MediaBackend::metadata_set`].")]
+#[orca_macros::object(
+    aliases = snake,
+    eq,
+    description = "Args for [`crate::MediaBackend::metadata_set`].",
+)]
 pub struct MetadataSet {
     pub metadata: Metadata,
     #[orca(default)]
     pub dry_run: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Args for [`crate::MediaBackend::skip`] — stop wanting an identity without removing what is already held."
+    description = "Args for [`crate::MediaBackend::skip`] — stop wanting an identity without removing what is already held.",
 )]
 pub struct SkipRequest {
     pub identity: MediaIdentity,
@@ -302,11 +264,11 @@ pub struct SkipRequest {
     pub dry_run: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
     default,
-    description = "Args for [`crate::MediaBackend::wanted_search`]."
+    description = "Args for [`crate::MediaBackend::wanted_search`].",
 )]
 pub struct WantedSearchRequest {
     #[orca(
@@ -318,26 +280,23 @@ pub struct WantedSearchRequest {
     pub dry_run: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
     default,
-    description = "Args for [`crate::MediaBackend::import_trigger`]."
+    description = "Args for [`crate::MediaBackend::import_trigger`].",
 )]
 pub struct ImportRequest {
-    #[orca(
-        default,
-        description = "Import only this identity's completed downloads; omit for all."
-    )]
+    #[orca(description = "Import only this identity's completed downloads; omit for all.")]
     pub identity: Option<MediaIdentity>,
     #[orca(default)]
     pub dry_run: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Args for [`crate::MediaBackend::blocklist`] — never grab `release` again for `identity`, then re-search."
+    description = "Args for [`crate::MediaBackend::blocklist`] — never grab `release` again for `identity`, then re-search.",
 )]
 pub struct BlocklistRequest {
     pub identity: MediaIdentity,
@@ -346,24 +305,21 @@ pub struct BlocklistRequest {
     pub dry_run: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,
     description = "Args for [`crate::MediaBackend::series_audit`]."
 )]
 pub struct SeriesAuditRequest {
-    #[orca(
-        default,
-        description = "Audit only this series (case-insensitive name); omit for all."
-    )]
+    #[orca(description = "Audit only this series (case-insensitive name); omit for all.")]
     pub series: Option<String>,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Sequence completeness of one series as one backend holds it."
+    description = "Sequence completeness of one series as one backend holds it.",
 )]
 pub struct SeriesGapReport {
     pub series: String,
@@ -380,10 +336,10 @@ pub struct SeriesGapReport {
     pub complete: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Args for [`crate::MediaBackend::dedupe`] — collapse duplicate copies of one identity within `scope`."
+    description = "Args for [`crate::MediaBackend::dedupe`] — collapse duplicate copies of one identity within `scope`.",
 )]
 pub struct DedupeRequest {
     pub scope: Scope,
@@ -391,10 +347,10 @@ pub struct DedupeRequest {
     pub dry_run: bool,
 }
 
-#[derive::snake_aliases]
-#[derive::orca_struct(
+#[orca_macros::object(
+    aliases = snake,
     eq,
-    description = "Args for [`crate::MediaBackend::renumber`] — rewrite a series' sequence numbers to the canonical order."
+    description = "Args for [`crate::MediaBackend::renumber`] — rewrite a series' sequence numbers to the canonical order.",
 )]
 pub struct RenumberRequest {
     pub series: String,
@@ -402,21 +358,19 @@ pub struct RenumberRequest {
     pub dry_run: bool,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "One change a maintenance verb made, or would make under dry-run."
 )]
 pub struct MaintenanceChange {
-    #[orca(default)]
     pub identity: Option<MediaIdentity>,
     #[orca(description = "Backend-chosen action word (`merge`, `delete`, `renumber`, …).")]
     pub action: String,
-    #[orca(default)]
     pub detail: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "Outcome of a maintenance verb (dedupe/renumber)."
@@ -428,7 +382,7 @@ pub struct MaintenanceReport {
     pub changes: Vec<MaintenanceChange>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     default,
     verbatim,
@@ -442,7 +396,7 @@ pub struct ParityRequest {
     pub formats: Vec<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     eq,
     verbatim,
     description = "Cross-format availability of one identity."
@@ -506,7 +460,7 @@ pub fn series_audit_from_units(
         .collect()
 }
 
-#[orca_async]
+#[orca_macros::seam]
 pub trait Requester: Send + Sync {
     fn name(&self) -> &str;
     fn media_type(&self) -> MediaType;
@@ -530,7 +484,7 @@ pub trait Requester: Send + Sync {
     async fn import_trigger(&self, identity: &MediaIdentity) -> Result<MediaMutation, MediaError>;
 }
 
-#[orca_async]
+#[orca_macros::seam]
 pub trait LibraryServer: Send + Sync {
     fn name(&self) -> &str;
     fn media_type(&self) -> MediaType;
@@ -686,7 +640,7 @@ mod tests {
     }
 
     struct FakeReq;
-    #[orca_async]
+    #[orca_macros::seam]
     impl Requester for FakeReq {
         fn name(&self) -> &'static str {
             "fake"
@@ -737,7 +691,7 @@ mod tests {
     }
 
     struct FakeSrv;
-    #[orca_async]
+    #[orca_macros::seam]
     impl LibraryServer for FakeSrv {
         fn name(&self) -> &'static str {
             "fake-srv"

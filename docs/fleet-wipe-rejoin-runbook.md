@@ -32,7 +32,7 @@ Two facts from the leave/join/recover paths make a rolling re-key unsafe:
    id, other hosts do not automatically retire its old `mesh_peers` row — there
    is no "same machine, new id" reconciliation (the old id is, by definition, a
    different key). A rolling re-key therefore leaves a **ghost row** on every
-   other peer, cleaned only by an explicit `orca system mesh delete --action forget --id <old_id>` fan-out.
+   other peer, cleaned only by `orca systems forget create --id <old_id>`, which reaches every member.
 
 Collapsing the whole mesh at once sidesteps both: every host wipes its identity
 and roster together, so there are no ghost rows to chase.
@@ -49,12 +49,12 @@ and roster together, so there are no ghost rows to chase.
 ## Procedure
 
 For each host, `<app_dir>` is the orca data dir (`/var/lib/orca/.local/share/orca`
-on Linux service installs; `system.certs.list` / logs show the resolved path).
+on Linux service installs; the logs show the resolved path).
 
 1. **Leave the mesh** (best-effort broadcast; ignore failures — the mesh is coming
    down anyway):
    ```
-   orca system mesh delete --action leave
+   orca mesh leave
    ```
 2. **Stop the daemon** so nothing rewrites identity mid-wipe:
    - systemd: `sudo systemctl stop orca-daemon`
@@ -68,37 +68,35 @@ on Linux service installs; `system.certs.list` / logs show the resolved path).
 4. **Start the daemon.** On boot, `host_identity::init` mints + persists a new
    UUIDv7; verify:
    ```
-   orca system list    # note the new id — must be a dashed UUIDv7
+   orca systems list    # note the new id — must be a dashed UUIDv7
    ```
 5. **Re-pair.** Bring up the seed host first, then pair each other host to it via
    the bootstrap offer/accept flow (see [`mesh.md`](mesh.md) for the full model):
-   - On a shared LAN the seed auto-offers to each mDNS-discovered joiner and
-     prints a 6-char code in its daemon log; across subnets push it explicitly
-     with `orca system join --action offer <joiner-addr>`.
-   - Joiner: `orca system join --action accept <code>`. (For an explicit dial by address instead,
-     `orca system join --action connect <seed-addr>`.)
+   - Seed: issue a join token with `orca systems join_token create --id <seed-id>`.
+   - Joiner: `orca systems create --addr <seed-addr> --token <token>`.
    The joiner's CSR CN is now its full UUIDv7; the inviter signs it and writes
    the `mesh_peers` row keyed by that UUIDv7.
 
 ## Verification (whole fleet)
 
-- `system.list` on any host: every `id` is a
-  bare dashed UUIDv7 — no `system:` / `local:` / `peer.` prefixes, no bare-hex.
-- `system.topology` / `network_topology_view`: every node id (peers **and** claim
-  children) is a bare UUIDv7; parent↔child is walkable purely by id.
-- Pick a claim node id from the tree and resolve it via the level-specific
-  detail verb (`system.detail` / `service.status`) — round-trippable selector.
-- Targeting works by id: `system_update(id=<uuidv7>)` resolves on every host.
-- No ghost rows: `system.list` shows no `departed`/stale duplicates.
+- `orca systems list` on any host: every `id` is a bare dashed UUIDv7, with no
+  `system:` / `local:` / `peer.` prefixes and no bare hex.
+- `orca workloads list`: every workload id (systems and their children) is a
+  bare UUIDv7; parent↔child is walkable purely by `parent`.
+- `orca workloads get --id <id>` resolves any of those ids.
+- Targeting works by id: `orca systems get --id <uuidv7>` resolves on every host.
+- No ghost rows: `orca systems list` shows no `departed`/stale duplicates.
 
 ## Restore / resiliency notes
 
 - **Single-host loss (not a collapse):** if one host is rebuilt and rejoins with
-  a fresh id, the others keep its old row. Run `orca system mesh delete --action forget --id <old_id>` (fan-out) to
-  purge it, or `orca system mesh update --action recover --id <id>` if a live peer was wrongly marked departed.
+  a fresh id, the others keep its old row. Run `orca systems forget create --id <old_id>` to
+  purge it, or `orca systems recover create --id <id>` if a live peer was wrongly marked departed.
 - **Identity is the source of truth on disk:** `<app_dir>/machine_id` is the only
   thing that pins a host's id across restarts. Back it up if you want a host to
   keep its UUIDv7 across an OS reinstall; delete it to intentionally re-key.
 - **Claim ids survive restarts** via `db::claim_identity` (minted once, keyed by
   the natural attributes). Wiping the DB re-mints them — expected during a
   collapse, since we backfill fresh and drop the old `claim:` ids.
+
+Every operation named here is generated: see [`docs/api/`](api/index.md) and [`docs/cli/`](cli/index.md).

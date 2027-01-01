@@ -1,6 +1,4 @@
-use derive_tool::orca_tool;
-
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
@@ -30,16 +28,6 @@ pub enum RemediationPolicy {
 
 impl RemediationPolicy {
     #[must_use]
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::AutoFix => "auto_fix",
-            Self::AutoFixNotify => "auto_fix_notify",
-            Self::Notify => "notify",
-            Self::Disabled => "disabled",
-        }
-    }
-
-    #[must_use]
     pub const fn acts(&self) -> bool {
         matches!(self, Self::AutoFix | Self::AutoFixNotify)
     }
@@ -50,81 +38,12 @@ impl RemediationPolicy {
     }
 }
 
-impl std::str::FromStr for RemediationPolicy {
-    type Err = String;
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "auto_fix" => Ok(Self::AutoFix),
-            "auto_fix_notify" => Ok(Self::AutoFixNotify),
-            "notify" => Ok(Self::Notify),
-            "disabled" => Ok(Self::Disabled),
-            other => Err(format!("unknown remediation policy `{other}`")),
-        }
-    }
-}
-
 pub const POLICY_KEY: &str = "remediation.policy";
 
 pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
     Ok(db::settings::get(conn, POLICY_KEY)?
         .and_then(|v| v.parse().ok())
         .unwrap_or_default())
-}
-
-#[derive::orca_struct(args, copy, verbatim)]
-pub struct RemediationGetArgs {}
-
-#[derive::orca_struct(copy, verbatim)]
-pub struct RemediationGetOutput {
-    pub policy: RemediationPolicy,
-}
-
-#[orca_tool(
-    id = "b7e71eb6-6728-7e9d-9709-e37a45822dee",
-    domain = "system",
-    verb = "remediation.get",
-    remote_admin = true,
-    tool_callable = true,
-    description = "Report this host's self-heal remediation policy. Defaults to `notify` when the operator has not set one."
-)]
-fn remediation_get(
-    _args: RemediationGetArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<RemediationGetOutput> {
-    let conn = db::open_default()?;
-    Ok(RemediationGetOutput {
-        policy: policy(&conn)?,
-    })
-}
-
-#[derive::orca_struct(args, copy, verbatim, no_default)]
-pub struct RemediationSetArgs {
-    #[arg(long, value_enum)]
-    #[orca(description = "New remediation policy for this host.")]
-    #[arg(help = "New remediation policy for this host")]
-    pub policy: RemediationPolicy,
-}
-
-#[derive::orca_struct(copy, verbatim)]
-pub struct RemediationSetOutput {
-    pub policy: RemediationPolicy,
-}
-
-#[orca_tool(
-    id = "09eaeab6-0466-7df1-bf16-bf7a80790e72",
-    domain = "system",
-    verb = "remediation.set",
-    description = "Set this host's self-heal remediation policy. Governs whether orca's self-healing controllers act automatically, propose the action for approval, or stay silent."
-)]
-fn remediation_set(
-    args: RemediationSetArgs,
-    _ctx: &contract::ToolCtx,
-) -> anyhow::Result<RemediationSetOutput> {
-    let conn = db::open_default()?;
-    db::settings::set(&conn, POLICY_KEY, args.policy.as_str())?;
-    Ok(RemediationSetOutput {
-        policy: args.policy,
-    })
 }
 
 #[must_use]

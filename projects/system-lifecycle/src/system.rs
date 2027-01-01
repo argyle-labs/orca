@@ -2,22 +2,24 @@ use system::system_info_types::TopologyFacts;
 
 use crate::daemon::{self, DaemonRuntimeStatus};
 use crate::diagnostic::{self, DoctorEntry};
-use crate::install_status::{
-    BinaryStatus, ClaudeMdStatus, McpStatus, PkiStatus, VaultStatus, install_status_report,
-};
+use crate::install_status::{BinaryStatus, PkiStatus, VaultStatus, install_status_report};
 use backup::retention_tools::{RetentionListOutput, retention_list_view};
+use contract::agent_host::AgentHostStatus;
 use contract::config::{APP_LOGS_SUBDIR, APP_STATE_DIR};
-use derive_tool::orca_tool;
+use contract::paging::{Page, PageParams};
+use contract::resource::SubList;
+use mesh::systems::SystemKey;
+use orca::tool_registry::resource::{SubListArgs, SubListTool};
 use system::capability_tools::CapabilityListOutput;
 use system::host::{HostChannel, os_hostname};
 use system::system_id::SystemId;
 use system::system_info::current;
 use system::update_state::{self, read_channel_marker};
 
-#[derive::camel_aliases]
-#[derive::orca_struct(
+#[orca::object(
+    aliases = camel,
     verbatim,
-    description = "Storage footprint snapshot — surfaces orca.db and log-dir sizes so operators can spot bloat. Per project_db_size_and_retention: orca.db stays small, logs go to files with size+retention."
+    description = "Storage footprint snapshot — surfaces orca.db and log-dir sizes so operators can spot bloat. Per project_db_size_and_retention: orca.db stays small, logs go to files with size+retention.",
 )]
 pub struct StorageReport {
     #[orca(description = "Size of `orca.db` (including SQLite WAL/SHM if alongside) in bytes.")]
@@ -28,20 +30,17 @@ pub struct StorageReport {
     pub logs_dir_path: String,
     #[orca(
         optional,
-        description = "UNIX epoch seconds of the last retention sweep. `None` until the sweep job lands."
+        description = "When the last retention sweep ran. `None` until the sweep job lands."
     )]
-    pub last_retention_sweep_at: Option<i64>,
+    pub last_retention_sweep_at: Option<utils::time::Timestamp>,
 }
 
-#[derive::camel_aliases]
-#[derive::orca_struct(verbatim, no_debug)]
+#[orca::object(aliases = camel, verbatim, no_debug)]
 pub struct SystemStatusReport {
     pub binary: BinaryStatus,
-    pub claude_md: ClaudeMdStatus,
     pub vault: VaultStatus,
-    pub agents: ClaudeMdStatus,
     pub pki: PkiStatus,
-    pub mcp: McpStatus,
+    pub agent_hosts: Vec<AgentHostStatus>,
 
     #[orca(description = "Orca version from `utils::build_info::version()`.")]
     pub version: String,
@@ -67,7 +66,7 @@ pub struct SystemStatusReport {
     )]
     pub pinned_to: Option<String>,
     #[orca(
-        description = "Lean topology facts for roster/inference/host-card rendering. The fat host snapshot (hardware/process/interfaces/history) lives on `system.info.detail`, fetched on demand — never embedded here, so this report stays small enough to traverse the mesh and never dials on a read path."
+        description = "Lean topology facts for roster/inference/host-card rendering. It stays small enough to traverse the mesh and never dials on a read path."
     )]
     pub topology: TopologyFacts,
     #[orca(description = "orca.db + logs dir footprint. Used by UI host drawer + alerts.")]
@@ -87,7 +86,7 @@ pub struct SystemStatusReport {
     )]
     pub channels: Vec<HostChannel>,
     #[orca(
-        description = "Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. Was `system.daemon.status`. The `mode` and `version` of the running daemon are sourced into the parent fields above."
+        description = "Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. The `mode` and `version` of the running daemon are sourced into the parent fields above."
     )]
     pub daemon: DaemonRuntimeStatus,
     #[orca(
@@ -128,18 +127,18 @@ impl std::fmt::Debug for SystemStatusReport {
     }
 }
 
-#[derive::orca_struct(
+#[orca::object(
     args,
     copy,
     eq,
     default,
-    description = "Which lean, read-only facet `system.detail` reports. All are cheap (local DB / on-disk state only) and never dial. The fat host snapshot stays on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history` — none of those fold in here. Host liveness moved out to its own first-class verb `system.health`."
+    description = "Which lean, read-only facet `system.detail` reports. All are cheap (local DB / on-disk state only) and never dial."
 )]
 pub enum SystemDetailView {
     #[default]
     #[orca(description = "The lean install/state/config snapshot (default).")]
     Summary,
-    #[orca(description = "The per-host capability registry (was `system.capability_list`).")]
+    #[orca(description = "The per-host capability registry.")]
     Capabilities,
     #[orca(
         description = "Resolved retention policy (was `system.retention_get`/`retention_list`)."
@@ -147,7 +146,7 @@ pub enum SystemDetailView {
     Retention,
 }
 
-#[derive::orca_struct(args, no_clone)]
+#[orca::object(args, no_clone)]
 #[orca(default)]
 pub struct SystemDetailArgs {
     #[arg(long, value_enum, default_value = "summary")]
@@ -156,13 +155,13 @@ pub struct SystemDetailArgs {
     pub view: SystemDetailView,
     #[arg(long)]
     #[orca(
-        description = "Report on ONE system, by its id (the stable `machineId` UUID). Omit to report on this system.\n\nThe system is the RESOURCE, never a host selector: this names the thing being asked about and orca resolves it to a route internally, the same way `system.health --id` does. A caller never says *where* to run (#647)."
+        description = "Report on ONE system, by its id (the stable `machineId` UUID). Omit to report on this system.\n\nThe system is the RESOURCE, never a host selector: this names the thing being asked about and orca resolves it to a route internally. A caller never says *where* to run (#647)."
     )]
     pub id: Option<SystemId>,
 }
 
-#[derive::orca_struct(
-    description = "Lean host liveness/health probe returned by `system.health`. Cheap enough to answer at memory speed on any host, and peer-dispatchable so a controller can probe a remote host's health over the mesh (`orca --peer <host> system health`). This is the reframed replacement for the retired user-facing `mesh ping` (\"ping applies to a host, not the mesh\"); the same daemon liveness + identity/version signals the wire probe reported, surfaced as a first-class typed host-health verb."
+#[orca::object(
+    description = "Lean host liveness and identity: daemon state, machine id, version and disk."
 )]
 pub struct HealthReport {
     #[orca(description = "True when the orca daemon is running on this host.")]
@@ -195,7 +194,7 @@ pub struct HealthReport {
     pub remedies: Vec<contract::Remedy>,
 }
 
-#[derive::orca_struct(
+#[orca::object(
     description = "Disk headroom for the filesystem hosting `~/.orca`, so a near-full host or CI runner is visible over `--peer` before it wedges."
 )]
 pub struct DiskHealth {
@@ -209,7 +208,7 @@ pub struct DiskHealth {
 
 pub use system::host::{DiskPressure, DiskTone};
 
-#[derive::orca_struct(
+#[orca::object(
     verbatim,
     description = "Untagged so the default `view=summary` serializes as a bare `SystemStatusReport` — preserving every existing wire decoder (the mesh `peer_detail` cache decodes `SystemStatusReport` straight from a `{}` call)."
 )]
@@ -223,21 +222,64 @@ pub enum SystemDetailOutput {
 static REMOTE_DETAIL: std::sync::LazyLock<contract::swr::Swr<SystemDetailOutput>> =
     std::sync::LazyLock::new(|| contract::swr::Swr::per_system(mesh::peer_info::HOST_STATUS_TTL));
 
-static REMOTE_HEALTH: std::sync::LazyLock<contract::swr::Swr<SystemHealthResult>> =
-    std::sync::LazyLock::new(|| contract::swr::Swr::per_system(mesh::peer_info::HOST_STATUS_TTL));
-
 static LOCAL_SUMMARY: std::sync::LazyLock<contract::swr::Swr<SystemStatusReport>> =
     std::sync::LazyLock::new(|| {
         contract::swr::Swr::new(mesh::peer_info::HOST_STATUS_TTL).kept_while_idle()
     });
 
-#[orca_tool(
-    id = "d695327a-7a78-7d97-94de-4877b011441e",
-    domain = "system",
-    verb = "detail",
-    description = "Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, ~/.claude/CLAUDE.md, vault dir, agents symlink, PKI init, MCP registration, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy. Lean, peer-dispatchable host liveness now lives on its own verb `system.health`. The fat host snapshot (hardware/process/ interfaces/history) and SVG chart projections live on `system.info.detail`; the paginated log/metric streams stay on `system.logs` / `system.history`."
-)]
-async fn system_detail(
+#[orca::object(plain, sublist_of = "systems/status")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemStatus;
+
+const FACETS: [SystemDetailView; 3] = [
+    SystemDetailView::Summary,
+    SystemDetailView::Capabilities,
+    SystemDetailView::Retention,
+];
+
+impl SubList for SystemStatus {
+    type Of = mesh::MeshInstance;
+    type Item = SystemDetailOutput;
+    const READ_ROLE: &'static str = "any";
+
+    fn list(
+        key: SystemKey,
+        page: PageParams,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, anyhow::Result<Page<SystemDetailOutput>>> {
+        Box::pin(async move {
+            let mut facets = Vec::with_capacity(FACETS.len());
+            for view in FACETS {
+                let args = SystemDetailArgs {
+                    view,
+                    id: Some(key.id.clone()),
+                };
+                facets.push(system_detail(args, ctx).await?);
+            }
+            Ok(Page::from_slice(facets, &page))
+        })
+    }
+}
+
+async fn remote_facet(
+    id: &str,
+    view: SystemDetailView,
+    ctx: &contract::ToolCtx,
+) -> anyhow::Result<SystemDetailOutput> {
+    let args = SubListArgs {
+        key: SystemKey { id: id.parse()? },
+        cursor: None,
+        limit: None,
+    };
+    let page = dispatch::cli::exec_remote::<SubListTool<SystemStatus>>(id, args, ctx).await?;
+    let at = FACETS.iter().position(|f| *f == view).unwrap_or_default();
+    page.items
+        .into_iter()
+        .nth(at)
+        .ok_or_else(|| anyhow::anyhow!("{id} reported no {view:?} facet"))
+}
+
+pub(crate) async fn system_detail(
     args: SystemDetailArgs,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<SystemDetailOutput> {
@@ -249,14 +291,13 @@ async fn system_detail(
         let cached = REMOTE_DETAIL
             .read(&key, move || {
                 let (id, ctx) = (id.clone(), ctx.clone());
-                let remote = SystemDetailArgs { view, id: None };
-                async move { dispatch::cli::exec_remote::<SystemDetail>(&id, remote, &ctx).await }
+                async move { remote_facet(&id, view, &ctx).await }
             })
             .await;
         let mut out = cached
             .value
             .as_deref()
-            .ok_or_else(|| cached.missing("system.detail"))?
+            .ok_or_else(|| cached.missing("systems.status.list"))?
             .clone();
         if let SystemDetailOutput::Summary(report) = &mut out {
             report.is_local = false;
@@ -281,200 +322,6 @@ async fn system_detail(
     }
 }
 
-#[derive::orca_struct(
-    args,
-    no_clone,
-    description = "Which system(s) to report on.\n\nThe system is the RESOURCE, never a host selector: `--id` names the thing being asked about, and orca resolves that id to a route internally. There is no way — and no need — for a caller to say *where* to run the probe (#647)."
-)]
-#[orca(default)]
-pub struct SystemHealthArgs {
-    #[arg(long)]
-    #[orca(
-        description = "Report on ONE system, by its id (the stable `machineId` UUID). Omit to report on EVERY system in the mesh."
-    )]
-    pub id: Option<SystemId>,
-}
-
-#[derive::orca_struct(
-    omit_empty,
-    description = "One system's row in a mesh-wide health report."
-)]
-pub struct MeshHealthRow {
-    #[orca(description = "Display hostname of the system.")]
-    pub host: String,
-    #[orca(
-        description = "The system's id (the local row carries this host's machine id). Empty only on the row reporting a roster read failure, which names no system."
-    )]
-    pub id: String,
-    #[orca(description = "The system's own health report. `None` when it could not be reached.")]
-    pub health: Option<HealthReport>,
-    #[orca(
-        description = "Why this system could not be reported on. The sweep continues past it, so one unreachable system never hides the health of the rest."
-    )]
-    pub error: Option<String>,
-    #[orca(default, description = "The fixes for `error`, when orca knows them.")]
-    pub remedies: Vec<contract::Remedy>,
-}
-
-#[derive::orca_struct(
-    description = "Health of every system in the mesh — what a bare `orca system health` answers."
-)]
-pub struct MeshHealthReport {
-    pub systems: Vec<MeshHealthRow>,
-}
-
-#[derive::orca_struct(
-    verbatim,
-    description = "Untagged so ONE system's health still serializes as a bare [`HealthReport`], preserving every existing decoder of this verb.\n\n`Mesh` is ordered FIRST: its `systems` field is required, so a single-system payload can never decode as `Mesh`, whereas the reverse is not guaranteed."
-)]
-#[orca(untagged)]
-pub enum SystemHealthResult {
-    Mesh(Box<MeshHealthReport>),
-    One(Box<HealthReport>),
-}
-
-#[orca_tool(
-    id = "f3b1f54e-3c56-7da4-9383-74d94f75f659",
-    domain = "system",
-    verb = "health",
-    description = "Host liveness/reachability probe. Reports whether the orca daemon is up on this host plus its identity (machine_id), display name, version, and daemon runtime snapshot — the reframed, first-class replacement for the retired user-facing ping verb. Cheap: local daemon state only for one system. `orca system health` reports on EVERY system in the mesh; `--id <id>` reports on one. The caller names the system it is asking ABOUT — it never selects a host to run on, and orca resolves the id to a route internally (#647)."
-)]
-async fn system_health(
-    args: SystemHealthArgs,
-    ctx: &contract::ToolCtx,
-) -> anyhow::Result<SystemHealthResult> {
-    let local = collect_health(ctx)?;
-    match args.id {
-        Some(id) if is_self(&id, &local) => Ok(SystemHealthResult::One(Box::new(local))),
-        Some(id) => {
-            let report = probe_system(&id, &id, ctx).await;
-            match (report.health, report.error) {
-                (Some(h), _) => Ok(SystemHealthResult::One(Box::new(h))),
-                (None, Some(e)) => anyhow::bail!("{e}"),
-                (None, None) => anyhow::bail!("no health reported for system `{id}`"),
-            }
-        }
-        None => {
-            let (targets, roster_error) = match mesh::fleet_targets::fleet_targets() {
-                Ok(t) => (t, None),
-                Err(e) => (Vec::new(), Some(format!("enumerate mesh systems: {e:#}"))),
-            };
-            let probes = targets.iter().filter(|t| !t.is_local).map(|t| async move {
-                match t.peer_id.parse::<utils::id::Id>() {
-                    Ok(id) => probe_system(&id.into(), &t.host, ctx).await,
-                    Err(_) => unaddressable_row(&t.host, &t.peer_id),
-                }
-            });
-            let mut systems = vec![MeshHealthRow {
-                host: local.display_name.clone(),
-                id: local.machine_id.clone(),
-                health: Some(local),
-                error: None,
-                remedies: Vec::new(),
-            }];
-            systems.extend(futures::future::join_all(probes).await);
-            if let Some(error) = roster_error {
-                systems.push(MeshHealthRow {
-                    host: String::new(),
-                    id: String::new(),
-                    health: None,
-                    error: Some(error),
-                    remedies: Vec::new(),
-                });
-            }
-            Ok(SystemHealthResult::Mesh(Box::new(MeshHealthReport {
-                systems,
-            })))
-        }
-    }
-}
-
-fn unaddressable_row(host: &str, id: &str) -> MeshHealthRow {
-    let error = format!(
-        "not probed: roster row `{id}` is not a UUIDv7, so it cannot be addressed by id; \
-         re-join `{host}` on a UUID identity (docs/fleet-wipe-rejoin-runbook.md)"
-    );
-    let remedy = contract::Remedy::new("system.unaddressable", format!("{host} has no system id"))
-        .cause(error.clone())
-        .action(
-            contract::ManualSteps::new("a system without a UUID identity can only be re-joined")
-                .step(
-                    format!("Re-join {host} on a UUID identity"),
-                    "Follow docs/fleet-wipe-rejoin-runbook.md on that system.",
-                )
-                .file("docs/fleet-wipe-rejoin-runbook.md")
-                .verify("orca system health"),
-        );
-    MeshHealthRow {
-        host: host.to_owned(),
-        id: id.to_owned(),
-        health: None,
-        error: Some(error),
-        remedies: vec![remedy],
-    }
-}
-
-const PEER_AUTOMATIC_REMEDIES: &[(&str, Option<&str>)] = &[
-    ("system.disk_usage", None),
-    (system_storage::disk_guard::CLEANUP_TOOL, None),
-    (system_storage::log_guard::REPAIR_TOOL, None),
-    ("system.mesh.delete", Some("forget")),
-];
-
-fn peer_may_run(tool: &str, action: Option<&str>) -> bool {
-    PEER_AUTOMATIC_REMEDIES
-        .iter()
-        .any(|(allowed, only)| *allowed == tool && only.is_none_or(|only| action == Some(only)))
-}
-
-fn peer_health(mut report: HealthReport, id: &SystemId) -> HealthReport {
-    for remedy in &mut report.remedies {
-        remedy.actions.retain_mut(|action| match action {
-            contract::Remediation::Automatic { tool, args } => {
-                let allowed = peer_may_run(tool, args.0.get("action").and_then(|a| a.as_str()));
-                if allowed && let Some(obj) = args.0.as_object_mut() {
-                    obj.insert(
-                        dispatch::SYSTEM_ID_KEY.to_owned(),
-                        serde_json::Value::String(id.to_string()),
-                    );
-                }
-                allowed && args.0.is_object()
-            }
-            contract::Remediation::Manual(_) => true,
-        });
-    }
-    report
-}
-
-fn unreachable_row(id: &SystemId, host: &str, error: String) -> MeshHealthRow {
-    let remedy = if db::reachability::is_asleep(id.as_str()) {
-        contract::Remedy::new("system.asleep", format!("{host} is asleep"))
-            .cause(error.clone())
-            .action(contract::Remediation::Automatic {
-                tool: "system.power.wake".into(),
-                args: serde_json::json!({ "id": id.as_str() }).into(),
-            })
-    } else {
-        contract::Remedy::new("system.unreachable", format!("{host} is not answering"))
-            .cause(error.clone())
-            .action(
-                contract::ManualSteps::new("orca cannot reach the system to repair it")
-                    .step(
-                        format!("Bring {host} back online"),
-                        "Power it on or restore its network; orca reconnects on the next heartbeat.",
-                    )
-                    .verify(format!("orca system health --id {id}")),
-            )
-    };
-    MeshHealthRow {
-        host: host.to_owned(),
-        id: id.to_string(),
-        health: None,
-        error: Some(error),
-        remedies: vec![remedy],
-    }
-}
-
 fn is_self(id: &str, local: &HealthReport) -> bool {
     id.eq_ignore_ascii_case(&local.machine_id)
 }
@@ -488,79 +335,6 @@ fn names_this_system(id: &str, ctx: &contract::ToolCtx) -> anyhow::Result<bool> 
 
 pub(crate) fn addresses_this_system(id: &str, ctx: &contract::ToolCtx) -> anyhow::Result<bool> {
     Ok(is_self(id, &collect_health(ctx)?))
-}
-
-fn current_peer_addresses(peer_id: &str) -> Vec<String> {
-    let Ok(conn) = db::open_default() else {
-        return Vec::new();
-    };
-    let Ok(peers) = db::mesh::list_peers(&conn) else {
-        return Vec::new();
-    };
-    let legacy = peers
-        .iter()
-        .find(|p| p.peer_id == peer_id)
-        .map(|p| p.peer_addr.clone())
-        .unwrap_or_default();
-    mesh::dialer::dial_targets_for_peer(&conn, peer_id, &legacy).unwrap_or_default()
-}
-
-fn cached_row_for(id: &SystemId, host: &str) -> Option<MeshHealthRow> {
-    let peer_id = id.to_string();
-    let addresses = current_peer_addresses(&peer_id);
-    let down = mesh::route_health::known_down(&peer_id, &addresses)?;
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
-    let down_secs = now_ms.saturating_sub(down.down_since_ms) / 1000;
-    Some(unreachable_row(
-        id,
-        host,
-        format!(
-            "not probed: known unreachable for {down_secs}s as of the last heartbeat \
-             (route_health cache, {} consecutive failures); live dial skipped",
-            down.consecutive_failures
-        ),
-    ))
-}
-
-async fn probe_system(id: &SystemId, host: &str, ctx: &contract::ToolCtx) -> MeshHealthRow {
-    if let Some(row) = cached_row_for(id, host) {
-        return row;
-    }
-    let key = contract::swr::caller_scoped_key(id, ctx, "");
-    let (target, shared) = (id.clone(), ctx.for_shared_fetch());
-    let cached = REMOTE_HEALTH
-        .read(&key, move || {
-            let (target, shared) = (target.clone(), shared.clone());
-            let args = SystemHealthArgs {
-                id: Some(target.clone()),
-            };
-            async move { dispatch::cli::exec_remote::<SystemHealth>(&target, args, &shared).await }
-        })
-        .await;
-    let answer = cached
-        .value
-        .as_deref()
-        .cloned()
-        .ok_or_else(|| cached.missing("system.health"));
-    match answer {
-        Ok(SystemHealthResult::One(h)) => MeshHealthRow {
-            host: host.to_owned(),
-            id: id.to_string(),
-            health: Some(peer_health(*h, id)),
-            error: None,
-            remedies: Vec::new(),
-        },
-        Ok(SystemHealthResult::Mesh(_)) => MeshHealthRow {
-            host: host.to_owned(),
-            id: id.to_string(),
-            health: None,
-            error: Some("system answered with a mesh-wide report to a single-system probe".into()),
-            remedies: Vec::new(),
-        },
-        Err(e) => unreachable_row(id, host, format!("{e:#}")),
-    }
 }
 
 fn collect_health(ctx: &contract::ToolCtx) -> anyhow::Result<HealthReport> {
@@ -626,7 +400,7 @@ fn scanned_id_remedies() -> Vec<contract::Remedy> {
             .cause("reading the mesh tables failed; this system's log names the error")
             .action(system::remediation::database_check(
                 "the mesh tables could not be read",
-                "`orca system health` reports no id-scan problem",
+                "`orca system detail` reports no id-scan problem",
             )),
         ],
     }
@@ -780,7 +554,7 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
     let channel = Some(
         read_channel_marker()
             .unwrap_or(update_state::Channel::Stable)
-            .as_marker()
+            .as_str()
             .to_owned(),
     );
     let pinned_to: Option<String> = None;
@@ -804,11 +578,9 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
 
     Ok(SystemStatusReport {
         binary: report.binary,
-        claude_md: report.claude_md,
         vault: report.vault,
-        agents: report.agents,
         pki: report.pki,
-        mcp: report.mcp,
+        agent_hosts: report.agent_hosts,
         version: utils::build_info::version().into(),
         target: system::update::build_target().into(),
         frontend,
@@ -831,11 +603,12 @@ fn system_summary(ctx: &contract::ToolCtx) -> anyhow::Result<SystemStatusReport>
 }
 
 fn active_user_alerts() -> u32 {
-    let filter = notifications::dismissable::ListFilter {
+    let filter = notifications::dismissable::AlertFilter {
         state: Some(notifications::dismissable::State::Active),
         audience: Some(notifications::dismissable::Audience::User),
+        ..notifications::dismissable::AlertFilter::default()
     };
-    notifications::dismissable::list(filter)
+    notifications::dismissable::list(&filter)
         .map_or(0, |rows| u32::try_from(rows.len()).unwrap_or(u32::MAX))
 }
 
@@ -855,117 +628,6 @@ async fn local_health() -> Option<system::host::ReportedHealth> {
 
 inventory::submit! {
     system::host::LocalHealthSource(|| Box::pin(local_health()))
-}
-
-#[derive::snake_aliases]
-#[derive::orca_struct(
-    description = "One registered web-route path and who serves it. Surfaces contested paths so the user can see e.g. \"path `/` is served by peacock, contested by otherui\"."
-)]
-pub struct WebRouteStatus {
-    #[orca(description = "The exact route path.")]
-    pub path: String,
-    #[orca(description = "Provider currently serving it (the active owner).")]
-    pub active_owner: String,
-    #[orca(
-        description = "Other providers that also claimed this exact path, set aside non-fatally until the user chooses. Empty when the path is uncontested."
-    )]
-    pub contenders: Vec<String>,
-}
-
-#[derive::orca_struct(
-    verbatim,
-    description = "Result of the `web` tool: the full route table plus, when a selection was made, which path/owner was applied."
-)]
-pub struct WebRouteReport {
-    #[orca(description = "Every registered exact path and its active owner + contenders.")]
-    pub routes: Vec<WebRouteStatus>,
-    #[orca(description = "Set when this call assigned an owner (`path` was provided).")]
-    pub selected: Option<WebRouteStatus>,
-    #[orca(description = "Human-readable notes (e.g. why a selection was refused).")]
-    pub notes: Vec<String>,
-}
-
-#[derive::orca_struct(args, verbatim, no_clone, no_default)]
-pub struct WebRouteArgs {
-    #[arg(long)]
-    #[orca(
-        description = "Exact route path to assign an owner for (e.g. `/`). Omit to read-only probe the route table."
-    )]
-    #[arg(
-        help = "Exact route path to assign an owner for (e.g. `/`). Omit to read-only probe the route table."
-    )]
-    pub path: Option<String>,
-    #[arg(long)]
-    #[orca(description = "Provider name to make the active owner of `--path`. Requires `--path`.")]
-    #[arg(help = "Provider name to make the active owner of `--path`. Requires `--path`.")]
-    pub owner: Option<String>,
-}
-
-#[orca_tool(
-    id = "6935e8b4-831b-7ffc-9ffa-17761cbd0917",
-    domain = "web",
-    verb = "update",
-    refresh_runtime = true,
-    description = "The single web-route ownership tool. Mutates only when `--path` and `--owner` are both given: it makes that provider the active owner of that exact path and persists the choice; a bad selection is refused non-fatally (the incumbent keeps serving). Omit both args and it is a pure read, reporting every registered path, its active owner, and any contenders. Mirrors how a contested `/` is resolved: the user picks a different UI plugin here."
-)]
-fn web_update(args: WebRouteArgs, _ctx: &contract::ToolCtx) -> anyhow::Result<WebRouteReport> {
-    let mut notes: Vec<String> = Vec::new();
-    let mut selected: Option<WebRouteStatus> = None;
-
-    let WebRouteArgs { path, owner } = args;
-    if let Some(path) = path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        let Some(owner) = owner.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
-            notes.push("--owner is required alongside --path".into());
-            return Ok(WebRouteReport {
-                routes: web_route_table(),
-                selected: None,
-                notes,
-            });
-        };
-        match contract::web::set_owner(path, owner) {
-            Ok(()) => {
-                let conn = db::open_default()?;
-                db::settings::set(
-                    &conn,
-                    &format!("{}{path}", contract::web::WEB_OWNER_SETTING_PREFIX),
-                    owner,
-                )?;
-                selected = web_route_table().into_iter().find(|r| r.path == path);
-                notes.push(format!("path '{path}' now served by '{owner}' (persisted)"));
-            }
-            Err(e) => notes.push(format!("selection refused: {e}")),
-        }
-    }
-
-    Ok(WebRouteReport {
-        routes: web_route_table(),
-        selected,
-        notes,
-    })
-}
-
-fn web_route_table() -> Vec<WebRouteStatus> {
-    let conflicts = contract::web::conflicts();
-    let mut table: Vec<WebRouteStatus> = contract::web::providers()
-        .into_iter()
-        .map(|p| {
-            let path = p.route().prefix.clone();
-            let contenders = conflicts
-                .iter()
-                .find(|c| c.path == path)
-                .map(|c| c.contenders.clone())
-                .unwrap_or_default();
-            WebRouteStatus {
-                active_owner: contract::web::active_owner(&path)
-                    .unwrap_or_else(|| p.name().to_owned()),
-                path,
-                contenders,
-            }
-        })
-        .collect();
-    table.sort_by(|a, b| a.path.cmp(&b.path));
-    table.dedup_by(|a, b| a.path == b.path);
-    table
 }
 
 fn collect_storage(db_path: &std::path::Path, home: Option<&std::path::Path>) -> StorageReport {
@@ -1043,51 +705,6 @@ mod tests {
         }))
     }
 
-    #[test]
-    fn cached_row_for_is_none_when_the_peer_is_not_known_down() {
-        let id: SystemId = "00000000-0000-7000-8000-00000000c0de".parse().unwrap();
-        assert!(cached_row_for(&id, "nowhere").is_none());
-    }
-
-    #[test]
-    fn cached_row_for_reports_a_cached_skip_without_a_live_dial() {
-        let id: SystemId = "00000000-0000-7000-8000-00000000dead".parse().unwrap();
-        mesh::route_health::record_failure(&id.to_string(), "10.0.0.1");
-        let row = cached_row_for(&id, "dead-host").expect("expected a cached-skip row");
-        assert_eq!(row.host, "dead-host");
-        assert!(row.health.is_none());
-        let err = row.error.expect("expected a cached-skip error message");
-        assert!(err.contains("not probed"));
-        assert!(err.contains("route_health cache"));
-    }
-
-    #[tokio::test]
-    async fn the_local_health_row_carries_the_machine_id() {
-        let ctx = empty_ctx();
-        let id = "0b8c7f2e-1111-7222-8333-444455556666";
-        std::fs::write(ctx.config.app_dir.join("machine_id"), id).unwrap();
-        let SystemHealthResult::Mesh(m) = db::with_db_path(
-            ctx.config.db_path.clone(),
-            system_health(SystemHealthArgs::default(), &ctx),
-        )
-        .await
-        .unwrap() else {
-            panic!("a bare sweep reports the mesh");
-        };
-        assert!(!m.systems[0].id.is_empty());
-        assert_eq!(m.systems[0].id, id);
-    }
-
-    #[test]
-    fn an_unaddressable_row_names_its_repair() {
-        let row = unaddressable_row("kolvo", "peer.c56ccc7c2039");
-        assert!(row.health.is_none());
-        let err = row.error.expect("an error");
-        assert!(err.contains("`peer.c56ccc7c2039` is not a UUID"), "{err}");
-        assert!(err.contains("re-join `kolvo`"), "{err}");
-        assert_eq!(row.remedies[0].id, "system.unaddressable");
-    }
-
     fn id_row(table: &'static str, id: &str, departed_at: Option<i64>) -> db::mesh::LegacyIdRow {
         db::mesh::LegacyIdRow {
             table,
@@ -1162,27 +779,6 @@ mod tests {
     }
 
     #[test]
-    fn a_peer_report_drops_every_mesh_delete_but_forget() {
-        let id: SystemId = "00000000-0000-7000-8000-0000000051ef".parse().unwrap();
-        let kick = contract::Remedy::new("x", "x").action(contract::Remediation::Automatic {
-            tool: "system.mesh.delete".into(),
-            args: serde_json::json!({ "action": "kick", "id": "f47ac10b-58cc-4372-a567-0e02b2c3d479" }).into(),
-        });
-        let report = HealthReport {
-            healthy: true,
-            version: String::new(),
-            display_name: "peer".into(),
-            machine_id: id.to_string(),
-            daemon: DaemonRuntimeStatus::default(),
-            checked_at_ms: 0,
-            disk: None,
-            latency: None,
-            remedies: vec![kick],
-        };
-        assert!(peer_health(report, &id).remedies[0].actions.is_empty());
-    }
-
-    #[test]
     fn nil_and_max_ids_are_named_as_placeholders() {
         let remedies = id_remedies(&[
             id_row("mesh_peers", "00000000-0000-0000-0000-000000000000", None),
@@ -1193,85 +789,6 @@ mod tests {
             assert_eq!(remedy.id, "mesh.placeholder_id");
             assert!(forget_arg(remedy, "storedId").is_some());
         }
-    }
-
-    #[test]
-    fn a_peer_report_keeps_the_forget_and_targets_that_peer() {
-        let id: SystemId = "00000000-0000-7000-8000-0000000051ee".parse().unwrap();
-        let report = HealthReport {
-            healthy: true,
-            version: String::new(),
-            display_name: "peer".into(),
-            machine_id: id.to_string(),
-            daemon: DaemonRuntimeStatus::default(),
-            checked_at_ms: 0,
-            disk: None,
-            latency: None,
-            remedies: id_remedies(&[id_row(
-                "mesh_peers",
-                "f47ac10b-58cc-4372-a567-0e02b2c3d479",
-                None,
-            )]),
-        };
-        let report = peer_health(report, &id);
-        assert_eq!(
-            forget_arg(&report.remedies[0], dispatch::SYSTEM_ID_KEY).as_deref(),
-            Some(id.as_str())
-        );
-    }
-
-    #[test]
-    fn an_unreachable_row_offers_a_wake_only_when_the_system_is_asleep() {
-        let id: SystemId = "00000000-0000-7000-8000-0000000051ee".parse().unwrap();
-        let awake = unreachable_row(&id, "nap", "timed out".into());
-        assert_eq!(awake.remedies[0].id, "system.unreachable");
-        assert_eq!(awake.remedies[0].cause.as_deref(), Some("timed out"));
-        db::reachability::mark_asleep(id.as_str(), std::time::Instant::now());
-        let asleep = unreachable_row(&id, "nap", "asleep".into());
-        db::reachability::remove(id.as_str());
-        assert_eq!(asleep.remedies[0].id, "system.asleep");
-        assert!(matches!(
-            &asleep.remedies[0].actions[0],
-            contract::Remediation::Automatic { tool, args }
-                if tool == "system.power.wake" && args.0["id"] == id.as_str()
-        ));
-    }
-
-    #[test]
-    fn a_peer_report_keeps_only_allowlisted_automatic_remedies_aimed_at_that_peer() {
-        let id: SystemId = "00000000-0000-7000-8000-0000000beef1".parse().unwrap();
-        let mut report = HealthReport {
-            healthy: true,
-            version: String::new(),
-            display_name: "peer".into(),
-            machine_id: id.to_string(),
-            daemon: DaemonRuntimeStatus::default(),
-            checked_at_ms: 0,
-            disk: None,
-            latency: None,
-            remedies: Vec::new(),
-        };
-        report.remedies.push(
-            contract::Remedy::new("disk.low", "full")
-                .action(contract::Remediation::Automatic {
-                    tool: "system.disk_usage".into(),
-                    args: serde_json::json!({ "path": "/" }).into(),
-                })
-                .action(contract::Remediation::Automatic {
-                    tool: "secrets.reveals.create".into(),
-                    args: serde_json::json!({ "id": "x", "reason": "probe" }).into(),
-                })
-                .action(contract::ManualSteps::new("why").step("Free space", "detail")),
-        );
-        let report = peer_health(report, &id);
-        let actions = &report.remedies[0].actions;
-        assert_eq!(actions.len(), 2);
-        assert!(matches!(
-            &actions[0],
-            contract::Remediation::Automatic { tool, args }
-                if tool == "system.disk_usage" && args.0["systemId"] == id.as_str()
-        ));
-        assert!(matches!(&actions[1], contract::Remediation::Manual(_)));
     }
 
     #[tokio::test]
@@ -1340,75 +857,6 @@ mod tests {
             .expect("a warmed summary answers");
         assert!(report.stale);
         assert!(report.age_ms.is_some());
-    }
-
-    fn local_row(out: SystemHealthResult) -> HealthReport {
-        match out {
-            SystemHealthResult::Mesh(m) => m
-                .systems
-                .into_iter()
-                .next()
-                .expect("the local system is always reported")
-                .health
-                .expect("the local system's health is always present"),
-            SystemHealthResult::One(h) => *h,
-        }
-    }
-
-    #[tokio::test]
-    async fn system_health_is_lean() {
-        for (pid, running) in [
-            (None, false),
-            (Some(std::process::id()), true),
-            (Some(99_999_999), false),
-        ] {
-            let ctx = empty_ctx();
-            if let Some(pid) = pid {
-                utils::state::write_to(
-                    &utils::state::state_path_in(&ctx.config.app_dir),
-                    &utils::state::DaemonState {
-                        daemon_pid: pid,
-                        active_pid: pid,
-                        port: 12002,
-                        mode: utils::state::DaemonMode::Daemon,
-                        binary: "/usr/local/bin/orca".to_owned(),
-                        version: "0.0.0-test".to_owned(),
-                        started_at: utils::time::Timestamp::now(),
-                    },
-                )
-                .expect("write daemon state");
-            }
-            let out = db::with_db_path(
-                ctx.config.db_path.clone(),
-                system_health(SystemHealthArgs::default(), &ctx),
-            )
-            .await;
-            assert!(out.is_ok(), "system_health failed: {:?}", out.err());
-            let h = local_row(out.unwrap());
-            assert!(!h.version.is_empty());
-            assert!(h.checked_at_ms > 0);
-            assert_eq!(h.daemon.running, running, "pid {pid:?}");
-            assert_eq!(h.healthy, running, "pid {pid:?}");
-            assert_eq!(h.daemon.pid, pid);
-        }
-    }
-
-    #[tokio::test]
-    async fn system_health_populates_disk() {
-        let ctx = empty_ctx();
-        let h = local_row(
-            db::with_db_path(
-                ctx.config.db_path.clone(),
-                system_health(SystemHealthArgs::default(), &ctx),
-            )
-            .await
-            .unwrap(),
-        );
-        if let Some(disk) = h.disk {
-            assert!(disk.total_gb > 0, "total_gb should be positive");
-            assert!(disk.used_pct <= 100, "used_pct out of range");
-            assert!(!disk.path.is_empty());
-        }
     }
 
     #[test]
@@ -1494,24 +942,10 @@ mod tests {
             db_path: String::new(),
             logs_dir_bytes: 0,
             logs_dir_path: String::new(),
-            last_retention_sweep_at: Some(1_700_000_000),
+            last_retention_sweep_at: Some(utils::time::Timestamp::at_unix_seconds(1_700_000_000)),
         };
         let json = serde_json::to_value(&r).unwrap();
-        assert_eq!(json["last_retention_sweep_at"], 1_700_000_000_i64);
-    }
-
-    #[test]
-    fn web_route_status_round_trips() {
-        let s = WebRouteStatus {
-            path: "/".into(),
-            active_owner: "peacock".into(),
-            contenders: vec!["otherui".into()],
-        };
-        let json = serde_json::to_string(&s).unwrap();
-        let back: WebRouteStatus = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.path, "/");
-        assert_eq!(back.active_owner, "peacock");
-        assert_eq!(back.contenders, vec!["otherui".to_owned()]);
+        assert_eq!(json["last_retention_sweep_at"], "2023-11-14T22:13:20Z");
     }
 
     #[test]
@@ -1576,42 +1010,5 @@ mod tests {
         let back: SystemDetailView =
             serde_json::from_value(serde_json::json!("retention")).unwrap();
         assert_eq!(back, SystemDetailView::Retention);
-    }
-
-    #[tokio::test]
-    async fn system_detail_capabilities_view() {}
-
-    #[tokio::test]
-    async fn system_detail_retention_view() {}
-
-    #[tokio::test]
-    async fn web_update_read_only_probe() {}
-
-    #[tokio::test]
-    async fn web_update_path_without_owner_notes_requirement() {}
-
-    #[test]
-    fn web_route_table_is_sorted_and_deduped() {}
-
-    #[test]
-    fn health_report_round_trips() {}
-
-    #[test]
-    fn web_route_report_round_trips() {
-        let r = WebRouteReport {
-            routes: vec![WebRouteStatus {
-                path: "/app".into(),
-                active_owner: "peacock".into(),
-                contenders: vec![],
-            }],
-            selected: None,
-            notes: vec!["a note".into()],
-        };
-        let json = serde_json::to_string(&r).unwrap();
-        let back: WebRouteReport = serde_json::from_str(&json).unwrap();
-        assert_eq!(back.routes.len(), 1);
-        assert_eq!(back.routes[0].path, "/app");
-        assert!(back.selected.is_none());
-        assert_eq!(back.notes, vec!["a note".to_owned()]);
     }
 }

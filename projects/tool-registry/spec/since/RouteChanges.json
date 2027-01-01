@@ -1,0 +1,7 @@
+{
+  "RouteChanges.fqdn": "0.2.25",
+  "RouteChanges.lan": "0.2.25",
+  "RouteChanges.proxy": "0.2.25",
+  "RouteChanges.public": "0.2.25",
+  "RouteChanges.tailnet": "0.2.25"
+}

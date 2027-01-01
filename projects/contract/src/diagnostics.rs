@@ -7,7 +7,7 @@ use anyhow::Result;
 
 use crate::BoxFuture;
 
-#[derive::orca_struct(
+#[orca_macros::object(
     copy,
     eq,
     rename_all = "lowercase",
@@ -25,7 +25,7 @@ pub enum Severity {
     Crit,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "A repair fulfilled by invoking a managed-unit action on another capability — possibly a *different* provider than the one that diagnosed the finding — rather than the diagnosing provider's own `repair(id)`.\n\nThis is how a service provider proposes a fix that only its *runtime* can apply: e.g. the Plex plugin detects its transcode scratch is undersized and suggests growing the RAM of the LXC/VM that runs it, targeting that unit's [`crate::unit::ACTION_SET_RESOURCES`] action. The service provider only *proposes*; it never dispatches the runtime change itself. The surface layer gates on [`RepairSpec::automatic`] / [`RepairSpec::privileged`] and, on approval, dispatches this managed-unit action instead of calling `repair`. Keeps \"orca defines what, plugins define how\": the proposer names a typed capability call; core routes it to whichever provider owns the unit."
 )]
@@ -45,7 +45,7 @@ pub struct DelegatedRepair {
     pub payload: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "How to remediate a [`Finding`]. The `id` is passed back to `repair` to run it."
 )]
@@ -69,7 +69,7 @@ pub struct RepairSpec {
     pub delegate: Option<DelegatedRepair>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "One diagnosed condition. Providers return a `Vec<Finding>` from `diagnose`."
 )]
@@ -91,7 +91,7 @@ pub struct Finding {
     pub repair: Option<RepairSpec>,
 }
 
-#[derive::orca_struct(verbatim, description = "Result of running a repair.")]
+#[orca_macros::object(verbatim, description = "Result of running a repair.")]
 pub struct RepairOutcome {
     #[orca(description = "The `RepairSpec.id` that was run.")]
     pub id: String,
@@ -103,7 +103,7 @@ pub struct RepairOutcome {
     pub message: String,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     default,
     verbatim,
     description = "Filter for a `diagnose` fan-out. Empty = diagnose everything."
@@ -116,7 +116,7 @@ pub struct DiagnoseArgs {
     pub provider: Option<String>,
 }
 
-#[derive::orca_struct(
+#[orca_macros::object(
     verbatim,
     description = "Arguments to run one repair, routed to the provider that owns `repair_id`."
 )]
@@ -132,14 +132,96 @@ pub struct RepairArgs {
     pub confirm: bool,
 }
 
-#[derive::orca_seam(domain = "diagnostics", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    description = "Audits a domain for problems and runs the repairs it offers; open findings become alerts.",
+    feeds = "alerts",
+    domain = "diagnostics",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait DiagnosticsProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn diagnose(&self, args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>>;
 
     fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>>;
+}
+
+pub type AuditRun = fn() -> BoxFuture<'static, Result<Vec<Finding>>>;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Audit {
+    pub name: &'static str,
+    pub run: AuditRun,
+}
+
+impl DiagnosticsProvider for Audit {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn diagnose(&self, _args: DiagnoseArgs) -> BoxFuture<'_, Result<Vec<Finding>>> {
+        (self.run)()
+    }
+
+    fn repair(&self, args: RepairArgs) -> BoxFuture<'_, Result<RepairOutcome>> {
+        let name = self.name.to_owned();
+        Box::pin(async move {
+            Ok(RepairOutcome {
+                id: args.repair_id,
+                provider: name,
+                ok: false,
+                message: "this audit has no repair of its own; follow the finding's detail"
+                    .to_owned(),
+            })
+        })
+    }
+}
+
+static SYSTEM_CTX: std::sync::OnceLock<fn() -> Result<crate::ToolCtx>> = std::sync::OnceLock::new();
+
+pub fn set_system_ctx(make: fn() -> Result<crate::ToolCtx>) {
+    if SYSTEM_CTX.set(make).is_err() {
+        tracing::warn!("the audit system context is already set");
+    }
+}
+
+pub fn system_ctx() -> Result<crate::ToolCtx> {
+    SYSTEM_CTX
+        .get()
+        .ok_or_else(|| anyhow::anyhow!("audits run inside the daemon, which sets their context"))
+        .and_then(|make| make())
+}
+
+pub mod audits {
+    pub const STORAGE_REPLICATION: &str = "storage-replication";
+    pub const BACKUP_SAFETY: &str = "backup-safety";
+    pub const CONTAINER_PUBLISH: &str = "container-publish";
+    pub const DISK_LOGS: &str = "disk-logs";
+    pub const MEDIA_SERIES: &str = "media-series";
+    pub const MEDIA_PARITY: &str = "media-parity";
+}
+
+pub fn register_audit(name: &'static str, run: AuditRun) {
+    register_provider(Arc::new(Audit { name, run }));
+}
+
+#[must_use]
+pub fn finding(
+    provider: &str,
+    id: impl Into<String>,
+    severity: Severity,
+    title: impl Into<String>,
+    detail: impl Into<String>,
+) -> Finding {
+    Finding {
+        id: id.into(),
+        provider: provider.to_owned(),
+        severity,
+        title: title.into(),
+        detail: detail.into(),
+        repair: None,
+    }
 }
 
 static GLOBAL: LazyLock<RwLock<Vec<Arc<dyn DiagnosticsProvider>>>> =
@@ -276,14 +358,14 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        DiagnosticsProviderOp::DIAGNOSE => {
+        DiagnosticsProviderSeam::DIAGNOSE => {
             let out = provider
                 .diagnose(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        DiagnosticsProviderOp::REPAIR => {
+        DiagnosticsProviderSeam::REPAIR => {
             let out = provider
                 .repair(decode_args(op, args)?)
                 .await

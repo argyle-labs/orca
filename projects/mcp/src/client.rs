@@ -107,15 +107,33 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout};
 use tokio::sync::Mutex;
 
-#[derive::orca_struct(deserialize_only, no_schema, verbatim, no_debug)]
+#[orca::object(deserialize_only, no_schema, verbatim, no_debug)]
 pub struct McpServerConfig {
     pub command: String,
     pub args: Vec<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub env: HashMap<String, String>,
     pub token: Option<String>,
-    #[serde(default)]
+    #[orca(default)]
     pub fallback_urls: Vec<String>,
+}
+
+fn host_server_config(
+    server: contract::agent_host::McpServer,
+) -> Option<(String, McpServerConfig)> {
+    let command = server
+        .command
+        .filter(|_| server.transport == contract::agent_host::McpTransport::Stdio)?;
+    Some((
+        server.name,
+        McpServerConfig {
+            command,
+            args: server.args,
+            env: server.env.into_iter().collect(),
+            token: None,
+            fallback_urls: vec![],
+        },
+    ))
 }
 
 impl std::fmt::Debug for McpServerConfig {
@@ -185,11 +203,11 @@ pub struct McpClient {
     pub tools: Vec<McpTool>,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct McpTool {
     pub name: String,
     pub description: String,
-    #[serde(rename = "inputSchema")]
+    #[orca(rename = "inputSchema")]
     pub input_schema: wire::json_schema::JsonSchemaNode,
 }
 
@@ -645,10 +663,10 @@ impl McpRegistry for DbRegistry {
                             env: mcp.env,
                             token_env: mcp.token_env,
                         };
-                        let creds = db::plugin_creds::list(&conn, &p.id)
-                            .unwrap_or_default()
-                            .into_iter()
-                            .map(|c| (c.key, c.value));
+                        let creds = utils::reactor::off_async_worker(|| {
+                            utils::reactor::block_on(contract::secret_resolver::scoped(&p.id))
+                        })
+                        .unwrap_or_default();
                         McpServerConfig::from_plugin_manifest(manifest, creds)
                     });
                 PluginMcp {
@@ -718,7 +736,8 @@ impl McpPool {
     }
 
     fn configs_from(&self, plugins: &[PluginMcp]) -> HashMap<String, McpServerConfig> {
-        let mut configs = Self::claude_configs_in(self.launch.home.as_deref().unwrap_or_default());
+        let mut configs =
+            Self::agent_host_configs_in(self.launch.home.as_deref().unwrap_or_default());
         if let Some(registry) = &self.registry {
             configs.extend(registry.servers());
         }
@@ -732,49 +751,16 @@ impl McpPool {
         configs
     }
 
-    fn claude_configs_in(home: &str) -> HashMap<String, McpServerConfig> {
-        let path = format!("{home}/.claude.json");
-        let Ok(raw) = std::fs::read_to_string(&path) else {
-            return HashMap::new();
+    fn agent_host_configs_in(home: &str) -> HashMap<String, McpServerConfig> {
+        let scope = contract::agent_host::AgentHostScope {
+            home: home.to_owned(),
+            memory_dir: String::new(),
         };
-        let Ok(json): Result<Value, _> = serde_json::from_str(&raw) else {
-            return HashMap::new();
-        };
-        let Some(servers) = json.get("mcpServers").and_then(Value::as_object) else {
-            return HashMap::new();
-        };
-        servers
+        contract::agent_host::hosts()
             .iter()
-            .filter_map(|(k, v)| {
-                let command = v.get("command")?.as_str()?.to_owned();
-                let args = v
-                    .get("args")
-                    .and_then(Value::as_array)
-                    .map(Vec::as_slice)
-                    .unwrap_or_default()
-                    .iter()
-                    .filter_map(|a| a.as_str().map(ToOwned::to_owned))
-                    .collect();
-                let env = v
-                    .get("env")
-                    .and_then(Value::as_object)
-                    .map(|m| {
-                        m.iter()
-                            .filter_map(|(ek, ev)| ev.as_str().map(|s| (ek.clone(), s.to_owned())))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                Some((
-                    k.clone(),
-                    McpServerConfig {
-                        command,
-                        args,
-                        env,
-                        token: None,
-                        fallback_urls: vec![],
-                    },
-                ))
-            })
+            .filter_map(|host| utils::reactor::block_on(host.mcp_servers(scope.clone())).ok())
+            .flatten()
+            .filter_map(host_server_config)
             .collect()
     }
 
@@ -1524,55 +1510,43 @@ for line in sys.stdin:
         dir
     }
 
-    fn configs_with_home(dir: &std::path::Path) -> HashMap<String, McpServerConfig> {
-        McpPool::claude_configs_in(&dir.to_string_lossy())
-    }
-
     #[test]
-    fn read_claude_configs_parses_servers_with_args_and_env() {
-        let dir = unique_tmpdir();
-        std::fs::write(
-            dir.join(".claude.json"),
-            r#"{"mcpServers":{"srv":{"command":"node","args":["s.js","--x"],
-                "env":{"K":"V","NUM":1}}}}"#,
-        )
+    fn an_agent_host_stdio_server_becomes_a_launch_config() {
+        let server = |transport, command: Option<&str>| contract::agent_host::McpServer {
+            name: "srv".into(),
+            transport,
+            command: command.map(str::to_owned),
+            args: vec!["s.js".into()],
+            url: None,
+            env: std::iter::once(("K".to_owned(), "V".to_owned())).collect(),
+            bearer_token: None,
+            replaces: Vec::new(),
+        };
+        let (name, srv) = host_server_config(server(
+            contract::agent_host::McpTransport::Stdio,
+            Some("node"),
+        ))
         .unwrap();
-        let configs = configs_with_home(&dir);
-        drop(std::fs::remove_dir_all(&dir));
-
-        let srv = configs.get("srv").expect("srv parsed");
+        assert_eq!(name, "srv");
         assert_eq!(srv.command, "node");
-        assert_eq!(srv.args, vec!["s.js", "--x"]);
+        assert_eq!(srv.args, vec!["s.js"]);
         assert_eq!(srv.env.get("K").map(String::as_str), Some("V"));
-        assert!(!srv.env.contains_key("NUM"), "non-string env dropped");
         assert!(srv.token.is_none());
-        assert!(srv.fallback_urls.is_empty());
+        assert!(
+            host_server_config(server(contract::agent_host::McpTransport::Http, Some("x")))
+                .is_none()
+        );
+        assert!(
+            host_server_config(server(contract::agent_host::McpTransport::Stdio, None)).is_none()
+        );
     }
 
     #[test]
-    fn read_claude_configs_missing_file_yields_empty() {
+    fn no_agent_host_contributes_no_servers() {
         let dir = unique_tmpdir();
-        let configs = configs_with_home(&dir);
+        let configs = McpPool::agent_host_configs_in(&dir.to_string_lossy());
         drop(std::fs::remove_dir_all(&dir));
-        assert!(configs.is_empty(), "absent config file → empty map");
-    }
-
-    #[test]
-    fn read_claude_configs_malformed_json_yields_empty() {
-        let dir = unique_tmpdir();
-        std::fs::write(dir.join(".claude.json"), "not json at all").unwrap();
-        let configs = configs_with_home(&dir);
-        drop(std::fs::remove_dir_all(&dir));
-        assert!(configs.is_empty(), "unparseable JSON → empty map");
-    }
-
-    #[test]
-    fn read_claude_configs_missing_mcpservers_key_yields_empty() {
-        let dir = unique_tmpdir();
-        std::fs::write(dir.join(".claude.json"), r#"{"other":1}"#).unwrap();
-        let configs = configs_with_home(&dir);
-        drop(std::fs::remove_dir_all(&dir));
-        assert!(configs.is_empty(), "no mcpServers key → empty map");
+        assert!(configs.is_empty());
     }
 
     #[cfg(unix)]
@@ -1609,16 +1583,8 @@ for line in sys.stdin:
     }
 
     #[test]
-    fn read_configs_merges_db_servers_over_claude_json() {
+    fn read_configs_reads_db_servers() {
         let home = unique_tmpdir();
-        std::fs::write(
-            home.join(".claude.json"),
-            r#"{"mcpServers":{
-                "shared":{"command":"claude-cmd","args":[]},
-                "claudeonly":{"command":"c-only","args":["--x"]}
-            }}"#,
-        )
-        .unwrap();
 
         let db_dir = unique_tmpdir();
         let db_path = db_dir.join("orca.db");
@@ -1661,10 +1627,6 @@ for line in sys.stdin:
         assert_eq!(
             configs.get("dbonly").map(|c| c.command.as_str()),
             Some("db-only")
-        );
-        assert_eq!(
-            configs.get("claudeonly").map(|c| c.command.as_str()),
-            Some("c-only")
         );
     }
 

@@ -6,20 +6,19 @@ use utils::sync::RwLockExt;
 use crate::BoxFuture;
 use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
-#[derive::orca_struct(copy, eq, rename_all = "lowercase")]
+#[orca_macros::object(copy, eq, rename_all = "lowercase")]
 pub enum TemplateLayer {
     Workload,
     Host,
-    #[serde(other)]
+    #[orca(other)]
     Unknown,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct TemplateKindDecl {
     pub kind: String,
     #[orca(default)]
     pub layers: Vec<TemplateLayer>,
-    #[orca(default)]
     pub params_schema: Option<JsonRpcValue>,
     #[orca(default)]
     pub unsupported_fields: Vec<String>,
@@ -27,15 +26,14 @@ pub struct TemplateKindDecl {
     pub runtimes: Vec<String>,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct TargetDescriptor {
     pub id: String,
     pub runtime: String,
-    #[orca(default)]
     pub host_id: Option<String>,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct TemplateRef {
     pub name: String,
     pub version: String,
@@ -43,13 +41,13 @@ pub struct TemplateRef {
 
 pub use utils::secret::SecretRef;
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct CredentialSlotRef {
     pub slot: String,
     pub secret_ref: SecretRef,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct RenderRequest {
     pub template: TemplateRef,
     pub template_body: JsonRpcValue,
@@ -62,7 +60,7 @@ pub struct RenderRequest {
     pub instance_id: String,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct PlanStep {
     pub action: String,
     pub target: String,
@@ -70,14 +68,14 @@ pub struct PlanStep {
     pub detail: JsonRpcValue,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct RenderedPayload {
     pub native: JsonRpcValue,
     #[orca(default)]
     pub plan: Vec<PlanStep>,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct ApplyRequest {
     pub template: TemplateRef,
     pub rendered: RenderedPayload,
@@ -90,27 +88,27 @@ pub struct ApplyRequest {
     pub dry_run: bool,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct ApplyOutcome {
     pub executed: bool,
     #[orca(default)]
     pub detail: JsonRpcValue,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct StatusRequest {
     pub instance_id: String,
     pub target: TargetDescriptor,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct StatusOutcome {
     pub healthy: bool,
     #[orca(default)]
     pub detail: JsonRpcValue,
 }
 
-#[derive::orca_struct(eq, verbatim)]
+#[orca_macros::object(eq, verbatim)]
 pub struct DestroyRequest {
     pub instance_id: String,
     pub target: TargetDescriptor,
@@ -118,23 +116,27 @@ pub struct DestroyRequest {
     pub dry_run: bool,
 }
 
-#[derive::orca_seam(domain = "template_kind", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    description = "Renders one kind of config template for an instance and applies it.",
+    domain = "template_kind",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait TemplateKindProvider: Send + Sync {
-    #[orca_seam(name)]
     fn name(&self) -> &str;
 
     fn decl(&self) -> BoxFuture<'_, Result<TemplateKindDecl>>;
 
-    #[orca_seam(guard = render_layer_known)]
+    #[orca(guard = render_layer_known)]
     fn render(&self, req: RenderRequest) -> BoxFuture<'_, Result<RenderedPayload>>;
 
-    #[orca_seam(guard = apply_layer_known, after = redact_outcome)]
+    #[orca(guard = apply_layer_known, after = redact_outcome)]
     fn apply(&self, req: ApplyRequest) -> BoxFuture<'_, Result<ApplyOutcome>>;
 
-    #[orca_seam(after = redact_status)]
+    #[orca(after = redact_status)]
     fn status(&self, req: StatusRequest) -> BoxFuture<'_, Result<StatusOutcome>>;
 
-    #[orca_seam(after = redact_outcome)]
+    #[orca(after = redact_outcome)]
     fn destroy(&self, req: DestroyRequest) -> BoxFuture<'_, Result<ApplyOutcome>>;
 }
 
@@ -215,11 +217,11 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        TemplateKindProviderOp::DECL => {
+        TemplateKindProviderSeam::DECL => {
             let out = provider.decl().await.map_err(op_failed)?;
             encode_reply(&out)
         }
-        TemplateKindProviderOp::RENDER => {
+        TemplateKindProviderSeam::RENDER => {
             let req: RenderRequest = decode_args(op, args)?;
             if req.layer == TemplateLayer::Unknown {
                 return Err(op_error(UNSUPPORTED_LAYER));
@@ -227,7 +229,7 @@ pub async fn dispatch_op(
             let out = provider.render(req).await.map_err(op_failed)?;
             encode_reply(&out)
         }
-        TemplateKindProviderOp::APPLY => {
+        TemplateKindProviderSeam::APPLY => {
             refuse_misspelled_switches(&args)?;
             let req: ApplyRequest = decode_args(op, args)?;
             if req.layer == TemplateLayer::Unknown {
@@ -236,14 +238,14 @@ pub async fn dispatch_op(
             let out = provider.apply(req).await.map_err(op_failed)?;
             encode_reply(&out)
         }
-        TemplateKindProviderOp::STATUS => {
+        TemplateKindProviderSeam::STATUS => {
             let out = provider
                 .status(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?;
             encode_reply(&out)
         }
-        TemplateKindProviderOp::DESTROY => {
+        TemplateKindProviderSeam::DESTROY => {
             refuse_misspelled_switches(&args)?;
             let out = provider
                 .destroy(decode_args(op, args)?)
@@ -514,14 +516,14 @@ mod tests {
     #[tokio::test]
     async fn template_kind_dispatch_op_routes_every_op() {
         let p = fake();
-        let decl = dispatch_op(&p, TemplateKindProviderOp::DECL, serde_json::json!({}))
+        let decl = dispatch_op(&p, TemplateKindProviderSeam::DECL, serde_json::json!({}))
             .await
             .unwrap();
         assert_eq!(decl["kind"], "compose");
 
         let rendered = dispatch_op(
             &p,
-            TemplateKindProviderOp::RENDER,
+            TemplateKindProviderSeam::RENDER,
             serde_json::to_value(render_req()).unwrap(),
         )
         .await
@@ -531,7 +533,7 @@ mod tests {
 
         let applied = dispatch_op(
             &p,
-            TemplateKindProviderOp::APPLY,
+            TemplateKindProviderSeam::APPLY,
             serde_json::to_value(apply_req(false)).unwrap(),
         )
         .await
@@ -540,7 +542,7 @@ mod tests {
 
         let status = dispatch_op(
             &p,
-            TemplateKindProviderOp::STATUS,
+            TemplateKindProviderSeam::STATUS,
             serde_json::to_value(status_req()).unwrap(),
         )
         .await
@@ -550,7 +552,7 @@ mod tests {
 
         let destroyed = dispatch_op(
             &p,
-            TemplateKindProviderOp::DESTROY,
+            TemplateKindProviderSeam::DESTROY,
             serde_json::to_value(destroy_req()).unwrap(),
         )
         .await
@@ -583,7 +585,7 @@ mod tests {
         render.layer = TemplateLayer::Unknown;
         let err = dispatch_op(
             &fake(),
-            TemplateKindProviderOp::RENDER,
+            TemplateKindProviderSeam::RENDER,
             serde_json::to_value(render).unwrap(),
         )
         .await
@@ -594,7 +596,7 @@ mod tests {
         apply.layer = TemplateLayer::Unknown;
         let err = dispatch_op(
             &fake(),
-            TemplateKindProviderOp::APPLY,
+            TemplateKindProviderSeam::APPLY,
             serde_json::to_value(apply).unwrap(),
         )
         .await
@@ -641,11 +643,11 @@ mod tests {
     async fn template_kind_misspelled_dry_run_is_refused_not_executed() {
         for (op, mut args) in [
             (
-                TemplateKindProviderOp::APPLY,
+                TemplateKindProviderSeam::APPLY,
                 serde_json::to_value(apply_req(false)).unwrap(),
             ),
             (
-                TemplateKindProviderOp::DESTROY,
+                TemplateKindProviderSeam::DESTROY,
                 serde_json::to_value(destroy_req()).unwrap(),
             ),
         ] {
@@ -673,7 +675,7 @@ mod tests {
     async fn template_kind_dispatch_op_decode_error() {
         let err = dispatch_op(
             &fake(),
-            TemplateKindProviderOp::STATUS,
+            TemplateKindProviderSeam::STATUS,
             serde_json::json!({"nope": 1}),
         )
         .await
@@ -689,9 +691,9 @@ mod tests {
         let invoke: InvokeThunk = Arc::new(move |op, args, _call| {
             rec.lock().unwrap().push((op.to_owned(), args));
             Ok(match op {
-                TemplateKindProviderOp::DECL => serde_json::json!({"kind": "compose"}),
-                TemplateKindProviderOp::RENDER => serde_json::json!({"native": {}}),
-                TemplateKindProviderOp::STATUS => serde_json::json!({"healthy": false}),
+                TemplateKindProviderSeam::DECL => serde_json::json!({"kind": "compose"}),
+                TemplateKindProviderSeam::RENDER => serde_json::json!({"native": {}}),
+                TemplateKindProviderSeam::STATUS => serde_json::json!({"healthy": false}),
                 _ => serde_json::json!({"executed": false}),
             })
         });

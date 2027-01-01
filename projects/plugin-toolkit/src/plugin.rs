@@ -6,21 +6,20 @@ use utils::json::JsonRpcValue;
 
 type Dispatcher = Box<dyn Fn(&str, JsonRpcValue) -> Option<Result<JsonRpcValue, JsonRpcValue>>>;
 
-pub struct Plugin {
+pub struct PluginServer {
     name: String,
     version: String,
     prefixes: Vec<String>,
     defs: Vec<BackendDef>,
     dispatchers: Vec<Dispatcher>,
     schema_json: String,
-    api_surfaces: Vec<(String, &'static [u8])>,
     tool_calls: Vec<String>,
     invalid: Vec<String>,
 }
 
-impl std::fmt::Debug for Plugin {
+impl std::fmt::Debug for PluginServer {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Plugin")
+        f.debug_struct("PluginServer")
             .field("name", &self.name)
             .field("version", &self.version)
             .field("prefixes", &self.prefixes)
@@ -62,7 +61,7 @@ pub fn stamped_version(package_version: &str) -> String {
     format!("{package_version}{VERSION_SUFFIX}")
 }
 
-impl Plugin {
+impl PluginServer {
     pub fn named(name: impl Into<String>, version: impl Into<String>) -> Self {
         Self {
             name: name.into(),
@@ -71,7 +70,6 @@ impl Plugin {
             defs: Vec::new(),
             dispatchers: Vec::new(),
             schema_json: crate::backend_def::EMPTY_SCHEMAS.to_owned(),
-            api_surfaces: Vec::new(),
             tool_calls: Vec::new(),
             invalid: Vec::new(),
         }
@@ -105,12 +103,6 @@ impl Plugin {
     #[must_use]
     pub fn schema_json(mut self, schema_json: impl Into<String>) -> Self {
         self.schema_json = schema_json.into();
-        self
-    }
-
-    #[must_use]
-    pub fn api_surface(mut self, name: impl Into<String>, body: &'static [u8]) -> Self {
-        self.api_surfaces.push((name.into(), body));
         self
     }
 
@@ -489,7 +481,7 @@ impl Plugin {
     #[must_use]
     pub fn route_realizer<R: contract::route::RouteRealizer + 'static>(self, realizer: R) -> Self {
         let mut def =
-            crate::backend_def::provider_backend_def(contract::route::DOMAIN, realizer.provider());
+            crate::backend_def::provider_backend_def(contract::route::DOMAIN, realizer.name());
         def.capabilities = realizer.kinds();
         self.facet(def, move |op, args| {
             crate::reactor::block_on(contract::route::dispatch_op(&realizer, op, args))
@@ -510,12 +502,51 @@ impl Plugin {
     }
 
     #[must_use]
-    pub fn provider_facet<S: contract::network::ProviderSeam + 'static>(
+    pub fn device_provider<
+        P: contract::network::ItemProvider<
+                Item = contract::device::DeviceReport,
+                Write = contract::device::DeviceReport,
+            > + 'static,
+    >(
+        self,
+        provider: P,
+    ) -> Self {
+        self.provider_facet(contract::device::DEVICE_DOMAIN, provider)
+    }
+
+    #[must_use]
+    pub fn automation_provider<
+        P: contract::network::ItemProvider<
+                Item = contract::automation::Automation,
+                Write = contract::automation::Automation,
+            > + 'static,
+    >(
+        self,
+        provider: P,
+    ) -> Self {
+        self.provider_facet(contract::automation::AUTOMATION_DOMAIN, provider)
+    }
+
+    #[must_use]
+    pub fn area_provider<
+        P: contract::network::ItemProvider<
+                Item = contract::area::Area,
+                Write = contract::area::Area,
+            > + 'static,
+    >(
+        self,
+        provider: P,
+    ) -> Self {
+        self.provider_facet(contract::area::AREA_DOMAIN, provider)
+    }
+
+    #[must_use]
+    pub fn provider_facet<S: contract::network::ItemProvider + 'static>(
         self,
         domain: &str,
         seam: S,
     ) -> Self {
-        let def = crate::backend_def::provider_backend_def(domain, seam.provider());
+        let def = crate::backend_def::provider_backend_def(domain, seam.name());
         self.facet(def, move |op, args| {
             crate::reactor::block_on(contract::network::dispatch_op(&seam, op, args))
         })
@@ -614,6 +645,51 @@ impl Plugin {
                 ))
             }));
         self
+    }
+
+    #[must_use]
+    pub fn agent_host<H: contract::agent_host::AgentHost + 'static>(self, host: H) -> Self {
+        let name = host.name().to_owned();
+        let prefix = format!("agent_host.__backend.{name}");
+        let def = BackendDef {
+            domain: "agent_host".to_owned(),
+            name,
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        };
+        self.backend(
+            def,
+            Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
+                Some(crate::reactor::block_on(contract::agent_host::dispatch_op(
+                    &host, op, args,
+                )))
+            }),
+        )
+    }
+
+    #[must_use]
+    pub fn model_backend<B: contract::model_backend::ModelBackendProvider + 'static>(
+        self,
+        backend: B,
+    ) -> Self {
+        let name = backend.name().to_owned();
+        let prefix = format!("model_backend.__backend.{name}");
+        let def = BackendDef {
+            domain: "model_backend".to_owned(),
+            name,
+            invoke_prefix: prefix.clone(),
+            ..Default::default()
+        };
+        self.backend(
+            def,
+            Box::new(move |tool: &str, args: JsonRpcValue| {
+                let op = tool.strip_prefix(&prefix)?.strip_prefix('.')?;
+                Some(crate::reactor::block_on(
+                    contract::model_backend::dispatch_op(&backend, op, args),
+                ))
+            }),
+        )
     }
 
     #[must_use]
@@ -865,7 +941,6 @@ impl Plugin {
             )),
             schema_json: self.schema_json,
             backend_dispatch,
-            api_surfaces: self.api_surfaces,
             dispatcher,
         })
     }
@@ -880,7 +955,7 @@ mod tests {
     struct DemoMedia {
         media_type: MediaType,
     }
-    #[crate::orca_async]
+    #[orca::seam]
     impl MediaBackend for DemoMedia {
         fn name(&self) -> &'static str {
             "audiobookshelf"
@@ -952,7 +1027,7 @@ mod tests {
     #[test]
     fn prefixes_default_to_the_plugin_name() {
         assert_eq!(
-            Plugin::named("agents", crate::plugin_version!())
+            PluginServer::named("agents", crate::plugin_version!())
                 .into_spec(&tool_registry::INVENTORY_DISPATCHER)
                 .unwrap()
                 .prefixes,
@@ -962,7 +1037,7 @@ mod tests {
 
     #[test]
     fn explicit_tools_override_the_default_prefix() {
-        let spec = Plugin::named("arr", crate::plugin_version!())
+        let spec = PluginServer::named("arr", crate::plugin_version!())
             .tools(["sonarr.", "radarr."])
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -989,7 +1064,7 @@ mod tests {
     }
 
     #[cfg(feature = "containers")]
-    #[crate::orca_async]
+    #[orca::seam]
     impl crate::containers::WedgeRecoverer for DemoRuntime {
         async fn attempt_unwedge(
             &self,
@@ -1000,7 +1075,7 @@ mod tests {
     }
 
     #[cfg(feature = "containers")]
-    #[crate::orca_async]
+    #[orca::seam]
     impl crate::containers::RuntimeAdapter for DemoRuntime {
         fn kind(&self) -> crate::containers::RuntimeKind {
             crate::containers::RuntimeKind::Docker
@@ -1042,7 +1117,7 @@ mod tests {
 
     #[cfg(feature = "containers")]
     fn runtime_capabilities(runtime: DemoRuntime) -> Vec<String> {
-        let spec = Plugin::named("docker", crate::plugin_version!())
+        let spec = PluginServer::named("docker", crate::plugin_version!())
             .container_runtime(runtime)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1067,7 +1142,7 @@ mod tests {
         for bad in [
             "", ".", "..", "sonarr", "a..b.", ".a.", "a b.", "a.\t", "Sonarr.", "a/b.",
         ] {
-            let err = Plugin::named("arr", crate::plugin_version!())
+            let err = PluginServer::named("arr", crate::plugin_version!())
                 .tools([bad])
                 .validate()
                 .expect_err(&format!("{bad:?} must be rejected"));
@@ -1077,7 +1152,7 @@ mod tests {
 
     #[test]
     fn tools_accepts_dotted_namespaces() {
-        let spec = Plugin::named("arr", crate::plugin_version!())
+        let spec = PluginServer::named("arr", crate::plugin_version!())
             .tools(["sonarr.", "media.sonarr.", "home_assistant.", "pocket-id."])
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1090,7 +1165,7 @@ mod tests {
     #[test]
     fn a_plugin_reports_its_package_version_with_the_build_kind() {
         assert_eq!(
-            Plugin::named("x", crate::plugin_version!()).version,
+            PluginServer::named("x", crate::plugin_version!()).version,
             format!("{}{VERSION_SUFFIX}", env!("CARGO_PKG_VERSION"))
         );
         assert!(VERSION_SUFFIX.is_empty() || VERSION_SUFFIX.starts_with("-dev+"));
@@ -1098,7 +1173,7 @@ mod tests {
 
     #[test]
     fn one_plugin_advertises_service_and_two_media_facets() {
-        let spec = Plugin::named("audiobookshelf", crate::plugin_version!())
+        let spec = PluginServer::named("audiobookshelf", crate::plugin_version!())
             .service(DemoService)
             .media(DemoMedia {
                 media_type: MediaType::Audiobooks,
@@ -1125,7 +1200,7 @@ mod tests {
 
     #[test]
     fn composed_dispatch_routes_each_facet_and_falls_through() {
-        let spec = Plugin::named("audiobookshelf", crate::plugin_version!())
+        let spec = PluginServer::named("audiobookshelf", crate::plugin_version!())
             .media(DemoMedia {
                 media_type: MediaType::Audiobooks,
             })
@@ -1146,7 +1221,7 @@ mod tests {
 
     #[test]
     fn media_seam_verbs_dispatch_through_the_facet() {
-        let spec = Plugin::named("audiobookshelf", crate::plugin_version!())
+        let spec = PluginServer::named("audiobookshelf", crate::plugin_version!())
             .media(DemoMedia {
                 media_type: MediaType::Audiobooks,
             })
@@ -1205,7 +1280,7 @@ mod tests {
 
     #[test]
     fn security_facet_advertises_and_routes_its_prefix() {
-        let spec = Plugin::named("sec", crate::plugin_version!())
+        let spec = PluginServer::named("sec", crate::plugin_version!())
             .security(DemoScanner("img"))
             .security(DemoScanner("img.x"))
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
@@ -1236,7 +1311,7 @@ mod tests {
 
     #[test]
     fn a_duplicate_scanner_name_is_refused() {
-        let err = Plugin::named("sec", crate::plugin_version!())
+        let err = PluginServer::named("sec", crate::plugin_version!())
             .security(DemoScanner("img"))
             .security(DemoScanner("img"))
             .validate()
@@ -1250,28 +1325,28 @@ mod tests {
 
     #[test]
     fn tool_calls_apply_to_backends_added_after_them() {
-        let spec = Plugin::named("security", crate::plugin_version!())
-            .tool_calls(&["guest.read_packages"])
+        let spec = PluginServer::named("security", crate::plugin_version!())
+            .tool_calls(&["workloads.get"])
             .security(DemoScanner("img"))
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 1);
-        assert_eq!(defs[0].tool_calls, ["guest.read_packages"]);
+        assert_eq!(defs[0].tool_calls, ["workloads.get"]);
     }
 
     #[test]
     fn tool_calls_are_declared_on_every_backend_def() {
-        let spec = Plugin::named("security", crate::plugin_version!())
+        let spec = PluginServer::named("security", crate::plugin_version!())
             .security(DemoScanner("img"))
             .security(DemoScanner("os-pkg"))
-            .tool_calls(&["system.topology", "guest.read_packages"])
+            .tool_calls(&["routes.list", "workloads.get"])
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
         let defs: Vec<BackendDef> = serde_json::from_str(&spec.backends_json).unwrap();
         assert_eq!(defs.len(), 2);
         for d in &defs {
-            assert_eq!(d.tool_calls, ["system.topology", "guest.read_packages"]);
+            assert_eq!(d.tool_calls, ["routes.list", "workloads.get"]);
         }
     }
 
@@ -1310,7 +1385,7 @@ mod tests {
     #[test]
     fn account_facet_scrubs_secret_bearing_ops() {
         const VALUE: &str = "facet-s3cr3t-0123456789";
-        let spec = Plugin::named("prowlarr", crate::plugin_version!())
+        let spec = PluginServer::named("prowlarr", crate::plugin_version!())
             .account(DemoAccount)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1335,7 +1410,7 @@ mod tests {
 
     #[test]
     fn account_facet_advertises_and_routes_its_prefix() {
-        let spec = Plugin::named("prowlarr", crate::plugin_version!())
+        let spec = PluginServer::named("prowlarr", crate::plugin_version!())
             .account(DemoAccount)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1405,7 +1480,7 @@ mod tests {
 
     #[test]
     fn template_kind_facet_advertises_and_routes_its_prefix() {
-        let spec = Plugin::named("compose", crate::plugin_version!())
+        let spec = PluginServer::named("compose", crate::plugin_version!())
             .template_kind(DemoTemplateKind)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();
@@ -1432,7 +1507,7 @@ mod tests {
 
     struct DemoRealizer;
     impl contract::route::RouteRealizer for DemoRealizer {
-        fn provider(&self) -> &'static str {
+        fn name(&self) -> &'static str {
             "edge"
         }
         fn kinds(&self) -> Vec<String> {
@@ -1461,10 +1536,10 @@ mod tests {
     }
 
     struct DemoRules;
-    impl contract::network::ProviderSeam for DemoRules {
+    impl contract::network::ItemProvider for DemoRules {
         type Item = contract::network::TrafficRule;
         type Write = contract::network::ResolvedTrafficRule;
-        fn provider(&self) -> &'static str {
+        fn name(&self) -> &'static str {
             "edge"
         }
         fn list(
@@ -1485,7 +1560,7 @@ mod tests {
 
     #[test]
     fn network_facets_advertise_their_domains_and_route_their_ops() {
-        let spec = Plugin::named("edge", crate::plugin_version!())
+        let spec = PluginServer::named("edge", crate::plugin_version!())
             .route_realizer(DemoRealizer)
             .rule_provider(DemoRules)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
@@ -1526,7 +1601,7 @@ mod tests {
 
     #[test]
     fn a_provider_facet_serves_its_seam_under_the_given_domain() {
-        let spec = Plugin::named("edge", crate::plugin_version!())
+        let spec = PluginServer::named("edge", crate::plugin_version!())
             .provider_facet(contract::network::NETWORK_DOMAIN, DemoRules)
             .into_spec(&tool_registry::INVENTORY_DISPATCHER)
             .unwrap();

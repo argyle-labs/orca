@@ -7,66 +7,6 @@ use contract::ToolDef;
 use serde_json::{Value, json};
 
 #[must_use]
-pub fn anthropic_messages(messages: &[Message]) -> Value {
-    let mut out = vec![];
-
-    for msg in messages {
-        match msg {
-            Message::User { content } => {
-                out.push(json!({ "role": "user", "content": content }));
-            }
-            Message::Assistant { text, tool_calls } => {
-                let mut content: Vec<Value> = vec![];
-                if let Some(t) = text.as_deref().filter(|t| !t.is_empty()) {
-                    content.push(json!({ "type": "text", "text": t }));
-                }
-                for tc in tool_calls {
-                    content.push(json!({
-                        "type": "tool_use",
-                        "id": tc.id,
-                        "name": tc.name,
-                        "input": tc.input,
-                    }));
-                }
-                if !content.is_empty() {
-                    out.push(json!({ "role": "assistant", "content": content }));
-                }
-            }
-            Message::ToolResults(results) => {
-                let content: Vec<Value> = results
-                    .iter()
-                    .map(|r| {
-                        json!({
-                            "type": "tool_result",
-                            "tool_use_id": r.tool_use_id,
-                            "content": r.content,
-                            "is_error": r.is_error,
-                        })
-                    })
-                    .collect();
-                out.push(json!({ "role": "user", "content": content }));
-            }
-        }
-    }
-
-    Value::Array(out)
-}
-
-#[must_use]
-pub fn anthropic_tools(tools: &[ToolDef]) -> Value {
-    tools
-        .iter()
-        .map(|t| {
-            json!({
-                "name": t.name,
-                "description": t.description,
-                "input_schema": t.input_schema,
-            })
-        })
-        .collect()
-}
-
-#[must_use]
 pub fn openai_messages(messages: &[Message], system: &str) -> Value {
     let mut out = vec![];
 
@@ -176,76 +116,6 @@ mod tests {
     }
 
     #[test]
-    fn anthropic_empty_messages_returns_empty_array() {
-        let v = anthropic_messages(&[]);
-        assert_eq!(v, json!([]));
-    }
-
-    #[test]
-    fn anthropic_single_user_message() {
-        let v = anthropic_messages(&[user("hello")]);
-        assert_eq!(v[0]["role"], "user");
-        assert_eq!(v[0]["content"], "hello");
-    }
-
-    #[test]
-    fn anthropic_assistant_text_only() {
-        let v = anthropic_messages(&[assistant("hi there")]);
-        assert_eq!(v[0]["role"], "assistant");
-        assert_eq!(v[0]["content"][0]["type"], "text");
-        assert_eq!(v[0]["content"][0]["text"], "hi there");
-    }
-
-    #[test]
-    fn anthropic_assistant_with_tool_call() {
-        let v = anthropic_messages(&[assistant_with_tool(None, "tool-1", "bash")]);
-        let content = &v[0]["content"];
-        assert_eq!(content[0]["type"], "tool_use");
-        assert_eq!(content[0]["id"], "tool-1");
-        assert_eq!(content[0]["name"], "bash");
-    }
-
-    #[test]
-    fn anthropic_assistant_empty_text_omitted() {
-        let msg = Message::Assistant {
-            text: Some(String::new()),
-            tool_calls: vec![],
-        };
-        let v = anthropic_messages(&[msg]);
-        assert_eq!(v, json!([]));
-    }
-
-    #[test]
-    fn anthropic_tool_results_become_user_role() {
-        let v = anthropic_messages(&[tool_result("t1", "output", false)]);
-        assert_eq!(v[0]["role"], "user");
-        assert_eq!(v[0]["content"][0]["type"], "tool_result");
-        assert_eq!(v[0]["content"][0]["tool_use_id"], "t1");
-        assert_eq!(v[0]["content"][0]["content"], "output");
-        assert_eq!(v[0]["content"][0]["is_error"], false);
-    }
-
-    #[test]
-    fn anthropic_tool_result_error_flag_preserved() {
-        let v = anthropic_messages(&[tool_result("t1", "boom", true)]);
-        assert_eq!(v[0]["content"][0]["is_error"], true);
-    }
-
-    #[test]
-    fn anthropic_full_turn_sequence() {
-        let msgs = vec![
-            user("run bash"),
-            assistant_with_tool(None, "tc1", "bash"),
-            tool_result("tc1", "ok", false),
-        ];
-        let v = anthropic_messages(&msgs);
-        assert_eq!(v.as_array().unwrap().len(), 3);
-        assert_eq!(v[0]["role"], "user");
-        assert_eq!(v[1]["role"], "assistant");
-        assert_eq!(v[2]["role"], "user");
-    }
-
-    #[test]
     fn openai_empty_no_system() {
         let v = openai_messages(&[], "");
         assert_eq!(v, json!([]));
@@ -328,20 +198,6 @@ mod tests {
             description: "does stuff".to_owned(),
             input_schema: json!({ "type": "object", "properties": {}, "required": [] }),
         }
-    }
-
-    #[test]
-    fn anthropic_tools_empty_list() {
-        let v = anthropic_tools(&[]);
-        assert_eq!(v, json!([]));
-    }
-
-    #[test]
-    fn anthropic_tools_shape() {
-        let v = anthropic_tools(&[make_tool("bash")]);
-        assert_eq!(v[0]["name"], "bash");
-        assert_eq!(v[0]["description"], "does stuff");
-        assert!(v[0]["input_schema"].is_object());
     }
 
     #[test]

@@ -7,7 +7,7 @@ use openraft::raft::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca_macros::object(no_schema, verbatim, no_clone)]
 pub(crate) enum RaftRequest {
     Append(AppendEntriesRequest<TypeConfig>),
     Vote(VoteRequest<TypeConfig>),
@@ -30,7 +30,7 @@ pub(crate) enum RaftRequest {
     Status,
 }
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca_macros::object(no_schema, verbatim)]
 pub(crate) enum LeaderOp {
     Write(StoreCommand),
     Read(String),
@@ -38,7 +38,7 @@ pub(crate) enum LeaderOp {
     ChangeMembership(BTreeSet<NodeId>),
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca_macros::object(no_schema, verbatim, no_clone)]
 pub(crate) enum RaftResponse {
     Appended(AppendReply),
     Voted(VoteResponse<TypeConfig>),
@@ -50,7 +50,7 @@ pub(crate) enum RaftResponse {
     Failed(String),
 }
 
-#[derive::orca_struct(no_schema, verbatim, eq)]
+#[orca_macros::object(no_schema, verbatim, eq)]
 pub struct NodeStatus {
     pub id: NodeId,
     pub term: u64,
@@ -132,7 +132,7 @@ pub(crate) fn status(response: RaftResponse) -> Picked<NodeStatus> {
     }
 }
 
-#[derive::orca_struct(no_schema, verbatim, no_clone)]
+#[orca_macros::object(no_schema, verbatim, no_clone)]
 pub(crate) enum AppendReply {
     Accepted(Option<LogId>),
     Conflict {

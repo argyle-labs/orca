@@ -1,7 +1,7 @@
 use anyhow::{Result, anyhow};
 use rusqlite::{Connection, OptionalExtension};
 
-#[derive::orca_struct(no_schema, verbatim)]
+#[orca::object(no_schema, verbatim)]
 pub struct PluginTypeRow {
     pub plugin_id: String,
     pub plugin_namespace: String,

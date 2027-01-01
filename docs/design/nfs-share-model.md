@@ -7,9 +7,8 @@ safety floor + failover). This doc is retained as the design record; core carrie
 zero NFS-specific option code.
 
 > Caveat (code wins): the **autofs render path still exists in the tree** —
-> `projects/system-storage/src/autofs.rs` plus the
-> `storage.mount.update{action=apply|recover}` tool in
-> `projects/system-storage/src/storage_tools.rs` still renders the
+> `projects/system-storage/src/autofs.rs`, called from
+> `projects/system-storage/src/storage_tools.rs`, still renders the
 > `managed_mounts` store into an autofs direct map. The native-mount convergence
 > path (`mount_converge.rs` / `mount_exec.rs`) landed alongside it; the autofs
 > renderer has not yet been deleted. Read "Replace autofs entirely" below as the
@@ -72,14 +71,7 @@ Core never interprets `options`. The owning backend renders them per mount at
 converge time (so per-target values such as an inline credential's
 `credentials=` path are derived, never stored).
 
-The retired `options_rendered` column was folded onto `options` (non-empty
-rendered wins) and then dropped. `v0.2.1-rc.38` and `rc.39` ran an earlier fold
-that copied rendered only when `options` was empty or JSON, so a share on those
-hosts that had both an authored `options` and a different `options_rendered` kept
-the authored string. No automatic repair exists, because the dropped column was the
-only copy. On a host that ran rc.38 or rc.39, compare `orca storage share list` with the
-live `mount -o` options and restore any lost options with `orca storage share update`
-(for example, `nosharesock`).
+`options` is the only stored option string.
 
 ### `mounts`
 | col | type | note |
@@ -143,5 +135,5 @@ Applying to the fleet is a separate, explicitly-gated step.
 2. Replicated `shares` + `mounts` tables (host_status_replica pattern, LWW).
 3. Convergence loop (grow storage_selfheal).
 4. Swap the root helper from autofs-write to native mount; retire autofs render.
-5. Surface (`storage.share.*`, `storage.mount.*`), OpenAPI.
+5. Surface (`shares` with `placements` and `exported`), OpenAPI.
 6. Migration tool (gated).
