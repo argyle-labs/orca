@@ -1,5 +1,5 @@
 use anyhow::Result;
-use db::schema::{Check, Column, ColumnKind};
+use db::schema::{Column, ColumnCheck, ColumnKind};
 use db::table::{Tx, in_transaction, reading, value};
 use rusqlite::Connection;
 
@@ -15,7 +15,7 @@ pub enum UserRole {
 
 impl Column for UserRole {
     const KIND: ColumnKind = ColumnKind::Text;
-    const CHECK: Option<Check> = Some(Check::OneOf(Self::VARIANTS));
+    const CHECK: Option<ColumnCheck> = Some(ColumnCheck::OneOf(Self::VARIANTS));
 }
 
 impl UserRole {

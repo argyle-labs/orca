@@ -1,5 +1,5 @@
 use anyhow::Result;
-use db::schema::{Check, Column, ColumnKind};
+use db::schema::{Column, ColumnCheck, ColumnKind};
 use db::table::{SqlValue, Tx, in_transaction, reading, value};
 use identities::users::{UserRole, UserRow};
 
@@ -54,7 +54,7 @@ impl ClientName {
 
 impl Column for ClientName {
     const KIND: ColumnKind = ColumnKind::Text;
-    const CHECK: Option<Check> = Some(Check::NotEmpty);
+    const CHECK: Option<ColumnCheck> = Some(ColumnCheck::NotEmpty);
 }
 
 impl rusqlite::ToSql for ClientName {

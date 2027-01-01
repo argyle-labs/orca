@@ -38,12 +38,12 @@ impl ColumnKind {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub enum Check {
+pub enum ColumnCheck {
     OneOf(&'static [&'static str]),
     NotEmpty,
 }
 
-impl Check {
+impl ColumnCheck {
     #[must_use]
     pub fn sql(self, column: &str) -> String {
         match self {
@@ -62,13 +62,13 @@ impl Check {
 pub trait Column {
     const KIND: ColumnKind;
     const NULLABLE: bool = false;
-    const CHECK: Option<Check> = None;
+    const CHECK: Option<ColumnCheck> = None;
 }
 
 impl<T: Column> Column for Option<T> {
     const KIND: ColumnKind = T::KIND;
     const NULLABLE: bool = true;
-    const CHECK: Option<Check> = T::CHECK;
+    const CHECK: Option<ColumnCheck> = T::CHECK;
 }
 
 macro_rules! columns {
@@ -96,7 +96,7 @@ pub struct ColumnSchema {
     pub constraint: Option<Constraint>,
     pub references: Option<&'static TableSchema>,
     pub cascade: bool,
-    pub check: Option<Check>,
+    pub check: Option<ColumnCheck>,
     pub default: Option<&'static str>,
     pub was: Option<&'static str>,
 }
