@@ -126,7 +126,13 @@ impl fmt::Debug for ConsistentStore {
 impl ConsistentStore {
     pub async fn start(config: NodeConfig, transport: RaftTransport) -> anyhow::Result<Self> {
         let bridge = Bridge::new(RUNTIME_THREADS)?;
-        let node = Arc::new(bridge.run(RaftNode::start(config, transport)).await?);
+        let node = match bridge.run(RaftNode::start(config, transport)).await {
+            Ok(node) => Arc::new(node),
+            Err(error) => {
+                bridge.0.shutdown_background();
+                return Err(error);
+            }
+        };
         let client = Arc::new(node.client());
         Ok(Self {
             bridge,

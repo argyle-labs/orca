@@ -166,12 +166,14 @@ impl RaftNode {
         .await?;
         let handler = Arc::new(RaftHandler::new(raft, state, transport.clone(), &config));
         let (serving, addr) = transport.serve(&config.addr, Arc::clone(&handler)).await?;
-        let operator = config
-            .operator_socket
-            .as_deref()
-            .map(|socket| crate::operator_socket::serve(socket, Arc::clone(&handler)))
-            .transpose()?
-            .map(Serving::Local);
+        let operator = config.operator_socket.as_deref().and_then(|socket| {
+            crate::operator_socket::serve(socket, Arc::clone(&handler))
+                .inspect_err(|error| {
+                    tracing::warn!(error = %format!("{error:#}"), "[raft] no operator socket; the CLI cannot reach this node");
+                })
+                .ok()
+                .map(Serving::Local)
+        });
         Ok(Self {
             handler,
             serving,
