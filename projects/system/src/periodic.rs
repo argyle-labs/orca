@@ -152,7 +152,7 @@ fn record_run(
     duration_ms: i64,
 ) -> anyhow::Result<()> {
     let ok = error.is_none();
-    db::pool::with_pooled_or_open(|conn| {
+    db::pool::Db::process().write(|conn| {
         db::scheduler_runs::record(
             conn,
             db::scheduler_runs::RunRecord {

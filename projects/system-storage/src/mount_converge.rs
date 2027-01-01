@@ -2251,7 +2251,7 @@ fn persist_mount_state(this_host: &str, seen: &MountObservations<'_>) {
 
 fn remediation_policy() -> RemediationPolicy {
     match db::open_default() {
-        Ok(conn) => remediation::policy(&conn).unwrap_or_default(),
+        Ok(_) => remediation::policy().unwrap_or_default(),
         Err(e) => {
             warn!("[converge] could not read remediation policy ({e}); defaulting to notify");
             RemediationPolicy::default()

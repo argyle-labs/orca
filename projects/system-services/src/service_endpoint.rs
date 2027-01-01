@@ -145,7 +145,7 @@ pub struct NewEndpoint<'a> {
 }
 
 fn require_system_for_loopback(conn: &Connection, url: &str, instance: &InstanceRef) -> Result<()> {
-    if store::is_loopback(url) && system::system_id::resolve(conn, &instance.host).is_none() {
+    if store::is_loopback(url) && system::system_id::resolve(&instance.host).is_none() {
         bail!(
             "a loopback url needs instance {:?} to have a host that names a known system",
             instance.name
@@ -443,7 +443,7 @@ pub fn llm_providers(conn: &Connection) -> Result<Vec<LlmProvider>> {
         .filter(|i| i.enabled)
         .map(|i| (i.id.clone(), i))
         .collect();
-    let known = system::system_id::KnownSystems::load(conn);
+    let known = system::system_id::KnownSystems::load();
     Ok(list(conn, None)?
         .into_iter()
         .filter(Endpoint::is_llm)
@@ -871,10 +871,10 @@ mod tests {
         endpoint_db::insert(&instance("vllm/off", "node-11", false)).unwrap();
         endpoint_db::insert(&instance("unknown/main", "no-such-host", true)).unwrap();
         assert_eq!(
-            system::system_id::resolve(conn, &node_12),
+            system::system_id::resolve(&node_12),
             Some(node_12.parse().unwrap())
         );
-        assert_eq!(system::system_id::resolve(conn, &utils::id::new()), None);
+        assert_eq!(system::system_id::resolve(&utils::id::new()), None);
         endpoint_db::insert(&instance("syncthing/main", "", true)).unwrap();
         let llm = vec!["llm".to_owned()];
         let tagged = create(

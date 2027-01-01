@@ -246,9 +246,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("unit-identity.db");
         db::with_thread_db_path(&path, || {
-            let conn = db::open_default().expect("open temp db");
-            db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
-            drop(conn);
+            db::pool::Db::process()
+                .write(db::schema_fragments::apply_fragments)
+                .expect("apply fragments");
             f()
         })
     }
@@ -263,22 +263,15 @@ mod tests {
         });
     }
 
-    fn stored(natural_key: &str) -> i64 {
-        db::open_default()
-            .expect("open")
-            .query_row(
-                "SELECT COUNT(*) FROM unit_identities WHERE name = ?1",
-                [natural_key],
-                |r| r.get(0),
-            )
-            .expect("count")
+    fn stored(natural_key: &str) -> bool {
+        endpoint_db::get(natural_key).expect("get").is_some()
     }
 
     #[test]
     fn lookup_reads_and_never_mints() {
         with_db(|| {
             assert_eq!(lookup("cluster:a/lxc/200").expect("lookup"), None);
-            assert_eq!(stored("cluster:a/lxc/200"), 0);
+            assert!(!stored("cluster:a/lxc/200"));
             let minted = resolve_or_mint("cluster:a/lxc/200").expect("mint");
             assert_eq!(lookup("cluster:a/lxc/200").expect("lookup"), Some(minted));
         });
@@ -288,7 +281,7 @@ mod tests {
     fn a_queued_miss_is_minted_off_the_read_path() {
         with_db(|| {
             assert_eq!(lookup_or_queue("cluster:a/lxc/201").expect("lookup"), None);
-            assert_eq!(stored("cluster:a/lxc/201"), 0);
+            assert!(!stored("cluster:a/lxc/201"));
             assert!(mint_queued().expect("mint queued") >= 1);
             let minted = lookup("cluster:a/lxc/201")
                 .expect("lookup")
@@ -300,12 +293,13 @@ mod tests {
     #[test]
     fn a_failed_persist_is_an_error() {
         with_db(|| {
-            db::open_default()
-                .expect("open")
-                .execute_batch(
-                    "CREATE TRIGGER refuse_units BEFORE INSERT ON unit_identities
+            db::pool::Db::process()
+                .write(|c| {
+                    Ok(c.execute_batch(
+                        "CREATE TRIGGER refuse_units BEFORE INSERT ON unit_identities
                      BEGIN SELECT RAISE(ABORT, 'refused'); END;",
-                )
+                    )?)
+                })
                 .expect("trigger");
             let err = resolve_or_mint("cluster:a/lxc/202").expect_err("persist refused");
             assert!(format!("{err:#}").contains("cluster:a/lxc/202"), "{err:#}");
@@ -318,7 +312,7 @@ mod tests {
         with_db(|| {
             let reported = Id::mint();
             queue_adopt("h\u{1f}/opt/stacks/arr", &reported);
-            assert_eq!(stored("h\u{1f}/opt/stacks/arr"), 0);
+            assert!(!stored("h\u{1f}/opt/stacks/arr"));
             mint_queued().expect("adopt");
             assert_eq!(
                 lookup("h\u{1f}/opt/stacks/arr").expect("lookup"),
@@ -393,13 +387,14 @@ mod tests {
     #[test]
     fn uuid_lookup_is_indexed() {
         with_db(|| {
-            let conn = db::open_default().expect("open");
-            let plan: String = conn
-                .query_row(
-                    "EXPLAIN QUERY PLAN SELECT 1 FROM unit_identities WHERE uuid = 'x'",
-                    [],
-                    |r| r.get(3),
-                )
+            let plan: String = db::pool::Db::process()
+                .read(|c| {
+                    Ok(c.query_row(
+                        "EXPLAIN QUERY PLAN SELECT 1 FROM unit_identities WHERE uuid = 'x'",
+                        [],
+                        |r| r.get(3),
+                    )?)
+                })
                 .expect("plan");
             assert!(plan.contains("unit_identities_uuid"), "{plan}");
         });

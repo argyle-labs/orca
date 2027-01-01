@@ -56,8 +56,7 @@ pub fn disable(provider: &str, reason: &str) -> Result<HostCapability> {
         reason: Some(reason.to_owned()),
         detail: None,
     };
-    let conn = db::open_default()?;
-    hosts::host_capabilities::upsert(&conn, &row)?;
+    hosts::host_capabilities::upsert(&row)?;
     Ok(row)
 }
 
@@ -70,18 +69,14 @@ pub async fn enable(provider: &str) -> Result<HostCapability> {
 
 #[must_use]
 pub fn is_available(provider: &str) -> bool {
-    let Ok(conn) = db::open_default() else {
-        return false;
-    };
     matches!(
-        hosts::host_capabilities::get(&conn, provider),
+        hosts::host_capabilities::get(provider),
         Ok(Some(row)) if row.state == CapabilityState::Available
     )
 }
 
 pub fn list() -> Result<Vec<HostCapability>> {
-    let conn = db::open_default()?;
-    hosts::host_capabilities::list_all(&conn)
+    hosts::host_capabilities::list_all()
 }
 
 fn is_known_provider(name: &str) -> bool {
@@ -90,9 +85,7 @@ fn is_known_provider(name: &str) -> bool {
 
 async fn probe_and_store(probe: &dyn CapabilityProbe) -> Result<HostCapability> {
     let name = probe.name();
-    let conn = db::open_default()?;
-
-    if let Some(existing) = hosts::host_capabilities::get(&conn, name)?
+    if let Some(existing) = hosts::host_capabilities::get(name)?
         && existing.state == CapabilityState::Disabled
     {
         return Ok(existing);
@@ -115,7 +108,7 @@ async fn probe_and_store(probe: &dyn CapabilityProbe) -> Result<HostCapability> 
             detail: None,
         },
     };
-    hosts::host_capabilities::upsert(&conn, &row)?;
+    hosts::host_capabilities::upsert(&row)?;
     Ok(row)
 }
 

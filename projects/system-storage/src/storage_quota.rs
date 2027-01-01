@@ -1868,7 +1868,7 @@ fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<Strin
     let (stored, ignored, legacy, runner_dir, runner_cap) =
         db::pool::with_pooled_or_open(|conn| {
             let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
-            let (stored, ignored) = trusted_by_name(rows, &local, |w| writer_is_admin(conn, w));
+            let (stored, ignored) = trusted_by_name(rows, &local, writer_is_admin);
             Ok((
                 stored,
                 ignored,

@@ -495,7 +495,7 @@ fn load(conn: &Connection) -> Result<Settings> {
     Ok(Settings {
         timezone: stored::<Option<Tz>>(conn, TIMEZONE)?.flatten(),
         channel: stored(conn, CHANNEL)?.unwrap_or(Channel::Stable),
-        release_sources: release_source::load(conn)?,
+        release_sources: release_source::configured()?,
         auto_update: stored(conn, AUTO_UPDATE)?.unwrap_or(false),
         config_repo: repo::load(conn)?,
         secret_sources: Vec::new(),
@@ -517,7 +517,7 @@ fn load(conn: &Connection) -> Result<Settings> {
 fn save(conn: &Connection, next: &Settings, repo: Option<&ConfigRepo>, actor: &str) -> Result<()> {
     db::settings::set(conn, TIMEZONE, &json(&next.timezone))?;
     db::settings::set(conn, CHANNEL, &json(&next.channel))?;
-    release_source::store(conn, next.release_sources.clone())?;
+    release_source::set(next.release_sources.clone())?;
     db::settings::set(conn, AUTO_UPDATE, &json(&next.auto_update))?;
     next.allowed_refs
         .iter()

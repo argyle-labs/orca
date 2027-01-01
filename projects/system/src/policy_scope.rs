@@ -64,9 +64,10 @@ pub fn trusted_by_name(
     )
 }
 
-pub fn writer_is_admin(conn: &rusqlite::Connection, updated_by: &str) -> bool {
+pub fn writer_is_admin(updated_by: &str) -> bool {
     updated_by == LOCAL_WRITER
-        || identities::users::find_by_id(conn, updated_by)
+        || db::pool::Db::process()
+            .read(|c| identities::users::find_by_id(c, updated_by))
             .ok()
             .flatten()
             .is_some_and(|u| {
@@ -113,27 +114,23 @@ impl ScopeWrite {
         })
     }
 
-    pub fn store(
-        &self,
-        conn: &rusqlite::Connection,
-        noun: &str,
-        json: &str,
-        ctx: &contract::ToolCtx,
-    ) -> anyhow::Result<bool> {
+    pub fn store(&self, noun: &str, json: &str, ctx: &contract::ToolCtx) -> anyhow::Result<bool> {
         let updated_by = ctx
             .verified_caller()
             .map_or_else(|| LOCAL_WRITER.to_owned(), |c| c.user_id.clone());
-        db::config_store::set(
-            conn,
-            &self.local,
-            db::config_store::RowKey {
-                host_owner: &self.local,
-                noun,
-                name: &self.scope.token(),
-            },
-            json,
-            &updated_by,
-        )
+        db::pool::Db::process().write(|conn| {
+            db::config_store::set(
+                conn,
+                &self.local,
+                db::config_store::RowKey {
+                    host_owner: &self.local,
+                    noun,
+                    name: &self.scope.token(),
+                },
+                json,
+                &updated_by,
+            )
+        })
     }
 }
 
@@ -177,10 +174,9 @@ fn pick<T: serde::de::DeserializeOwned + Default>(
 pub fn load_most_specific<T: serde::de::DeserializeOwned + Default>(noun: &str) -> T {
     let local = crate::host_identity::machine_id().to_owned();
     let classes = member_classes(files::ops::orca_home().as_deref());
-    let stored = db::pool::with_pooled_or_open(|conn| {
-        let rows = db::config_store::list(conn, Some(noun), None)?;
-        Ok(trusted_by_name(rows, &local, |w| writer_is_admin(conn, w)).0)
-    });
+    let stored = db::pool::Db::process()
+        .read(|conn| db::config_store::list(conn, Some(noun), None))
+        .map(|rows| trusted_by_name(rows, &local, writer_is_admin).0);
     match stored {
         Ok(by_name) => pick(noun, &by_name, &scope_preference(&local, &classes)),
         Err(e) => {

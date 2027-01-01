@@ -1,6 +1,5 @@
 use anyhow::{Context, Result};
 use db::host_addressing::{self, HostAddressingRow};
-use rusqlite::Connection;
 use std::path::{Path, PathBuf};
 use std::sync::{OnceLock, RwLock};
 use utils::sync::RwLockExt;
@@ -211,16 +210,17 @@ fn make_row(kind: &str, value: String, source: &str) -> HostAddressingRow {
     }
 }
 
-pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
+pub fn detect_all() -> Vec<HostAddressingRow> {
     let mut out = Vec::new();
+    let setting = |key: &str| db::pool::Db::process().read(|c| db::settings::get(c, key));
 
-    let (display_value, display_source) = match db::settings::get(conn, "host.display_name") {
+    let (display_value, display_source) = match setting("host.display_name") {
         Ok(Some(v)) if !v.trim().is_empty() => (v, SOURCE_MANUAL),
         _ => (hostname().to_owned(), SOURCE_AUTODETECT),
     };
     out.push(make_row(KEY_DISPLAY_NAME, display_value, display_source));
 
-    if let Ok(Some(v)) = db::settings::get(conn, "host.fqdn") {
+    if let Ok(Some(v)) = setting("host.fqdn") {
         let v = v.trim().to_owned();
         if !v.is_empty() {
             out.push(make_row(KEY_FQDN, v, SOURCE_MANUAL));
@@ -325,24 +325,26 @@ fn pick_tailscale_ips(ips: Vec<String>) -> (Option<String>, Option<String>) {
     (v4, v6)
 }
 
-pub fn refresh_and_persist(conn: &Connection) -> Result<()> {
-    let rows = detect_all(conn);
-    host_addressing::clear_host_addressing_by_source(conn, SOURCE_AUTODETECT)?;
-    for r in rows {
-        if r.kind == KEY_DISPLAY_NAME || r.kind == KEY_FQDN {
-            host_addressing::set_host_addressing(conn, &r.kind, &r.value, &r.source)?;
-        } else {
-            host_addressing::upsert_host_addressing(conn, &r.kind, &r.value, &r.source)?;
+pub fn refresh_and_persist() -> Result<()> {
+    let rows = detect_all();
+    db::pool::Db::process().tx(|conn| {
+        host_addressing::clear_host_addressing_by_source(conn, SOURCE_AUTODETECT)?;
+        for r in rows {
+            if r.kind == KEY_DISPLAY_NAME || r.kind == KEY_FQDN {
+                host_addressing::set_host_addressing(conn, &r.kind, &r.value, &r.source)?;
+            } else {
+                host_addressing::upsert_host_addressing(conn, &r.kind, &r.value, &r.source)?;
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[derive(Clone, Copy, Debug)]
 pub struct ServerHostRefreshHook;
 impl crate::host::HostRefreshHook for ServerHostRefreshHook {
-    fn refresh(&self, conn: &db::Conn) -> Result<()> {
-        refresh_and_persist(conn)
+    fn refresh(&self) -> Result<()> {
+        refresh_and_persist()
     }
 }
 
@@ -358,8 +360,7 @@ pub fn spawn_refresh_task() -> tokio::task::JoinHandle<()> {
             record: crate::periodic::Record::Every,
         },
         crate::periodic::boxed(|| async move {
-            let conn = db::open_default()?;
-            refresh_and_persist(&conn)?;
+            refresh_and_persist()?;
             tracing::trace!("[host-addressing] refreshed");
             Ok(())
         }),
@@ -621,59 +622,71 @@ mod tests {
 
     #[test]
     fn detect_all_uses_manual_display_name_and_fqdn() {
-        let conn = db::testing::test_conn().unwrap();
-        db::settings::set(&conn, "host.display_name", "my-host").unwrap();
-        db::settings::set(&conn, "host.fqdn", "my-host.example.com").unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&tmp.path().join("orca.db"), || {
+            set_setting("host.display_name", "my-host");
+            set_setting("host.fqdn", "my-host.example.com");
 
-        let rows = detect_all(&conn);
-        let disp = rows
-            .iter()
-            .find(|r| r.kind == KEY_DISPLAY_NAME)
-            .expect("display_name row present");
-        assert_eq!(disp.value, "my-host");
-        assert_eq!(disp.source, SOURCE_MANUAL);
+            let rows = detect_all();
+            let disp = rows
+                .iter()
+                .find(|r| r.kind == KEY_DISPLAY_NAME)
+                .expect("display_name row present");
+            assert_eq!(disp.value, "my-host");
+            assert_eq!(disp.source, SOURCE_MANUAL);
 
-        let fqdn = rows
-            .iter()
-            .find(|r| r.kind == KEY_FQDN)
-            .expect("fqdn row present");
-        assert_eq!(fqdn.value, "my-host.example.com");
-        assert_eq!(fqdn.source, SOURCE_MANUAL);
+            let fqdn = rows
+                .iter()
+                .find(|r| r.kind == KEY_FQDN)
+                .expect("fqdn row present");
+            assert_eq!(fqdn.value, "my-host.example.com");
+            assert_eq!(fqdn.source, SOURCE_MANUAL);
+        });
+    }
+
+    fn set_setting(key: &str, value: &str) {
+        db::pool::Db::process()
+            .write(|c| db::settings::set(c, key, value))
+            .unwrap();
     }
 
     #[test]
     fn detect_all_blank_display_name_setting_falls_back_to_autodetect() {
         let tmp = tempfile::tempdir().unwrap();
         init(tmp.path()).unwrap();
-        let conn = db::testing::test_conn().unwrap();
-        db::settings::set(&conn, "host.display_name", "   ").unwrap();
+        db::with_thread_db_path(&tmp.path().join("orca.db"), || {
+            set_setting("host.display_name", "   ");
 
-        let rows = detect_all(&conn);
-        let disp = rows
-            .iter()
-            .find(|r| r.kind == KEY_DISPLAY_NAME)
-            .expect("display_name row present");
-        assert_eq!(disp.source, SOURCE_AUTODETECT);
-        assert_eq!(disp.value, hostname());
-        db::settings::set(&conn, "host.fqdn", "  ").unwrap();
-        let rows = detect_all(&conn);
-        assert!(rows.iter().all(|r| r.kind != KEY_FQDN));
+            let rows = detect_all();
+            let disp = rows
+                .iter()
+                .find(|r| r.kind == KEY_DISPLAY_NAME)
+                .expect("display_name row present");
+            assert_eq!(disp.source, SOURCE_AUTODETECT);
+            assert_eq!(disp.value, hostname());
+            set_setting("host.fqdn", "  ");
+            let rows = detect_all();
+            assert!(rows.iter().all(|r| r.kind != KEY_FQDN));
+        });
     }
 
     #[test]
     fn refresh_and_persist_stores_manual_rows() {
         let tmp = tempfile::tempdir().unwrap();
         init(tmp.path()).unwrap();
-        let conn = db::testing::test_conn().unwrap();
-        db::settings::set(&conn, "host.display_name", "persisted-host").unwrap();
+        db::with_thread_db_path(&tmp.path().join("orca.db"), || {
+            set_setting("host.display_name", "persisted-host");
 
-        refresh_and_persist(&conn).unwrap();
-        let stored = host_addressing::list_host_addressing(&conn).unwrap();
-        let disp = stored
-            .iter()
-            .find(|r| r.kind == KEY_DISPLAY_NAME)
-            .expect("display_name persisted");
-        assert_eq!(disp.value, "persisted-host");
-        assert_eq!(disp.source, SOURCE_MANUAL);
+            refresh_and_persist().unwrap();
+            let stored = db::pool::Db::process()
+                .read(host_addressing::list_host_addressing)
+                .unwrap();
+            let disp = stored
+                .iter()
+                .find(|r| r.kind == KEY_DISPLAY_NAME)
+                .expect("display_name persisted");
+            assert_eq!(disp.value, "persisted-host");
+            assert_eq!(disp.source, SOURCE_MANUAL);
+        });
     }
 }
