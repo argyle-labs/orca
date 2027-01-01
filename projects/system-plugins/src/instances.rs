@@ -7,7 +7,8 @@ use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{Listed, Query, Resource, ResourceDecl, ResourceStore};
 use contract::{OrcaError, ToolCtx};
 use db::table::sqlite::Connection;
-use db::table::{Listing, SqlValue, Table, TableRow, Tx};
+use db::consistent::{Consistent, WriteOutcome};
+use db::table::{Listing, Table};
 use fleet_config::common::SecretRefDecl;
 use utils::BoxFuture;
 use utils::id::Id;
@@ -16,11 +17,16 @@ use utils::time::Timestamp;
 
 pub const TABLE: &str = "instances";
 
-const MAX_TOMBSTONE_SKEW_MS: i64 = 60_000;
-
 #[orca::object(
     table = "instances",
-    index(name = "instances_plugin_name", columns = ["plugin", "name"], unique)
+    index(name = "instances_plugin_name", columns = ["plugin", "name"], unique),
+    replicate(
+        crate = ::orca,
+        tier = "consistent",
+        table = "instances",
+        mutable = "name,config,secrets,enabled,updated_at",
+        unique = "plugin,name",
+    )
 )]
 #[derive(Debug, Clone)]
 pub struct InstanceRow {
@@ -33,101 +39,6 @@ pub struct InstanceRow {
     pub enabled: bool,
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
-}
-
-fn replicate_export(conn: &Connection) -> Result<utils::json::ReplicaJson> {
-    ::replicate::replicate_table::export_table(conn, TABLE, InstanceRow::COLUMNS, "id")
-}
-
-fn replicate_merge(conn: &Connection, rows: utils::json::ReplicaJson) -> Result<usize> {
-    let rows = surviving_claims(Tx::on(conn), rows)?;
-    ::replicate::replicate_table::merge_table(
-        conn,
-        ::replicate::replicate_table::TableShape {
-            table: TABLE,
-            columns: InstanceRow::COLUMNS,
-            pk: "id",
-            lww: "updated_at",
-            peer_writable: &[],
-        },
-        rows,
-    )
-}
-
-plugin_toolkit::inventory::submit! {
-    ::replicate::ReplicatedRegistration {
-        name: TABLE,
-        export: replicate_export,
-        merge: replicate_merge,
-        keys: &["id"],
-        peer_delete: Some(tombstone_is_newer),
-        unhashed: &[],
-    }
-}
-
-fn tombstone_is_newer(conn: &Connection, id: &str) -> bool {
-    delete_wins(conn, id).unwrap_or(false)
-}
-
-fn delete_wins(conn: &Connection, id: &str) -> Result<bool> {
-    let Some(stamp) = db::replication_ops::delete_stamp(conn, TABLE, id)? else {
-        return Ok(false);
-    };
-    if stamp > utils::time::now_millis_since_epoch() + MAX_TOMBSTONE_SKEW_MS {
-        return Ok(false);
-    }
-    let tx = Tx::on(conn);
-    let Some(row) = tx.get::<InstanceRow, _>(&id)? else {
-        return Ok(false);
-    };
-    Ok(stamp > row.updated_at.unix_millis() || loses_its_claim(tx, &row)?)
-}
-
-fn claim_of(plugin: &str, name: &str) -> Result<[(&'static str, SqlValue); 2]> {
-    Ok([
-        ("plugin", db::table::value(plugin)?),
-        ("name", db::table::value(name)?),
-    ])
-}
-
-fn claim_order(row: &InstanceRow) -> (i64, &str) {
-    (row.created_at.unix_millis(), row.id.as_str())
-}
-
-fn loses_its_claim(tx: Tx<'_>, row: &InstanceRow) -> Result<bool> {
-    Ok(tx
-        .matching::<InstanceRow>(&claim_of(&row.plugin, &row.name)?)?
-        .iter()
-        .any(|other| other.id != row.id && claim_order(other) < claim_order(row)))
-}
-
-fn surviving_claims(
-    tx: Tx<'_>,
-    rows: utils::json::ReplicaJson,
-) -> Result<utils::json::ReplicaJson> {
-    let rows: Vec<serde_json::Value> = serde_json::from_value(rows)?;
-    let mut survivors = Vec::with_capacity(rows.len());
-    for row in rows {
-        let field = |key: &str| row[key].as_str().unwrap_or_default().to_owned();
-        let Ok(created_at) = Timestamp::parse_stored(&field("created_at")) else {
-            continue;
-        };
-        let id = field("id");
-        let incoming = (created_at.unix_millis(), id.as_str());
-        let held: Vec<InstanceRow> = tx
-            .matching::<InstanceRow>(&claim_of(&field("plugin"), &field("name"))?)?
-            .into_iter()
-            .filter(|local| local.id.as_str() != id)
-            .collect();
-        if held.iter().any(|local| claim_order(local) <= incoming) {
-            continue;
-        }
-        for loser in held {
-            tx.delete::<InstanceRow, _>(&loser.id)?;
-        }
-        survivors.push(row);
-    }
-    Ok(serde_json::Value::Array(survivors))
 }
 
 pub type InstanceSecrets = BTreeMap<String, SecretRefDecl>;
@@ -301,52 +212,20 @@ fn one(id: &Id) -> Result<Instance> {
     )
 }
 
-fn save(instance: &Instance) -> Result<()> {
-    let row = row_of(instance)?;
-    db::pool::Db::process().write(|conn| {
-        let tx = Tx::on(conn);
-        let taken = tx
-            .matching::<InstanceRow>(&claim_of(&row.plugin, &row.name)?)?
-            .iter()
-            .any(|held| held.id != row.id);
-        if taken {
-            return Err(OrcaError::conflict(format!(
-                "plugin `{}` already has an instance named `{}`",
-                row.plugin, row.name
-            ))
-            .into());
-        }
-        tx.upsert(&row)?;
-        db::replication_ops::note_write(
-            conn,
-            TABLE,
-            "id",
-            row.id.as_str(),
-            utils::time::now_millis_since_epoch(),
-        )
-    })?;
-    db::replicate::notify_write(TABLE);
-    Ok(())
-}
-
-fn remove(id: &Id) -> Result<()> {
-    let removed = db::pool::Db::process().write(|conn| {
-        let removed = Tx::on(conn).delete::<InstanceRow, _>(id)?;
-        if removed {
-            db::replication_ops::note_delete(
-                conn,
-                TABLE,
-                "id",
-                id.as_str(),
-                utils::time::now_millis_since_epoch(),
-            )?;
-        }
-        Ok(removed)
-    })?;
-    if removed {
-        db::replicate::notify_write(TABLE);
+fn written(instance: &Instance, outcome: WriteOutcome) -> Result<()> {
+    match outcome {
+        WriteOutcome::Conflict => Err(OrcaError::conflict(format!(
+            "plugin `{}` already has an instance named `{}`",
+            instance.plugin, instance.name
+        ))
+        .into()),
+        WriteOutcome::Missing => Err(OrcaError::not_found(format!(
+            "no instance has the id `{}`",
+            instance.id
+        ))
+        .into()),
+        other => other.require(format_args!("instance `{}`", instance.id)),
     }
-    Ok(())
 }
 
 fn plan<T>(tool: &str, summary: String, change: PlannedChange) -> Mutation<T> {
@@ -420,7 +299,7 @@ impl Resource for Instance {
                     PlannedChange::new(TABLE, "create"),
                 ));
             }
-            save(&instance)?;
+            written(&instance, Consistent::<InstanceRow>::insert(&row_of(&instance)?)?)?;
             Ok(Mutation::Applied { value: instance })
         })
     }
@@ -455,7 +334,7 @@ impl Resource for Instance {
                     PlannedChange::new(format!("{TABLE}/{}", key.id), "patch"),
                 ));
             }
-            save(&instance)?;
+            written(&instance, Consistent::<InstanceRow>::update(&row_of(&instance)?)?)?;
             Ok(Mutation::Applied { value: instance })
         })
     }
@@ -470,7 +349,8 @@ impl Resource for Instance {
                     PlannedChange::new(format!("{TABLE}/{}", key.id), "delete"),
                 ));
             }
-            remove(&key.id)?;
+            Consistent::<InstanceRow>::delete(&key.id)?
+                .require(format_args!("instance `{}`", key.id))?;
             Ok(Mutation::Applied { value: current })
         })
     }
@@ -494,6 +374,7 @@ mod tests {
     fn in_db(test: impl AsyncFnOnce()) {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("t.db"), || {
+            db::consistent::testing::solo();
             db::pool::Db::process()
                 .write(|conn| {
                     for plugin in ["alpha", "beta"] {
@@ -613,89 +494,6 @@ mod tests {
         });
     }
 
-    fn claim(id: &str, created_at: &str) -> serde_json::Value {
-        serde_json::json!({
-            "id": id, "plugin": "alpha", "name": "shared", "config": "{}", "secrets": "{}",
-            "enabled": 1, "created_at": created_at, "updated_at": created_at,
-        })
-    }
-
-    fn holder() -> Vec<String> {
-        of_plugin(Some("alpha"))
-            .unwrap()
-            .into_iter()
-            .map(|i| i.id.to_string())
-            .collect()
-    }
-
-    #[test]
-    fn two_members_claiming_one_name_keep_the_earliest_then_lowest_id() {
-        in_db(async || {
-            let merge = |rows: Vec<serde_json::Value>| {
-                db::pool::Db::process()
-                    .write(|conn| replicate_merge(conn, serde_json::Value::Array(rows)))
-                    .unwrap();
-            };
-            merge(vec![claim("m", "2027-01-01T00:00:02Z")]);
-            merge(vec![claim("z", "2027-01-01T00:00:03Z")]);
-            assert_eq!(holder(), ["m"], "a later claim loses");
-            merge(vec![claim("k", "2027-01-01T00:00:01Z")]);
-            assert_eq!(
-                holder(),
-                ["k"],
-                "an earlier claim tombstones the local loser"
-            );
-            merge(vec![claim("j", "2027-01-01T00:00:01Z")]);
-            assert_eq!(holder(), ["j"], "a tie goes to the lower id");
-            merge(vec![claim("l", "2027-01-01T00:00:01Z")]);
-            assert_eq!(holder(), ["j"]);
-        });
-    }
-
-    fn peer_tombstone(id: &str, stamp_ms: i64) -> bool {
-        db::pool::Db::process()
-            .write(|conn| {
-                db::replication_ops::note_delete(conn, TABLE, "id", id, stamp_ms)?;
-                Ok(tombstone_is_newer(conn, id))
-            })
-            .unwrap()
-    }
-
-    #[test]
-    fn a_peer_delete_applies_only_when_newer_than_the_local_write() {
-        in_db(async || {
-            let kept = created("alpha", "kept").await;
-            let later = utils::time::now_millis_since_epoch() + 30_000;
-            assert!(
-                !peer_tombstone(kept.id.as_str(), 0),
-                "an older delete is refused"
-            );
-            assert!(
-                peer_tombstone(kept.id.as_str(), later),
-                "a newer delete propagates"
-            );
-        });
-    }
-
-    #[test]
-    fn a_delete_stamped_past_the_clock_skew_is_refused() {
-        in_db(async || {
-            let kept = created("alpha", "kept").await;
-            let future = utils::time::now_millis_since_epoch() + 120_000;
-            assert!(!peer_tombstone(kept.id.as_str(), future));
-        });
-    }
-
-    #[test]
-    fn a_delete_of_an_unknown_id_is_not_newer() {
-        in_db(async || {
-            assert!(!peer_tombstone(
-                "gone",
-                utils::time::now_millis_since_epoch()
-            ));
-        });
-    }
-
     #[test]
     fn a_second_instance_with_a_taken_name_is_refused() {
         in_db(async || {
@@ -705,6 +503,19 @@ mod tests {
                 .await
                 .unwrap_err()
                 .to_string();
+            assert!(err.contains("already has an instance"), "{err}");
+            let other = created("alpha", "two").await;
+            let err = Instance::patch(
+                InstanceKey { id: other.id },
+                InstanceChanges {
+                    name: Some("one".to_owned()),
+                    ..InstanceChanges::default()
+                },
+                &ctx(),
+            )
+            .await
+            .unwrap_err()
+            .to_string();
             assert!(err.contains("already has an instance"), "{err}");
         });
     }
