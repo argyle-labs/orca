@@ -38,7 +38,10 @@ pub struct SharedEndpointProvider {
 ::inventory::collect!(SharedEndpointProvider);
 
 #[cfg(feature = "replication")]
-pub use ::replicate::{ReplicatedRegistration, allow_peer_delete, replicate_table};
+pub use ::replicate::{
+    ReplicatedApplyHook, ReplicatedRegistration, allow_peer_delete, replicate_table,
+    run_apply_hooks,
+};
 
 pub mod prelude {
     pub use crate::{object, route, seam, tool};

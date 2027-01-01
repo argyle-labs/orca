@@ -3,7 +3,8 @@ use db::mesh as pdb;
 use rusqlite::Connection;
 use std::path::Path;
 
-use db::mesh::{ca_fp, known_cas, verified_rank};
+use db::mesh::{ca_fp, known_cas, ranks, verified_rank};
+pub(crate) use db::mesh::{is_registered_secure, is_revoked};
 
 struct Signer {
     key: String,
@@ -36,30 +37,6 @@ fn record(conn: &Connection, signer: &Signer, member_id: &str, state: &str) -> R
     };
     entry.signature = sign(signer, &entry.signed_fields())?;
     pdb::insert_registry_entry(conn, &entry)
-}
-
-fn ranks(conn: &Connection, pki: &Path, member_id: &str, state: &str) -> Vec<u8> {
-    let cas = known_cas(pki);
-    pdb::registry_entries(conn)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|e| e.member_id == member_id && e.state == state)
-        .filter_map(|e| verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature))
-        .collect()
-}
-
-pub(crate) fn is_revoked(conn: &Connection, pki: &Path, member_id: &str) -> bool {
-    let newest_grant = ranks(conn, pki, member_id, pdb::SECURE_GRANTED)
-        .into_iter()
-        .max();
-    ranks(conn, pki, member_id, pdb::SECURE_REVOKED)
-        .into_iter()
-        .any(|r| newest_grant.is_none_or(|g| r >= g))
-}
-
-pub(crate) fn is_registered_secure(conn: &Connection, pki: &Path, member_id: &str) -> bool {
-    !ranks(conn, pki, member_id, pdb::SECURE_GRANTED).is_empty()
-        && !is_revoked(conn, pki, member_id)
 }
 
 pub(crate) fn ensure_grantable(conn: &Connection, pki: &Path, member_id: &str) -> Result<()> {
@@ -236,21 +213,6 @@ pub(crate) fn record_revocation(
     };
     entry.signature = sign(&signer, &entry.signed_fields())?;
     pdb::insert_revocation(conn, &entry)
-}
-
-pub(crate) fn verified_revocations(
-    conn: &Connection,
-    pki: &Path,
-) -> Result<Vec<pki::revocation::Revocation>> {
-    let cas = known_cas(pki);
-    Ok(pdb::revocation_entries(conn)?
-        .into_iter()
-        .filter(|e| {
-            verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature).is_some()
-                && is_registered_secure(conn, pki, &e.signer_id)
-        })
-        .map(|e| e.revocation())
-        .collect())
 }
 
 pub(crate) fn unbound_allowed(conn: &Connection, pki: &Path, peer_id: &str) -> bool {

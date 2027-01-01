@@ -272,13 +272,10 @@ impl Resource for MeshInstance {
                 format!("`{}` would be removed from the mesh", current.label)
             };
             applied(Self::TOOLS.delete.name, &key.id, summary, ctx, async {
+                crate::cert_rotation::revoke_system(key.id.as_str(), ctx).await?;
                 if is_local(&key.id) {
-                    if pki::has_mesh_ca_key(&crate::pki_dir()) {
-                        crate::cert_rotation::revoke_system(key.id.as_str())?;
-                    }
                     crate::exec::leave_self().await?;
                 } else {
-                    crate::cert_rotation::revoke_system(key.id.as_str())?;
                     crate::exec::leave_peer(key.id.as_str()).await?;
                 }
                 Ok(current)
@@ -364,7 +361,7 @@ impl SubResource for Forget {
             let summary = format!("`{}` would be forgotten on every member", key.id);
             let id = key.id.to_string();
             applied(Self::TOOL.name, &key.id, summary, ctx, async move {
-                crate::cert_rotation::revoke_system(&id)?;
+                crate::cert_rotation::revoke_system(&id, ctx).await?;
                 crate::exec::forget(&id).await
             })
             .await
@@ -400,7 +397,6 @@ impl SubResource for RotateCa {
     type Output = MeshInstance;
     const REQUIRED_ROLE: &'static str = "super-admin";
     const SENSITIVE: bool = true;
-    const RISK: contract::Risk = contract::Risk::High;
 
     fn reason(body: &RotateCaBody) -> Option<&str> {
         Some(&body.reason)
@@ -417,6 +413,44 @@ impl SubResource for RotateCa {
             let id = key.id.clone();
             on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
                 crate::cli::cmd_mesh_ca_rotate(overlap).await?;
+                system(id.as_str(), ctx).await
+            })
+            .await
+        })
+    }
+}
+
+#[orca::object(
+    args,
+    no_default,
+    description = "Revoke every mesh certificate issued to `subject`; runs on a CA holder."
+)]
+pub struct RevokeBody {
+    #[arg(long)]
+    pub subject: SystemId,
+}
+
+pub(crate) const REVOKE_TOOL: &str = <Revoke as SubResourceDecl>::TOOL.name;
+
+#[derive(Debug)]
+pub struct Revoke;
+
+impl SubResource for Revoke {
+    type Of = MeshInstance;
+    type Body = RevokeBody;
+    type Output = MeshInstance;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: SystemKey,
+        body: RevokeBody,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, Result<Mutation<MeshInstance>>> {
+        Box::pin(async move {
+            let summary = format!("`{}` would be revoked by `{}`", body.subject, key.id);
+            let (id, subject) = (key.id.clone(), body.subject.clone());
+            on_system(Self::TOOL.name, key, &body, summary, ctx, async move {
+                crate::cert_rotation::revoke_here(subject.as_str())?;
                 system(id.as_str(), ctx).await
             })
             .await

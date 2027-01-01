@@ -1,5 +1,8 @@
 use anyhow::Result;
 use rusqlite::{Connection, params};
+use std::path::Path;
+
+use super::{is_registered_secure, known_cas, verified_rank};
 
 const TABLE: &str = "mesh_revocations";
 
@@ -29,7 +32,8 @@ inventory::submit! {
     pk = "id",
     lww = "revoked_at",
     immutable = "true",
-    signed
+    signed,
+    on_apply = revocations_merged
 ),
 )]
 pub struct RevocationEntry {
@@ -116,6 +120,39 @@ pub fn prune_revocations(conn: &Connection, now: i64) -> Result<usize> {
         "DELETE FROM mesh_revocations WHERE expires_at <= ?1",
         params![now],
     )?)
+}
+
+pub fn verified_revocations(
+    conn: &Connection,
+    pki: &Path,
+) -> Result<Vec<pki::revocation::Revocation>> {
+    let cas = known_cas(pki);
+    Ok(revocation_entries(conn)?
+        .into_iter()
+        .filter(|e| {
+            verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature).is_some()
+                && is_registered_secure(conn, pki, &e.signer_id)
+        })
+        .map(|e| e.revocation())
+        .collect())
+}
+
+pub fn apply_revocations(conn: &Connection, pki: &Path, now: i64) -> Result<()> {
+    prune_revocations(conn, now)?;
+    let set = pki::revocation::unexpired(verified_revocations(conn, pki)?, now);
+    if set != pki::revocation::read_revocations(pki) {
+        pki::revocation::write_revocations(pki, &set)?;
+    }
+    pki::revocation::install(set);
+    Ok(())
+}
+
+fn revocations_merged(conn: &Connection) {
+    let applied = contract::config::paths::pki_dir()
+        .and_then(|pki| apply_revocations(conn, &pki, utils::time::now().unix_seconds()));
+    if let Err(e) = applied {
+        tracing::warn!("[mesh] merged revocations not applied: {e:#}");
+    }
 }
 
 #[cfg(test)]

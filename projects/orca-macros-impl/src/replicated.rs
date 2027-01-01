@@ -23,6 +23,7 @@ struct ReplicateAttr {
     protected: Vec<String>,
     peer_delete: Option<syn::Path>,
     verify: Option<syn::Path>,
+    on_apply: Option<syn::Path>,
     immutable: bool,
     crate_path: syn::Path,
 }
@@ -36,6 +37,7 @@ struct ReplicateAttrBuilder {
     protected: Vec<String>,
     peer_delete: Option<syn::Path>,
     verify: Option<syn::Path>,
+    on_apply: Option<syn::Path>,
     immutable: bool,
     crate_path: Option<syn::Path>,
 }
@@ -62,6 +64,7 @@ impl ReplicateAttrBuilder {
             "crate" => self.crate_path = Some(parse_path(&nv.value)?),
             "peer_delete" => self.peer_delete = Some(parse_path(&nv.value)?),
             "verify" => self.verify = Some(parse_path(&nv.value)?),
+            "on_apply" => self.on_apply = Some(parse_path(&nv.value)?),
             _ => self.apply_string(&key, nv)?,
         }
         Ok(())
@@ -105,6 +108,7 @@ impl ReplicateAttrBuilder {
             protected: self.protected,
             peer_delete: self.peer_delete,
             verify: self.verify,
+            on_apply: self.on_apply,
             immutable: self.immutable,
             crate_path: self.crate_path.unwrap_or_else(crate::default_crate_path),
         })
@@ -533,6 +537,13 @@ fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<T
     let export_fn = replication.export_fn();
     let merge_fn = replication.merge_fn()?;
     let peer_delete = replication.peer_delete();
+    let on_apply = replication.cfg.on_apply.as_ref().map(|apply| {
+        quote! {
+            #crate_path::inventory::submit! {
+                #crate_path::ReplicatedApplyHook { table: #table, apply: #apply }
+            }
+        }
+    });
     let key_literals: Vec<&String> = ::std::iter::once(&replication.cfg.pk)
         .chain(replication.cfg.unique.as_ref())
         .collect();
@@ -554,6 +565,8 @@ fn expand_replicated(input: &DeriveInput, list: &syn::MetaList) -> syn::Result<T
                     unhashed: &[],
                 }
             }
+
+            #on_apply
         };
     })
 }

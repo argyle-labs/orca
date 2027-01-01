@@ -78,8 +78,26 @@ fn subjects(cert_der: &[u8]) -> Vec<String> {
         .collect()
 }
 
+static ACTIVE: std::sync::RwLock<Vec<Revocation>> = std::sync::RwLock::new(Vec::new());
+
+pub fn install(set: Vec<Revocation>) {
+    *ACTIVE
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = set;
+}
+
 #[must_use]
-pub fn is_revoked(set: &[Revocation], cert_der: &[u8]) -> bool {
+pub fn is_revoked(leaf: &[u8]) -> bool {
+    set_covers(
+        &ACTIVE
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+        leaf,
+    )
+}
+
+#[must_use]
+pub fn set_covers(set: &[Revocation], cert_der: &[u8]) -> bool {
     if set.is_empty() {
         return false;
     }
@@ -105,13 +123,25 @@ mod tests {
         crate::init_mesh_ca(dir.path(), "host-r").unwrap();
         let der = client_der(dir.path());
         let window = LeafWindow::of_der(&der).unwrap();
-        assert!(!is_revoked(&[], &der));
-        assert!(is_revoked(&[Revocation::of_serial(&window)], &der));
+        assert!(!set_covers(&[], &der));
+        assert!(set_covers(&[Revocation::of_serial(&window)], &der));
         let now = utils::time::now().unix_seconds();
-        assert!(is_revoked(&[Revocation::of_subject("host-r", now)], &der));
-        assert!(!is_revoked(&[Revocation::of_subject("other", now)], &der));
+        assert!(set_covers(&[Revocation::of_subject("host-r", now)], &der));
+        assert!(!set_covers(&[Revocation::of_subject("other", now)], &der));
         let before = Revocation::of_subject("host-r", window.not_before - 1);
-        assert!(!is_revoked(&[before], &der));
+        assert!(!set_covers(&[before], &der));
+    }
+
+    #[test]
+    fn the_installed_set_answers_the_client_side_check() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::init_mesh_ca(dir.path(), "host-i").unwrap();
+        let der = client_der(dir.path());
+        let window = LeafWindow::of_der(&der).unwrap();
+        install(vec![Revocation::of_serial(&window)]);
+        assert!(is_revoked(&der));
+        install(Vec::new());
+        assert!(!is_revoked(&der));
     }
 
     #[test]

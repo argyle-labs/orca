@@ -32,6 +32,7 @@ const CA_AUTO_ROTATE_OVERLAP_DAYS: i64 = 30;
 const NOTIFY_KEY: &str = "mesh.cert_renewal";
 const NOTIFY_SOURCE: &str = "mesh.cert_rotation";
 const NOTIFY_FIX_ACTION: &str = "systems.patch";
+const SINGLE_HOLDER_KEY: &str = "mesh.single_ca_holder";
 
 pub fn spawn() -> tokio::task::JoinHandle<()> {
     periodic::spawn(
@@ -100,6 +101,9 @@ async fn tick(backoff: &Backoff) -> Result<()> {
     }
 
     auto_rotate_ca(&pki_d).await;
+    if pki::has_mesh_ca_key(&pki_d) && other_ca_holders(&pki_d).is_ok_and(|h| !h.is_empty()) {
+        clear_notification(SINGLE_HOLDER_KEY);
+    }
 
     let now = now_secs();
     let server_pem = read_leaf(&pki::mesh_server_cert_path(&pki_d));
@@ -115,14 +119,14 @@ async fn tick(backoff: &Backoff) -> Result<()> {
     };
     if !stale_san && !due(&server_pem) && !due(&client_pem) {
         backoff.succeeded();
-        clear_renewal_notification();
+        clear_notification(NOTIFY_KEY);
         return Ok(());
     }
     if backoff.waiting(now) {
         return Ok(());
     }
 
-    let renewed = tokio::time::timeout(RENEW_TIMEOUT, refresh_via_peer(DialPolicy::live()))
+    let renewed = tokio::time::timeout(RENEW_TIMEOUT, renew_own_leaves(&pki_d))
         .await
         .unwrap_or_else(|_| {
             Err(anyhow::anyhow!(
@@ -133,7 +137,7 @@ async fn tick(backoff: &Backoff) -> Result<()> {
     match &renewed {
         Ok(()) => {
             backoff.succeeded();
-            clear_renewal_notification();
+            clear_notification(NOTIFY_KEY);
         }
         Err(e) => {
             backoff.failed(now);
@@ -144,21 +148,13 @@ async fn tick(backoff: &Backoff) -> Result<()> {
 }
 
 fn sync_revocations(pki_d: &std::path::Path) -> Result<()> {
-    let now = now_secs();
-    let set = db::pool::with_pooled_or_open(|conn| {
-        pdb::prune_revocations(conn, now)?;
-        let lifetime = crate::trust_registry::leaf_lifetime(conn, pki_d);
-        pki::leaf::set_current(lifetime);
-        crate::trust_registry::verified_revocations(conn, pki_d)
-    })?;
-    let set = pki::revocation::unexpired(set, now);
-    if set != pki::revocation::read_revocations(pki_d) {
-        pki::revocation::write_revocations(pki_d, &set)?;
-    }
-    Ok(())
+    db::pool::with_pooled_or_open(|conn| {
+        pki::leaf::set_current(crate::trust_registry::leaf_lifetime(conn, pki_d));
+        pdb::apply_revocations(conn, pki_d, now_secs())
+    })
 }
 
-pub(crate) fn revoke_system(peer_id: &str) -> Result<()> {
+pub(crate) fn revoke_here(peer_id: &str) -> Result<()> {
     let pki_d = pki_dir();
     let own = system::host_identity::machine_id().to_owned();
     let revocation = pki::revocation::Revocation::of_subject(peer_id, now_secs());
@@ -166,6 +162,83 @@ pub(crate) fn revoke_system(peer_id: &str) -> Result<()> {
         crate::trust_registry::record_revocation(conn, &pki_d, &own, &revocation)
     })?;
     sync_revocations(&pki_d)
+}
+
+pub(crate) async fn revoke_system(peer_id: &str, ctx: &contract::ToolCtx) -> Result<()> {
+    let pki_d = pki_dir();
+    if pki::has_mesh_ca_key(&pki_d) {
+        return revoke_here(peer_id);
+    }
+    let mut last = anyhow::anyhow!("no CA holder is known to sign the revocation of {peer_id}");
+    for holder in other_ca_holders(&pki_d)?
+        .into_iter()
+        .filter(|h| h.peer_id != peer_id)
+    {
+        let id = system::system_id::SystemId::from(utils::id::Id::from(holder.peer_id.clone()));
+        let args = serde_json::json!({ "subject": peer_id });
+        match crate::systems::forward::<contract::api::Mutation<crate::MeshInstance>>(
+            &id,
+            crate::systems::REVOKE_TOOL,
+            args,
+            ctx,
+        )
+        .await
+        {
+            Ok(_) => return Ok(()),
+            Err(e) => last = e.context(format!("revocation via CA holder {}", holder.peer_id)),
+        }
+    }
+    Err(last)
+}
+
+fn other_ca_holders(pki_d: &std::path::Path) -> Result<Vec<pdb::PeerRow>> {
+    let own = system::host_identity::machine_id();
+    db::pool::with_pooled_or_open(|conn| {
+        Ok(pdb::list_peers(conn)?
+            .into_iter()
+            .filter(|p| p.departed_at.is_none() && p.peer_id != own)
+            .filter(|p| crate::trust_registry::is_registered_secure(conn, pki_d, &p.peer_id))
+            .collect())
+    })
+}
+
+pub(crate) async fn renew_own_leaves(pki_d: &std::path::Path) -> Result<()> {
+    if pki::has_mesh_ca_key(pki_d) && other_ca_holders(pki_d)?.is_empty() {
+        return renew_as_sole_holder(pki_d);
+    }
+    refresh_via_peer(DialPolicy::live()).await
+}
+
+fn renew_as_sole_holder(pki_d: &std::path::Path) -> Result<()> {
+    let host = system::host_identity::machine_id().to_owned();
+    pki::reissue_mesh_server_cert(pki_d, &host).context("renew mesh server cert")?;
+    pki::reissue_mesh_client_cert(pki_d, &host).context("renew mesh client cert")?;
+    info!(target: "audit", system = %host, "mesh leaves self-renewed by the sole CA holder");
+    let input = RaiseInput {
+        key: SINGLE_HOLDER_KEY.to_owned(),
+        source: NOTIFY_SOURCE.to_owned(),
+        source_ref: None,
+        severity: Severity::Warn,
+        actionable: true,
+        fix: Some(notifications::dismissable::Fix {
+            action: Some(NOTIFY_FIX_ACTION.to_owned()),
+            ..Default::default()
+        }),
+        title: format!(
+            "{} is the only mesh CA holder and renews its own certificates",
+            system::host_identity::display_hostname()
+        ),
+        body: Some(
+            "Promote a second member with `systems.patch tier=secure`; from then on every \
+             renewal is signed by another CA holder."
+                .to_owned(),
+        ),
+        user_id: None,
+    };
+    if let Err(e) = notifications::dismissable::raise(&input) {
+        warn!("[cert-rotation] notify raise failed: {e:#}");
+    }
+    Ok(())
 }
 
 pub(crate) fn set_leaf_lifetime(hours: u32) -> Result<()> {
@@ -197,14 +270,7 @@ async fn auto_rotate_ca(pki_d: &std::path::Path) {
 
 fn is_rotation_leader(pki_d: &std::path::Path) -> bool {
     let own = system::host_identity::machine_id();
-    db::pool::with_pooled_or_open(|conn| {
-        Ok(pdb::list_peers(conn)?
-            .iter()
-            .filter(|p| p.departed_at.is_none() && p.peer_id != own)
-            .filter(|p| crate::trust_registry::is_registered_secure(conn, pki_d, &p.peer_id))
-            .all(|p| own < p.peer_id.as_str()))
-    })
-    .unwrap_or(false)
+    other_ca_holders(pki_d).is_ok_and(|h| h.iter().all(|p| own < p.peer_id.as_str()))
 }
 
 pub(crate) fn leaf_state() -> Option<pki::leaf::LeafCertState> {
@@ -299,15 +365,15 @@ fn report_renewal_failure(server_pem: &str, client_pem: &str, err: &anyhow::Erro
     }
 }
 
-fn clear_renewal_notification() {
-    let active = match notifications::dismissable::get(NOTIFY_KEY) {
+fn clear_notification(key: &str) {
+    let active = match notifications::dismissable::get(key) {
         Ok(n) => n.is_some_and(|n| n.state == notifications::dismissable::State::Active),
         Err(e) => {
             warn!("[cert-rotation] notify lookup failed: {e:#}");
             return;
         }
     };
-    if active && let Err(e) = notifications::dismissable::dismiss(NOTIFY_KEY) {
+    if active && let Err(e) = notifications::dismissable::dismiss(key) {
         warn!("[cert-rotation] notify dismiss failed: {e:#}");
     }
 }
@@ -412,35 +478,22 @@ struct RefreshCertParams<'a> {
     envelope: pki::SignedEnvelope,
 }
 
+const EXPIRED_REMEDY: &str = "the mesh leaf has expired, and renewal runs only over mTLS \
+    with a still-valid leaf: rejoin through a CA holder with a fresh join token \
+    (`systems.join_token` on the holder, then `systems.rejoin`)";
+
 async fn refresh_via_peer(policy: DialPolicy) -> Result<()> {
-    let pki_d = pki_dir();
-    let client_valid = std::fs::read_to_string(pki::mesh_client_cert_path(&pki_d))
+    let client_valid = std::fs::read_to_string(pki::mesh_client_cert_path(&pki_dir()))
         .ok()
-        .and_then(|p| pki::cert_days_remaining(&p).ok())
-        .is_some_and(|days| days > 0);
-    if client_valid {
-        match refresh_via_peer_mtls(policy).await {
-            Ok(()) => Ok(()),
-            Err(mtls_err) => {
-                warn!(
-                    "[cert-rotation] mTLS refresh failed, falling back to the bootstrap channel: {mtls_err:#}"
-                );
-                refresh_via_peer_bootstrap(policy).await.with_context(|| {
-                    format!("mTLS refresh failed ({mtls_err:#}); bootstrap fallback")
-                })
-            }
-        }
-    } else {
-        warn!(
-            "[cert-rotation] mesh client cert expired — refreshing leaves over the bootstrap channel"
-        );
-        refresh_via_peer_bootstrap(policy).await
-    }
+        .and_then(|p| pki::leaf::LeafWindow::of_pem(&p).ok())
+        .is_some_and(|w| w.not_after > now_secs());
+    anyhow::ensure!(client_valid, "{EXPIRED_REMEDY}");
+    refresh_via_peer_mtls(policy).await
 }
 
 async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
     let host = system::host_identity::machine_id().to_owned();
-    let candidates = refresh_candidates(&host, policy.canonical_port, |_| true)?;
+    let candidates = refresh_candidates(&host, policy.canonical_port)?;
     if candidates.is_empty() {
         anyhow::bail!("no peers available to sign a refresh");
     }
@@ -470,57 +523,12 @@ async fn refresh_via_peer_mtls(policy: DialPolicy) -> Result<()> {
     Ok(())
 }
 
-async fn refresh_via_peer_bootstrap(policy: DialPolicy) -> Result<()> {
-    let host = system::host_identity::machine_id().to_owned();
-    let candidates = refresh_candidates(&host, policy.canonical_port, |p| p.pubkey_fp.is_some())?;
-    if candidates.is_empty() {
-        anyhow::bail!("no peers with a pinned bootstrap fp available to sign a refresh");
-    }
-
-    let leaves = RefreshLeaves::build(&host)?;
-    let fetch = |c: RotationCandidate| {
-        let (leaves, host) = (&leaves, &host);
-        async move {
-            crate::clock_skew::with_clock_retry(&c.peer_id, |now| {
-                let params = leaves
-                    .envelope("mesh/refresh-cert-bootstrap", host, &c.peer_id, now)
-                    .and_then(|env| Ok(serde_json::to_value(&env)?));
-                let c = c.clone();
-                async move {
-                    let v = crate::cli::dial_bootstrap_pub(
-                        &c.addr,
-                        c.port,
-                        c.pinned_fp.as_deref().unwrap_or_default(),
-                        "mesh/refresh-cert-bootstrap",
-                        params?,
-                    )
-                    .await?;
-                    let pair: LeafPair = serde_json::from_value(v)
-                        .context("refresh response missing client_cert_pem or server_cert_pem")?;
-                    Ok(pair.into_pems())
-                }
-            })
-            .await
-        }
-    };
-    let install = |client: &str, server: &str| leaves.install(&host, client, server);
-    let used = first_installed(candidates, policy.exchange_timeout, fetch, install)
-        .await
-        .context("all candidate peers refused bootstrap refresh")?;
-    info!("[cert-rotation] refreshed leaf certs over bootstrap via {used}");
-    Ok(())
-}
-
-fn refresh_candidates(
-    host: &str,
-    canonical_port: u16,
-    keep: impl Fn(&pdb::PeerRow) -> bool,
-) -> Result<Vec<RotationCandidate>> {
+fn refresh_candidates(host: &str, canonical_port: u16) -> Result<Vec<RotationCandidate>> {
     let mut plans: Vec<(pdb::PeerRow, Vec<String>)> = db::pool::with_pooled_or_open(|conn| {
         let peers = pdb::list_peers(conn)?;
         Ok(peers
             .into_iter()
-            .filter(|p| p.departed_at.is_none() && p.peer_id != host && keep(p))
+            .filter(|p| p.departed_at.is_none() && p.peer_id != host)
             .map(|p| {
                 let targets = crate::dialer::dial_targets_for_peer(conn, &p.peer_id, &p.peer_addr)
                     .unwrap_or_else(|_| vec![p.peer_addr.clone()]);
@@ -769,69 +777,6 @@ mod tests {
         });
     }
 
-    #[test]
-    #[serial_test::serial(env)]
-    fn refresh_via_peer_bootstrap_excludes_self() {
-        let dir = tempfile::tempdir().unwrap();
-        with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
-            let own = system::host_identity::machine_id().to_owned();
-            let conn = db::open_default().unwrap();
-            pdb::upsert_peer(
-                &conn,
-                pdb::PeerEndpoint {
-                    peer_id: &own,
-                    hostname: "me",
-                    addr: "127.0.0.1",
-                    port: 1,
-                },
-                Some("fp-self"),
-                "",
-            )
-            .unwrap();
-            drop(conn);
-            let err = refresh_via_peer_bootstrap(test_policy()).await.unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("no peers with a pinned bootstrap fp"),
-                "unexpected error: {err:#}"
-            );
-        });
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn refresh_via_peer_falls_back_to_bootstrap_when_mtls_fails() {
-        let dir = tempfile::tempdir().unwrap();
-        with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
-            pki::init_mesh_ca(&pki_dir(), TEST_CN).unwrap();
-            let conn = db::open_default().unwrap();
-            pdb::upsert_peer(
-                &conn,
-                pdb::PeerEndpoint {
-                    peer_id: &utils::id::new(),
-                    hostname: "peer-host",
-                    addr: "127.0.0.1",
-                    port: 1,
-                },
-                Some("boot-fp-1"),
-                "",
-            )
-            .unwrap();
-            drop(conn);
-            let err = format!("{:#}", refresh_via_peer(test_policy()).await.unwrap_err());
-            assert!(
-                err.contains("all candidate peers refused refresh"),
-                "mTLS not attempted: {err}"
-            );
-            assert!(
-                err.contains("all candidate peers refused bootstrap refresh"),
-                "bootstrap fallback not attempted: {err}"
-            );
-        });
-    }
-
     fn seed_unreachable_peer(fp: &str) {
         let conn = db::open_default().unwrap();
         let peer_id = utils::id::new();
@@ -860,67 +805,6 @@ mod tests {
             assert!(
                 err.to_string()
                     .contains("all candidate peers refused refresh"),
-                "unexpected error: {err:#}"
-            );
-        });
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn refresh_via_peer_bootstrap_bails_without_pinned_fp_peers() {
-        let dir = tempfile::tempdir().unwrap();
-        with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
-            let err = refresh_via_peer_bootstrap(test_policy()).await.unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("no peers with a pinned bootstrap fp"),
-                "unexpected error: {err:#}"
-            );
-        });
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn refresh_via_peer_dispatches_to_bootstrap_when_client_cert_absent() {
-        let dir = tempfile::tempdir().unwrap();
-        with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
-            let err = refresh_via_peer(test_policy()).await.unwrap_err();
-            assert!(
-                err.to_string().contains("pinned bootstrap fp"),
-                "expected bootstrap dispatch, got: {err:#}"
-            );
-        });
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn refresh_via_peer_dispatches_to_mtls_when_client_cert_valid() {
-        let dir = tempfile::tempdir().unwrap();
-        with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
-            let pki = pki_dir();
-            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
-            let err = format!("{:#}", refresh_via_peer(test_policy()).await.unwrap_err());
-            assert!(
-                err.contains("no peers available to sign a refresh"),
-                "expected mTLS dispatch, got: {err}"
-            );
-        });
-    }
-
-    #[test]
-    #[serial_test::serial(env)]
-    fn refresh_via_peer_bootstrap_attempts_dial_then_bails_when_unreachable() {
-        let dir = tempfile::tempdir().unwrap();
-        with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
-            seed_unreachable_peer("boot-fp-1");
-            let err = refresh_via_peer_bootstrap(test_policy()).await.unwrap_err();
-            assert!(
-                err.to_string()
-                    .contains("all candidate peers refused bootstrap refresh"),
                 "unexpected error: {err:#}"
             );
         });
@@ -1031,7 +915,7 @@ mod tests {
             assert!(n.actionable);
             assert!(n.title.contains("0 hours left"), "title: {}", n.title);
             let body = n.body.unwrap_or_default();
-            assert!(body.contains("pinned bootstrap fp"), "body: {body}");
+            assert!(body.contains("fresh join token"), "body: {body}");
             assert!(body.contains("notAfter"), "body: {body}");
         });
     }
@@ -1220,134 +1104,155 @@ mod tests {
         });
     }
 
-    struct Fallback {
-        refreshed: Result<()>,
-        rogue_client: String,
-        client: String,
+    fn seed_secure_peer(pki: &std::path::Path) -> String {
+        let peer_id = utils::id::new();
+        let conn = db::open_default().unwrap();
+        pdb::upsert_peer(
+            &conn,
+            pdb::PeerEndpoint {
+                peer_id: &peer_id,
+                hostname: "holder",
+                addr: "127.0.0.1",
+                port: 1,
+            },
+            Some("fp-holder"),
+            "",
+        )
+        .unwrap();
+        crate::trust_registry::grant(&conn, pki, &peer_id).unwrap();
+        peer_id
     }
 
-    async fn serve_bootstrap(
-        listener: tokio::net::TcpListener,
-        acceptor: tokio_rustls::TlsAcceptor,
-        serve_as: String,
-    ) {
-        loop {
-            let (tcp, peer) = listener.accept().await.unwrap();
-            let Ok(tls) = acceptor.accept(tcp).await else {
-                continue;
-            };
-            let sni = tls.get_ref().1.server_name().unwrap_or_default().to_owned();
-            if pki::mesh_compat::accepts_bootstrap_sni(&sni) {
-                crate::bootstrap::handle_mesh_bootstrap_connection_as(tls, peer, &serve_as)
-                    .await
-                    .unwrap();
-            }
-        }
+    fn test_ctx() -> contract::ToolCtx {
+        contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()))
     }
 
-    fn mtls_refused_then_bootstrap(serve_as: Option<&str>, signer_offset: i64) -> Fallback {
+    #[test]
+    #[serial_test::serial(env)]
+    fn the_sole_ca_holder_renews_itself_and_raises_the_single_holder_finding() {
         let dir = tempfile::tempdir().unwrap();
-        let serve_as = serve_as.map(str::to_owned);
-        let home = dir.path().to_path_buf();
-        with_home_db(dir.path(), async move {
-            system::host_identity::init(&home).unwrap();
-            let own = system::host_identity::machine_id().to_owned();
+        with_home_db(dir.path(), async {
+            system::host_identity::init(dir.path()).unwrap();
+            apply_schema();
             let pki = pki_dir();
-            pki::init_mesh_ca(&pki, &own).unwrap();
-            let rogue = tempfile::tempdir().unwrap();
-            pki::init_mesh_ca(rogue.path(), &own).unwrap();
-            for path in [pki::mesh_client_cert_path, pki::mesh_client_key_path] {
-                let pem = std::fs::read_to_string(path(rogue.path())).unwrap();
-                pki::atomic_write_pem(&path(&pki), &pem).unwrap();
-            }
-            let rogue_client = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
+            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
+            let before = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
+            renew_own_leaves(&pki).await.unwrap();
+            let after = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
+            assert_ne!(before, after);
+            let n = notifications::dismissable::get(SINGLE_HOLDER_KEY)
+                .unwrap()
+                .expect("single holder finding raised");
+            assert_eq!(n.state, notifications::dismissable::State::Active);
+            assert!(n.body.unwrap_or_default().contains("tier=secure"));
+        });
+    }
 
-            let key = pki::load_or_init_bootstrap_key(&pki).unwrap();
-            let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
-            let acceptor = crate::mesh_listener::build_acceptor(&pki).unwrap();
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-            let port = listener.local_addr().unwrap().port();
-            let signer = utils::id::new();
+    #[test]
+    #[serial_test::serial(env)]
+    fn a_ca_holder_with_a_peer_holder_never_renews_itself() {
+        let dir = tempfile::tempdir().unwrap();
+        with_home_db(dir.path(), async {
+            system::host_identity::init(dir.path()).unwrap();
+            apply_schema();
+            let pki = pki_dir();
+            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
+            seed_secure_peer(&pki);
+            let before = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
+            assert!(renew_own_leaves(&pki).await.is_err());
+            let after = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
+            assert_eq!(before, after);
+            assert!(
+                notifications::dismissable::get(SINGLE_HOLDER_KEY)
+                    .unwrap()
+                    .is_none()
+            );
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn renewal_with_an_expired_leaf_never_falls_back_to_the_bootstrap_channel() {
+        let dir = tempfile::tempdir().unwrap();
+        with_home_db(dir.path(), async {
+            system::host_identity::init(dir.path()).unwrap();
+            let pki = pki_dir();
+            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
+            std::fs::remove_file(pki::mesh_ca_key_path(&pki)).unwrap();
+            seed_unreachable_peer("fp-bootstrap-only");
+            corrupt_leaves(&pki);
+            let err = format!("{:#}", refresh_via_peer(test_policy()).await.unwrap_err());
+            assert!(err.contains("fresh join token"), "got: {err}");
+            assert!(!err.contains("bootstrap"), "got: {err}");
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn a_node_without_the_ca_key_forwards_the_revocation_to_a_ca_holder() {
+        let dir = tempfile::tempdir().unwrap();
+        with_home_db(dir.path(), async {
+            system::host_identity::init(dir.path()).unwrap();
+            let pki = pki_dir();
+            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
+            let holder = seed_secure_peer(&pki);
+            std::fs::remove_file(pki::mesh_ca_key_path(&pki)).unwrap();
+            let err = format!(
+                "{:#}",
+                revoke_system("kicked", &test_ctx()).await.unwrap_err()
+            );
+            assert!(
+                err.contains(&format!("revocation via CA holder {holder}")),
+                "got: {err}"
+            );
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn a_node_without_the_ca_key_and_no_known_holder_reports_it() {
+        let dir = tempfile::tempdir().unwrap();
+        with_home_db(dir.path(), async {
+            system::host_identity::init(dir.path()).unwrap();
+            let pki = pki_dir();
+            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
+            std::fs::remove_file(pki::mesh_ca_key_path(&pki)).unwrap();
+            let err = revoke_system("kicked", &test_ctx()).await.unwrap_err();
+            assert!(
+                err.to_string().contains("no CA holder is known"),
+                "got: {err:#}"
+            );
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn merged_revocations_apply_at_once_through_the_replicate_hook() {
+        let dir = tempfile::tempdir().unwrap();
+        with_home_db(dir.path(), async {
+            system::host_identity::init(dir.path()).unwrap();
+            apply_schema();
+            let pki = pki_dir();
+            pki::init_mesh_ca(&pki, TEST_CN).unwrap();
+            let own = system::host_identity::machine_id().to_owned();
+            let pem = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
+            let der = pki::parse_cert_chain(&pem).unwrap()[0].as_ref().to_vec();
+            let window = pki::leaf::LeafWindow::of_der(&der).unwrap();
             let conn = db::open_default().unwrap();
-            pdb::upsert_peer(
+            crate::trust_registry::grant(&conn, &pki, &own).unwrap();
+            crate::trust_registry::record_revocation(
                 &conn,
-                pdb::PeerEndpoint {
-                    peer_id: &signer,
-                    hostname: "signer",
-                    addr: "127.0.0.1",
-                    port,
-                },
-                Some(&fp),
-                "",
+                &pki,
+                &own,
+                &pki::revocation::Revocation::of_serial(&window),
             )
             .unwrap();
-            pdb::upsert_peer(
-                &conn,
-                pdb::PeerEndpoint {
-                    peer_id: &own,
-                    hostname: "me",
-                    addr: "127.0.0.1",
-                    port,
-                },
-                Some(&fp),
-                "",
-            )
-            .unwrap();
-            conn.execute(
-                "UPDATE mesh_peers SET last_seen_at = last_seen_at + 100 WHERE peer_id = ?",
-                [&own],
-            )
-            .unwrap();
-            drop(conn);
-            crate::clock_skew::assume(&signer, signer_offset);
-
-            let serve_as = serve_as.unwrap_or_else(|| signer.clone());
-            let server = serve_bootstrap(listener, acceptor, serve_as);
-            let policy = DialPolicy {
-                canonical_port: port,
-                exchange_timeout: Duration::from_secs(10),
-            };
-            let refreshed = tokio::time::timeout(Duration::from_secs(30), async {
-                tokio::select! {
-                    r = refresh_via_peer(policy) => r,
-                    () = server => unreachable!(),
-                }
-            })
-            .await
-            .expect("refresh exchange finished");
-            Fallback {
-                refreshed,
-                rogue_client,
-                client: std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap(),
-            }
-        })
-    }
-
-    #[serial_test::serial(env)]
-    #[test]
-    fn mtls_refused_then_bootstrap_refresh_installs_certs_from_the_signer() {
-        let out = mtls_refused_then_bootstrap(None, 0);
-        out.refreshed.unwrap();
-        assert_ne!(out.client, out.rogue_client);
-    }
-
-    #[serial_test::serial(env)]
-    #[test]
-    fn a_refresh_with_a_clock_five_minutes_off_still_refreshes() {
-        for offset in [-300, 300] {
-            let out = mtls_refused_then_bootstrap(None, offset);
-            out.refreshed.unwrap();
-            assert_ne!(out.client, out.rogue_client, "offset {offset}");
-        }
-    }
-
-    #[serial_test::serial(env)]
-    #[test]
-    fn mtls_refused_then_bootstrap_refresh_for_another_signer_is_refused() {
-        let out = mtls_refused_then_bootstrap(Some(&utils::id::new()), 0);
-        let err = format!("{:#}", out.refreshed.unwrap_err());
-        assert!(err.contains("permission denied (ref "), "got: {err}");
-        assert_eq!(out.client, out.rogue_client);
+            assert!(!pki::revocation::is_revoked(&der));
+            orca::run_apply_hooks(&conn, "mesh_revocations");
+            assert!(pki::revocation::is_revoked(&der));
+            assert_eq!(pki::revocation::read_revocations(&pki).len(), 1);
+            pki::revocation::install(Vec::new());
+        });
     }
 
     fn raise_stale_notification() {

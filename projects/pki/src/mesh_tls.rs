@@ -236,7 +236,7 @@ impl rustls::server::danger::ClientCertVerifier for HotReloadClientVerifier {
         let verified = self
             .current()
             .verify_client_cert(end_entity, intermediates, now)?;
-        if crate::revocation::is_revoked(&self.revoked(), end_entity.as_ref()) {
+        if crate::revocation::set_covers(&self.revoked(), end_entity.as_ref()) {
             return Err(rustls::Error::InvalidCertificate(
                 rustls::CertificateError::Revoked,
             ));
