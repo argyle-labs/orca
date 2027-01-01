@@ -252,7 +252,10 @@ fn authorize_call<T: OrcaTool>(args: &Value, ctx: &ToolCtx) -> Result<()> {
             let check: crate::OwnerCheck<'_> = check;
             check
         }),
-        ..crate::CallNeeds::role(T::REQUIRED_ROLE, T::DATA_MUTATION)
+        ..crate::CallNeeds::role(
+            contract::roles::RoleName::parse(T::REQUIRED_ROLE)?,
+            T::DATA_MUTATION,
+        )
     };
     crate::authorize_call(T::NAME, needs, &crate::CallerView::of(ctx))
 }
@@ -576,6 +579,8 @@ fn tool_flags(t: &dyn ErasedTool) -> Vec<plugin_abi::ToolFlag> {
         (t.tool_callable(), ToolFlag::ToolCallable),
         (t.remote_admin(), ToolFlag::RemoteAdmin),
         (t.sensitive(), ToolFlag::Sensitive),
+        (t.requires_step_up(), ToolFlag::StepUp),
+        (t.requires_second_factor(), ToolFlag::SecondFactor),
     ]
     .into_iter()
     .filter_map(|(on, flag)| on.then_some(flag))

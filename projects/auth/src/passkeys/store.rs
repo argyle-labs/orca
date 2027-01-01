@@ -40,6 +40,32 @@ pub struct StoredPasskey {
 
 type Passkeys = Consistent<StoredPasskey>;
 
+pub fn verified_here(id: &str) -> Result<Option<u32>> {
+    let id = id.to_owned();
+    db::pool::Db::process().read(move |conn| {
+        let count = conn
+            .query_row(
+                "SELECT sign_count FROM passkey_verified_counts WHERE passkey_id = ?1",
+                params![id],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()?;
+        Ok(count.map(u32::try_from).transpose()?)
+    })
+}
+
+pub fn note_verified(id: &str, sign_count: u32) -> Result<()> {
+    let id = id.to_owned();
+    db::pool::Db::process().write(move |conn| {
+        conn.execute(
+            "INSERT INTO passkey_verified_counts (passkey_id, sign_count) VALUES (?1, ?2)
+             ON CONFLICT(passkey_id) DO UPDATE SET sign_count = excluded.sign_count",
+            params![id, sign_count],
+        )?;
+        Ok(())
+    })
+}
+
 #[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
 pub enum CeremonyKind {
     Register,
@@ -169,6 +195,7 @@ pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {
     }
     let row = sealed_by(sealer(), row, utils::time::now_rfc3339())?;
     if Passkeys::insert(&row)? == WriteOutcome::Applied {
+        note_verified(&row.id, u32::try_from(row.sign_count)?)?;
         Ok(row)
     } else {
         Err(OrcaError::conflict("this passkey is already registered").into())
@@ -211,7 +238,18 @@ pub fn delete(id: &str) -> Result<bool> {
         sealed_by,
         sealed_at,
     };
-    Ok(Passkeys::sealed_delete(&id, seal)? == WriteOutcome::Applied)
+    let deleted = Passkeys::sealed_delete(&id, seal)? == WriteOutcome::Applied;
+    if deleted {
+        let id = id.to_owned();
+        db::pool::Db::process().write(move |conn| {
+            conn.execute(
+                "DELETE FROM passkey_verified_counts WHERE passkey_id = ?1",
+                params![id],
+            )?;
+            Ok(())
+        })?;
+    }
+    Ok(deleted)
 }
 
 pub fn user_handle(user_id: &str) -> Result<Vec<u8>> {

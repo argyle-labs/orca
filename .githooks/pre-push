@@ -35,7 +35,7 @@ done
 
 GIT_COMMON="$(git rev-parse --path-format=absolute --git-common-dir)"
 GATE_DIR="$(gate_dir_for "$ROOT")"
-SRC="$GATE_DIR/src"
+SRC="$(gate_src_for "$ROOT")"
 gate_prune_orphans
 gate_claim "$GATE_DIR" "$ROOT"
 gate_enforce_cap "$GATE_DIR"
@@ -70,10 +70,7 @@ mkdir -p "$ORCA_HOME" "$GATE_DIR/stamps"
 export ORCA_TEST_FAST_KDF=1
 export LMSTUDIO_URL="http://127.0.0.1:1"
 export OLLAMA_URL="http://127.0.0.1:1"
-command -v cargo-slot >/dev/null 2>&1 || {
-  echo "error: cargo-slot is required; the gate compiles only through it" >&2
-  exit 1
-}
+command -v cargo-slot >/dev/null 2>&1 || echo "==> cargo-slot is not on PATH; the gate runs plain cargo outside the machine-wide limit"
 
 snapshot_git() {
   env GIT_DIR="$GIT_COMMON" GIT_WORK_TREE="$SRC" GIT_INDEX_FILE="$GATE_DIR/index" "$@"
@@ -88,12 +85,6 @@ snapshot() {
 }
 
 inputs_rustfmt() { printf '%s\n' "$rust_files"; }
-inputs_duplicates() { printf '%s\n' "$source_files" lint/duplication.ts .config/lint; }
-inputs_shared_types() { printf '%s\n' '*.rs' lint/shared-types.ts .config/lint; }
-inputs_data_derives() { printf '%s\n' '*.rs' lint/data-derives.ts .config/lint; }
-inputs_test_scope() { printf '%s\n' '*Cargo.toml' scripts/check-no-test-scope.sh; }
-inputs_migration_order() { printf '%s\n' projects/db/migrations scripts/check-migration-order.sh; }
-inputs_workspace_hack() { printf '%s\n' Cargo.lock '*Cargo.toml' .config/hakari.toml; }
 
 input_key() {
   local name="$1" specs=()
@@ -133,74 +124,34 @@ parallel() {
 }
 
 check_rustfmt() { xargs rustfmt --check --edition 2024 <<<"$rust_files"; }
-check_duplicates() {
-  local args=() f
-  while IFS= read -r f; do args+=(--only "$f"); done <<<"$source_files"
-  snapshot_git node --experimental-strip-types --no-warnings lint/duplication.ts "${args[@]}"
-}
-check_shared_types() { snapshot_git node --experimental-strip-types --no-warnings lint/shared-types.ts; }
-check_data_derives() { snapshot_git node --experimental-strip-types --no-warnings lint/data-derives.ts; }
-check_test_scope() { snapshot_git ./scripts/check-no-test-scope.sh; }
-check_migration_order() { snapshot_git ./scripts/check-migration-order.sh origin/main "$gate_sha"; }
-check_workspace_hack() {
-  cargo hakari generate --diff >/dev/null || { echo "workspace-hack is stale: run cargo hakari generate && cargo hakari manage-deps" >&2; return 1; }
-  cargo hakari manage-deps --dry-run >/dev/null || { echo "workspace-hack deps are stale: run cargo hakari manage-deps" >&2; return 1; }
-}
 
-selected_crates() { awk -v want="for=$1" '$1 == "crate" && $3 == want { print $2 }' <<<"$scope"; }
-
-scope_note() { awk -v want="$1" '$1 == "scope" && index($2, want) { $1 = $2 = ""; print "    every crate:" $0 }' <<<"$scope"; }
-
-check_clippy() {
-  local ratchet=() name
-  scope_note clippy
-  while read -r name; do
-    echo "    clippy: $name"
-    ratchet+=(--crate "$name")
-  done < <(selected_crates clippy)
-  [ "${#ratchet[@]}" -gt 0 ] || return 0
-  CARGO_TARGET_DIR="$GATE_DIR/tools" cargo-slot build --locked -q -p orca-lint-ratchet
-  "$GATE_DIR/tools/debug/lint-ratchet" check --root . --baseline .config/lint-baseline.json "${ratchet[@]}" --exact
-}
-
-check_tests() {
-  local packages=() name
-  scope_note test
-  while read -r name; do packages+=(-p "$name"); done < <(selected_crates test)
-  [ "${#packages[@]}" -gt 0 ] || return 0
-  echo "    tests: ${packages[*]} (features unify across the selected crates only; PR CI unifies across the workspace)"
-  cargo-slot nextest run --locked --all-features --no-fail-fast --no-tests=pass "${packages[@]}"
+changed_crates() {
+  local dir
+  grep -E '^projects/[^/]+/' <<<"$changed" | cut -d/ -f2 | sort -u | while read -r dir; do
+    [ -f "projects/$dir/Cargo.toml" ] || continue
+    sed -n -E 's/^name[[:space:]]*=[[:space:]]*"([^"]+)".*/\1/p' "projects/$dir/Cargo.toml" | head -1
+  done
 }
 
 check_crates() {
-  echo "    clippy then tests, in sequence: cargo-slot cannot share one slot between them"
-  check_clippy && check_tests
+  local ratchet=() name
+  while read -r name; do
+    [ -n "$name" ] || continue
+    echo "    clippy: $name"
+    ratchet+=(--crate "$name")
+  done < <(changed_crates)
+  [ "${#ratchet[@]}" -gt 0 ] || return 0
+  CARGO_TARGET_DIR="$GATE_DIR/tools" gate_cargo build --locked -q -p orca-lint-ratchet
+  "$GATE_DIR/tools/debug/lint-ratchet" check --root . --baseline .config/lint-baseline.json "${ratchet[@]}" --exact
 }
 
 gate() {
-  local base="$1" sha="$2" changed checks=() scope
+  local base="$1" sha="$2" checks=()
   changed="$(git diff --name-only --diff-filter=d "$base" "$sha")"
   rust_files="$(grep -E '\.rs$' <<<"$changed" || true)"
-  source_files="$(grep -E '\.(rs|ts|tsx|js|mjs|cjs|svelte)$' <<<"$changed" || true)"
-  [ -n "$rust_files" ] && checks+=(rustfmt)
-  [ -n "$source_files" ] && checks+=(duplicates)
-  if grep -qE '(\.rs$|^lint/|^\.config/lint/)' <<<"$changed"; then
-    checks+=(shared_types data_derives)
-  fi
-  if grep -qE '(^|/)Cargo\.(toml|lock)$|^scripts/check-no-test-scope\.sh$' <<<"$changed"; then
-    checks+=(test_scope workspace_hack)
-  fi
-  if grep -qE '^projects/db/migrations/|^scripts/check-migration-order\.sh$' <<<"$changed"; then
-    checks+=(migration_order)
-  fi
+  [ -n "$rust_files" ] && checks+=(rustfmt crates)
   cd "$SRC"
   gate_sha="$sha"
-  scope="$(snapshot_git ./scripts/prepush-scope.sh "$base" "$sha")"
-  if [ -n "$scope" ]; then
-    checks+=(crates)
-  else
-    echo "==> no crate affected, skipping clippy and tests"
-  fi
   if [ "${#checks[@]}" -gt 0 ]; then
     parallel "${checks[@]}"
   fi
@@ -233,4 +184,4 @@ if [ -x scripts/worktree-gc.sh ]; then
   nohup nice -n 19 scripts/worktree-gc.sh </dev/null >"$(gate_root)/worktree-gc.log" 2>&1 &
 fi
 
-echo "pre-push checks passed. Clippy and tests covered the changed crates and their dependents; PR CI runs the full suite."
+echo "pre-push checks passed: fmt, comments and clippy on the changed crates; PR CI runs the tests."

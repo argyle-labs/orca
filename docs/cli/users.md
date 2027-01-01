@@ -14,16 +14,11 @@ Record one of the bootstrap of users by `id`.
 |---|---|---|---|---|
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
-| `--role` | `any \| read \| read-only \| member \| user \| admin \| super-admin` | yes |  |  |
-| `--state` | `invited \| active \| disabled \| unknown` | no |  | `invited` when omitted, or `active`. |
-| `--username` | `USERNAME` | no |  | Required for an `active` user. |
-| `--password` | `PASSWORD` | no |  | Required for an `active` user. Write-only: it is never returned. |
-| `--email` | `EMAIL` | no |  | The user's email; on an invite, an email or E.164 phone number to deliver the link to. |
-| `--note` | `NOTE` | no |  | An invite's private note for admins. |
-| `--expires-in` | `EXPIRES_IN` | no |  | An invite's lifetime as `<n>h` or `<n>d`, at most 30d; 7d when omitted. |
-| `--max-uses` | `MAX_USES` | no |  | How many accounts an invite can create, 1 to 100; 1 when omitted. |
-| `--device-access` | `DEVICE_ACCESS` | no |  | Device access an invitee is meant to get. |
-| `--invite` | `INVITE` | no |  | Sign up with this invite token instead of a password; needs no caller. |
+| `--token` | `TOKEN` | no |  | The token from `<state>/bootstrap-token`; required while no user exists. |
+| `--username` | `USERNAME` | yes |  |  |
+| `--password` | `PASSWORD` | no |  | Required unless redeeming an invite. |
+| `--email` | `EMAIL` | no |  |  |
+| `--invite` | `INVITE` | no |  |  |
 | `--password-stdin` | `flag` | no | `false` | Read this value from stdin, keeping it out of argv; preferred. |
 
 ## `orca users bulk-patch`
@@ -198,5 +193,5 @@ Record one of the tokens of users by `id`.
 ## Example
 
 ```sh
-orca users bootstrap create --id <ID> --role <ROLE>
+orca users bootstrap create --id <ID> --username <USERNAME>
 ```

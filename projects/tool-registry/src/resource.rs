@@ -1378,13 +1378,16 @@ fn complete(
 
 pub use utils::extension::{SENSITIVE_EXTENSION, SINCE_EXTENSION};
 const COMPONENTS: &str = "#/components/schemas/";
-const SINCE_BASELINE: &str = include_str!("../spec/since.json");
+include!(concat!(env!("OUT_DIR"), "/since_entries.rs"));
 
 pub type SinceBaseline = BTreeMap<String, String>;
 
 #[must_use]
 pub fn recorded_since() -> SinceBaseline {
-    serde_json::from_str(SINCE_BASELINE).unwrap_or_default()
+    SINCE_ENTRIES
+        .iter()
+        .map(|&(path, since)| (path.to_owned(), since.to_owned()))
+        .collect()
 }
 
 fn tag_value<'v>(variant: &'v JsonSchemaDoc, tag: &str) -> Option<&'v str> {
@@ -1742,7 +1745,7 @@ mod tests {
             .collect();
         assert!(
             placeholders.is_empty(),
-            "since.json entries stamped 0.0.0: {placeholders:?}"
+            "spec/since entries stamped 0.0.0: {placeholders:?}"
         );
     }
 

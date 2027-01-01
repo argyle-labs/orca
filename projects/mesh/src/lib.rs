@@ -115,7 +115,7 @@ pub struct MeshPeerDto<At = Timestamp> {
     )]
     pub update_available: Option<bool>,
     #[orca(
-        optional,
+        skip_if_none,
         description = "When the last successful `systems.update.create` dry-run probe against this peer ran. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row)."
     )]
     pub update_checked_at: Option<At>,
@@ -2672,6 +2672,13 @@ pub(crate) fn purge_ca_keys_if_insecure(
 pub async fn ping(host: &str) -> Result<MeshPingResult> {
     let pong: MeshPingResult =
         call_typed(host, MESH_PING_METHOD, None::<()>, Duration::from_secs(5)).await?;
+    let (peer_id, version) = (pong.peer_id.clone(), pong.version.clone());
+    if let Err(e) = ::db::pool::Db::process()
+        .read_async(move |c| ::db::replicate::note_peer_version(c, &peer_id, &version))
+        .await
+    {
+        tracing::warn!("record peer version: {e:#}");
+    }
     if pong.bound_envelopes
         && let Ok(peer) = DIAL_PEER.try_with(Clone::clone)
         && let Err(e) = ::db::pool::Db::process()

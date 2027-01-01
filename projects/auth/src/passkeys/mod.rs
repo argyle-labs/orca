@@ -18,6 +18,7 @@ use crate::users::{OrcaUser, UserKey};
 use store::{CeremonyKind, NewCeremony, StoredPasskey};
 use verify::{Assertion, CredentialKey, Expected, RelyingParty};
 
+const PASSKEYS_TOOL: &str = "users.passkeys.create";
 pub const RP_ID_SETTING: &str = "auth.webauthn_rp_id";
 pub const ORIGIN_SETTING: &str = "auth.webauthn_origin";
 const CHALLENGE_BYTES: usize = 32;
@@ -535,6 +536,23 @@ fn credential_of(credential: Option<&PasskeyCredential>) -> anyhow::Result<&Pass
     credential.ok_or_else(|| OrcaError::invalid_field("credential", "give the browser's reply"))
 }
 
+fn second_factor_once_enrolled(user_id: &str, ctx: &ToolCtx) -> anyhow::Result<()> {
+    if !db::pool::Db::process().read(|c| crate::second_factor::enrolled(c, user_id))? {
+        return Ok(());
+    }
+    let needs = tool_registry::Needs {
+        step_up: false,
+        second_factor: true,
+    };
+    tool_registry::missing_factor(needs, ctx).map_or(Ok(()), |needed| {
+        Err(
+            contract::refusal::denied(PASSKEYS_TOOL, &format!("this needs {needed}"))
+                .with_code(contract::ErrorCode::AuthForbidden)
+                .into(),
+        )
+    })
+}
+
 fn set_enrolled(user_id: &str) -> anyhow::Result<()> {
     let enrolled = !store::of_user(user_id)?.is_empty();
     let user_id = user_id.to_owned();
@@ -701,7 +719,10 @@ fn asserted(
             challenge: &challenge,
         },
         &key,
-        u32::try_from(row.sign_count)?,
+        verify::SignCounters {
+            stored: u32::try_from(row.sign_count)?,
+            verified_here: store::verified_here(&row.id)?.unwrap_or_default(),
+        },
         Assertion {
             client_data_json: &client_data_json,
             authenticator_data: &authenticator_data,
@@ -719,7 +740,8 @@ fn asserted(
         }
         other => other.map_err(refused)?,
     };
-    row.sign_count = i64::from(authenticated.sign_count);
+    store::note_verified(&row.id, authenticated.sign_count)?;
+    row.sign_count = row.sign_count.max(i64::from(authenticated.sign_count));
     row.backup = authenticated.backup;
     row.last_used_at = Some(now.clone());
     row.updated_at = now;
@@ -736,6 +758,7 @@ fn own(passkey_id: Option<&str>, user_id: &str) -> anyhow::Result<StoredPasskey>
 
 fn act(key: &UserKey, body: &PasskeyBody, ctx: &ToolCtx) -> anyhow::Result<PasskeyChange> {
     let caller = owner(key, ctx)?;
+    second_factor_once_enrolled(&caller.user_id, ctx)?;
     let mut change = PasskeyChange {
         challenge: None,
         passkey: None,

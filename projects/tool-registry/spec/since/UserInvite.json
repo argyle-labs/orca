@@ -1,0 +1,10 @@
+{
+  "UserInvite.deviceAccess": "0.2.27",
+  "UserInvite.expiresAt": "0.2.27",
+  "UserInvite.invitedBy": "0.2.27",
+  "UserInvite.link": "0.2.27",
+  "UserInvite.maxUses": "0.2.27",
+  "UserInvite.note": "0.2.27",
+  "UserInvite.sendTo": "0.2.27",
+  "UserInvite.uses": "0.2.27"
+}

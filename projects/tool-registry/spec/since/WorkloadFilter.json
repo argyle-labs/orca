@@ -1,0 +1,9 @@
+{
+  "WorkloadFilter.areaId": "0.2.25",
+  "WorkloadFilter.health": "0.2.25",
+  "WorkloadFilter.kind": "0.2.25",
+  "WorkloadFilter.member": "0.2.25",
+  "WorkloadFilter.parent": "0.2.25",
+  "WorkloadFilter.plugin": "0.2.25",
+  "WorkloadFilter.state": "0.2.25"
+}

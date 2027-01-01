@@ -1,9 +1,8 @@
 use std::net::SocketAddr;
 
-use auth::users::{SignupKey, SignupStatus, UserBootstrap, UserDraft, UserKey};
+use auth::users::{BootstrapDraft, SignupKey, SignupStatus, UserBootstrap, UserKey};
 use contract::ToolCtx;
 use contract::resource::{Resource, SubResource};
-use contract::roles::RoleName;
 use contract::transport::{CallerTransport, ReplyHeaders};
 
 fn ctx_from(last: u8, home: &std::path::Path) -> ToolCtx {
@@ -91,16 +90,11 @@ async fn a_valid_invite_redeems_while_the_global_cap_is_full() {
             UserKey {
                 id: "01936f5e-0000-7000-8000-000000000002".parse().unwrap(),
             },
-            UserDraft {
-                role: RoleName::User,
-                state: None,
-                username: Some("pat".into()),
+            BootstrapDraft {
+                token: None,
+                username: "pat".into(),
                 password: None,
                 email: None,
-                note: None,
-                expires_in: None,
-                max_uses: None,
-                device_access: None,
                 invite: Some("tok-valid".into()),
             },
             &ctx_from(12, &home),

@@ -1,0 +1,6 @@
+rules.bulk_patch
+rules.create
+rules.delete
+rules.get
+rules.list
+rules.patch

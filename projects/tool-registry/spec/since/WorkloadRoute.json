@@ -1,0 +1,10 @@
+{
+  "WorkloadRoute.fqdn": "0.2.25",
+  "WorkloadRoute.health": "0.2.25",
+  "WorkloadRoute.id": "0.2.25",
+  "WorkloadRoute.lan": "0.2.25",
+  "WorkloadRoute.proxy": "0.2.25",
+  "WorkloadRoute.public": "0.2.25",
+  "WorkloadRoute.tailnet": "0.2.25",
+  "WorkloadRoute.target": "0.2.25"
+}

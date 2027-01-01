@@ -1,0 +1,8 @@
+{
+  "RetentionView.days": "0.2.28",
+  "RetentionView.maxMb": "0.2.28",
+  "RetentionView.maxRows": "0.2.28",
+  "RetentionView.peerId": "0.2.28",
+  "RetentionView.schedulerRunsPerJob": "0.2.28",
+  "RetentionView.sessionEventsDays": "0.2.28"
+}

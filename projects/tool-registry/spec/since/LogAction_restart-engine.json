@@ -1,0 +1,6 @@
+{
+  "LogAction_restart-engine.action": "0.2.28",
+  "LogAction_restart-engine.maxFiles": "0.2.28",
+  "LogAction_restart-engine.maxSizeMb": "0.2.28",
+  "LogAction_restart-engine.runtime": "0.2.28"
+}

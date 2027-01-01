@@ -64,10 +64,20 @@ async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
     let cfg =
         contract::config::Config::under(home.path()).with_db_path(home.path().join("orca.db"));
     db::with_db_path(cfg.db_path.clone(), async move {
-        let mut ctx = contract::ToolCtx::new(std::sync::Arc::new(cfg));
-        ctx.set_second_factor(true);
-        ctx.set_step_up(true);
-        ctx.set_owner_cli(true);
+        let cfg = std::sync::Arc::new(cfg);
+        let mut owner_cli = contract::ToolCtx::new(std::sync::Arc::clone(&cfg));
+        owner_cli.set_second_factor(true);
+        owner_cli.set_step_up(true);
+        owner_cli.set_owner_cli(true);
+        let mut super_admin = contract::ToolCtx::new(cfg);
+        super_admin.set_caller(Some(contract::CallerIdentity {
+            user_id: "u_super_admin".into(),
+            username: "root".into(),
+            role: "super-admin".into(),
+            can_mutate: true,
+        }));
+        super_admin.set_second_factor(true);
+        super_admin.set_step_up(true);
 
         let props = uuid_id_props();
         assert!(
@@ -77,8 +87,10 @@ async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
             "systems/{{id}}/update must take a UUID id: {props:?}"
         );
         let mut accepted = Vec::new();
-        for (tool, prop, addressed) in &props {
-            accepted.extend(non_ids_accepted(tool, prop, *addressed, &ctx).await);
+        for ctx in [&owner_cli, &super_admin] {
+            for (tool, prop, addressed) in &props {
+                accepted.extend(non_ids_accepted(tool, prop, *addressed, ctx).await);
+            }
         }
         assert!(
             accepted.is_empty(),

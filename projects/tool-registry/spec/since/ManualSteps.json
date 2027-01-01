@@ -1,0 +1,9 @@
+{
+  "ManualSteps.actionId": "v1",
+  "ManualSteps.completion": "v1",
+  "ManualSteps.missingAccess": "v1",
+  "ManualSteps.reason": "v1",
+  "ManualSteps.steps": "v1",
+  "ManualSteps.unblocks": "v1",
+  "ManualSteps.warning": "v1"
+}

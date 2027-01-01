@@ -64,13 +64,28 @@ Every sign-in is `POST /v1/sessions`, chosen by `kind`:
 `POST /v1/users` with no signed-in caller signs up and sets the session
 cookie:
 
-* While no user exists, it makes the first user, a `super-admin`.
+* While no user exists, it is refused; the first user signs up through
+  `users.bootstrap`.
 * With `invite`, it redeems the invite; the reply carries `provisioning`.
   Unusable invites all get the same `403`, and failures are throttled per
   address.
 * Otherwise it needs `auth.public_signup_enabled`, and makes a `member`.
 
 `GET /v1/signup` (with `?invite=` to check one) says whether sign-up is open.
+
+### First user
+
+`users.bootstrap` (role `any`) takes `token`, `username`, `password` and an
+optional `email`, makes the first user a `super-admin`, and sets the session
+cookie. It needs the bootstrap token, from loopback too.
+
+While no user exists, each daemon start issues a new one-time bootstrap token,
+prints it once on stderr (the service journal), and stores only its hash.
+Checking the token, spending it and creating the user happen in one
+transaction, so exactly one caller becomes the first user. A used token is
+refused. Restart the daemon to replace a lost token.
+
+`GET /v1/signup` reports `bootstrap` while no user exists.
 
 ## Step-up and second factor
 

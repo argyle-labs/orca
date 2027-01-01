@@ -676,6 +676,9 @@ impl NodeProcess {
             "raft-node"
         )?));
         command
+            .env("HOME", root)
+            .env("ORCA_HOME", root.join(".orca"))
+            .env_remove("ORCA_DB_PATH")
             .arg(id.to_string())
             .arg("127.0.0.1:0")
             .arg(dir)

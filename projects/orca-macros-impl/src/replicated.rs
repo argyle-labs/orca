@@ -920,10 +920,28 @@ impl<'a> ReplicationAttr<'a> {
         let table = &cfg.table;
         let pk_ident = &self.pk_ident;
         let keep_local_owner = quote! { ::std::option::Option::Some(( #( #owner_vars, )* )) };
+        let flags: Vec<Ident> = cfg
+            .owner_sealed
+            .iter()
+            .map(|f| Ident::new(f, Span::call_site()))
+            .collect();
+        let local_flags: Vec<Ident> = cfg
+            .owner_sealed
+            .iter()
+            .map(|f| Ident::new(&format!("__local_{f}"), Span::call_site()))
+            .collect();
+        let only_raises_flags = if flags.is_empty() {
+            quote! { false }
+        } else {
+            quote! {
+                ( #( (row.#flags && !#local_flags) )||* ) && ( #( (row.#flags || !#local_flags) )&&* )
+            }
+        };
         if cfg.is_sealed() {
             (
                 quote! {
-                    if row.sealed_by != __local_sealed_by {
+                    let __only_raises_flags = #only_raises_flags;
+                    if row.sealed_by != __local_sealed_by && !__only_raises_flags {
                         #crate_path::replicate_table::audit_reject(
                             #table,
                             &row.#pk_ident,

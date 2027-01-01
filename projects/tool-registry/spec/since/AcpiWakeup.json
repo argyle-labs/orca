@@ -1,0 +1,6 @@
+{
+  "AcpiWakeup.device": "0.2.28",
+  "AcpiWakeup.enabled": "0.2.28",
+  "AcpiWakeup.sState": "0.2.28",
+  "AcpiWakeup.sysfs": "0.2.28"
+}

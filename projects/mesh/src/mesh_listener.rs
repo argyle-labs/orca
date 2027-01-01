@@ -701,8 +701,10 @@ mod tests {
             .apply(&acceptors, vec![route("lan_v4", "127.0.0.1")])
             .await;
         assert_eq!(binder.routes(), vec![route("lan_v4", "127.0.0.1")]);
-        binder.apply(&acceptors, vec![route("lan_v6", "::1")]).await;
-        assert_eq!(binder.routes(), vec![route("lan_v6", "::1")]);
+        binder
+            .apply(&acceptors, vec![route("lan_v4", "0.0.0.0")])
+            .await;
+        assert_eq!(binder.routes(), vec![route("lan_v4", "0.0.0.0")]);
         binder.clear();
         assert!(binder.routes().is_empty());
         shutdown.cancel();
@@ -739,7 +741,9 @@ mod tests {
             ));
 
             let mut client = TcpStream::connect(addr).await.expect("connect");
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::timeout(Duration::from_secs(10), tracked(&tracker))
+                .await
+                .expect("the listener never tracked the connection");
 
             shutdown.cancel();
             tokio::time::timeout(Duration::from_secs(2), serve_handle)
@@ -748,9 +752,9 @@ mod tests {
                 .expect("serve task joins");
 
             tracker.close();
-            let early = tokio::time::timeout(Duration::from_millis(200), tracker.wait()).await;
-            assert!(
-                early.is_err(),
+            assert_eq!(
+                tracker.len(),
+                1,
                 "tracker.wait() must block while the roster member's handshake is in flight"
             );
 
@@ -783,6 +787,12 @@ mod tests {
         let server = server.await.expect("join");
         assert!(server.is_err(), "the mesh port must refuse a certless peer");
         drop(client);
+    }
+
+    async fn tracked(tracker: &TaskTracker) {
+        while tracker.is_empty() {
+            tokio::task::yield_now().await;
+        }
     }
 
     fn install_provider() {

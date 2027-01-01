@@ -1,0 +1,6 @@
+{
+  "BackendCapabilities.put": "0.2.25",
+  "BackendCapabilities.resolve": "0.2.25",
+  "BackendCapabilities.restore": "0.2.25",
+  "BackendCapabilities.schemes": "0.2.25"
+}

@@ -1,0 +1,5 @@
+{
+  "UserProvisioning.deviceAccess": "0.2.28",
+  "UserProvisioning.identity": "0.2.28",
+  "UserProvisioning.passkeySetupUrl": "0.2.28"
+}

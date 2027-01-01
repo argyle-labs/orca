@@ -1,0 +1,22 @@
+{
+  "SystemUpdateOutput.addressing_set": "0.2.28",
+  "SystemUpdateOutput.applied": "0.2.28",
+  "SystemUpdateOutput.available_versions": "0.2.28",
+  "SystemUpdateOutput.channel": "0.2.28",
+  "SystemUpdateOutput.channels": "0.2.28",
+  "SystemUpdateOutput.current_version": "0.2.28",
+  "SystemUpdateOutput.errors": "0.2.28",
+  "SystemUpdateOutput.fetch_blocked": "0.2.28",
+  "SystemUpdateOutput.fetch_blocked_reason": "0.2.28",
+  "SystemUpdateOutput.fqdn": "0.2.28",
+  "SystemUpdateOutput.hostname": "0.2.28",
+  "SystemUpdateOutput.latest": "0.2.28",
+  "SystemUpdateOutput.notes": "0.2.28",
+  "SystemUpdateOutput.os_package_result": "0.2.28",
+  "SystemUpdateOutput.pending_restart": "0.2.28",
+  "SystemUpdateOutput.pinned_to": "0.2.28",
+  "SystemUpdateOutput.update_available": "0.2.28",
+  "SystemUpdateOutput.versions_page": "0.2.28",
+  "SystemUpdateOutput.versions_per_page": "0.2.28",
+  "SystemUpdateOutput.versions_total": "0.2.28"
+}

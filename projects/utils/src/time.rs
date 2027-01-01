@@ -44,12 +44,6 @@ pub fn now() -> Timestamp {
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug, Hash)]
 pub struct Timestamp(OffsetDateTime);
 
-impl Default for Timestamp {
-    fn default() -> Self {
-        Self(OffsetDateTime::UNIX_EPOCH)
-    }
-}
-
 impl Timestamp {
     #[must_use]
     pub fn now() -> Self {

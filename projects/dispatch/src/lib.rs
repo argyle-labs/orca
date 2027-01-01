@@ -39,6 +39,6 @@ pub use registry::{
     core_planned_names, data_mutation_names, dispatch, dispatch_text, dispatchable,
     dry_run_aware_names, dry_run_neutralized_names, dynamic_owns, dynamic_tool_defs,
     dynamic_tool_names, local_only_names, mcp_definitions, names, owner_scope, remote_ok_names,
-    required_role, role_table, second_factor_names, sensitive, set_dynamic_dispatch, step_up_names,
-    take_ambient, tool_exists, tool_manifest_json, validate_tool_ids,
+    required_role, role_table, sensitive, set_dynamic_dispatch, take_ambient, tool_exists,
+    tool_manifest_json, validate_tool_ids,
 };

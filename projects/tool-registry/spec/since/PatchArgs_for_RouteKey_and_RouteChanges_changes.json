@@ -1,0 +1,7 @@
+{
+  "PatchArgs_for_RouteKey_and_RouteChanges_changes.fqdn": "0.2.25",
+  "PatchArgs_for_RouteKey_and_RouteChanges_changes.lan": "0.2.25",
+  "PatchArgs_for_RouteKey_and_RouteChanges_changes.proxy": "0.2.25",
+  "PatchArgs_for_RouteKey_and_RouteChanges_changes.public": "0.2.25",
+  "PatchArgs_for_RouteKey_and_RouteChanges_changes.tailnet": "0.2.25"
+}

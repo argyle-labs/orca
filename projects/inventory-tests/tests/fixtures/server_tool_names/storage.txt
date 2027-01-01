@@ -1,0 +1,4 @@
+storage.replication.create
+storage.replication.delete
+storage.replication.list
+storage.replication.update

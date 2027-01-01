@@ -39,9 +39,9 @@ The `storage-replication` audit checks the status against the declared mode and 
 
 Replication detail, reconcile and repair have no v1 operation yet; `shares`
 will absorb them. See
-[storage.replication.detail](dev/api-cutover-gaps/storage.md#storagereplicationdetail),
-[reconcile](dev/api-cutover-gaps/storage.md#storagereplicationreconcile) and
-[repair](dev/api-cutover-gaps/storage.md#storagereplicationrepair).
+[storage.replication.detail](dev/api-cutover-gaps/README.md),
+[reconcile](dev/api-cutover-gaps/README.md) and
+[repair](dev/api-cutover-gaps/README.md).
 
 The mount failover gate runs the same audit. A share whose `replication`
 relationship fails it never swaps its active route.
@@ -53,7 +53,7 @@ Every backup commit records `payloadDigest`: `sha256:` over the payload tree
 
 The `backup-safety` audit raises an alert per kind/instance that fails one of
 these checks. Test restore has no v1 operation yet; see
-[backup.verify](dev/api-cutover-gaps/storage.md#backupverify).
+[backup.verify](dev/api-cutover-gaps/README.md).
 
 The checks:
 

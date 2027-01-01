@@ -1,0 +1,6 @@
+{
+  "BulkPatchArgs_for_DeviceFilter_and_DeviceChanges.changes": "0.2.27",
+  "BulkPatchArgs_for_DeviceFilter_and_DeviceChanges.filter": "0.2.27",
+  "BulkPatchArgs_for_DeviceFilter_and_DeviceChanges.maxConcurrent": "0.2.27",
+  "BulkPatchArgs_for_DeviceFilter_and_DeviceChanges.planId": "0.2.27"
+}

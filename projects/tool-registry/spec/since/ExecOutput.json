@@ -1,0 +1,9 @@
+{
+  "ExecOutput.exitCode": "0.2.28",
+  "ExecOutput.signal": "0.2.28",
+  "ExecOutput.stderr": "0.2.28",
+  "ExecOutput.stderrTruncated": "0.2.28",
+  "ExecOutput.stdout": "0.2.28",
+  "ExecOutput.stdoutTruncated": "0.2.28",
+  "ExecOutput.timedOut": "0.2.28"
+}

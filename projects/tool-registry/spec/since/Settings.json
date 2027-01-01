@@ -1,0 +1,13 @@
+{
+  "Settings.allowedRefs": "0.2.25",
+  "Settings.autoUpdate": "v1",
+  "Settings.channel": "v1",
+  "Settings.configRepo": "v1",
+  "Settings.releaseSources": "v1",
+  "Settings.secondFactorPolicy": "0.2.28",
+  "Settings.secretSources": "0.2.25",
+  "Settings.timezone": "v1",
+  "Settings.trustedProxies": "0.2.28",
+  "Settings.webauthnOrigin": "0.2.28",
+  "Settings.webauthnRpId": "0.2.28"
+}

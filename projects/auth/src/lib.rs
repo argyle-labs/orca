@@ -1,6 +1,7 @@
 pub mod accounts;
 pub mod api_tokens;
 pub mod auth;
+pub mod bootstrap;
 pub mod certs;
 pub mod client_addr;
 pub mod credential_generation;

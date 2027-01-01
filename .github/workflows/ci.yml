@@ -469,12 +469,8 @@ jobs:
           secret-key: ${{ secrets.SCCACHE_S3_SECRET_KEY }}
       - name: cargo-deny
         id: deny-run
-        if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deny-pass.outputs.hit != 'true' }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          scripts/install-lint-tools.sh --dest "$HOME/.local/bin" cargo-deny
-          PATH="$HOME/.local/bin:$PATH" scripts/cargo-deny.sh
+        if: ${{ !cancelled() }}
+        uses: argyle-labs/.github/.github/actions/job-lint-deny@main
       - name: Unused dependencies (cargo-machete)
         id: machete-run
         if: ${{ !cancelled() && steps.tree.outputs.hit != 'true' && steps.deny-pass.outputs.hit != 'true' }}
@@ -760,7 +756,7 @@ jobs:
           name: openapi-emitted
           path: |
             /tmp/openapi-emitted.json
-            /tmp/since.json
+            /tmp/since/
           if-no-files-found: ignore
       - name: Record tree pass
         if: >-

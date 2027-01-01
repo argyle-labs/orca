@@ -1,0 +1,12 @@
+{
+  "UserDraft.deviceAccess": "0.2.27",
+  "UserDraft.email": "0.2.27",
+  "UserDraft.expiresIn": "0.2.27",
+  "UserDraft.invite": "0.2.28",
+  "UserDraft.maxUses": "0.2.27",
+  "UserDraft.note": "0.2.27",
+  "UserDraft.password": "0.2.27",
+  "UserDraft.role": "0.2.27",
+  "UserDraft.state": "0.2.27",
+  "UserDraft.username": "0.2.27"
+}

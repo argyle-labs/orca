@@ -185,7 +185,7 @@ fn assert_with(
     verify::assert(
         expected(&rp()),
         &soft.key(),
-        stored,
+        verify::SignCounters::local(stored),
         Assertion {
             client_data_json: cdj,
             authenticator_data: &data,
@@ -206,7 +206,7 @@ fn a_p256_and_an_ed25519_passkey_register_then_assert() {
         let asserted = verify::assert(
             expected(&rp()),
             &key,
-            registration.authenticated.sign_count,
+            verify::SignCounters::local(registration.authenticated.sign_count),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -359,7 +359,7 @@ fn authenticator_data_checks_rp_id_and_flags() {
         verify::assert(
             expected(&rp()),
             &soft.key(),
-            0,
+            verify::SignCounters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -385,7 +385,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
             verify::assert(
                 expected(&rp()),
                 &soft.key(),
-                0,
+                verify::SignCounters::local(0),
                 Assertion {
                     client_data_json: &cdj,
                     authenticator_data: &data,
@@ -404,7 +404,7 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
         verify::assert(
             expected(&rp()),
             &Soft::ed().key(),
-            0,
+            verify::SignCounters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -418,19 +418,32 @@ fn a_bad_signature_is_refused_for_both_algorithms() {
 
 #[test]
 fn the_sign_count_must_grow_unless_both_are_zero() {
-    assert!(verify::sign_count(0, 0).is_ok());
-    assert!(verify::sign_count(0, 1).is_ok());
-    assert!(verify::sign_count(4, 5).is_ok());
+    assert!(verify::sign_count(verify::SignCounters::local(0), 0).is_ok());
+    assert!(verify::sign_count(verify::SignCounters::local(0), 1).is_ok());
+    assert!(verify::sign_count(verify::SignCounters::local(4), 5).is_ok());
     assert_eq!(
-        verify::sign_count(5, 5),
+        verify::sign_count(verify::SignCounters::local(5), 5),
         Err(PasskeyRefusal::CounterRollback)
     );
     assert_eq!(
-        verify::sign_count(5, 2),
+        verify::sign_count(verify::SignCounters::local(5), 2),
         Err(PasskeyRefusal::CounterRollback)
     );
     assert_eq!(
-        verify::sign_count(5, 0),
+        verify::sign_count(verify::SignCounters::local(5), 0),
+        Err(PasskeyRefusal::CounterRollback)
+    );
+}
+
+#[test]
+fn a_count_a_peer_raised_is_not_a_clone_while_the_authenticator_beats_the_local_count() {
+    let raised = verify::SignCounters {
+        stored: 1005,
+        verified_here: 5,
+    };
+    assert!(verify::sign_count(raised, 6).is_ok());
+    assert_eq!(
+        verify::sign_count(raised, 5),
         Err(PasskeyRefusal::CounterRollback)
     );
 }
@@ -504,7 +517,7 @@ fn attested_credential_data_on_an_assertion_is_refused() {
         verify::assert(
             expected(&rp()),
             &soft.key(),
-            0,
+            verify::SignCounters::local(0),
             Assertion {
                 client_data_json: &cdj,
                 authenticator_data: &data,
@@ -1198,6 +1211,23 @@ async fn a_deleted_passkey_cannot_be_reinserted_with_another_key() {
         );
         assert_eq!(upsert(&original), db::consistent::WriteOutcome::Rejected);
         assert_eq!(store::get("cred").unwrap(), None);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_first_passkey_needs_only_step_up_and_a_later_one_a_second_factor() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let ctx =
+            contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
+        assert!(super::second_factor_once_enrolled(&user, &ctx).is_ok());
+        store::insert(passkey("cred", &user)).unwrap();
+        super::set_enrolled(&user).unwrap();
+        assert!(super::second_factor_once_enrolled(&user, &ctx).is_err());
+        let mut verified = ctx;
+        verified.set_second_factor(true);
+        assert!(super::second_factor_once_enrolled(&user, &verified).is_ok());
     })
     .await;
 }

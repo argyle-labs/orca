@@ -31,8 +31,6 @@ pub fn build_tool_ctx(config: Arc<Config>) -> ToolCtx {
     dispatch::remote_ok::install(dispatch::local_only_names());
     dispatch::tool_roles::install(dispatch::role_table());
     dispatch::tool_roles::install_mutations(dispatch::data_mutation_names());
-    dispatch::tool_roles::install_second_factor(dispatch::second_factor_names());
-    dispatch::tool_roles::install_step_up(dispatch::step_up_names());
     let token_operator = || resolve_token_operator(&ctx.config.env);
     match resolve_host_operator().or_else(token_operator) {
         Some(id) => ctx.with_auth(id),
