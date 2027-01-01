@@ -37,6 +37,7 @@ Create shares; `dryRun` returns the plan.
 | `--sync-target` | `SYNC_TARGETS...` | no |  |  |
 | `--exported` | `flag` | no | `false` |  |
 | `--route` | `ROUTES...` | no |  | Repeatable: `--route kind=url` or a JSON object. |
+| `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
 
 ## `orca shares delete`
 
@@ -46,6 +47,7 @@ Delete shares; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
+| `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
 
 ## `orca shares get`
 
@@ -73,6 +75,7 @@ List shares: paged, searchable, filterable and sortable.
 | `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
 | `--sort` | `name \| backend` | no |  | The resource's sort key. |
 | `--dir` | `asc \| desc` | no | `asc` |  |
+| `--mesh` | `MESH` | no |  | Only rows whose home is this mesh. |
 
 ## `orca shares patch`
 
@@ -92,6 +95,26 @@ Set fields of shares; `dryRun` returns the plan.
 | `--route` | `ROUTES...` | no |  | Replaces the routes. A route turned off is drained: this system's placements are released. |
 | `--enabled` | `true \| false` | no |  |  |
 | `--repair` | `REPAIR` | no |  | Repair permission drift on each route path served here, using the mode and owner sibling shares carry. A token already run changes nothing. |
+| `--mesh` | `MESH` | no |  | The row's home mesh; this mesh when absent. |
+
+## `orca shares watch`
+
+Stream every change to the rows a query matches, as it happens.
+
+| Arg | Type | Required | Default | Help |
+|---|---|---|---|---|
+| `--cursor` | `CURSOR` | no |  | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `--limit` | `LIMIT` | no |  | Rows per page, 1 to 200; 50 when omitted. |
+| `--q` | `Q` | no |  | Server-side search text. |
+| `--name` | `NAME` | no |  |  |
+| `--backend` | `BACKEND` | no |  |  |
+| `--fstype` | `FSTYPE` | no |  |  |
+| `--replication` | `REPLICATION` | no |  |  |
+| `--exported` | `true \| false` | no |  |  |
+| `--enabled` | `true \| false` | no |  |  |
+| `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
+| `--sort` | `name \| backend` | no |  | The resource's sort key. |
+| `--dir` | `asc \| desc` | no | `asc` |  |
 
 ## Example
 

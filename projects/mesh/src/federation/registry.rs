@@ -20,11 +20,11 @@ pub struct AdmittedPeer {
 }
 
 #[derive(Debug, Default)]
-pub struct Registry {
+pub struct FederationRegistry {
     links: BTreeMap<String, Link>,
 }
 
-impl Registry {
+impl FederationRegistry {
     #[must_use]
     pub fn from_links(links: Vec<Link>) -> Self {
         Self {
@@ -83,18 +83,18 @@ fn missing(id: &str) -> anyhow::Error {
         .into()
 }
 
-struct Live {
-    registry: RwLock<Option<Registry>>,
+struct LiveLink {
+    registry: RwLock<Option<FederationRegistry>>,
     changes: Mutex<Receiver<&'static str>>,
 }
 
-static LIVE: LazyLock<Live> = LazyLock::new(|| Live {
+static LIVE: LazyLock<LiveLink> = LazyLock::new(|| LiveLink {
     registry: RwLock::new(None),
     changes: Mutex::new(db::replicate::subscribe()),
 });
 
-fn load() -> Result<Registry> {
-    Ok(Registry::from_links(rows::links()?))
+fn load() -> Result<FederationRegistry> {
+    Ok(FederationRegistry::from_links(rows::links()?))
 }
 
 fn changed() -> bool {
@@ -108,7 +108,7 @@ fn changed() -> bool {
     seen
 }
 
-pub fn read<R>(f: impl FnOnce(&Registry) -> R) -> Result<R> {
+pub fn read<R>(f: impl FnOnce(&FederationRegistry) -> R) -> Result<R> {
     let stale = changed();
     {
         let guard = LIVE
@@ -127,7 +127,7 @@ pub fn read<R>(f: impl FnOnce(&Registry) -> R) -> Result<R> {
     Ok(out)
 }
 
-pub fn write<R>(f: impl FnOnce(&mut Registry) -> Result<R>) -> Result<R> {
+pub fn write<R>(f: impl FnOnce(&mut FederationRegistry) -> Result<R>) -> Result<R> {
     let mut registry = load()?;
     let out = f(&mut registry)?;
     changed();

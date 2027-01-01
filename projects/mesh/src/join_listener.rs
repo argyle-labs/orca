@@ -112,7 +112,7 @@ pub const fn window_wanted(always_open: bool, closes_at: Option<i64>, bound: &[I
     (always_open || closes_at.is_some()) && !bound.is_empty()
 }
 
-struct Window {
+struct JoinWindow {
     addrs: Vec<IpAddr>,
     stop: CancellationToken,
 }
@@ -132,7 +132,7 @@ pub(crate) fn spawn_surface(
 async fn supervise(surface: &'static WindowedSurface, pki_dir: PathBuf) {
     let shutdown = utils::shutdown::token().clone();
     let tracker = utils::shutdown::tracker().clone();
-    let mut open: Option<Window> = None;
+    let mut open: Option<JoinWindow> = None;
     loop {
         let closes_at = (surface.closes_at)();
         let bound = crate::mesh_listener::bound_addrs();
@@ -159,7 +159,7 @@ async fn supervise(surface: &'static WindowedSurface, pki_dir: PathBuf) {
     }
 }
 
-fn close(surface: &WindowedSurface, window: Option<Window>) {
+fn close(surface: &WindowedSurface, window: Option<JoinWindow>) {
     if let Some(window) = window {
         window.stop.cancel();
         info!("[{}] listener closed", surface.name);
@@ -172,7 +172,7 @@ async fn open_window(
     addrs: &[IpAddr],
     shutdown: &CancellationToken,
     tracker: &TaskTracker,
-) -> Result<Window> {
+) -> Result<JoinWindow> {
     let port = db::ports::mesh_port().saturating_add(surface.port_offset);
     let acceptor = (surface.acceptor)(pki_dir)?;
     let stop = shutdown.child_token();
@@ -192,7 +192,7 @@ async fn open_window(
             Err(e) => warn!("[{}] bind {addr}: {e}", surface.name),
         }
     }
-    Ok(Window {
+    Ok(JoinWindow {
         addrs: addrs.to_vec(),
         stop,
     })

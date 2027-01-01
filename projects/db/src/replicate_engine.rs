@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 use utils::json::ReplicaJson;
-use utils::shutdown::{Wake, sleep_or_shutdown};
+use utils::shutdown::{ShutdownWake, sleep_or_shutdown};
 use utils::sync::LockExt;
 
 use anyhow::Result;
@@ -113,7 +113,7 @@ pub fn spawn() -> Option<EngineTasks> {
 }
 
 async fn boot_anti_entropy() {
-    if sleep_or_shutdown(INITIAL_DELAY).await == Wake::Shutdown {
+    if sleep_or_shutdown(INITIAL_DELAY).await == ShutdownWake::Shutdown {
         return;
     }
     if let Err(e) = push_now().await {
@@ -125,7 +125,7 @@ async fn boot_anti_entropy() {
 
 async fn pull_loop() {
     let mut wait = INITIAL_DELAY;
-    while sleep_or_shutdown(wait).await == Wake::Elapsed {
+    while sleep_or_shutdown(wait).await == ShutdownWake::Elapsed {
         wait = PULL_INTERVAL;
         match sync_now(None).await {
             Ok(reports) => {
@@ -160,7 +160,7 @@ async fn push_loop() {
         match recv {
             Ok(entity) if !crate::replicate::is_registered(entity) => {}
             Ok(_) => {
-                if sleep_or_shutdown(PUSH_COALESCE_WINDOW).await == Wake::Shutdown {
+                if sleep_or_shutdown(PUSH_COALESCE_WINDOW).await == ShutdownWake::Shutdown {
                     return;
                 }
                 while rx.try_recv().is_ok() {}

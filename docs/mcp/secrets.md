@@ -111,7 +111,7 @@ REST: `GET /v1/secrets` (`secrets_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_SecretSortKey or null` | no |  |
 
-### Output (`Page6`)
+### Output (`Page_for_OrcaSecret`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

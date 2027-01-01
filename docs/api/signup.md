@@ -8,9 +8,9 @@ Whether a sign-up is open to this caller, and why.
 
 Read signup.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/signup` | `signup_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/signup` | `signup_get` | — |
 
 #### Parameters
 

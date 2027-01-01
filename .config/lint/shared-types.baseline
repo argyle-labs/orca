@@ -7,9 +7,8 @@ CatalogEntry: orca-contract orca-system-plugins
 Client: orca-graphql orca-net orca-plugin-toolkit
 ClientBuilder: orca-net orca-plugin-toolkit
 Command: orca-plugin-toolkit orca-server
-CredentialRow: orca-db orca-plugin-toolkit
 Dispatcher: orca-notifications orca-plugin-toolkit
-Entry: orca-contract orca-deploy-target orca-plugin-toolkit
+Entry: orca-deploy-target orca-plugin-toolkit
 EnvVar: orca-contract orca-deploy-target
 Event: orca-notifications orca-plugin-toolkit
 ExecOutput: orca-container-runtime orca-contract
@@ -31,15 +30,7 @@ Page: orca-contract orca-db
 Param: orca-openapi orca-plugin-toolkit-build
 Pending: orca-media orca-replicate orca-system-storage
 Plan: orca-spec orca-system-storage
-PluginCreateArgs: orca-plugins orca-system-plugins
-PluginCreateOutput: orca-plugins orca-system-plugins
-PluginDetailArgs: orca-plugins orca-system-plugins
-PluginDetailOutput: orca-plugins orca-system-plugins
-PluginListArgs: orca-plugins orca-system-plugins
-PluginListOutput: orca-plugins orca-system-plugins
-PluginRow: orca-db orca-plugin-toolkit orca-plugins
-PluginUpdateArgs: orca-plugins orca-system-plugins
-PluginUpdateOutput: orca-plugins orca-system-plugins
+PluginRow: orca-db orca-plugin-toolkit
 Provider: orca-media orca-model orca-storage
 RecoverOutcome: orca-storage orca-system-storage
 Registry: orca-plugin-loader orca-spec
@@ -57,7 +48,7 @@ Session: orca-auth orca-contract orca-conversation orca-plugin-loader
 Severity: orca-contract orca-notifications
 Share: orca-storage orca-system-storage
 State: orca-auth orca-notifications
-Target: orca-deploy-target orca-dispatch orca-mesh orca-plugin-loader
+Target: orca-deploy-target orca-mesh orca-plugin-loader
 ToolCall: orca-contract orca-plugin-proto
 ToolDef: orca-contract orca-plugin-abi orca-plugin-proto
 Verdict: orca-media orca-replicate

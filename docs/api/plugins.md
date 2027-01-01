@@ -8,9 +8,9 @@ A plugin: its catalog entry joined with what is installed and loaded on this sys
 
 List plugins: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/plugins` | `plugins_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/plugins` | `plugins_list` | — |
 
 #### Parameters
 
@@ -23,7 +23,7 @@ List plugins: paged, searchable, filterable and sortable.
 | `sort` | query | `Sort_for_PluginSortKey or null` | no |  |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page21`)
+#### Response 200 (`Page_for_Plugin`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -43,9 +43,9 @@ List plugins: paged, searchable, filterable and sortable.
 
 Create plugins; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/plugins` | `plugins_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/plugins` | `plugins_create` | — |
 
 #### Parameters
 
@@ -79,9 +79,9 @@ Create plugins; `dryRun` returns the plan.
 
 Plan a PATCH of every plugins a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/plugins` | `plugins_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/plugins` | `plugins_bulk_patch` | — |
 
 #### Parameters
 
@@ -117,9 +117,9 @@ Plan a PATCH of every plugins a filter matches, then apply the plan by `planId`.
 
 Read plugins.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/plugins/{id}` | `plugins_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/plugins/{id}` | `plugins_get` | — |
 
 #### Parameters
 
@@ -154,9 +154,9 @@ Read plugins.
 
 Set fields of plugins; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/plugins/{id}` | `plugins_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/plugins/{id}` | `plugins_patch` | — |
 
 #### Parameters
 
@@ -192,9 +192,9 @@ Set fields of plugins; `dryRun` returns the plan.
 
 Delete plugins; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/plugins/{id}` | `plugins_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/plugins/{id}` | `plugins_delete` | — |
 
 #### Parameters
 
@@ -223,9 +223,9 @@ Delete plugins; `dryRun` returns the plan.
 
 List the data of one of plugins by `id`, paged.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/plugins/{id}/data` | `plugins_data_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/plugins/{id}/data` | `plugins_data_list` | — |
 
 #### Parameters
 
@@ -236,7 +236,7 @@ List the data of one of plugins by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page22`)
+#### Response 200 (`Page_for_PluginDatum`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -256,9 +256,9 @@ List the data of one of plugins by `id`, paged.
 
 Record one of the data of plugins by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/plugins/{id}/data` | `plugins_data_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/plugins/{id}/data` | `plugins_data_create` | — |
 
 #### Parameters
 
@@ -294,9 +294,9 @@ Record one of the data of plugins by `id`.
 
 Record one of the updates of plugins by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/plugins/{id}/updates` | `plugins_updates_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/plugins/{id}/updates` | `plugins_updates_create` | — |
 
 #### Parameters
 

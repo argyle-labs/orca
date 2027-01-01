@@ -1374,8 +1374,12 @@ where
     F: FnOnce(axum::extract::Request) -> Fut,
     Fut: Future<Output = axum::response::Response>,
 {
-    if req.uri().path() == "/api" || req.uri().path().starts_with("/api/") {
+    let path = req.uri().path();
+    if path == "/api" || path.starts_with("/api/") {
         return StatusCode::NOT_FOUND.into_response();
+    }
+    if path == "/v1" || path.starts_with("/v1/") {
+        return middleware::unknown_path_status(&req).into_response();
     }
     next(req).await
 }
@@ -2306,7 +2310,7 @@ mod tests {
         }
         let admin_tool = dispatch::names()
             .into_iter()
-            .find(|n| dispatch::tool_roles::required_role(n) == "admin")
+            .find(|n| dispatch::tool_roles::admission_role(n) == Some("admin"))
             .expect("an admin-gated tool is registered");
         let mut listed = Vec::new();
         for role in ["read", "admin"] {

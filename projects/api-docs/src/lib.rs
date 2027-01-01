@@ -39,7 +39,7 @@ pub fn parse_spec(spec_json: &str) -> anyhow::Result<SpecDocument> {
 pub struct Sources<'a> {
     pub api_spec: &'a str,
     pub live_spec: &'a SpecDocument,
-    pub mcp_tools: &'a [mcp::McpTool],
+    pub mcp_tools: &'a [mcp::DocTool],
     pub cli: &'a orca::clap::Command,
     pub seams: &'a [seams::Seam],
 }

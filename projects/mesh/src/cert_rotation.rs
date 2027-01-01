@@ -42,16 +42,16 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
             interval: TICK_INTERVAL,
             record: periodic::Record::Every,
         },
-        periodic::boxed(|| tick(&BACKOFF)),
+        periodic::boxed(|| tick(&BACKOFF, DialPolicy::live())),
     )
 }
 
 #[derive(Debug, Default)]
-struct Backoff(std::sync::Mutex<(u32, i64)>);
+struct RenewalBackoff(std::sync::Mutex<(u32, i64)>);
 
-static BACKOFF: Backoff = Backoff(std::sync::Mutex::new((0, 0)));
+static BACKOFF: RenewalBackoff = RenewalBackoff(std::sync::Mutex::new((0, 0)));
 
-impl Backoff {
+impl RenewalBackoff {
     fn waiting(&self, now: i64) -> bool {
         now < self.0.locked().1
     }
@@ -69,7 +69,7 @@ impl Backoff {
     }
 }
 
-async fn tick(backoff: &Backoff) -> Result<()> {
+async fn tick(backoff: &RenewalBackoff, policy: DialPolicy) -> Result<()> {
     let pki_d = pki_dir();
 
     if pki::has_mesh_ca_previous(&pki_d)
@@ -126,7 +126,7 @@ async fn tick(backoff: &Backoff) -> Result<()> {
         return Ok(());
     }
 
-    let renewed = tokio::time::timeout(RENEW_TIMEOUT, renew_own_leaves(&pki_d))
+    let renewed = tokio::time::timeout(RENEW_TIMEOUT, renew_leaves(&pki_d, policy))
         .await
         .unwrap_or_else(|_| {
             Err(anyhow::anyhow!(
@@ -214,10 +214,14 @@ fn other_ca_holders(pki_d: &std::path::Path) -> Result<Vec<pdb::PeerRow>> {
 }
 
 pub(crate) async fn renew_own_leaves(pki_d: &std::path::Path) -> Result<()> {
+    renew_leaves(pki_d, DialPolicy::live()).await
+}
+
+async fn renew_leaves(pki_d: &std::path::Path, policy: DialPolicy) -> Result<()> {
     if pki::has_mesh_ca_key(pki_d) && other_ca_holders(pki_d)?.is_empty() {
         return renew_as_sole_holder(pki_d);
     }
-    refresh_via_peer(DialPolicy::live()).await
+    refresh_via_peer(policy).await
 }
 
 fn renew_as_sole_holder(pki_d: &std::path::Path) -> Result<()> {
@@ -779,7 +783,6 @@ mod tests {
     fn refresh_via_peer_mtls_bails_without_any_peers() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             let err = refresh_via_peer_mtls(test_policy()).await.unwrap_err();
             assert!(
                 err.to_string()
@@ -794,7 +797,6 @@ mod tests {
     fn refresh_via_peer_mtls_tries_every_member() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             let conn = db::open_default().unwrap();
             pdb::upsert_peer(
                 &conn,
@@ -823,7 +825,6 @@ mod tests {
     fn refresh_via_peer_mtls_excludes_self_and_departed() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             let own = system::host_identity::machine_id().to_owned();
             let departed = utils::id::new();
             let conn = db::open_default().unwrap();
@@ -884,7 +885,6 @@ mod tests {
     fn refresh_via_peer_mtls_attempts_dial_then_bails_when_unreachable() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             seed_unreachable_peer("fp-1");
             let err = refresh_via_peer_mtls(test_policy()).await.unwrap_err();
             assert!(
@@ -952,7 +952,7 @@ mod tests {
 
     #[test]
     fn backoff_waits_longer_after_each_failure_and_clears_on_success() {
-        let backoff = Backoff::default();
+        let backoff = RenewalBackoff::default();
         assert!(!backoff.waiting(0));
         backoff.failed(0);
         assert!(backoff.waiting(BACKOFF_FLOOR_SECS - 1));
@@ -983,7 +983,6 @@ mod tests {
     fn tick_raises_renewal_notification_when_refresh_fails() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             apply_schema();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
@@ -1006,7 +1005,7 @@ mod tests {
     }
 
     async fn rt_now_tick() -> Result<()> {
-        tick(&Backoff::default()).await
+        tick(&RenewalBackoff::default(), DialPolicy::live()).await
     }
 
     fn test_policy() -> DialPolicy {
@@ -1153,7 +1152,6 @@ mod tests {
     fn stalled_peer_times_out_instead_of_wedging_refresh() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             pki::init_mesh_ca(&pki_dir(), TEST_CN).unwrap();
             let stall = (20_000..pdb::EPHEMERAL_PORT_FLOOR)
                 .find_map(|p| std::net::TcpListener::bind(("127.0.0.1", p)).ok())
@@ -1217,7 +1215,6 @@ mod tests {
     fn the_sole_ca_holder_renews_itself_and_raises_the_single_holder_finding() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             apply_schema();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
@@ -1238,7 +1235,6 @@ mod tests {
     fn a_ca_holder_with_a_peer_holder_never_renews_itself() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             apply_schema();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
@@ -1260,7 +1256,6 @@ mod tests {
     fn renewal_with_an_expired_leaf_re_enrols_instead_of_the_bootstrap_refresh() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
             std::fs::remove_file(pki::mesh_ca_key_path(&pki)).unwrap();
@@ -1277,7 +1272,6 @@ mod tests {
     fn a_node_without_the_ca_key_forwards_the_revocation_to_a_ca_holder() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
             let holder = seed_secure_peer(&pki);
@@ -1298,7 +1292,6 @@ mod tests {
     fn a_node_without_the_ca_key_and_no_known_holder_reports_it() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
             std::fs::remove_file(pki::mesh_ca_key_path(&pki)).unwrap();
@@ -1315,7 +1308,6 @@ mod tests {
     fn a_recorded_revocation_applies_at_once_on_commit() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             apply_schema();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();
@@ -1354,7 +1346,7 @@ mod tests {
                     tls,
                     peer,
                     &serve_as,
-                    crate::bootstrap::BootstrapSurface::CertlessRoster,
+                    crate::bootstrap::BootstrapSurface::ReEnroll,
                 )
                 .await
                 .unwrap();
@@ -1420,14 +1412,15 @@ mod tests {
             })
             .await
             .expect("re-enrolment finished");
+            rejoined?;
             let client = std::fs::read_to_string(pki::mesh_client_cert_path(&pki)).unwrap();
             let window = pki::leaf::LeafWindow::of_pem(&client)?;
             anyhow::ensure!(window.not_after > now_secs(), "no fresh leaf installed");
-            rejoined
+            Ok(())
         })
     }
 
-    static E2E_BACKOFF: Backoff = Backoff(std::sync::Mutex::new((0, 0)));
+    static E2E_BACKOFF: RenewalBackoff = RenewalBackoff(std::sync::Mutex::new((0, 0)));
 
     #[serial_test::serial(env)]
     #[test]
@@ -1438,7 +1431,7 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn a_node_offline_past_twelve_hours_rejoins_without_a_token() {
-        offline_member_rejoins(13 * 3_600, |_| tick(&E2E_BACKOFF)).unwrap();
+        offline_member_rejoins(13 * 3_600, |policy| tick(&E2E_BACKOFF, policy)).unwrap();
     }
 
     fn raise_stale_notification() {
@@ -1461,7 +1454,6 @@ mod tests {
     fn tick_dismisses_stale_notification_when_certs_are_fresh() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             apply_schema();
             pki::init_mesh_ca(&pki_dir(), TEST_CN).unwrap();
             raise_stale_notification();
@@ -1480,7 +1472,6 @@ mod tests {
     fn tick_leaves_suppressed_notification_suppressed() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             apply_schema();
             pki::init_mesh_ca(&pki_dir(), TEST_CN).unwrap();
             raise_stale_notification();
@@ -1500,7 +1491,6 @@ mod tests {
     fn tick_raises_notification_when_a_leaf_is_unreadable() {
         let dir = tempfile::tempdir().unwrap();
         with_home_db(dir.path(), async {
-            system::host_identity::init(dir.path()).unwrap();
             apply_schema();
             let pki = pki_dir();
             pki::init_mesh_ca(&pki, TEST_CN).unwrap();

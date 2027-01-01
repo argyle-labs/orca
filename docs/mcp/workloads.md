@@ -130,15 +130,16 @@ REST: `GET /v1/workloads` (`workloads_list`)
 | `cursor` | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `filter` | `WorkloadFilter` | no | The resource's typed filter. |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+| `mesh` | `string or null` | no | Only rows whose home is this mesh. |
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_WorkloadSortKey or null` | no |  |
 
-### Output (`Page19`)
+### Output (`Page_for_Tagged_for_Workload`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
-| `items` | `Workload[]` | yes | Rows for this page (already limited to the effective page size). |
+| `items` | `Tagged_for_Workload[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
@@ -156,7 +157,7 @@ REST: `GET /v1/workloads/{id}/logs` (`workloads_logs_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page28`)
+### Output (`Page_for_WorkloadLog`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

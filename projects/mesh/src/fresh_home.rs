@@ -1,5 +1,5 @@
 pub(crate) fn with_fresh_home<T>(body: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
-    drop(system::test_env::fresh_home());
+    system::host_identity::init(&system::test_env::fresh_home()).unwrap();
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

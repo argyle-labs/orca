@@ -1010,10 +1010,6 @@ pub fn cert_days_remaining(cert_pem: &str) -> Result<i64> {
     Ok((not_after_secs - now_secs) / 86_400)
 }
 
-pub fn should_rotate(cert_pem: &str, threshold_days: i64) -> Result<bool> {
-    Ok(cert_days_remaining(cert_pem)? <= threshold_days)
-}
-
 #[orca_macros::object(aliases = snake, default, description = "One cert's expiry summary.")]
 pub struct CertInfo {
     pub cn: String,
@@ -2966,16 +2962,6 @@ mod tests {
     }
 
     #[test]
-    fn should_rotate_fires_inside_threshold() {
-        let dir = tempfile::tempdir().unwrap();
-        let pki = dir.path();
-        init_mesh_ca(pki, "host-g").unwrap();
-        let server_pem = std::fs::read_to_string(mesh_server_cert_path(pki)).unwrap();
-        assert!(!should_rotate(&server_pem, 7).unwrap());
-        assert!(should_rotate(&server_pem, 60).unwrap());
-    }
-
-    #[test]
     fn reissue_swaps_cert_atomically() {
         let dir = tempfile::tempdir().unwrap();
         let pki = dir.path();
@@ -3114,6 +3100,7 @@ mod tests {
 
         let summary_c = cert_summary(&cert_c).unwrap();
         assert_eq!(summary_c.cn, "joiner");
+        assert!(leaf::LeafWindow::of_pem(&cert_c).unwrap().not_after > summary_c.issued_at);
         let summary_s = cert_summary(&cert_s).unwrap();
         assert_eq!(summary_s.cn, "orca-mesh-server");
     }
@@ -4053,7 +4040,6 @@ mod tests {
         assert_eq!(s.cn, "orca-mesh-server");
         assert!(!s.fingerprint.is_empty());
         assert!(s.expires_at > s.issued_at);
-        assert!(s.days_remaining > 0);
     }
 
     #[test]

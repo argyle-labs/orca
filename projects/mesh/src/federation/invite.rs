@@ -24,21 +24,21 @@ pub struct InviteBody {
     eq,
     description = "What the invited mesh sends back to open its half of the link."
 )]
-pub struct Handshake {
+pub struct FederationHandshake {
     pub link_id: String,
     pub nonce: String,
     pub anchor: TrustAnchor,
 }
 
 #[derive(Debug, Clone)]
-struct Pending {
+struct PendingInvite {
     expires_at: i64,
     expected_ca_fp: String,
 }
 
 #[derive(Debug, Default)]
 pub struct Issued {
-    nonces: BTreeMap<String, Pending>,
+    nonces: BTreeMap<String, PendingInvite>,
 }
 
 impl Issued {
@@ -64,7 +64,7 @@ impl Issued {
         };
         self.nonces.insert(
             body.nonce.clone(),
-            Pending {
+            PendingInvite {
                 expires_at: body.expires_at,
                 expected_ca_fp,
             },

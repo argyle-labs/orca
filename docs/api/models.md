@@ -8,9 +8,9 @@ A model orca can talk to: where it runs, the provider's model name, and whether 
 
 List models: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/models` | `models_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/models` | `models_list` | — |
 
 #### Parameters
 
@@ -22,7 +22,7 @@ List models: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which models a list returns. |
 | `sort` | query | `Sort_for_ModelSortKey or null` | no |  |
 
-#### Response 200 (`Page18`)
+#### Response 200 (`Page_for_OrcaModel`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -42,9 +42,9 @@ List models: paged, searchable, filterable and sortable.
 
 Create models; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/models` | `models_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/models` | `models_create` | — |
 
 #### Parameters
 
@@ -82,9 +82,9 @@ Create models; `dryRun` returns the plan.
 
 Plan a PATCH of every models a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/models` | `models_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/models` | `models_bulk_patch` | — |
 
 #### Parameters
 
@@ -120,9 +120,9 @@ Plan a PATCH of every models a filter matches, then apply the plan by `planId`.
 
 Read models.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/models/{id}` | `models_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/models/{id}` | `models_get` | — |
 
 #### Parameters
 
@@ -157,9 +157,9 @@ Read models.
 
 Set fields of models; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/models/{id}` | `models_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/models/{id}` | `models_patch` | — |
 
 #### Parameters
 
@@ -198,9 +198,9 @@ Set fields of models; `dryRun` returns the plan.
 
 Delete models; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/models/{id}` | `models_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/models/{id}` | `models_delete` | — |
 
 #### Parameters
 

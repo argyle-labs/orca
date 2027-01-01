@@ -34,13 +34,13 @@ impl Codec {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Kind {
+pub enum FrameKind {
     Request,
     Response,
     Notification,
 }
 
-impl Kind {
+impl FrameKind {
     #[must_use]
     pub const fn tag(self) -> u8 {
         match self {
@@ -102,7 +102,7 @@ pub fn encode(codec: Codec, message: &Message) -> Result<Vec<u8>> {
         Codec::Binary => encode_binary(message)?,
         Codec::Json => json::encode(message)?,
     };
-    Kind::of(message).ensure_within_cap(body_len(&body)?)?;
+    FrameKind::of(message).ensure_within_cap(body_len(&body)?)?;
     Ok(body)
 }
 
@@ -111,7 +111,7 @@ pub fn decode(codec: Codec, body: &[u8]) -> Result<Message> {
         Codec::Binary => decode_binary(body)?,
         Codec::Json => json::decode(body)?,
     };
-    Kind::of(&message).ensure_within_cap(body_len(body)?)?;
+    FrameKind::of(&message).ensure_within_cap(body_len(body)?)?;
     Ok(message)
 }
 
@@ -136,13 +136,13 @@ async fn read_binary<R: AsyncRead + Unpin>(r: &mut R) -> Result<Message> {
     let mut head = [0u8; 2];
     r.read_exact(&mut head).await?;
     let [tag, version] = head;
-    let kind = Kind::admit(tag, version, len)?;
+    let kind = FrameKind::admit(tag, version, len)?;
     let payload = read_exact_vec(r, len - HEADER_LEN).await?;
     decode_payload(kind, &payload)
 }
 
 fn encode_binary(message: &Message) -> Result<Vec<u8>> {
-    let mut body = vec![Kind::of(message).tag(), FRAME_VERSION];
+    let mut body = vec![FrameKind::of(message).tag(), FRAME_VERSION];
     match message {
         Message::Request(r) => to_cbor(r, &mut body),
         Message::Response(r) => to_cbor(r, &mut body),
@@ -155,15 +155,15 @@ fn decode_binary(body: &[u8]) -> Result<Message> {
     let [tag, version, payload @ ..] = body else {
         bail!("mesh frame shorter than its header");
     };
-    let kind = Kind::admit(*tag, *version, body_len(body)?)?;
+    let kind = FrameKind::admit(*tag, *version, body_len(body)?)?;
     decode_payload(kind, payload)
 }
 
-fn decode_payload(kind: Kind, payload: &[u8]) -> Result<Message> {
+fn decode_payload(kind: FrameKind, payload: &[u8]) -> Result<Message> {
     Ok(match kind {
-        Kind::Request => Message::Request(from_cbor::<Request>(payload)?),
-        Kind::Response => Message::Response(from_cbor::<RpcResponse>(payload)?),
-        Kind::Notification => Message::Notification(from_cbor::<Notification>(payload)?),
+        FrameKind::Request => Message::Request(from_cbor::<Request>(payload)?),
+        FrameKind::Response => Message::Response(from_cbor::<RpcResponse>(payload)?),
+        FrameKind::Notification => Message::Notification(from_cbor::<Notification>(payload)?),
     })
 }
 
@@ -242,8 +242,8 @@ mod tests {
 
     #[tokio::test]
     async fn oversized_frame_is_refused_before_allocation() {
-        let mut frame = (Kind::Notification.cap() + 1).to_be_bytes().to_vec();
-        frame.extend([Kind::Notification.tag(), FRAME_VERSION]);
+        let mut frame = (FrameKind::Notification.cap() + 1).to_be_bytes().to_vec();
+        frame.extend([FrameKind::Notification.tag(), FRAME_VERSION]);
         let err = read_message(&mut frame.as_slice(), Codec::Binary)
             .await
             .unwrap_err();

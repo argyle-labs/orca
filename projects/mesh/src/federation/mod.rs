@@ -20,7 +20,7 @@ pub use registry::AdmittedPeer;
 
 #[must_use]
 pub fn admitted_peers() -> Vec<AdmittedPeer> {
-    registry::read(registry::Registry::admitted).unwrap_or_default()
+    registry::read(registry::FederationRegistry::admitted).unwrap_or_default()
 }
 
 #[must_use]

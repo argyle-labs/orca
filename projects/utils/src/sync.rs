@@ -2,11 +2,11 @@ use std::sync::{
     LockResult, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, RwLockWriteGuard,
 };
 
-pub trait Recover<G> {
+pub trait PoisonRecover<G> {
     fn recovered(self) -> G;
 }
 
-impl<G> Recover<G> for LockResult<G> {
+impl<G> PoisonRecover<G> for LockResult<G> {
     fn recovered(self) -> G {
         self.unwrap_or_else(PoisonError::into_inner)
     }
