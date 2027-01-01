@@ -56,8 +56,10 @@ async fn a_hostname_or_blank_sent_as_an_id_is_refused() {
 
         let props = uuid_id_props();
         assert!(
-            props.iter().any(|(t, p)| t == "system.update" && p == "id"),
-            "system.update --id must be UUID-typed: {props:?}"
+            props
+                .iter()
+                .any(|(t, p)| t == "systems.update.create" && p == "id"),
+            "systems/{{id}}/update must take a UUID id: {props:?}"
         );
         let mut accepted = Vec::new();
         for (tool, prop) in &props {

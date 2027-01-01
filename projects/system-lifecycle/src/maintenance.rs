@@ -89,6 +89,15 @@ pub fn spawn_periodic() {
     ));
     drop(periodic::spawn(
         PeriodicSpec {
+            name: crate::reconcile::SOURCE,
+            initial_delay: Duration::from_mins(2),
+            interval: Duration::from_mins(5),
+            record: Record::FailuresAndChanges,
+        },
+        periodic::boxed(crate::reconcile::tick),
+    ));
+    drop(periodic::spawn(
+        PeriodicSpec {
             name: "system.maintenance.ci_cache_prune",
             initial_delay: Duration::from_mins(2),
             interval: CI_CACHE_PRUNE_INTERVAL,
@@ -427,21 +436,18 @@ fn low_disk_title(host: &str, avail: u64) -> String {
 fn low_disk_remedy(host: &str, s: &VolumeSample) -> contract::Remedy {
     contract::Remedy::new("disk.low", low_disk_title(host, s.avail))
         .cause(s.cause.clone())
-        .action(contract::Remediation::Automatic {
-            tool: system_storage::disk_guard::CLEANUP_TOOL.into(),
-            args: serde_json::json!({ "classes": system_storage::disk_guard::CleanupClass::SAFE }).into(),
-        })
-        .action(contract::Remediation::Automatic {
-            tool: "system.disk_usage".into(),
-            args: serde_json::json!({ "path": s.mount }).into(),
-        })
+        .action(system_storage::disk_guard::repair(
+            "disk_cleanup",
+            &s.cause,
+            serde_json::json!({ "classes": system_storage::disk_guard::CleanupClass::SAFE }),
+        ))
         .action(
             contract::ManualSteps::new("the cleanup removes only rebuildable data")
                 .step(
                     format!("Free space on {}", s.mount),
                     "Remove what the disk usage report shows is no longer needed. The problem clears once the volume is above the warn threshold.",
                 )
-                .verify("orca system detail"),
+                .verify("orca systems status list --id <this-id>"),
         )
 }
 
@@ -482,14 +488,11 @@ fn filling_cause(s: &VolumeSample, hours: u64) -> String {
 fn filling_remedy(host: &str, s: &VolumeSample, hours: u64) -> contract::Remedy {
     contract::Remedy::new("disk.filling", filling_title(host, s, hours))
         .cause(filling_cause(s, hours))
-        .action(contract::Remediation::Automatic {
-            tool: system_storage::log_guard::REPAIR_TOOL.into(),
-            args: serde_json::json!({}).into(),
-        })
-        .action(contract::Remediation::Automatic {
-            tool: "system.disk_usage".into(),
-            args: serde_json::json!({ "path": s.mount }).into(),
-        })
+        .action(system_storage::disk_guard::repair(
+            "log_repair",
+            &filling_cause(s, hours),
+            serde_json::json!({}),
+        ))
 }
 
 fn filling_key(mount: &str) -> String {
@@ -507,7 +510,7 @@ fn notify_filling(host: &str, samples: &[VolumeSample]) {
                 severity: notifications::dismissable::Severity::Warn,
                 actionable: true,
                 fix: Some(notifications::dismissable::Fix {
-                    action: Some(system_storage::log_guard::REPAIR_TOOL.to_owned()),
+                    action: Some(system_storage::disk_guard::REPAIR_ACTION.to_owned()),
                     ..Default::default()
                 }),
                 title: filling_title(host, s, hours),
@@ -576,7 +579,7 @@ fn log_finding_event(host: &str, f: &system_storage::log_guard::LogFinding) -> E
     )
     .with_host(host.to_owned())
     .with_body(format!(
-        "{}. Review what `orca disk logs repair --dry-run` would do, then apply it.",
+        "{}. Review what `orca systems repair create --id <this-id> --kind log-repair --dry-run` would do, then apply it.",
         f.cause
     ))
 }
@@ -591,7 +594,7 @@ fn log_finding_input(
         severity: notifications::dismissable::Severity::Warn,
         actionable: !f.actions.is_empty(),
         fix: Some(notifications::dismissable::Fix {
-            action: Some(system_storage::log_guard::REPAIR_TOOL.to_owned()),
+            action: Some(system_storage::disk_guard::REPAIR_ACTION.to_owned()),
             ..Default::default()
         }),
         title: f.title.clone(),
@@ -701,7 +704,7 @@ fn raise_low_disk(host: &str, s: &VolumeSample) {
         },
         actionable: true,
         fix: Some(notifications::dismissable::Fix {
-            action: Some(system_storage::disk_guard::CLEANUP_TOOL.to_owned()),
+            action: Some(system_storage::disk_guard::REPAIR_ACTION.to_owned()),
             ..Default::default()
         }),
         title: low_disk_title(host, s.avail),
@@ -944,7 +947,7 @@ fn disk_event(host: &str, s: &VolumeSample) -> Event {
         s.cause.clone()
     } else {
         format!(
-            "{}. Review what `orca disk cleanup --dry-run` would free, then apply it.",
+            "{}. Review what `orca systems repair create --id <this-id> --kind disk-cleanup --dry-run` would free, then apply it.",
             s.cause
         )
     };
@@ -1596,7 +1599,7 @@ mod tests {
         assert_eq!(r.title, "Disk low on mint: 34 GB free");
         assert!(matches!(
             r.actions.first(),
-            Some(contract::Remediation::Automatic { tool, .. }) if tool == "disk.cleanup"
+            Some(contract::Remediation::Automatic { tool, .. }) if tool == "systems.repair.create"
         ));
     }
 

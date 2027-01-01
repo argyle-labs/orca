@@ -581,7 +581,18 @@ fn remote_ok_gate(tool: &str, remote_ok: bool, required_role: &str) -> Result<bo
     Ok(required_role != "any")
 }
 
-const MESH_ANY_ROLE_DENY: &[&str] = &["sessions.create", "sessions.delete"];
+const MESH_ANY_ROLE_DENY: &[&str] = SIGN_IN_TOOLS;
+
+const SIGN_IN_TOOLS: &[&str] = &[
+    "sessions.create",
+    "sessions.patch",
+    "sessions.delete",
+    "sessions.step_up.create",
+    "sessions.second_factor.create",
+    "sessions.password.create",
+    "users.credentials.create",
+    "users.credentials.list",
+];
 
 fn inbound_is_work(method: &str, params: Option<&Value>) -> bool {
     method == crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD
@@ -617,17 +628,15 @@ fn remote_role_gate(
 
 fn reject_remote_local_only_action(tool: &str, args: &Value) -> Result<()> {
     let action = args.get("action").and_then(|v| v.as_str());
-    let demote = args.get("secure") == Some(&Value::Bool(false));
-    let forbidden =
-        matches!(
-            (tool, action),
-            ("system.mesh.update", Some("recover" | "rejoin"))
-        ) || (tool == "system.mesh.update" && matches!(action, None | Some("settings")) && demote);
+    let forbidden = matches!(tool, "systems.recover.create" | "systems.rejoin.create")
+        || SIGN_IN_TOOLS.contains(&tool)
+        || (tool == "systems.delete"
+            && args.get("id").and_then(Value::as_str) == Some(system::host_identity::machine_id()))
+        || (tool == "systems.patch" && args.get("tier").is_some());
     deny_unless!(
         !forbidden,
         tool,
-        "action '{}' is local-only and cannot be invoked by a remote peer",
-        action.unwrap_or_default()
+        "it is local-only and cannot be invoked by a remote peer"
     );
     if tool == "plugin.create" && action == Some("invoke") {
         let inner = args
@@ -837,21 +846,20 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         None => refuse!("mesh/exec requires params"),
     };
 
-    reject_remote_local_only_action(&params.tool, &params.args)?;
-    reject_insecure_secret_source(&params.tool, || {
-        db::pool::with_pooled_or_open(db::mesh::get_secure)
-    })?;
+    let legacy = crate::legacy_wire::translate(&params.tool, &params.args);
+    let (tool, args) = legacy
+        .as_ref()
+        .map_or((params.tool.as_str(), &params.args), |l| (l.tool, &l.args));
+
+    reject_remote_local_only_action(tool, args)?;
+    reject_insecure_secret_source(tool, || db::pool::with_pooled_or_open(db::mesh::get_secure))?;
 
     let required_role = remote_role_gate(
-        &params.tool,
-        dispatch::tool_roles::known_role(&params.tool),
-        is_mutating_tool(&params.tool),
+        tool,
+        dispatch::tool_roles::known_role(tool),
+        is_mutating_tool(tool),
     )?;
-    let needs_auth = remote_ok_gate(
-        &params.tool,
-        dispatch::remote_ok::is_allowed(&params.tool),
-        required_role,
-    )?;
+    let needs_auth = remote_ok_gate(tool, dispatch::remote_ok::is_allowed(tool), required_role)?;
     let caller = if needs_auth {
         Some(db::pool::with_pooled_or_open(|conn| {
             authorize_role_gated(
@@ -873,16 +881,20 @@ async fn handle_exec(request: Request, peer_cn: &str) -> Result<MeshExecResult> 
         None
     };
 
-    let ca_proven = caller.is_some() && dispatch::tool_roles::is_custody(&params.tool);
+    let ca_proven = caller.is_some() && dispatch::tool_roles::is_custody(tool);
     let relay = crate::dispatcher::Relay {
         correlation_id: params.correlation_id.clone(),
         caller,
         relaying_peer: peer_cn,
         ca_proven,
     };
-    let result = crate::dispatcher::dispatch_proven(&params.tool, params.args.clone(), relay)
+    let result = crate::dispatcher::dispatch_proven(tool, args.clone(), relay)
         .await
-        .map_err(|e| relayed_tool_error(&params.tool, e))?;
+        .map_err(|e| relayed_tool_error(tool, e))?;
+    let result = match &legacy {
+        Some(l) => crate::legacy_wire::reply(l.reply, result)?,
+        None => result,
+    };
 
     Ok(MeshExecResult {
         tool: params.tool,
@@ -1368,20 +1380,18 @@ mod tests {
     }
 
     #[test]
-    fn reject_remote_local_only_action_blocks_mesh_update_recover() {
-        let args = serde_json::json!({ "action": "recover" });
-        let err = reject_remote_local_only_action("system.mesh.update", &args).unwrap_err();
+    fn reject_remote_local_only_action_blocks_systems_recover() {
+        let args = serde_json::json!({ "id": "peer-b" });
+        let err = reject_remote_local_only_action("systems.recover.create", &args).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains(DENIED), "got: {msg}");
     }
 
     #[tokio::test]
-    async fn two_tier_remote_demote_is_local_only() {
-        for args in [
-            serde_json::json!({ "action": "settings", "secure": false }),
-            serde_json::json!({ "secure": false }),
-        ] {
-            let params = serde_json::json!({ "tool": "system.mesh.update", "args": args });
+    async fn two_tier_remote_tier_change_is_local_only() {
+        for tier in ["secure", "insecure"] {
+            let args = serde_json::json!({ "id": "peer-b", "tier": tier });
+            let params = serde_json::json!({ "tool": "systems.patch", "args": args });
             let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
                 .await
                 .unwrap_err();
@@ -1391,18 +1401,31 @@ mod tests {
 
     #[test]
     fn two_tier_remote_grant_delivery_stays_remote_dispatchable() {
-        let args = serde_json::json!({ "action": "settings", "secure": true });
-        assert!(reject_remote_local_only_action("system.mesh.update", &args).is_ok());
-        let read = serde_json::json!({ "action": "settings" });
-        assert!(reject_remote_local_only_action("system.mesh.update", &read).is_ok());
+        let args = serde_json::json!({ "id": "peer-b", "grant": {} });
+        assert!(reject_remote_local_only_action("systems.grant.create", &args).is_ok());
+    }
+
+    #[tokio::test]
+    async fn a_mesh_caller_never_reaches_sign_in() {
+        let legacy = [
+            "namespace.use",
+            "account.credential.reveal",
+            "account.credential.rotate",
+        ];
+        for tool in SIGN_IN_TOOLS.iter().chain(legacy.iter()) {
+            let params = serde_json::json!({ "tool": tool, "args": { "id": "u" } });
+            let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(DENIED), "{tool}: {err}");
+        }
     }
 
     #[test]
     fn reject_remote_local_only_action_allows_other_actions() {
-        let args = serde_json::json!({ "action": "list" });
-        assert!(reject_remote_local_only_action("system.mesh.update", &args).is_ok());
-        let recover = serde_json::json!({ "action": "recover" });
-        assert!(reject_remote_local_only_action("other.tool", &recover).is_ok());
+        let args = serde_json::json!({ "id": "peer-b" });
+        assert!(reject_remote_local_only_action("systems.unpin.create", &args).is_ok());
+        assert!(reject_remote_local_only_action("other.tool", &args).is_ok());
     }
 
     #[test]
@@ -1450,9 +1473,12 @@ mod tests {
             };
             let background = [
                 req_no_params(MESH_PING_METHOD),
-                exec("system.detail", serde_json::json!({})),
-                exec("system.update", serde_json::json!({ "self_only": true })),
-                exec("system.list", serde_json::json!({})),
+                exec("systems.get", serde_json::json!({ "id": peer })),
+                exec(
+                    "systems.update.create",
+                    serde_json::json!({ "id": peer, "self_only": true }),
+                ),
+                exec("systems.roster.create", serde_json::json!({ "id": peer })),
                 req_no_params(MESH_REPLICATE_ROOTS_METHOD),
                 req_with_params(
                     crate::power_state::MESH_POWER_STATE_METHOD,
@@ -1481,11 +1507,11 @@ mod tests {
         let exec = |tool: &str| serde_json::json!({ "tool": tool, "args": {} });
         assert!(inbound_is_work(
             MESH_EXEC_METHOD,
-            Some(&exec("system.remediation.set"))
+            Some(&exec("systems.patch"))
         ));
         assert!(!inbound_is_work(
             MESH_EXEC_METHOD,
-            Some(&exec("system.detail"))
+            Some(&exec("systems.get"))
         ));
         assert!(!inbound_is_work(MESH_PING_METHOD, None));
         assert!(inbound_is_work(
@@ -1683,8 +1709,8 @@ mod tests {
     #[tokio::test]
     async fn exec_rejects_remote_local_only_action() {
         let params = serde_json::json!({
-            "tool": "system.mesh.update",
-            "args": { "action": "recover" }
+            "tool": "systems.recover.create",
+            "args": { "id": "peer-b" }
         });
         let err = handle_exec(req_with_params(MESH_EXEC_METHOD, params), "peer-a")
             .await
@@ -2096,13 +2122,13 @@ mod tests {
     #[serial_test::serial(env)]
     #[test]
     fn a_remote_system_update_is_refused_without_a_ca_proof() {
-        assert_custody_refused_without_a_ca_proof("system.update", "admin");
+        assert_custody_refused_without_a_ca_proof("systems.update.create", "admin");
     }
 
     #[serial_test::serial(env)]
     #[test]
     fn a_remote_plugin_update_is_refused_without_a_ca_proof() {
-        assert_custody_refused_without_a_ca_proof("plugin.update", "admin");
+        assert_custody_refused_without_a_ca_proof("plugins.updates.create", "admin");
     }
 
     #[serial_test::serial(env)]

@@ -132,7 +132,7 @@ mod tests {
         let out = t
             .exec(
                 "peerA",
-                "system.detail",
+                "systems.get",
                 json!({"x": 1}),
                 RemoteCallOrigin {
                     caller: Some(CallerIdentity {
@@ -147,7 +147,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(out["peer"], "peerA");
-        assert_eq!(out["tool"], "system.detail");
+        assert_eq!(out["tool"], "systems.get");
         assert_eq!(out["args"], json!({"x": 1}));
         assert_eq!(out["caller_user"], "u1");
     }

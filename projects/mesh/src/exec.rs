@@ -924,13 +924,18 @@ pub async fn promote(target: &str, origin: crate::CallOrigin) -> Result<bool> {
     )?;
     let dispatch = exec(
         target,
-        "system.mesh.update",
-        serde_json::json!({ "action": "settings", "secure": true, "grant": grant }),
+        "systems.grant.create",
+        serde_json::json!({ "id": target, "grant": grant }),
         origin,
         None,
     )
     .await?;
-    let out: crate::MeshSettingsOutput = serde_json::from_value(dispatch.result)?;
+    let contract::api::Mutation::Applied {
+        value: crate::MeshUpdateOutput::Settings(out),
+    } = serde_json::from_value(dispatch.result)?
+    else {
+        anyhow::bail!("{target} answered the promotion grant with another shape");
+    };
     if out.secure {
         db::pool::with_pooled_or_open(|conn| {
             crate::trust_registry::grant(conn, &pki_dir(), target)
@@ -1018,7 +1023,7 @@ pub(crate) fn issue_promotion_grant(
 }
 
 pub(crate) fn promotion_refused(detail: &str) -> anyhow::Error {
-    contract::OrcaError::forbidden(contract::refusal::deny("mesh.promote", detail)).into()
+    contract::refusal::denied("mesh.promote", detail).into()
 }
 
 pub(crate) fn verify_promotion_grant<'a>(
@@ -2362,7 +2367,7 @@ mod tests {
         db::with_db_path(tmp.path().to_path_buf(), async move {
             let Err(err) = exec(
                 "nope",
-                "system.list",
+                "systems.list",
                 serde_json::json!({}),
                 crate::CallOrigin::default(),
                 None,

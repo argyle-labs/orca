@@ -6,7 +6,7 @@ use system_plugins::plugins::{
     Plugin, PluginList, PluginUpdate, every_plugin, update_of, update_outcome,
 };
 
-use crate::commands::{SystemUpdate, SystemUpdateArgs, SystemUpdateResult};
+use crate::commands::{SystemUpdateArgs, SystemUpdateResult};
 use crate::fleet_update::{GateTiming, dispatch_at, health_gate};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -143,12 +143,13 @@ impl MeshTarget<'_> {
             self_only: true,
             ..Default::default()
         };
-        match dispatch_at::<SystemUpdate>(self.target, probe, &self.probe_ctx()).await {
+        match crate::commands::update_at(self.target, probe, &self.probe_ctx()).await {
             Ok(SystemUpdateResult::Update(out)) => Ok(out.current_version),
             Ok(
                 SystemUpdateResult::Fleet(_)
                 | SystemUpdateResult::Capability(_)
-                | SystemUpdateResult::Retention(_),
+                | SystemUpdateResult::Retention(_)
+                | SystemUpdateResult::Web(_),
             ) => Err("unexpected non-update system.update result".to_owned()),
             Err(e) => Err(format!("{e:#}")),
         }
@@ -232,13 +233,14 @@ impl TargetOps for MeshTarget<'_> {
         match self.artifact {
             RollArtifact::Daemon => {
                 let args = daemon_apply_args(version, digests);
-                match dispatch_at::<SystemUpdate>(self.target, args, self.ctx).await {
+                match crate::commands::update_at(self.target, args, self.ctx).await {
                     Ok(SystemUpdateResult::Update(out)) if out.errors.is_empty() => Ok(()),
                     Ok(SystemUpdateResult::Update(out)) => Err(out.errors.join("; ")),
                     Ok(
                         SystemUpdateResult::Fleet(_)
                         | SystemUpdateResult::Capability(_)
-                        | SystemUpdateResult::Retention(_),
+                        | SystemUpdateResult::Retention(_)
+                        | SystemUpdateResult::Web(_),
                     ) => Err("unexpected non-update system.update result".to_owned()),
                     Err(e) => Err(format!("{e:#}")),
                 }

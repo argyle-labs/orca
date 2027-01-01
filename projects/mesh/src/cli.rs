@@ -499,38 +499,30 @@ pub async fn cmd_mesh_pair(addr: &str) -> Result<()> {
 }
 
 pub fn cmd_mesh_list() -> Result<()> {
-    let conn = db::open_default()?;
-    let peers = pdb::list_peers(&conn)?;
-    if peers.is_empty() {
-        writeln!(
-            std::io::stdout().lock(),
-            "(no mesh peers — run `orca mesh discover` to see what's on the LAN)"
-        )?;
-        return Ok(());
-    }
-    writeln!(
-        std::io::stdout().lock(),
-        "{:<28} {:<16} {:<22} status",
-        "peer_id",
-        "hostname",
-        "addr:port"
-    )?;
-    for p in peers {
-        let status = if p.departed_at.is_some() {
-            "DEPARTED"
-        } else {
-            "active"
-        };
-        writeln!(
-            std::io::stdout().lock(),
-            "{:<28} {:<16} {:<22} {}",
-            p.peer_id,
-            p.peer_hostname,
-            format!("{}:{}", p.peer_addr, p.peer_port),
-            status
-        )?;
-    }
+    let ctx = contract::ToolCtx::new(db::startup::shared_config()?);
+    let page = tokio::task::block_in_place(|| {
+        tokio::runtime::Handle::current().block_on(dispatch::dispatch(
+            "systems.list",
+            serde_json::json!({ "limit": contract::paging::MAX_LIMIT }),
+            &ctx,
+        ))
+    })?;
+    let page: contract::paging::Page<crate::MeshInstance> = serde_json::from_value(page)?;
+    write!(std::io::stdout().lock(), "{}", render_systems(&page.items))?;
     Ok(())
+}
+
+fn render_systems(systems: &[crate::MeshInstance]) -> String {
+    if systems.is_empty() {
+        return "(no systems — run `orca mesh discover` to see what's on the LAN)\n".to_owned();
+    }
+    let header = format!("{:<38} {:<16} {:<22} state\n", "id", "label", "route");
+    systems.iter().fold(header, |out, s| {
+        out + &format!(
+            "{:<38} {:<16} {:<22} {:?}\n",
+            s.id, s.label, s.route, s.state
+        )
+    })
 }
 
 pub(crate) async fn peer_ca_holder_reply(
@@ -1613,45 +1605,21 @@ mod tests {
         .await;
     }
 
-    #[tokio::test]
-    async fn cmd_mesh_list_empty_then_active_and_departed() {
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            cmd_mesh_list().unwrap();
-            let active = utils::id::new();
-            let gone = utils::id::new();
-            let conn = db::open_default().unwrap();
-            pdb::upsert_peer(
-                &conn,
-                pdb::PeerEndpoint {
-                    peer_id: &active,
-                    hostname: "host-a",
-                    addr: "10.0.0.1",
-                    port: 12002,
-                },
-                Some("fp"),
-                "ca",
-            )
-            .unwrap();
-            pdb::upsert_peer(
-                &conn,
-                pdb::PeerEndpoint {
-                    peer_id: &gone,
-                    hostname: "host-b",
-                    addr: "10.0.0.2",
-                    port: 12002,
-                },
-                Some("fp2"),
-                "ca",
-            )
-            .unwrap();
-            pdb::mark_peer_departed(&conn, &gone).unwrap();
-            drop(conn);
-            cmd_mesh_list().unwrap();
-            let conn = db::open_default().unwrap();
-            assert_eq!(pdb::list_peers(&conn).unwrap().len(), 2);
-        })
-        .await;
+    #[test]
+    fn the_systems_table_names_each_row_and_its_state() {
+        assert!(render_systems(&[]).contains("no systems"));
+        let row: crate::MeshInstance = serde_json::from_value(serde_json::json!({
+            "id": "019e7105-0000-7000-8000-000000000001", "peerId": "p", "label": "host-a",
+            "origin": "", "port": 1, "role": "system", "updateAvailable": false,
+            "health": "up", "addresses": [], "reachableAddrs": [], "availableVersions": [],
+            "state": "stale"
+        }))
+        .unwrap();
+        let table = render_systems(&[row]);
+        assert!(
+            table.contains("host-a") && table.contains("Stale"),
+            "{table}"
+        );
     }
 
     #[tokio::test]

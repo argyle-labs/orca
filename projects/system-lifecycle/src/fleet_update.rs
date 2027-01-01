@@ -256,7 +256,7 @@ pub async fn health_gate(
             self_only: true,
             ..Default::default()
         };
-        match dispatch_at::<crate::commands::SystemUpdate>(t, probe, &probe_ctx).await {
+        match crate::commands::update_at(t, probe, &probe_ctx).await {
             Ok(SystemUpdateResult::Update(out)) if gate_converged(&out, target) => {
                 streak += 1;
                 if streak >= timing.stable {
@@ -322,9 +322,7 @@ async fn run_system(t: &Target, leg: Leg<'_>, ctx: &contract::ToolCtx) -> FleetS
         row.reason = Some(ASLEEP_SKIPPED.into());
         return row;
     }
-    match dispatch_at::<crate::commands::SystemUpdate>(t, leg_args(leg), &leg_ctx(ctx, execute))
-        .await
-    {
+    match crate::commands::update_at(t, leg_args(leg), &leg_ctx(ctx, execute)).await {
         Ok(SystemUpdateResult::Update(out)) => {
             row.current = Some(out.current_version.clone());
             row.target.clone_from(&out.latest);
@@ -1411,47 +1409,12 @@ mod tests {
     }
 
     #[test]
-    fn declares_no_empty_domain_update_tool() {
+    fn the_systems_update_action_is_registered() {
         assert!(
-            dispatch::cli::ops().all(|o| !o.domain.is_empty()),
-            "no op may register with an empty domain"
+            dispatch::cli::ops().any(|o| o.domain == "systems.update" && o.verb == "create"),
+            "systems/{{id}}/update must register its CLI op"
         );
-    }
-
-    #[test]
-    fn bare_orca_update_is_a_cli_alias_for_system_update() {
-        let root = dispatch::cli::build_root(clap::Command::new("orca"));
-        let m = root
-            .clone()
-            .try_get_matches_from(["orca", "update"])
-            .expect("`orca update` must parse");
-        let (name, sub) = m.subcommand().expect("update subcommand present");
-        assert_eq!(name, "update");
-        assert_eq!(sub.get_one::<String>("id"), None);
-        assert!(
-            root.clone()
-                .try_get_matches_from(["orca", "update", "--scope", "fleet"])
-                .is_err(),
-            "`--scope` must no longer parse"
-        );
-        assert!(
-            root.clone()
-                .try_get_matches_from(["orca", "update", "--execute"])
-                .is_err(),
-            "`--execute` must no longer parse"
-        );
-        let m = root
-            .try_get_matches_from(["orca", "update", "--fleet-option", "prerelease"])
-            .expect("`orca update --fleet-option` must parse");
-        let (_, sub) = m.subcommand().unwrap();
-        assert!(
-            sub.get_many::<crate::commands::FleetOption>("fleet_options")
-                .is_some_and(|mut o| o.any(|f| *f == crate::commands::FleetOption::Prerelease))
-        );
-        assert_eq!(
-            dispatch::cli::alias_target("update"),
-            Some(("system", "update"))
-        );
+        assert!(dispatch::required_role("systems.update.create").is_some());
     }
 
     #[test]

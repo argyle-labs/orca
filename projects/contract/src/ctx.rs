@@ -379,7 +379,7 @@ mod tests {
         let mut ctx = ToolCtx::new(cfg()).with_auth(id("ann")).with_peer("p");
         ctx.set_correlation_id(Some("cid-1".into()));
         ctx.set_dry_run(true);
-        ctx.set_call_chain(vec!["system.list".into()]);
+        ctx.set_call_chain(vec!["systems.list".into()]);
         let shared = ctx.for_shared_fetch();
         assert!(shared.call_chain().is_empty());
         assert_eq!(shared.correlation_id(), None);

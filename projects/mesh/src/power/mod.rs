@@ -1,3 +1,4 @@
+pub mod actions;
 pub mod grants;
 pub mod idle;
 pub mod keep_awake;

@@ -11,7 +11,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Fat host snapshot for one host: OS, hardware, per-process CPU, network interfaces, GPUs, filesystem capacity, and the metrics history ring. Pass `chartWidth`+`chartHeight` to additionally get SVG-projected metric charts. On-demand and peer-dispatchable — never embedded in the mesh roster.
 - **Callers:** CLI `orca system info detail`, peacock system detail; `projects/inventory-tests/tests/integration/inventory.rs`
-- **Status:** gap -> workloads.get (hardware/history sub-resource)
+- **Status:** replaced-by systems/{id}/status (summary facet) and systems.get
 
 ## `system.info.claims.list`
 
@@ -22,7 +22,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Cursor-paginated list of the topology claims this host reports — the one list on the fat host snapshot that grows with hosted VMs/containers. Mirrors `system.list` / `containers.list`.
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
-- **Status:** gap -> workloads.list?parent=<system>
+- **Status:** replaced-by workloads.list?parent=<system>
 
 ## `system.service.restart`
 
@@ -33,7 +33,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Restarts a named service via the host init system (systemctl/rc-service zap+start/launchctl kickstart); runs host commands. `restart_plan` stays in `system::supervisor`.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads/{id}/units action restart
+- **Status:** replaced-by systems/{id}/restart
 
 ## `system.remediation.get`
 
@@ -44,7 +44,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default, remote_admin=true, tool_callable=true
 - **What it does:** Reads the host self-heal remediation policy from db settings key `remediation.policy` (default `notify`).
 - **Callers:** CLI/MCP only
-- **Status:** gap -> settings.get (`remediation.policy` key)
+- **Status:** replaced-by systems.get `remediation`
 
 ## `system.remediation.set`
 
@@ -55,7 +55,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Writes the host self-heal remediation policy to db settings key `remediation.policy`.
 - **Callers:** `projects/mesh/src/listener.rs`
-- **Status:** gap -> settings.patch (`remediation.policy` key)
+- **Status:** replaced-by systems.patch `remediation`
 
 ## `system.topology`
 
@@ -88,7 +88,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Tails a container's logs via its runtime adapter (docker engine API / pct exec journal), finding the owning system over the mesh when not local; strips audit records for non-admins.
 - **Callers:** `projects/containers/src/lib.rs`, `projects/inventory-tests/tests/integration/container_surface.rs`, `projects/inventory-tests/tests/integration/id_args.rs`, `projects/inventory-tests/tests/integration/mesh_relay_ambient_caller.rs`
-- **Status:** gap -> workloads/{id}/logs sub-resource
+- **Status:** replaced-by workloads/{id}/logs
 
 ## `container.create`
 
@@ -99,7 +99,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Runs a one-shot command inside a container via the runtime adapter (`docker exec`/`pct exec`) and forgets the container listing cache.
 - **Callers:** `projects/inventory-tests/tests/integration/id_args.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/wire_compat.rs`
-- **Status:** gap -> workloads/{id}/exec action
+- **Status:** replaced-by workloads/{id}/exec
 
 ## `container.update`
 
@@ -110,7 +110,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Runs a real or dry-run reconcile pass over runtime adapters, clears a breaker hold, or unwedges a container (forwarded to the owning system over mesh exec).
 - **Callers:** `projects/containers/src/reconciler.rs`, `projects/inventory-tests/tests/integration/container_surface.rs`, `projects/inventory-tests/tests/integration/id_args.rs`
-- **Status:** gap -> workloads/{id} actions reconcile|unhold|unwedge
+- **Status:** replaced-by workloads/{id}/reconcile (`dryRun` plans)
 
 ## `system.mesh.neighbour.list`
 
@@ -121,7 +121,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin
 - **What it does:** Lists mDNS-seen unjoined orca instances and foreign-mesh members from the neighbour table; `discovery::neighbours` kept.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads.list?member=false&state=discovered (mDNS neighbours)
+- **Status:** replaced-by workloads.list (legacy mesh name maps there)
 
 ## `system.list`
 
@@ -132,7 +132,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Unified systems roster: joined members + in-flight handshakes + mDNS-discovered candidates, each row tagged by `state`. A "peer" is just another system, so this is `system.list` — the canonical roster of systems (local + remote), replacing the old `system.list`.
 - **Callers:** `projects/contract/src/ctx.rs`, `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/db_latency_budget.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/exec.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/roster_sync.rs`, `projects/views/src/home.rs`, `projects/views/src/service.rs`, `projects/views/src/source.rs`, `projects/views/src/storage.rs`
-- **Status:** BLOCKER: peers fetch it over mesh exec for roster sync (mesh/src/roster_sync.rs); deleting breaks mesh join
+- **Status:** replaced-by systems.list / systems.get / systems watch; roster wire shape via systems/{id}/roster
 
 ## `system.join`
 
@@ -143,7 +143,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin
 - **What it does:** Establish mesh membership. `action` selects the pairing path:   - `join`   — dial the inviter DIRECTLY over the bootstrap channel (no mDNS     required) and accept in one call (needs `addr` + `token`, optional `port`).   - `offer`  — push a membership offer to a joiner discovered via mDNS     (needs `addr`, optional `port`); returns a pairing code to show the     operator.
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
-- **Status:** BLOCKER: mesh join
+- **Status:** replaced-by systems.create (token join), systems/{id}/offer, systems/{id}/accept
 
 ## `system.mesh.update`
 
@@ -154,7 +154,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin
 - **What it does:** Mutate mesh membership state on this host (or a `--peer` target). `action` selects the operation:   - `settings`     — read this member's tier, or accept a promotion grant     (`secure=true` + `grant`). Default.
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`, `projects/inventory-tests/tests/integration/mesh_relay_caller.rs`, `projects/inventory-tests/tests/integration/mesh_tier_gate.rs`, `projects/mesh/src/exec.rs`, `projects/mesh/src/listener.rs`
-- **Status:** BLOCKER: promotion handshake dispatches `settings` remotely (mesh/src/exec.rs), and join_token/rejoin/recover are mesh join
+- **Status:** replaced-by systems/{id}/join_token, rejoin, recover, unpin, cancel_offer, sync, grant, require_bound
 
 ## `system.mesh.tier.update`
 
@@ -165,7 +165,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=super-admin, sensitive=true, local_only=true
 - **What it does:** Change the member tier on this host. `action` selects the operation:   - `promote` — promote member `id` to secure with a mesh-CA-signed grant;     run on a secure member that holds the mesh CA key. Default.
 - **Callers:** `projects/inventory-tests/tests/integration/mesh_tier_gate.rs`
-- **Status:** BLOCKER: secure-tier promotion/demotion is mesh trust; the only demote path
+- **Status:** replaced-by systems.patch `tier` (secure = promote, insecure = demote)
 
 ## `system.mesh.delete`
 
@@ -176,7 +176,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin
 - **What it does:** Kick a peer (notify + drop mesh_peers rows), leave the mesh, or forget a stale peer mesh-wide; `exec::leave_peer/leave_self/forget` kept.
 - **Callers:** system-lifecycle/src/system.rs automatic forget remedy still names it; listener local-only gate updated; `projects/inventory-tests/tests/integration/id_args.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/caller_token.rs`, `projects/mesh/src/listener.rs`, `projects/system-lifecycle/src/system.rs`
-- **Status:** gap -> workloads.delete (member kick/leave/forget)
+- **Status:** replaced-by systems.delete (leave this system, or remove another) and systems/{id}/forget
 
 ## `system.update`
 
@@ -187,7 +187,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, core_planned=false
 - **What it does:** Update-verb role fixture.
 - **Callers:** `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/id_refusal.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/inventory-tests/tests/integration/peer_forward_execute.rs`, `projects/inventory-tests/tests/integration/system_update_args.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/peer_info.rs`, `projects/mesh/src/wire_compat.rs`, `projects/server/src/serve/mod.rs`, `projects/system-lifecycle/src/config_tools.rs`, `projects/system-ops/src/action_items.rs`, `projects/views/src/updates.rs`
-- **Status:** BLOCKER: self-update; peers probe it (mesh/src/peer_info.rs)
+- **Status:** replaced-by systems/{id}/update and systems/{id}/roll (fleet)
 
 ## `system.power.wake`
 
@@ -198,7 +198,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, core_planned=true
 - **What it does:** Sends a WoL magic packet broadcast on local nets to the target system's recorded armed MACs.
 - **Callers:** `projects/mesh/src/power_state.rs`, `projects/system-lifecycle/src/system.rs`, `projects/views/src/quick.rs`
-- **Status:** gap -> workloads/{id} action wake
+- **Status:** replaced-by systems/{id}/wake
 
 ## `system.power.forget_asleep`
 
@@ -209,7 +209,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, core_planned=true
 - **What it does:** Clears this member's asleep record for a peer so it is contacted again.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads/{id} patch (asleep state)
+- **Status:** replaced-by systems/{id}/forget_asleep
 
 ## `system.power.arm`
 
@@ -220,7 +220,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, core_planned=true
 - **What it does:** Arms magic-packet-only WoL on wired NICs via the power provider (NetworkManager or systemd .link) and records armed MACs.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads/{id} action arm_wol
+- **Status:** replaced-by systems/{id}/arm
 
 ## `system.power.sleep`
 
@@ -231,7 +231,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, core_planned=true
 - **What it does:** Announces sleep to every member then suspends via the power provider; `power::go_to_sleep` kept.
 - **Callers:** `projects/mesh/src/power/mod.rs`, `projects/views/src/quick.rs`
-- **Status:** gap -> workloads/{id} action sleep
+- **Status:** replaced-by systems/{id}/sleep
 
 ## `system.power.status`
 
@@ -242,7 +242,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=read
 - **What it does:** Reports NIC WoL modes, asleep peers with wake MACs, and the resolved power policy.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads.get (power facet)
+- **Status:** replaced-by systems/{id}/power and systems.get `asleepSince`/`wakeMacs`
 
 ## `system.power.config.upsert`
 
@@ -253,7 +253,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, core_planned=true
 - **What it does:** Validates and stores a PowerConfig at fleet/class/member scope in config_store noun `system.power`; `PowerConfig::validate` now public.
 - **Callers:** `projects/system-lifecycle/src/config_tools.rs`
-- **Status:** gap -> settings.patch (power policy, scoped)
+- **Status:** replaced-by systems.patch `power`
 
 ## `system.power.inspect`
 
@@ -264,7 +264,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=read
 - **What it does:** Reads sysfs sleep modes, ACPI/device wake sources, NIC wake, logind inhibitors and recent suspend journal events.
 - **Callers:** `projects/mesh/src/power_inspect_tools.rs`, `projects/orca-macros-impl/src/verb_shape.rs`
-- **Status:** gap -> workloads.get (power facet); `power_inspect_tools::inspect` kept public
+- **Status:** replaced-by systems/{id}/power (`inspect`)
 
 ## `system.cron.list`
 
@@ -275,7 +275,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, remote_admin=true
 - **What it does:** Reads a user's crontab via the privileged cron helper and parses entries.
 - **Callers:** `projects/inventory-tests/tests/integration/dry_run_gate.rs`
-- **Status:** gap -> workloads/{id}/cron sub-resource list; `cron::read_crontab` now public
+- **Status:** replaced-by systems/{id}/crontab
 
 ## `system.cron.diff`
 
@@ -286,7 +286,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, remote_admin=true
 - **What it does:** Plans a crontab edit (add/enable/disable/remove/replace) and returns the line diff and content hashes; writes nothing.
 - **Callers:** `projects/inventory-tests/tests/integration/dry_run_gate.rs`
-- **Status:** gap -> workloads/{id}/cron patch ?dryRun=true
+- **Status:** replaced-by systems/{id}/cron with dryRun
 
 ## `system.cron.update`
 
@@ -297,7 +297,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, data_mutation=false
 - **What it does:** Applies a crontab edit through the root cron helper, refusing when the current content hash differs from `expected`.
 - **Callers:** `projects/inventory-tests/tests/integration/dry_run_gate.rs`
-- **Status:** gap -> workloads/{id}/cron patch
+- **Status:** replaced-by systems/{id}/cron
 
 ## `lxc.dev_passthrough`
 
@@ -308,7 +308,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin
 - **What it does:** Binds an allowlisted host device into an LXC's dev0 via the root helper (`pct set`); `run_privileged_dev_passthrough` kept.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads/{id} patch passthrough[]
+- **Status:** replaced-by workloads/{id}/devices
 
 ## `config.list`
 
@@ -363,7 +363,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default, local_only=true
 - **What it does:** Build a distributable package (deb/rpm/apk/PKGBUILD/pkg/homebrew) from the current orca binary. Format auto-detected from host OS when not provided. Postinst scripts delegate to `system install --service-user orca` (which absorbed the old `system.bootstrap` + supervisor-install responsibilities).
 - **Callers:** mesh/src/wire_compat.rs, inventory-tests inventory.rs; `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/wire_compat.rs`
-- **Status:** gap -> none (release tooling, not API); kept as `package::build_package`
+- **Status:** replaced-by the local `orca system build` CLI op
 
 ## `plugin.update.pin.set`
 
@@ -374,7 +374,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Hold a plugin at one version on one system, or on every system. A pinned plugin is skipped by unpinned `plugin.update` runs and by auto-update. The pin is replicated to every system.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> plugins.patch (version pin); kept as `plugin_pin::set_plugin_pin`
+- **Status:** replaced-by plugins.patch `pin`
 
 ## `plugin.update.pin.clear`
 
@@ -385,7 +385,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Release a pin set by `plugin.update.pin.set`, fleet-wide or for one system, so unpinned updates and auto-update reach the plugin again.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> plugins.patch (clear pin); kept as `plugin_pin::clear_plugin_pin`
+- **Status:** replaced-by plugins.patch `pin` (cleared)
 
 ## `plugin.update.pin.list`
 
@@ -396,7 +396,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** List the active plugin version pins, fleet-wide and per system.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> plugins.list (pin field)
+- **Status:** replaced-by plugins.list `pin`
 
 ## `system.update.pin.set`
 
@@ -407,7 +407,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Hold a system, or the whole fleet, at one version. A pinned system is skipped by auto-update and by unpinned rolls, and `system.update --id` refuses it until the pin is cleared or `--version` is passed. The pin is replicated to every system.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads.patch (version pin); kept as `update_pin::set_pin`
+- **Status:** replaced-by systems/{id}/pin
 
 ## `system.update.pin.clear`
 
@@ -418,7 +418,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Release a pin set by `system.update.pin.set`, fleet-wide or for one system, so unpinned rolls and auto-update reach it again.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads.patch (clear pin); kept as `update_pin::clear_pin`
+- **Status:** replaced-by systems/{id}/pin (no version)
 
 ## `system.update.pin.list`
 
@@ -429,7 +429,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** List the active version pins: the fleet-wide pin, if any, and every per-system pin.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads.list (pin field)
+- **Status:** replaced-by systems.list `pinnedTo`
 
 ## `system.detail`
 
@@ -440,7 +440,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Snapshot of orca's installation and state. `view=summary` (default) reports the lean install/state/config snapshot: binary, vault dir, PKI init, each agent host's setup, plus runtime/daemon state and lean topology facts. `view=capabilities` / `view=retention` surface the host capability registry and retention policy.
 - **Callers:** `projects/contract/src/remote.rs`, `projects/dispatch/src/remote_ok.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/peer_info.rs`, `projects/system-lifecycle/src/system.rs`
-- **Status:** BLOCKER: peers fetch it over mesh exec for roster health and update state (mesh/src/peer_info.rs)
+- **Status:** replaced-by systems.get and systems/{id}/status
 
 ## `system.health`
 
@@ -451,7 +451,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Reports this daemon's liveness, identity, version and disk; with no id probes every peer over mesh exec and filters peer automatic remedies.
 - **Callers:** remedy text in db/src/sync_guard.rs; system-lifecycle verify texts now name `orca system detail`; `projects/db/src/sync_guard.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/server/tests/integration/http_api_v1.rs`, `projects/system-lifecycle/src/system.rs`
-- **Status:** gap -> workloads.list (health field)
+- **Status:** replaced-by systems.list `health`/`state`
 
 ## `web.update`
 
@@ -462,7 +462,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Reads the web route table, or sets and persists the active owner of an exact path via `contract::web::set_owner` and db settings.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> settings.patch (`web.owner.<path>` key)
+- **Status:** replaced-by systems/{id}/update `component=web` (`webPath`, `webOwner`)
 
 ## `schedule.list`
 
@@ -473,7 +473,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** List schedule rows with their next firing time.
 - **Callers:** `projects/system-lifecycle/src/schedule_tools.rs`
-- **Status:** gap -> automations.list
+- **Status:** replaced-by systems/{id}/schedules
 
 ## `schedule.detail`
 
@@ -484,7 +484,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Show per-job last-run status from the scheduler_runs history. `view=status` (the default and only view) reports the run history.
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`, `projects/system-lifecycle/src/schedule_tools.rs`
-- **Status:** gap -> automations.get
+- **Status:** replaced-by systems/{id}/schedules (last run fields)
 
 ## `schedule.owner.list`
 
@@ -495,7 +495,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, remote_admin=true
 - **What it does:** List this host's schedules that the scheduler refuses to run for want of a valid local owner. Re-save each one to take ownership; nothing is assigned.
 - **Callers:** `projects/system-lifecycle/src/schedule_tools.rs`
-- **Status:** gap -> automations.list?owner=none
+- **Status:** replaced-by systems/{id}/schedules `ownerless`
 
 ## `schedule.create`
 
@@ -506,7 +506,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Invoke a scheduled job immediately, out-of-band from the loop. Useful for testing schedule wiring without waiting for the next firing. `action=run` (the default and only action) runs the row's job now.
 - **Callers:** mesh/src/listener.rs custody test (name only); `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/listener.rs`, `projects/system-lifecycle/src/schedule_tools.rs`
-- **Status:** gap -> automations/{id} action run
+- **Status:** replaced-by systems/{id}/run_schedule
 
 ## `system.update.status`
 
@@ -517,7 +517,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default
 - **What it does:** Reads the newest fleet-update run record JSON under the orca logs dir and reports it with its age.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads.get (last fleet roll)
+- **Status:** replaced-by systems.get `lastRoll`
 
 ## `system.install`
 
@@ -528,7 +528,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default, local_only=true
 - **What it does:** Create/install orca on this host (`action=install`). Always wires the user-level install (binary, PKI, and every registered agent host). When `service_user` is set, also bootstraps a system service user with SSH access — replaces the former separate `system.bootstrap` tool.
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`, `projects/mesh/src/wire_compat.rs`
-- **Status:** BLOCKER: startup; package postinst runs `system install`
+- **Status:** replaced-by the local `orca system install` bootstrap CLI op
 
 ## `system.uninstall`
 
@@ -539,7 +539,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default, local_only=true
 - **What it does:** Delete orca state on this host. `action=remove` (default) uninstalls: removes binary, what each agent host set up, AND the daemon supervisor unit (launchd / systemd / openrc / unraid) — absorbed the former `system.daemon.uninstall`. `action=kill` reaps stale orca runtime processes (was `system.kill`).
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
-- **Status:** BLOCKER: `action=kill` reaps stale processes for a binary swap (self-update)
+- **Status:** replaced-by the local `orca system uninstall` bootstrap CLI op
 
 ## `system.serve_release`
 
@@ -550,7 +550,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default, remote_admin=true
 - **What it does:** Serve a release asset from GitHub on behalf of a peer that lacks the `github_token` secret. Resolves the token locally, downloads the asset for the requested `target`, verifies sha256 against the release checksum blob, and returns the bytes base64-encoded.
 - **Callers:** `projects/inventory-tests/tests/integration/inventory.rs`
-- **Status:** BLOCKER: self-update asset relay for peers without a GitHub token
+- **Status:** replaced-by systems/{id}/release (member-to-member asset relay)
 
 ## `system.update`
 
@@ -561,7 +561,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=default, dry_run_aware=true, core_planned=false
 - **What it does:** The single system-update tool. Covers orca binary updates, host identity (hostname/fqdn/addressing), and OS package upgrades. Fires by default — omit every arg to apply the channel-latest update; pass `dryRun`/`--dry-run` for a read-only preview instead.
 - **Callers:** `projects/dispatch/src/cli.rs`, `projects/inventory-tests/tests/integration/id_refusal.rs`, `projects/inventory-tests/tests/integration/inventory.rs`, `projects/inventory-tests/tests/integration/peer_forward_execute.rs`, `projects/inventory-tests/tests/integration/system_update_args.rs`, `projects/mesh/src/lib.rs`, `projects/mesh/src/listener.rs`, `projects/mesh/src/peer_info.rs`, `projects/mesh/src/wire_compat.rs`, `projects/server/src/serve/mod.rs`, `projects/system-lifecycle/src/config_tools.rs`, `projects/system-ops/src/action_items.rs`, `projects/views/src/updates.rs`
-- **Status:** BLOCKER: self-update; peers probe it (mesh/src/peer_info.rs)
+- **Status:** replaced-by systems/{id}/update and systems/{id}/roll (fleet)
 
 ## `identity.privilege.repair`
 
@@ -572,7 +572,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, dry_run_aware=true, local_only=true, core_planned=false, data_mutation=false
 - **What it does:** Rewrites /etc/sudoers.d/orca (and Unraid flash copy) for the service user; dry run returns the diff. `sysadmin::sudoers_repair` kept.
 - **Callers:** CLI/MCP only
-- **Status:** gap -> workloads/{id} action repair_privilege
+- **Status:** replaced-by systems/{id}/repair `kind=privilege`
 
 ## `guest.exec`
 
@@ -583,7 +583,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin
 - **What it does:** Runs an allowlisted command in a Proxmox LXC/VM through the guest_exec seam, forwarding to the owning node.
 - **Callers:** `projects/inventory-tests/tests/integration/id_args.rs`, `projects/system-lifecycle/src/guest_exec_provider.rs`
-- **Status:** gap -> workloads/{id}/exec action
+- **Status:** replaced-by workloads/{id}/exec
 
 ## `guest.read_packages`
 
@@ -594,7 +594,7 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, tool_callable=true, core_planned=false
 - **What it does:** Read a guest's OS release and installed-package databases through a fixed command set.
 - **Callers:** security plugins via tool_calls (plugin-loader, plugin-toolkit tests); `projects/inventory-tests/tests/integration/id_args.rs`, `projects/plugin-loader/src/lib.rs`, `projects/plugin-toolkit/src/plugin.rs`, `projects/system-lifecycle/src/guest_exec_provider.rs`
-- **Status:** gap -> workloads/{id}/packages sub-resource
+- **Status:** replaced-by workloads/{id}/packages
 
 ## `guest.write_file`
 
@@ -605,5 +605,5 @@ Every tool deleted or kept in this slice. Recover code with `git show f16fb2ebb:
 - **Flags:** role=admin, tool_callable=true
 - **What it does:** Writes a file into a guest via the guest_exec seam (`pct push` / guest-agent) after a config-format parse guard.
 - **Callers:** `projects/inventory-tests/tests/integration/id_args.rs`
-- **Status:** gap -> workloads/{id}/files action write
+- **Status:** replaced-by workloads/{id}/files
 

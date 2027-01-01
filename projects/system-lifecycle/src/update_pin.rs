@@ -116,6 +116,58 @@ pub fn clear_pin(id: Option<&SystemId>) -> Result<()> {
     SYSTEM_PINS.clear(&scope_of(id), id)
 }
 
+#[orca::object(
+    args,
+    default,
+    description = "Hold a system at one version, or release it."
+)]
+pub struct PinBody {
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "The version to hold the system at; omit to clear the pin."
+    )]
+    pub version: Option<String>,
+}
+
+#[orca::object(plain, sub_of = "systems/pin")]
+#[derive(Debug, Clone, Copy)]
+pub struct SystemPin;
+
+impl contract::resource::SubResource for SystemPin {
+    type Of = mesh::MeshInstance;
+    type Body = PinBody;
+    type Output = PinBody;
+    const REQUIRED_ROLE: &'static str = "super-admin";
+
+    fn post(
+        key: mesh::systems::SystemKey,
+        body: PinBody,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, Result<contract::api::Mutation<PinBody>>> {
+        Box::pin(async move {
+            if ctx.dry_run() {
+                let summary = body.version.as_deref().map_or_else(
+                    || format!("the pin on {} would be cleared", key.id),
+                    |v| format!("{} would be held at {v}", key.id),
+                );
+                return Ok(contract::api::Mutation::planned(
+                    <Self as contract::resource::SubResourceDecl>::TOOL.name,
+                    "systems",
+                    key.id.as_str(),
+                    summary,
+                    "set",
+                ));
+            }
+            match body.version.as_deref() {
+                Some(version) => set_pin(version, Some(&key.id))?,
+                None => clear_pin(Some(&key.id))?,
+            }
+            Ok(contract::api::Mutation::Applied { value: body })
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

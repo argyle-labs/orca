@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 
-use contract::plan::ExecutionPlan;
+use contract::plan::{ExecutionPlan, PlannedChange};
 
 use container_runtime::{
     ContainerLogFile, ContainerState, EngineLogPolicySetArg, ListFilter, RuntimeAdapter,
@@ -10,7 +10,6 @@ use container_runtime::{
 use crate::autofs::PrivilegedOp;
 use crate::disk_guard::DiskGuardConfig;
 
-pub const REPAIR_TOOL: &str = crate::disk_guard::REPAIR_ACTION;
 pub const RUNNER_TASK_PREFIX: &str = "GITEA-ACTIONS-TASK-";
 
 const MIB: u64 = utils::bytes::MIB;
@@ -195,6 +194,77 @@ impl LogAction {
             Self::RestartEngine { .. } | Self::RecreateContainer { .. }
         )
     }
+
+    fn change(&self) -> PlannedChange {
+        let (target, action, detail) = match self {
+            Self::SetEngineLogDefaults {
+                runtime,
+                max_size_mb,
+                max_files,
+            } => (
+                runtime.as_str().to_owned(),
+                "set engine log defaults",
+                format!("cap new container logs at {max_size_mb} MB x {max_files} files"),
+            ),
+            Self::RestartEngine { runtime, .. } => (
+                runtime.as_str().to_owned(),
+                "restart the engine",
+                "stops and restarts every container on this host so the new defaults load"
+                    .to_owned(),
+            ),
+            Self::TruncateContainerLog { path, bytes, .. } => (
+                path.clone(),
+                "truncate in place",
+                format!("frees {}; the container keeps running", gb(*bytes)),
+            ),
+            Self::RecreateContainer { name, .. } => (
+                name.clone(),
+                "recreate the container",
+                "it picks up the bounded log options".to_owned(),
+            ),
+            Self::CapJournal { max_use_mb } => (
+                "journald".to_owned(),
+                "cap the journal",
+                format!("SystemMaxUse={max_use_mb}M"),
+            ),
+            Self::VacuumJournal { max_use_mb } => (
+                "journald".to_owned(),
+                "vacuum the journal",
+                format!("down to {max_use_mb} MB"),
+            ),
+            Self::RotateLogs {
+                paths,
+                max_size_mb,
+                max_files,
+            } => (
+                paths.join(", "),
+                "add logrotate coverage",
+                format!("rotate at {max_size_mb} MB, keep {max_files}"),
+            ),
+            Self::PruneActCache { dir, max_age_hours } => (
+                dir.clone(),
+                "prune the act cache",
+                format!("removes entries older than {max_age_hours}h"),
+            ),
+            Self::RestartIdleRunner { unit } => (
+                unit.clone(),
+                "restart the runner when idle",
+                format!(
+                    "releases deleted files it holds open; skipped while a {RUNNER_TASK_PREFIX}* job runs"
+                ),
+            ),
+            Self::LowerAppLogLevel {
+                provider,
+                app,
+                level,
+            } => (
+                app.clone(),
+                "lower the log level",
+                format!("to {level} through {provider}"),
+            ),
+        };
+        PlannedChange::new(target, action).with_detail(detail)
+    }
 }
 
 fn parse_action(s: &str) -> Result<LogAction, String> {
@@ -253,12 +323,28 @@ impl LogFinding {
 
     #[must_use]
     pub fn remedy(&self) -> contract::Remedy {
-        contract::Remedy::new(format!("disk.logs.{}", self.kind.token()), &self.title)
-            .cause(self.cause.clone())
-            .action(contract::Remediation::Automatic {
-                tool: REPAIR_TOOL.into(),
-                args: serde_json::json!({ "actions": self.actions }).into(),
-            })
+        let remedy = contract::Remedy::new(format!("disk.logs.{}", self.kind.token()), &self.title)
+            .cause(self.cause.clone());
+        let remedy = if self.actions.is_empty() {
+            remedy
+        } else {
+            remedy.action(crate::disk_guard::repair(
+                "log_repair",
+                &self.cause,
+                serde_json::json!({ "actions": self.actions }),
+            ))
+        };
+        remedy.action(
+            contract::ManualSteps::new(
+                "every repair is planned first and applied only on approval",
+            )
+            .step(
+                format!("Review {}", self.subject),
+                "Run the dry run, check each pinned repair, then apply the plan.",
+            )
+            .command("orca systems repair create --id <this-id> --kind log-repair --dry-run")
+            .verify("orca disk logs audit"),
+        )
     }
 }
 
@@ -949,6 +1035,40 @@ pub fn register_audit() {
     contract::diagnostics::register_audit(LOGS_AUDIT, log_findings);
 }
 
+#[orca::object(omit_empty, args, rename_all = "camelCase")]
+#[orca(default)]
+pub struct DiskLogsRepairArgs {
+    #[arg(long = "action", value_parser = parse_action)]
+    #[orca(
+        description = "The exact repairs a dry run pinned. Without actions the verb audits and plans every repair the findings name; `activities.patch` replays them."
+    )]
+    pub actions: Vec<LogAction>,
+}
+
+#[orca::object(verbatim, no_clone)]
+#[orca(untagged)]
+pub enum DiskLogsRepairOutput {
+    Plan(Box<ExecutionPlan>),
+    Report(LogRepairReport),
+}
+
+pub fn repair_plan(args: &DiskLogsRepairArgs) -> anyhow::Result<ExecutionPlan> {
+    let host = system::host_identity::display_hostname();
+    let inputs: contract::JsonAny = serde_json::to_value(args)?.into();
+    let changes = args.actions.iter().map(LogAction::change).collect();
+    let plan = ExecutionPlan::generic(crate::disk_guard::REPAIR_ACTION, inputs.clone());
+    Ok(if args.actions.is_empty() {
+        plan.detailed(format!("No log repairs needed on {host}"), changes)
+            .refuse(host, "no runaway logs right now")
+    } else {
+        plan.detailed(
+            format!("{} log repair(s) on {host}", args.actions.len()),
+            changes,
+        )
+    }
+    .replaying(inputs))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1104,5 +1224,23 @@ mod tests {
         assert!(!is_measured_filesystem("composefs", false));
         assert!(!is_measured_filesystem("overlay", true));
         assert!(is_measured_filesystem("btrfs", false));
+    }
+
+    #[test]
+    fn a_plan_pins_its_actions_as_the_replayed_args() {
+        let args = DiskLogsRepairArgs {
+            actions: vec![LogAction::VacuumJournal { max_use_mb: 1024 }],
+        };
+        let p = repair_plan(&args).unwrap();
+        assert_eq!(p.changes.len(), 1);
+        let replay: DiskLogsRepairArgs = serde_json::from_value(p.replay.unwrap().0).unwrap();
+        assert_eq!(replay.actions, args.actions);
+        assert_eq!(
+            repair_plan(&DiskLogsRepairArgs::default())
+                .unwrap()
+                .refusals
+                .len(),
+            1
+        );
     }
 }
