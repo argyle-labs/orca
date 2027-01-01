@@ -1,13 +1,13 @@
 use std::sync::Arc;
 use utils::json::JsonRpcValue;
-use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 
 use crate::BoxFuture;
 use crate::change_host::ChangeRequest;
 use crate::paging::{Page, PageParams};
-use crate::release_host::ReleaseState;
+use crate::release_host::{ReleaseQuery, ReleaseState};
 use crate::runner_host::RunnerActivity;
 
 #[orca_macros::object(eq, description = "Repositories on one forge.")]
@@ -145,14 +145,6 @@ pub struct IssueStateChange {
     pub state: IssueState,
 }
 
-#[orca_macros::object(eq, description = "Releases of one repository, newest first.")]
-pub struct ReleaseQuery {
-    #[orca(description = "Web URL of the repository.")]
-    pub repo_url: String,
-    #[orca(flatten)]
-    pub page: PageParams,
-}
-
 #[orca_macros::object(eq, description = "CI runs on one repository, newest first.")]
 pub struct RunQuery {
     #[orca(description = "Web URL of the repository.")]
@@ -193,8 +185,65 @@ pub struct ForgeRunner {
     pub labels: Vec<String>,
 }
 
+#[orca_macros::object(eq, description = "One CI job's log, paged by line.")]
+pub struct JobLogQuery {
+    #[orca(description = "Web URL of the repository.")]
+    pub repo_url: String,
+    #[orca(description = "Id the forge gave the job.")]
+    pub job_id: i64,
+    #[orca(flatten)]
+    pub page: PageParams,
+}
+
+#[orca_macros::object(
+    eq,
+    description = "One log line with terminal control sequences removed."
+)]
+pub struct JobLogLine {
+    pub number: u64,
+    pub text: String,
+}
+
+#[orca_macros::object(eq)]
+pub struct RepoRef {
+    #[orca(description = "Web URL of the repository.")]
+    pub repo_url: String,
+}
+
+#[orca_macros::object(copy, eq, rename_all = "snake_case")]
+pub enum MergeStyle {
+    Merge,
+    Rebase,
+    Squash,
+    FastForward,
+}
+
+#[orca_macros::object(eq)]
+pub struct CommitSigning {
+    #[orca(
+        description = "Sign the commits the forge itself creates: merges, web edits, initial commits."
+    )]
+    pub sign_commits: bool,
+    #[orca(
+        default,
+        description = "Fingerprint of the key the forge signs with. Reported, never set."
+    )]
+    pub key_id: Option<String>,
+}
+
+#[orca_macros::object(eq, description = "A repository's signing and merge settings.")]
+pub struct ForgeSettings {
+    #[orca(description = "Web URL of the repository.")]
+    pub repo_url: String,
+    pub signing: CommitSigning,
+    #[orca(description = "Merge styles the forge offers on change requests.")]
+    pub merge_styles: Vec<MergeStyle>,
+    #[orca(description = "One of `merge_styles`.")]
+    pub default_merge_style: MergeStyle,
+}
+
 #[orca_macros::seam(
-    description = "Reads and edits a forge's repositories, change requests, issues, releases, CI runs and runners.",
+    description = "Reads and edits a forge's repositories, settings, change requests, issues, releases, CI runs, job logs and runners.",
     domain = "forge",
     register = register_host,
     deregister = deregister_host,
@@ -217,6 +266,12 @@ pub trait ForgeHost: Send + Sync {
     fn list_runs(&self, query: RunQuery) -> BoxFuture<'_, Result<Page<CiRun>>>;
 
     fn list_runners(&self, query: RunnerQuery) -> BoxFuture<'_, Result<Page<ForgeRunner>>>;
+
+    fn job_log(&self, query: JobLogQuery) -> BoxFuture<'_, Result<Page<JobLogLine>>>;
+
+    fn settings(&self, repo: RepoRef) -> BoxFuture<'_, Result<ForgeSettings>>;
+
+    fn set_settings(&self, settings: ForgeSettings) -> BoxFuture<'_, Result<ForgeSettings>>;
 }
 
 impl crate::host_registry::Named for dyn ForgeHost {
@@ -244,13 +299,6 @@ pub fn select_host(name: Option<&str>) -> Result<Arc<dyn ForgeHost>> {
     GLOBAL.select(name)
 }
 
-fn decode<T: serde::de::DeserializeOwned>(
-    op: &str,
-    args: JsonRpcValue,
-) -> std::result::Result<T, JsonRpcValue> {
-    serde_json::from_value(args).map_err(|e| op_error(format!("decode {op} args: {e}")))
-}
-
 pub async fn dispatch_op(
     host: &dyn ForgeHost,
     op: &str,
@@ -259,49 +307,76 @@ pub async fn dispatch_op(
     match op {
         ForgeHostSeam::LIST_REPOS => encode_reply(
             &host
-                .list_repos(decode(op, args)?)
+                .list_repos(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
         ForgeHostSeam::LIST_CHANGES => encode_reply(
             &host
-                .list_changes(decode(op, args)?)
+                .list_changes(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
         ForgeHostSeam::LIST_ISSUES => encode_reply(
             &host
-                .list_issues(decode(op, args)?)
+                .list_issues(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
         ForgeHostSeam::OPEN_ISSUE => encode_reply(
             &host
-                .open_issue(decode(op, args)?)
+                .open_issue(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
         ForgeHostSeam::SET_ISSUE_STATE => encode_reply(
             &host
-                .set_issue_state(decode(op, args)?)
+                .set_issue_state(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
         ForgeHostSeam::LIST_RELEASES => encode_reply(
             &host
-                .list_releases(decode(op, args)?)
+                .list_releases(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
-        ForgeHostSeam::LIST_RUNS => {
-            encode_reply(&host.list_runs(decode(op, args)?).await.map_err(op_failed)?)
-        }
+        ForgeHostSeam::LIST_RUNS => encode_reply(
+            &host
+                .list_runs(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
         ForgeHostSeam::LIST_RUNNERS => encode_reply(
             &host
-                .list_runners(decode(op, args)?)
+                .list_runners(decode_args(op, args)?)
                 .await
                 .map_err(op_failed)?,
         ),
+        ForgeHostSeam::JOB_LOG => encode_reply(
+            &host
+                .job_log(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        ForgeHostSeam::SETTINGS => encode_reply(
+            &host
+                .settings(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        ForgeHostSeam::SET_SETTINGS => {
+            let settings: ForgeSettings = decode_args(op, args)?;
+            if !settings
+                .merge_styles
+                .contains(&settings.default_merge_style)
+            {
+                return Err(op_error(
+                    "default_merge_style must be one of merge_styles".to_owned(),
+                ));
+            }
+            encode_reply(&host.set_settings(settings).await.map_err(op_failed)?)
+        }
         other => Err(op_error(format!("unknown forge op: {other}"))),
     }
 }
@@ -379,6 +454,84 @@ mod tests {
         fn list_runners(&self, query: RunnerQuery) -> BoxFuture<'_, Result<Page<ForgeRunner>>> {
             Box::pin(async move { Ok(Page::from_slice(Vec::new(), &query.page)) })
         }
+
+        fn job_log(&self, query: JobLogQuery) -> BoxFuture<'_, Result<Page<JobLogLine>>> {
+            Box::pin(async move {
+                let lines = (1..=3)
+                    .map(|number| JobLogLine {
+                        number,
+                        text: format!("line {number}"),
+                    })
+                    .collect();
+                Ok(Page::from_slice(lines, &query.page))
+            })
+        }
+
+        fn settings(&self, repo: RepoRef) -> BoxFuture<'_, Result<ForgeSettings>> {
+            Box::pin(async move {
+                Ok(ForgeSettings {
+                    repo_url: repo.repo_url,
+                    signing: CommitSigning {
+                        sign_commits: true,
+                        key_id: Some("ABC".to_owned()),
+                    },
+                    merge_styles: vec![MergeStyle::Squash],
+                    default_merge_style: MergeStyle::Squash,
+                })
+            })
+        }
+
+        fn set_settings(&self, settings: ForgeSettings) -> BoxFuture<'_, Result<ForgeSettings>> {
+            Box::pin(async move { Ok(settings) })
+        }
+    }
+
+    #[tokio::test]
+    async fn job_log_pages_by_line() {
+        let page = dispatch_op(
+            &Fixed("forge-log"),
+            ForgeHostSeam::JOB_LOG,
+            serde_json::json!({ "repoUrl": "https://g/o/r", "jobId": 9, "limit": 2 }),
+        )
+        .await
+        .unwrap();
+        let page: Page<JobLogLine> = serde_json::from_value(page).unwrap();
+        assert_eq!(page.items.len(), 2);
+        assert_eq!(page.items[0].text, "line 1");
+    }
+
+    #[tokio::test]
+    async fn settings_refuse_a_default_merge_style_the_forge_does_not_offer() {
+        let host = Fixed("forge-settings");
+        let current = dispatch_op(
+            &host,
+            ForgeHostSeam::SETTINGS,
+            serde_json::json!({ "repoUrl": "https://g/o/r" }),
+        )
+        .await
+        .unwrap();
+        let mut settings: ForgeSettings = serde_json::from_value(current).unwrap();
+        assert!(settings.signing.sign_commits);
+        settings.default_merge_style = MergeStyle::Rebase;
+        assert!(
+            dispatch_op(
+                &host,
+                ForgeHostSeam::SET_SETTINGS,
+                serde_json::to_value(&settings).unwrap()
+            )
+            .await
+            .is_err()
+        );
+        settings.merge_styles.push(MergeStyle::Rebase);
+        let saved = dispatch_op(
+            &host,
+            ForgeHostSeam::SET_SETTINGS,
+            serde_json::to_value(&settings).unwrap(),
+        )
+        .await
+        .unwrap();
+        let saved: ForgeSettings = serde_json::from_value(saved).unwrap();
+        assert_eq!(saved.default_merge_style, MergeStyle::Rebase);
     }
 
     #[tokio::test]

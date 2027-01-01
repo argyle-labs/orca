@@ -1,10 +1,11 @@
 use std::sync::Arc;
 use utils::json::JsonRpcValue;
-use utils::op_wire::{encode_reply, op_error, op_failed};
+use utils::op_wire::{decode_args, encode_reply, op_error, op_failed};
 
 use anyhow::Result;
 
 use crate::BoxFuture;
+use crate::paging::{Page, PageParams};
 
 #[orca_macros::object(
     eq,
@@ -17,12 +18,31 @@ pub struct ForgeRelease {
     pub tag: String,
 }
 
-#[orca_macros::object(eq)]
-pub struct SetPrerelease {
+#[orca_macros::object(eq, description = "Releases of one repository, newest first.")]
+pub struct ReleaseQuery {
+    #[orca(description = "Web URL of the repository.")]
+    pub repo_url: String,
+    #[orca(flatten)]
+    pub page: PageParams,
+}
+
+#[orca_macros::object(copy, eq, ord, rename_all = "snake_case")]
+pub enum ReleaseStage {
+    Draft,
+    Prerelease,
+    Stable,
+}
+
+#[orca_macros::object(eq, description = "Moves a release forward one or more stages.")]
+pub struct ReleasePromotion {
     #[orca(flatten)]
     pub release: ForgeRelease,
-    #[orca(description = "`true` puts the release on beta only; `false` promotes it to stable.")]
-    pub prerelease: bool,
+    pub to: ReleaseStage,
+    #[orca(
+        default,
+        description = "Id of the approved approval request that authorises publishing. Required to reach `stable`."
+    )]
+    pub approval_id: Option<String>,
 }
 
 #[orca_macros::object(eq)]
@@ -35,8 +55,34 @@ pub struct ReleaseState {
     pub assets: u32,
 }
 
+impl ReleaseState {
+    #[must_use]
+    pub const fn stage(&self) -> ReleaseStage {
+        match (self.draft, self.prerelease) {
+            (true, _) => ReleaseStage::Draft,
+            (false, true) => ReleaseStage::Prerelease,
+            (false, false) => ReleaseStage::Stable,
+        }
+    }
+}
+
+fn promotion_refusal(current: ReleaseStage, promotion: &ReleasePromotion) -> Option<String> {
+    if promotion.to <= current {
+        return Some(format!(
+            "release {} is already {current:?}; promotion only moves forward",
+            promotion.release.tag
+        ));
+    }
+    (promotion.to == ReleaseStage::Stable && promotion.approval_id.is_none()).then(|| {
+        format!(
+            "publishing release {} as stable needs an approval",
+            promotion.release.tag
+        )
+    })
+}
+
 #[orca_macros::seam(
-    description = "Lists a repository's releases and marks one a prerelease or not.",
+    description = "Reads a repository's releases, lists those awaiting promotion, and promotes one from draft to prerelease to stable.",
     domain = "release_host",
     register = register_host,
     deregister = deregister_host,
@@ -46,7 +92,9 @@ pub trait ReleaseHost: Send + Sync {
 
     fn release(&self, release: ForgeRelease) -> BoxFuture<'_, Result<ReleaseState>>;
 
-    fn set_prerelease(&self, request: SetPrerelease) -> BoxFuture<'_, Result<ReleaseState>>;
+    fn list_pending(&self, query: ReleaseQuery) -> BoxFuture<'_, Result<Page<ReleaseState>>>;
+
+    fn promote(&self, promotion: ReleasePromotion) -> BoxFuture<'_, Result<ReleaseState>>;
 }
 
 impl crate::host_registry::Named for dyn ReleaseHost {
@@ -83,15 +131,28 @@ pub async fn dispatch_op(
     args: JsonRpcValue,
 ) -> std::result::Result<JsonRpcValue, JsonRpcValue> {
     match op {
-        ReleaseHostSeam::RELEASE => {
-            let req: ForgeRelease = serde_json::from_value(args)
-                .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
-            encode_reply(&host.release(req).await.map_err(op_failed)?)
-        }
-        ReleaseHostSeam::SET_PRERELEASE => {
-            let req: SetPrerelease = serde_json::from_value(args)
-                .map_err(|e| op_error(format!("decode {op} args: {e}")))?;
-            encode_reply(&host.set_prerelease(req).await.map_err(op_failed)?)
+        ReleaseHostSeam::RELEASE => encode_reply(
+            &host
+                .release(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        ReleaseHostSeam::LIST_PENDING => encode_reply(
+            &host
+                .list_pending(decode_args(op, args)?)
+                .await
+                .map_err(op_failed)?,
+        ),
+        ReleaseHostSeam::PROMOTE => {
+            let promotion: ReleasePromotion = decode_args(op, args)?;
+            let current = host
+                .release(promotion.release.clone())
+                .await
+                .map_err(op_failed)?;
+            if let Some(refusal) = promotion_refusal(current.stage(), &promotion) {
+                return Err(op_error(refusal));
+            }
+            encode_reply(&host.promote(promotion).await.map_err(op_failed)?)
         }
         other => Err(op_error(format!("unknown release_host op: {other}"))),
     }
@@ -106,48 +167,58 @@ mod tests {
 
     struct Fixed(&'static str);
 
+    fn state(release: ForgeRelease, stage: ReleaseStage) -> ReleaseState {
+        ReleaseState {
+            release,
+            prerelease: stage == ReleaseStage::Prerelease,
+            draft: stage == ReleaseStage::Draft,
+            assets: 2,
+        }
+    }
+
     impl ReleaseHost for Fixed {
         fn name(&self) -> &str {
             self.0
         }
 
         fn release(&self, release: ForgeRelease) -> BoxFuture<'_, Result<ReleaseState>> {
-            Box::pin(async move {
-                Ok(ReleaseState {
-                    release,
-                    prerelease: true,
-                    draft: false,
-                    assets: 2,
-                })
-            })
+            Box::pin(async move { Ok(state(release, ReleaseStage::Prerelease)) })
         }
 
-        fn set_prerelease(&self, request: SetPrerelease) -> BoxFuture<'_, Result<ReleaseState>> {
-            Box::pin(async move {
-                Ok(ReleaseState {
-                    release: request.release,
-                    prerelease: request.prerelease,
-                    draft: false,
-                    assets: 2,
-                })
-            })
+        fn list_pending(&self, query: ReleaseQuery) -> BoxFuture<'_, Result<Page<ReleaseState>>> {
+            Box::pin(async move { Ok(Page::from_slice(Vec::new(), &query.page)) })
+        }
+
+        fn promote(&self, promotion: ReleasePromotion) -> BoxFuture<'_, Result<ReleaseState>> {
+            Box::pin(async move { Ok(state(promotion.release, promotion.to)) })
         }
     }
 
     #[tokio::test]
-    async fn set_prerelease_round_trips_through_the_op_wire() {
+    async fn stable_promotion_needs_an_approval_and_only_moves_forward() {
+        let host = Fixed("rh-promote");
+        let promote = |to: &str, approval: Option<&str>| serde_json::json!({ "repoUrl": "https://g/o/r", "tag": "v1.2.3", "to": to, "approvalId": approval });
+        assert!(
+            dispatch_op(&host, ReleaseHostSeam::PROMOTE, promote("stable", None))
+                .await
+                .is_err()
+        );
+        assert!(
+            dispatch_op(&host, ReleaseHostSeam::PROMOTE, promote("draft", Some("a")))
+                .await
+                .is_err()
+        );
         let reply = dispatch_op(
-            &Fixed("rh-wire"),
-            ReleaseHostSeam::SET_PRERELEASE,
-            serde_json::json!({ "repoUrl": "https://g/o/r", "tag": "v1.2.3", "prerelease": false }),
+            &host,
+            ReleaseHostSeam::PROMOTE,
+            promote("stable", Some("a")),
         )
         .await
         .unwrap();
-        let state: ReleaseState = serde_json::from_value(reply).unwrap();
-        assert_eq!(state.release.tag, "v1.2.3");
-        assert!(!state.prerelease);
+        let promoted: ReleaseState = serde_json::from_value(reply).unwrap();
+        assert_eq!(promoted.stage(), ReleaseStage::Stable);
         assert!(
-            dispatch_op(&Fixed("rh-wire"), "nope", serde_json::json!({}))
+            dispatch_op(&host, "nope", serde_json::json!({}))
                 .await
                 .is_err()
         );

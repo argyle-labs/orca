@@ -39,18 +39,18 @@ Deleted: the 482-tool generated `gitea.*` surface (the `build.rs` surface pass a
 | `gitea.release.runs` | `forge.list_runs` |
 | `gitea.runner.list`, `gitea.runner.fleet` | `forge.list_runners`, `runner_host.runner_status` |
 | `gitea.ci.failure` | `diagnostics.diagnose` (failing-PR findings, kept) |
-| `gitea.ci.log` | **missing**: `forge.job_log` |
-| `gitea.release.pending`, `gitea.release.publish` | `release_host.set_prerelease`; approval flow is core (**missing**: release promotion policy) |
+| `gitea.ci.log` | `forge.job_log` |
+| `gitea.release.pending`, `gitea.release.publish` | `release_host.list_pending`, `release_host.promote` (stable needs an approval) |
 | `gitea.storage.detail`, `gitea.storage.remediate`, `gitea.actions.artifacts.delete`, `gitea.actions.artifacts.prune` | `diagnostics.diagnose` / `diagnostics.repair` (kept); disk usage comes from **missing** `host_facts` disk report |
 | `gitea.admin.cron.exec` | run by `diagnostics.repair`; no standalone verb |
-| `gitea.runner.install`, `uninstall`, `upgrade`, `heal`, `drain`, `adopt`, `gitea.runner.health` | **missing**: CI runner lifecycle as a `workload` kind, plus `health` findings |
-| `gitea.signing`, `gitea.signing.key`, `gitea.signing.status`, `gitea.update.style` | **missing**: `forge.settings` (commit signing, merge style) under app settings |
+| `gitea.runner.install`, `uninstall`, `upgrade`, `heal`, `drain`, `adopt`, `gitea.runner.health` | `runner_host.install`, `upgrade`, `drain`, `remove`, `health` on a `runner` workload |
+| `gitea.signing`, `gitea.signing.key`, `gitea.signing.status`, `gitea.update.style` | `forge.settings`, `forge.set_settings` |
 | `gitea.bot.create`, `gitea.token.create` | `account` seam (service accounts and tokens) |
 | `gitea.deploy` | `deploy_target` / `workload` |
 | `gitea.backup`, `gitea.restore` | `backup` provider (never implemented; deleted) |
 | generated `gitea.*` (482) | the `forge` verbs above; the rest is dead |
 
-Implemented: `forge` (`list_repos`, `list_changes`, `list_issues`, `open_issue`, `set_issue_state`, `list_releases`, `list_runs`, `list_runners`), `change_host` (`open`, `status`), `release_host` (`release`, `set_prerelease`), plus the existing `runner_host`, `diagnostics` and release-failure `notification_source`. Each request names a repository or forge by web URL, so the same verbs fit GitHub and GitLab.
+Implemented: `forge` (`list_repos`, `list_changes`, `list_issues`, `open_issue`, `set_issue_state`, `list_releases`, `list_runs`, `list_runners`), `change_host` (`open`, `status`), `release_host` (`release`, `list_pending`, `promote`), plus the existing `runner_host`, `diagnostics` and release-failure `notification_source`. Each request names a repository or forge by web URL, so the same verbs fit GitHub and GitLab.
 
 Kept: the endpoint registry (`gitea.{list,detail,create,update,delete}`) until core owns instance registration.
 
