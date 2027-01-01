@@ -168,18 +168,22 @@ impl<R: TableRow> Table<R> {
         announced::<R, _>(in_transaction(|tx| tx.delete::<R, K>(key)))
     }
 
-    pub fn take<K: ToSql>(key: &K) -> Result<Option<R>> {
+    pub fn take_matching(columns: &[(&str, Value)]) -> Result<Option<R>> {
+        if columns.is_empty() {
+            anyhow::bail!("take_matching on {} needs at least one column", R::TABLE);
+        }
         let sql = format!(
-            "DELETE FROM {} WHERE {} = ?1 RETURNING {}",
+            "DELETE FROM {}{} RETURNING {}",
             R::TABLE,
-            R::KEY,
+            where_clause::<R>(columns)?,
             R::COLUMNS.join(", ")
         );
-        let key = value(key)?;
-        announced::<R, _>(
-            Db::process()
-                .write(|conn| Ok(conn.query_row(&sql, [key], |r| R::read(r)).optional()?)),
-        )
+        let values: Vec<Value> = columns.iter().map(|(_, v)| v.clone()).collect();
+        announced::<R, _>(Db::process().write(|conn| {
+            Ok(conn
+                .query_row(&sql, params_from_iter(values), |r| R::read(r))
+                .optional()?)
+        }))
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {

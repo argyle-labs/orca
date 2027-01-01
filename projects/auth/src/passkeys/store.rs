@@ -8,12 +8,13 @@ use std::sync::OnceLock;
 const PASSKEYS: &str = "user_passkeys";
 const CEREMONY_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_OPEN_CEREMONIES: usize = 1024;
+const MAX_PEER_SIGN_COUNT_STEP: i64 = 1_000_000;
 
 #[orca::object(
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at", sealed_fields = "suspect", max = "sign_count", peer_writable = "name,sign_count,backup,last_used_at", verify = owner_is_a_local_user)
+    replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true", immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at", sealed_fields = "suspect", max = "sign_count", peer_writable = "name,sign_count,backup,last_used_at", verify = is_admissible_from_peer)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "user_passkeys", key = "id")]
@@ -38,6 +39,10 @@ pub struct StoredPasskey {
 
 type Passkeys = Table<StoredPasskey>;
 
+fn is_admissible_from_peer(conn: &Connection, row: &StoredPasskey) -> bool {
+    owner_is_a_local_user(conn, row) && sign_count_is_plausible(conn, row)
+}
+
 fn owner_is_a_local_user(conn: &Connection, row: &StoredPasskey) -> bool {
     conn.query_row(
         "SELECT 1 FROM users WHERE id = ?1",
@@ -46,6 +51,21 @@ fn owner_is_a_local_user(conn: &Connection, row: &StoredPasskey) -> bool {
     )
     .optional()
     .is_ok_and(|found| found.is_some())
+}
+
+fn sign_count_is_plausible(conn: &Connection, row: &StoredPasskey) -> bool {
+    if u32::try_from(row.sign_count).is_err() {
+        return false;
+    }
+    conn.query_row(
+        "SELECT sign_count FROM user_passkeys WHERE id = ?1",
+        params![row.id],
+        |r| r.get::<_, i64>(0),
+    )
+    .optional()
+    .is_ok_and(|local| {
+        row.sign_count <= local.unwrap_or(0).saturating_add(MAX_PEER_SIGN_COUNT_STEP)
+    })
 }
 
 #[orca::object(no_schema, copy, eq, rename_all = "snake_case")]
@@ -248,11 +268,13 @@ pub fn take_as(member: &str, id: &str, kind: CeremonyKind, user_id: &str) -> Res
         ))
         .into());
     }
-    let row = Ceremonies::take(&id)?.ok_or_else(refused)?;
-    if row.kind != kind
-        || row.user_id != user_id
-        || row.expires_at <= utils::time::now_millis_since_epoch()
-    {
+    let row = Ceremonies::take_matching(&[
+        ("id", db::table::value(id)?),
+        ("user_id", db::table::value(user_id)?),
+        ("kind", db::table::value(&kind)?),
+    ])?
+    .ok_or_else(refused)?;
+    if row.expires_at <= utils::time::now_millis_since_epoch() {
         return Err(refused().into());
     }
     Ok(row)
