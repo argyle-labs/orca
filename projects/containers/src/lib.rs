@@ -10,12 +10,11 @@ pub mod ffi;
 pub use ffi::{InvokeThunk, link};
 
 pub mod breaker;
+#[cfg(test)]
+mod fake_runtime;
 pub mod hardening;
 pub mod hardening_live;
 pub mod hardening_policy;
-pub mod hardening_verbs;
-#[cfg(test)]
-mod fake_runtime;
 pub mod reconciler;
 pub mod wedge;
 
@@ -361,7 +360,7 @@ pub(crate) mod tests {
             restart_count: 0,
             exit_code: None,
             startup: None,
-            security: Default::default(),
+            security: container_runtime::ContainerSecurity::default(),
         }
     }
 
@@ -428,7 +427,7 @@ pub(crate) mod tests {
             restart_count: 0,
             exit_code: None,
             startup: None,
-            security: Default::default(),
+            security: container_runtime::ContainerSecurity::default(),
         }
     }
 

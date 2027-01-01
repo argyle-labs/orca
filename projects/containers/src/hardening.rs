@@ -53,9 +53,9 @@ pub struct HardeningPolicy {
 
 impl HardeningPolicy {
     fn justified(&self, workload: &str, allowance: Allowance) -> bool {
-        self.justifications
-            .iter()
-            .any(|j| j.workload == workload && j.allowance == allowance && !j.reason.trim().is_empty())
+        self.justifications.iter().any(|j| {
+            j.workload == workload && j.allowance == allowance && !j.reason.trim().is_empty()
+        })
     }
 
     fn capability_allowed(&self, cap: &str) -> bool {
@@ -68,13 +68,16 @@ impl HardeningPolicy {
     }
 
     fn writable_path_allowed(&self, source: &Path) -> bool {
-        self.writable_host_paths.iter().any(|p| source.starts_with(p))
+        self.writable_host_paths
+            .iter()
+            .any(|p| source.starts_with(p))
     }
 }
 
 fn normalize_capability(cap: &str) -> String {
     let cap = cap.trim().to_ascii_uppercase();
-    cap.strip_prefix("CAP_").map_or(cap.clone(), str::to_owned)
+    cap.strip_prefix("CAP_")
+        .map_or_else(|| cap.clone(), str::to_owned)
 }
 
 #[orca::object(args, copy, eq, default, rename_all = "lowercase")]
@@ -100,13 +103,23 @@ pub fn effective_policy(
     class: Option<&str>,
 ) -> HardeningPolicy {
     let matches = |level: ScopeLevel, name: Option<&str>| {
-        declared.iter().find(|d| d.level == level && d.name.as_deref() == name)
+        declared
+            .iter()
+            .find(|d| d.level == level && d.name.as_deref() == name)
     };
     matches(ScopeLevel::Member, Some(member))
         .or_else(|| class.and_then(|c| matches(ScopeLevel::Class, Some(c))))
         .or_else(|| matches(ScopeLevel::Fleet, None))
         .map(|d| d.policy.clone())
         .unwrap_or_default()
+}
+
+#[orca::object(copy, eq, default, rename_all = "kebab-case")]
+pub enum WorkloadRole {
+    #[default]
+    Service,
+    #[orca(description = "Runs CI jobs, which execute untrusted code.")]
+    CiRunner,
 }
 
 #[orca::object(copy, eq, default, rename_all = "lowercase")]
@@ -117,7 +130,10 @@ pub enum WorkloadSourceKind {
     Unmanaged,
 }
 
-#[orca::object(eq, description = "One workload's security-relevant runtime settings, as a runtime adapter inspects them.")]
+#[orca::object(
+    eq,
+    description = "One workload's security-relevant runtime settings, as a runtime adapter inspects them."
+)]
 pub struct WorkloadProfile {
     #[orca(description = "The container id; `workloads.harden` addresses the workload by it.")]
     pub id: String,
@@ -127,12 +143,15 @@ pub struct WorkloadProfile {
     pub rootless: bool,
     #[orca(default)]
     pub privileged: bool,
-    #[orca(optional, description = "Configured user; absent means the image default, treated as root.")]
+    #[orca(
+        optional,
+        description = "Configured user; absent means the image default, treated as root."
+    )]
     pub user: Option<String>,
     #[orca(default)]
     pub network: NetworkMode,
     #[orca(default)]
-    pub host_pid: bool,
+    pub pid: PidMode,
     #[orca(default)]
     pub cap_add: Vec<String>,
     #[orca(default)]
@@ -141,8 +160,8 @@ pub struct WorkloadProfile {
     pub source: WorkloadSourceKind,
     #[orca(optional)]
     pub source_path: Option<PathBuf>,
-    #[orca(default, description = "The workload runs CI jobs, which execute untrusted code.")]
-    pub ci_runner: bool,
+    #[orca(default)]
+    pub role: WorkloadRole,
 }
 
 impl WorkloadProfile {
@@ -164,16 +183,26 @@ impl WorkloadProfile {
     }
 }
 
-#[orca::object(eq, description = "A container daemon on one system and whether it runs as root.")]
+#[orca::object(
+    eq,
+    description = "A container daemon on one system and whether it runs as root."
+)]
 pub struct RuntimeDaemon {
-    #[orca(default, description = "The mesh id of the system; `systems.migrate-runtime` addresses it by this.")]
+    #[orca(
+        default,
+        description = "The mesh id of the system; `systems.migrate-runtime` addresses it by this."
+    )]
     pub system_id: String,
     pub system: String,
     pub runtime: RuntimeKind,
     pub runs_as_root: bool,
 }
 
-#[orca::object(default, eq, description = "Every workload and daemon across the fleet, gathered through the runtime adapters.")]
+#[orca::object(
+    default,
+    eq,
+    description = "Every workload and daemon across the fleet, gathered through the runtime adapters."
+)]
 pub struct WorkloadInventory {
     #[orca(default)]
     pub workloads: Vec<WorkloadProfile>,
@@ -225,24 +254,46 @@ impl Violation {
     const fn severity(self) -> Severity {
         match self {
             Self::RuntimeSocketMount | Self::Privileged | Self::RootDaemon => Severity::Crit,
-            _ => Severity::Warn,
+            Self::RootfulRuntime
+            | Self::HostNetwork
+            | Self::HostPid
+            | Self::RootUser
+            | Self::ExtraCapability
+            | Self::WritableHostMount => Severity::Warn,
         }
     }
 }
 
-#[orca::object(args, eq, no_default, description = "One hardening change to a workload; planned with `dryRun: true`, applied only on approval.")]
+#[orca::object(
+    args,
+    eq,
+    no_default,
+    description = "One hardening change to a workload; planned with `dryRun: true`, applied only on approval."
+)]
 pub struct HardenWorkloadArgs {
     #[arg(long, value_enum)]
     pub change: HardeningChange,
     #[arg(long)]
-    #[orca(optional, description = "The socket, capability or mount source the change applies to.")]
+    #[orca(
+        optional,
+        description = "The socket, capability or mount source the change applies to."
+    )]
     pub target: Option<String>,
     #[arg(long)]
-    #[orca(optional, description = "The compose file or quadlet the workload is declared in.")]
+    #[orca(
+        optional,
+        description = "The compose file or quadlet the workload is declared in."
+    )]
     pub source_path: Option<PathBuf>,
 }
 
-#[orca::object(args, eq, no_default, description = "The rootful engine to migrate off; planned with `dryRun: true`, applied per host only on approval.")]
+#[orca::object(
+    args,
+    copy,
+    eq,
+    no_default,
+    description = "The rootful engine to migrate off; planned with `dryRun: true`, applied per host only on approval."
+)]
 pub struct MigrateRuntimeArgs {
     #[arg(long, value_parser = contract::api::parse_json::<RuntimeKind>)]
     pub runtime: RuntimeKind,
@@ -256,22 +307,28 @@ pub enum MigrationStepKind {
 }
 
 #[orca::object(eq)]
-pub struct MigrationStep {
+pub struct RuntimeMigrationStep {
     pub kind: MigrationStepKind,
     #[orca(optional)]
     pub workload: Option<String>,
 }
 
-#[orca::object(eq, description = "Ordered migration of one system to rootless podman; approved per host.")]
+#[orca::object(
+    eq,
+    description = "Ordered migration of one system to rootless podman; approved per host."
+)]
 pub struct RuntimeMigrationPlan {
     pub system: String,
     pub from: RuntimeKind,
-    pub steps: Vec<MigrationStep>,
+    pub steps: Vec<RuntimeMigrationStep>,
 }
 
 #[must_use]
-pub fn migration_plan(daemon: &RuntimeDaemon, inventory: &WorkloadInventory) -> RuntimeMigrationPlan {
-    let mut steps = vec![MigrationStep {
+pub fn migration_plan(
+    daemon: &RuntimeDaemon,
+    inventory: &WorkloadInventory,
+) -> RuntimeMigrationPlan {
+    let mut steps = vec![RuntimeMigrationStep {
         kind: MigrationStepKind::Inventory,
         workload: None,
     }];
@@ -283,11 +340,11 @@ pub fn migration_plan(daemon: &RuntimeDaemon, inventory: &WorkloadInventory) -> 
         .collect();
     names.sort_unstable();
     names.dedup();
-    steps.extend(names.into_iter().map(|w| MigrationStep {
+    steps.extend(names.into_iter().map(|w| RuntimeMigrationStep {
         kind: MigrationStepKind::ConvertWorkload,
         workload: Some(w.to_owned()),
     }));
-    steps.push(MigrationStep {
+    steps.push(RuntimeMigrationStep {
         kind: MigrationStepKind::StopRootDaemon,
         workload: None,
     });
@@ -316,94 +373,147 @@ struct Hit {
     cause: String,
 }
 
-fn workload_hits(w: &WorkloadProfile, policy: &HardeningPolicy) -> Vec<Hit> {
-    let mut hits = Vec::new();
-    let mut hit = |violation, target: Option<String>, change, cause: String| {
-        hits.push(Hit {
+impl Hit {
+    const fn new(
+        violation: Violation,
+        target: Option<String>,
+        change: HardeningChange,
+        cause: String,
+    ) -> Self {
+        Self {
             violation,
             target,
             change,
             cause,
-        });
-    };
+        }
+    }
+}
+
+fn workload_hits(w: &WorkloadProfile, policy: &HardeningPolicy) -> Vec<Hit> {
+    [
+        runtime_hits(w, policy),
+        unjustified_hits(w, policy),
+        mount_hits(w, policy),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+fn runtime_hits(w: &WorkloadProfile, policy: &HardeningPolicy) -> Vec<Hit> {
+    let mut hits = Vec::new();
     let RequiredRuntime::RootlessPodman = policy.required_runtime;
     if w.runtime != RuntimeKind::Podman || !w.rootless {
-        hit(
+        hits.push(Hit::new(
             Violation::RootfulRuntime,
             None,
             HardeningChange::ConvertToRootlessPodman,
-            format!("runs on {} (rootless: {}); rootless podman is required", w.runtime.as_str(), w.rootless),
-        );
+            format!(
+                "runs on {} (rootless: {}); rootless podman is required",
+                w.runtime.as_str(),
+                w.rootless
+            ),
+        ));
     }
-    for m in w.socket_mounts() {
+    hits.extend(w.socket_mounts().map(|m| {
         let path = m.source.display().to_string();
-        hit(
+        let cause = format!("mounts the runtime socket {path}");
+        Hit::new(
             Violation::RuntimeSocketMount,
-            Some(path.clone()),
+            Some(path),
             HardeningChange::DropSocketMount,
-            format!("mounts the runtime socket {path}"),
-        );
-    }
+            cause,
+        )
+    }));
     if w.privileged {
-        hit(Violation::Privileged, None, HardeningChange::DropPrivileged, "runs privileged".to_owned());
+        hits.push(Hit::new(
+            Violation::Privileged,
+            None,
+            HardeningChange::DropPrivileged,
+            "runs privileged".to_owned(),
+        ));
     }
-    if w.network == NetworkMode::Host && !policy.justified(&w.workload, Allowance::HostNetwork) {
-        hit(
+    hits
+}
+
+fn unjustified_hits(w: &WorkloadProfile, policy: &HardeningPolicy) -> Vec<Hit> {
+    let checks = [
+        (
+            w.network == NetworkMode::Host,
+            Allowance::HostNetwork,
             Violation::HostNetwork,
-            None,
             HardeningChange::DropHostNetwork,
-            "uses the host network without a declared justification".to_owned(),
-        );
-    }
-    if w.host_pid && !policy.justified(&w.workload, Allowance::HostPid) {
-        hit(
+            "uses the host network",
+        ),
+        (
+            w.pid == PidMode::Host,
+            Allowance::HostPid,
             Violation::HostPid,
-            None,
             HardeningChange::DropHostPid,
-            "shares the host pid namespace without a declared justification".to_owned(),
-        );
-    }
-    if w.runs_as_root() && !policy.justified(&w.workload, Allowance::RootUser) {
-        hit(
+            "shares the host pid namespace",
+        ),
+        (
+            w.runs_as_root(),
+            Allowance::RootUser,
             Violation::RootUser,
-            None,
             HardeningChange::SetNonRootUser,
-            "runs as root without a declared justification".to_owned(),
-        );
-    }
-    for cap in w.cap_add.iter().filter(|c| !policy.capability_allowed(c)) {
-        let cap = normalize_capability(cap);
-        hit(
-            Violation::ExtraCapability,
-            Some(cap.clone()),
-            HardeningChange::DropCapability,
-            format!("adds capability {cap} outside the allowed set"),
-        );
-    }
+            "runs as root",
+        ),
+    ];
+    checks
+        .into_iter()
+        .filter(|(present, allowance, ..)| *present && !policy.justified(&w.workload, *allowance))
+        .map(|(_, _, violation, change, cause)| {
+            Hit::new(
+                violation,
+                None,
+                change,
+                format!("{cause} without a declared justification"),
+            )
+        })
+        .collect()
+}
+
+fn mount_hits(w: &WorkloadProfile, policy: &HardeningPolicy) -> Vec<Hit> {
+    let caps = w
+        .cap_add
+        .iter()
+        .filter(|c| !policy.capability_allowed(c))
+        .map(|cap| {
+            let cap = normalize_capability(cap);
+            let cause = format!("adds capability {cap} outside the allowed set");
+            Hit::new(
+                Violation::ExtraCapability,
+                Some(cap),
+                HardeningChange::DropCapability,
+                cause,
+            )
+        });
     let sockets: Vec<&Path> = w.socket_mounts().map(|m| m.source.as_path()).collect();
-    for m in w
+    let writable = w
         .mounts
         .iter()
         .filter(|m| m.source_class.is_host_path())
         .filter(|m| !m.read_only && !sockets.contains(&m.source.as_path()))
         .filter(|m| !policy.writable_path_allowed(&m.source))
-    {
-        let path = m.source.display().to_string();
-        hit(
-            Violation::WritableHostMount,
-            Some(path.clone()),
-            HardeningChange::MakeMountReadOnly,
-            format!("mounts {path} writable outside the declared paths"),
-        );
-    }
-    hits
+        .map(|m| {
+            let path = m.source.display().to_string();
+            let cause = format!("mounts {path} writable outside the declared paths");
+            Hit::new(
+                Violation::WritableHostMount,
+                Some(path),
+                HardeningChange::MakeMountReadOnly,
+                cause,
+            )
+        });
+    caps.chain(writable).collect()
 }
 
 fn workload_finding(w: &WorkloadProfile, hit: Hit) -> Finding {
-    let subject = match &hit.target {
-        Some(t) => format!("{}/{}:{t}", w.system, w.workload),
-        None => format!("{}/{}", w.system, w.workload),
-    };
+    let subject = hit.target.as_ref().map_or_else(
+        || format!("{}/{}", w.system, w.workload),
+        |t| format!("{}/{}:{t}", w.system, w.workload),
+    );
     let args = HardenWorkloadArgs {
         change: hit.change,
         target: hit.target,
@@ -424,14 +534,19 @@ fn daemon_finding(d: &RuntimeDaemon, inventory: &WorkloadInventory) -> Finding {
     let manual = plan.steps.iter().fold(
         ManualSteps::new("Migrating a system's runtime is approved per host."),
         |m, s| match (s.kind, &s.workload) {
-            (MigrationStepKind::Inventory, _) => m.step("Inventory workloads", "Record every workload on the root daemon."),
-            (MigrationStepKind::ConvertWorkload, Some(w)) => {
-                m.step(format!("Convert {w}"), "Rewrite as a rootless podman quadlet and start it.")
-            }
+            (MigrationStepKind::Inventory, _) => m.step(
+                "Inventory workloads",
+                "Record every workload on the root daemon.",
+            ),
+            (MigrationStepKind::ConvertWorkload, Some(w)) => m.step(
+                format!("Convert {w}"),
+                "Rewrite as a rootless podman quadlet and start it.",
+            ),
             (MigrationStepKind::ConvertWorkload, None) => m,
-            (MigrationStepKind::StopRootDaemon, _) => {
-                m.step("Stop the root daemon", "Disable the rootful daemon once every workload runs rootless.")
-            }
+            (MigrationStepKind::StopRootDaemon, _) => m.step(
+                "Stop the root daemon",
+                "Disable the rootful daemon once every workload runs rootless.",
+            ),
         },
     );
     finding(
@@ -439,9 +554,16 @@ fn daemon_finding(d: &RuntimeDaemon, inventory: &WorkloadInventory) -> Finding {
         d.system.clone(),
         Violation::RootDaemon.severity(),
         format!("{} daemon on {} runs as root", d.runtime.as_str(), d.system),
-        format!("{} workloads to convert", plan.steps.len().saturating_sub(2)),
+        format!(
+            "{} workloads to convert",
+            plan.steps.len().saturating_sub(2)
+        ),
     )
-    .fix(automatic(MIGRATE_RUNTIME_TOOL, &d.system_id, &MigrateRuntimeArgs { runtime: d.runtime }))
+    .fix(automatic(
+        MIGRATE_RUNTIME_TOOL,
+        &d.system_id,
+        &MigrateRuntimeArgs { runtime: d.runtime },
+    ))
     .fix(Remediation::Manual(manual.on(d.system.clone(), "root")))
 }
 
@@ -477,12 +599,12 @@ mod tests {
             privileged: false,
             user: Some("1000:1000".into()),
             network: NetworkMode::Bridge,
-            host_pid: false,
+            pid: PidMode::Private,
             cap_add: Vec::new(),
             mounts: Vec::new(),
             source: WorkloadSourceKind::Quadlet,
             source_path: None,
-            ci_runner: false,
+            role: WorkloadRole::Service,
         }
     }
 
@@ -521,7 +643,7 @@ mod tests {
         w.privileged = true;
         w.user = None;
         w.network = NetworkMode::Host;
-        w.host_pid = true;
+        w.pid = PidMode::Host;
         w.cap_add = vec!["cap_chown".into(), "SYS_ADMIN".into()];
         w.mounts = vec![mount("/var/run/docker.sock", false), mount("/etc", false)];
         let inv = WorkloadInventory {
@@ -599,8 +721,11 @@ mod tests {
             daemons: vec![daemon.clone()],
         };
         let plan = migration_plan(&daemon, &inv);
-        let order: Vec<(MigrationStepKind, Option<&str>)> =
-            plan.steps.iter().map(|s| (s.kind, s.workload.as_deref())).collect();
+        let order: Vec<(MigrationStepKind, Option<&str>)> = plan
+            .steps
+            .iter()
+            .map(|s| (s.kind, s.workload.as_deref()))
+            .collect();
         assert_eq!(
             order,
             [
@@ -628,13 +753,34 @@ mod tests {
             ..HardeningPolicy::default()
         };
         let declared = vec![
-            ScopedHardeningPolicy { level: ScopeLevel::Fleet, name: None, policy: with_cap("A") },
-            ScopedHardeningPolicy { level: ScopeLevel::Class, name: Some("hypervisor".into()), policy: with_cap("B") },
-            ScopedHardeningPolicy { level: ScopeLevel::Member, name: Some("thor".into()), policy: with_cap("C") },
+            ScopedHardeningPolicy {
+                level: ScopeLevel::Fleet,
+                name: None,
+                policy: with_cap("A"),
+            },
+            ScopedHardeningPolicy {
+                level: ScopeLevel::Class,
+                name: Some("hypervisor".into()),
+                policy: with_cap("B"),
+            },
+            ScopedHardeningPolicy {
+                level: ScopeLevel::Member,
+                name: Some("thor".into()),
+                policy: with_cap("C"),
+            },
         ];
-        assert_eq!(effective_policy(&declared, "thor", Some("hypervisor")), with_cap("C"));
-        assert_eq!(effective_policy(&declared, "frigg", Some("hypervisor")), with_cap("B"));
+        assert_eq!(
+            effective_policy(&declared, "thor", Some("hypervisor")),
+            with_cap("C")
+        );
+        assert_eq!(
+            effective_policy(&declared, "frigg", Some("hypervisor")),
+            with_cap("B")
+        );
         assert_eq!(effective_policy(&declared, "loki", None), with_cap("A"));
-        assert_eq!(effective_policy(&[], "loki", None), HardeningPolicy::default());
+        assert_eq!(
+            effective_policy(&[], "loki", None),
+            HardeningPolicy::default()
+        );
     }
 }

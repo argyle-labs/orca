@@ -16,7 +16,7 @@ pub struct VaultPolicy {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Access {
+pub enum VaultAccess {
     Tool,
     Operator,
 }
@@ -101,14 +101,14 @@ pub fn authorize(
     policies: &[VaultPolicy],
     ref_path: &str,
     caller: Option<&ToolDomain>,
-) -> Result<Access> {
+) -> Result<VaultAccess> {
     let domains = domains_for(backend, policies, ref_path)?;
     let Some(caller) = caller else {
-        return Ok(Access::Operator);
+        return Ok(VaultAccess::Operator);
     };
     match domains {
-        None | Some(Domains::Any) => Ok(Access::Tool),
-        Some(Domains::Only(allowed)) if allowed.contains(caller) => Ok(Access::Tool),
+        None | Some(Domains::Any) => Ok(VaultAccess::Tool),
+        Some(Domains::Only(allowed)) if allowed.contains(caller) => Ok(VaultAccess::Tool),
         Some(Domains::Only(allowed)) => Err(OrcaError::forbidden(format!(
             "tool domain '{caller}' may not resolve from vault '{}' of backend '{backend}'; allowed domains: [{}]",
             vault_of(ref_path).unwrap_or_default(),
@@ -190,7 +190,7 @@ mod tests {
         };
         assert_eq!(
             authorize("op://orca-media/x/y", Some("media")).unwrap(),
-            Access::Tool
+            VaultAccess::Tool
         );
         let refused = authorize("op://orca-media/x/y", Some("network"))
             .unwrap_err()
@@ -200,7 +200,7 @@ mod tests {
         }
         assert_eq!(
             authorize("op://orca-media/x/y", None).unwrap(),
-            Access::Operator
+            VaultAccess::Operator
         );
         let unknown = authorize("op://orca-nope/x/y", None)
             .unwrap_err()
@@ -225,7 +225,7 @@ mod tests {
         );
         assert_eq!(
             authorize("onepassword", &policies, "op://orca/x/y", None).unwrap(),
-            Access::Operator
+            VaultAccess::Operator
         );
     }
 

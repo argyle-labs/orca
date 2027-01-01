@@ -659,6 +659,43 @@ Record one of the join_token of systems by `id`.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `systems_migrate-runtime_create`
+
+Record one of the migrate-runtime of systems by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/migrate-runtime` | `systems_migrate-runtime_create` | step-up |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_SystemKey_and_MigrateRuntimeArgs`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+| `runtime` | `RuntimeKind` | yes | Which container runtime backs an adapter / container row. `RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it. One of: `docker`, `lxc`, `podman`, `nspawn`. |
+
+#### Response 200 (`Mutation_for_HardeningApplied`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `HardeningApplied` | no | What an approved hardening change did on each step. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
 ### `systems_offers_list`
 
 List the offers of one of systems by `id`, paged.
@@ -1635,6 +1672,14 @@ One diagnosed condition, deduplicated by `(source, kind, subject)`. Stored as an
 | `severity` | `DiagnosticSeverity` | yes | How serious a [`Finding`] is. Ordered least→most severe. One of: `ok`, `info`, `warn`, `crit`. |
 | `source` | `string` | no |  |
 | `subject` | `string` | yes |  |
+
+### `HardeningApplied`
+
+What an approved hardening change did on each step.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `steps` | `HardenOutcome[]` | no |  |
 
 ### `LeafCertState`
 

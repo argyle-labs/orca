@@ -117,6 +117,30 @@ REST: `GET /v1/workloads/{id}` (`workloads_get`)
 | `updatedAt` | `Timestamp or null` | no | When this workload was last observed. |
 | `versioned` | `Versioned` | yes | The version of anything orca updates: what runs, what is available, the channel it follows and its pin. |
 
+## `workloads_harden_create`
+
+Record one of the harden of workloads by `id`.
+
+REST: `POST /v1/workloads/{id}/harden` (`workloads_harden_create`)
+
+### Input
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `change` | `HardeningChange` | yes | One hardening change a runtime adapter applies to a workload or its engine. One of: `convert-to-rootless-podman`, `drop-socket-mount`, `drop-privileged`, `drop-host-network`, `drop-host-pid`, `set-non-root-user`, `drop-capability`, `make-mount-read-only`, `stop-root-daemon`. |
+| `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
+| `id` | `string (uuid)` | yes |  |
+| `sourcePath` | `string or null` | no | The compose file or quadlet the workload is declared in. |
+| `target` | `string or null` | no | The socket, capability or mount source the change applies to. |
+
+### Output (`Mutation_for_HardeningApplied`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `HardeningApplied` | no | What an approved hardening change did on each step. |
+
 ## `workloads_list`
 
 List workloads: paged, searchable, filterable and sortable.

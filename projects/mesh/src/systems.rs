@@ -338,15 +338,21 @@ impl Resource for MeshInstance {
             } else {
                 format!("`{}` would be removed from the mesh", current.label)
             };
-            applied(Self::TOOLS.delete.name, &key.id, summary, ctx, async {
-                crate::cert_rotation::revoke_system(key.id.as_str(), ctx).await?;
-                if is_local(&key.id) {
-                    crate::cli::cmd_mesh_leave(removal.wipe.unwrap_or_default()).await?;
-                } else {
-                    crate::exec::leave_peer(key.id.as_str()).await?;
-                }
-                Ok(current)
-            })
+            applied(
+                Self::TOOLS.delete.name,
+                &key.id,
+                summary,
+                ctx,
+                Box::pin(async {
+                    crate::cert_rotation::revoke_system(key.id.as_str(), ctx).await?;
+                    if is_local(&key.id) {
+                        crate::cli::cmd_mesh_leave(removal.wipe.unwrap_or_default()).await?;
+                    } else {
+                        crate::exec::leave_peer(key.id.as_str()).await?;
+                    }
+                    Ok(current)
+                }),
+            )
             .await
         })
     }

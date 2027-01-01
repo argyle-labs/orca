@@ -1,6 +1,9 @@
 use std::sync::Arc;
 
-use container_runtime::{HardenOutcome, HardenRequest, HardeningChange, RuntimeAdapter, RuntimeKind};
+use crate::workload::{Workload, WorkloadKey, WorkloadKind};
+use container_runtime::{
+    HardenOutcome, HardenRequest, HardeningChange, RuntimeAdapter, RuntimeKind,
+};
 use contract::api::Mutation;
 use contract::plan::{ExecutionPlan, PlannedChange};
 use contract::resource::{SubResource, SubResourceDecl};
@@ -8,27 +11,34 @@ use contract::{OrcaError, ToolCtx};
 use mesh::MeshInstance;
 use mesh::systems::SystemKey;
 use orca::tool_registry::resource::{PostArgs, SubPostTool};
-use orca_inventory::workload::{Workload, WorkloadKey, WorkloadKind};
 use utils::BoxFuture;
 
-use crate::hardening::{
-    HardenWorkloadArgs, MigrateRuntimeArgs, MigrationStep, MigrationStepKind, RuntimeMigrationPlan,
-    migration_plan,
+use containers::hardening::{
+    HardenWorkloadArgs, MigrateRuntimeArgs, MigrationStepKind, RuntimeMigrationPlan,
+    RuntimeMigrationStep, migration_plan,
 };
-use crate::hardening_live::{HostIdentity, collect};
+use containers::hardening_live::{HostIdentity, collect};
 
-#[orca::object(eq, default, description = "What an approved hardening change did on each step.")]
+#[orca::object(
+    eq,
+    default,
+    description = "What an approved hardening change did on each step."
+)]
 pub struct HardeningApplied {
     #[orca(default)]
     pub steps: Vec<HardenOutcome>,
 }
 
 fn adapter_for(runtime: RuntimeKind) -> anyhow::Result<Arc<dyn RuntimeAdapter>> {
-    crate::registered_adapters()
+    containers::registered_adapters()
         .into_iter()
         .find(|a| a.kind() == runtime)
         .ok_or_else(|| {
-            OrcaError::unavailable(format!("no {} runtime is registered on this system", runtime.as_str())).into()
+            OrcaError::unavailable(format!(
+                "no {} runtime is registered on this system",
+                runtime.as_str()
+            ))
+            .into()
         })
 }
 
@@ -36,7 +46,14 @@ const fn runtime_of(kind: WorkloadKind) -> Option<RuntimeKind> {
     match kind {
         WorkloadKind::Docker => Some(RuntimeKind::Docker),
         WorkloadKind::Podman => Some(RuntimeKind::Podman),
-        _ => None,
+        WorkloadKind::Machine
+        | WorkloadKind::Vm
+        | WorkloadKind::Lxc
+        | WorkloadKind::Cloud
+        | WorkloadKind::External
+        | WorkloadKind::Runner
+        | WorkloadKind::Agent
+        | WorkloadKind::Unknown => None,
     }
 }
 
@@ -46,13 +63,18 @@ fn is_local(host: &str) -> bool {
     host.is_empty() || short(host) == short(local)
 }
 
-fn plan_of<T>(tool: &str, args: serde_json::Value, summary: String, changes: Vec<PlannedChange>) -> Mutation<T> {
+fn plan_of<T>(
+    tool: &str,
+    args: utils::json::UpstreamJson,
+    summary: String,
+    changes: Vec<PlannedChange>,
+) -> Mutation<T> {
     Mutation::Plan {
         plan: Box::new(ExecutionPlan::generic(tool, args.into()).detailed(summary, changes)),
     }
 }
 
-fn with_id(id: &str, body: &impl serde::Serialize) -> serde_json::Value {
+fn with_id(id: &str, body: &impl serde::Serialize) -> utils::json::UpstreamJson {
     let mut args = serde_json::to_value(body).unwrap_or_default();
     if let Some(fields) = args.as_object_mut() {
         fields.insert("id".to_owned(), id.into());
@@ -78,28 +100,46 @@ impl SubResource for WorkloadHarden {
     ) -> BoxFuture<'_, anyhow::Result<Mutation<HardeningApplied>>> {
         Box::pin(async move {
             let id = key.id.to_string();
-            let target = orca_inventory::workload::exec_target(&id).await?;
+            let target = crate::workload::exec_target(&id).await?;
             if !is_local(&target.host) {
                 let node = target.host.clone();
-                return orca::tool_registry::cli::exec_remote::<SubPostTool<Self>>(&node, PostArgs { key, body }, ctx).await;
+                return orca::tool_registry::cli::exec_remote::<SubPostTool<Self>>(
+                    &node,
+                    PostArgs { key, body },
+                    ctx,
+                )
+                .await;
             }
             let runtime = runtime_of(target.kind).ok_or_else(|| {
-                OrcaError::invalid(format!("a {:?} workload has no container runtime to harden", target.kind))
+                OrcaError::invalid(format!(
+                    "a {:?} workload has no container runtime to harden",
+                    target.kind
+                ))
             })?;
             if body.change == HardeningChange::StopRootDaemon {
                 return Err(OrcaError::invalid_field(
                     "change",
                     "stopping a root daemon is a step of `systems.migrate-runtime`",
-                )
-                .into());
+                ));
             }
             if ctx.dry_run() {
-                let subject = body.target.as_deref().map_or_else(|| id.clone(), |t| format!("{id}:{t}"));
+                let subject = body
+                    .target
+                    .as_deref()
+                    .map_or_else(|| id.clone(), |t| format!("{id}:{t}"));
                 return Ok(plan_of(
                     Self::TOOL.name,
                     with_id(&id, &body),
-                    format!("{} would apply {} on {}", id, body.change.as_str(), target.host),
-                    vec![PlannedChange::new(format!("workloads/{subject}"), body.change.as_str())],
+                    format!(
+                        "{} would apply {} on {}",
+                        id,
+                        body.change.as_str(),
+                        target.host
+                    ),
+                    vec![PlannedChange::new(
+                        format!("workloads/{subject}"),
+                        body.change.as_str(),
+                    )],
                 ));
             }
             let outcome = adapter_for(runtime)?
@@ -112,22 +152,25 @@ impl SubResource for WorkloadHarden {
                 .await?;
             tracing::info!(target: "audit", caller = %ctx.audit_actor(), workload = %id, change = body.change.as_str(), "workload hardened");
             Ok(Mutation::Applied {
-                value: HardeningApplied { steps: vec![outcome] },
+                value: HardeningApplied {
+                    steps: vec![outcome],
+                },
             })
         })
     }
 }
 
-fn step_request(step: &MigrationStep, ids: &[(String, String)]) -> Option<HardenRequest> {
+fn step_request(step: &RuntimeMigrationStep, ids: &[(String, String)]) -> Option<HardenRequest> {
     let change = match step.kind {
         MigrationStepKind::Inventory => return None,
         MigrationStepKind::ConvertWorkload => HardeningChange::ConvertToRootlessPodman,
         MigrationStepKind::StopRootDaemon => HardeningChange::StopRootDaemon,
     };
-    let id = step
-        .workload
-        .as_ref()
-        .and_then(|w| ids.iter().find(|(name, _)| name == w).map(|(_, id)| id.clone()));
+    let id = step.workload.as_ref().and_then(|w| {
+        ids.iter()
+            .find(|(name, _)| name == w)
+            .map(|(_, id)| id.clone())
+    });
     if step.kind == MigrationStepKind::ConvertWorkload && id.is_none() {
         return None;
     }
@@ -140,8 +183,14 @@ fn step_request(step: &MigrationStep, ids: &[(String, String)]) -> Option<Harden
 }
 
 #[must_use]
-pub fn migration_requests(plan: &RuntimeMigrationPlan, ids: &[(String, String)]) -> Vec<HardenRequest> {
-    plan.steps.iter().filter_map(|s| step_request(s, ids)).collect()
+pub fn migration_requests(
+    plan: &RuntimeMigrationPlan,
+    ids: &[(String, String)],
+) -> Vec<HardenRequest> {
+    plan.steps
+        .iter()
+        .filter_map(|s| step_request(s, ids))
+        .collect()
 }
 
 #[orca::object(plain, sub_of = "systems/migrate-runtime", step_up)]
@@ -161,12 +210,17 @@ impl SubResource for SystemMigrateRuntime {
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<HardeningApplied>>> {
         Box::pin(async move {
-            let host = HostIdentity::local();
+            let host = HostIdentity::local()?;
             if key.id.as_str() != host.system_id {
                 let node = key.id.as_str().to_owned();
-                return orca::tool_registry::cli::exec_remote::<SubPostTool<Self>>(&node, PostArgs { key, body }, ctx).await;
+                return orca::tool_registry::cli::exec_remote::<SubPostTool<Self>>(
+                    &node,
+                    PostArgs { key, body },
+                    ctx,
+                )
+                .await;
             }
-            let live = collect(&host, &crate::registered_adapters()).await;
+            let live = collect(&host, &containers::registered_adapters()).await;
             let daemon = live
                 .inventory
                 .daemons
@@ -175,7 +229,11 @@ impl SubResource for SystemMigrateRuntime {
                 .ok_or_else(|| {
                     OrcaError::invalid_field(
                         "runtime",
-                        format!("no rootful {} daemon runs on {}", body.runtime.as_str(), host.hostname),
+                        format!(
+                            "no rootful {} daemon runs on {}",
+                            body.runtime.as_str(),
+                            host.hostname
+                        ),
                     )
                 })?;
             let plan = migration_plan(daemon, &live.inventory);
@@ -185,13 +243,21 @@ impl SubResource for SystemMigrateRuntime {
                     .iter()
                     .map(|s| {
                         let subject = s.workload.as_deref().unwrap_or(&host.hostname);
-                        PlannedChange::new(format!("systems/{}/{subject}", host.system_id), s.kind.as_str())
+                        PlannedChange::new(
+                            format!("systems/{}/{subject}", host.system_id),
+                            s.kind.as_str(),
+                        )
                     })
                     .collect();
                 return Ok(plan_of(
                     Self::TOOL.name,
                     with_id(&host.system_id, &body),
-                    format!("{} would migrate off its rootful {} daemon in {} steps", host.hostname, body.runtime.as_str(), plan.steps.len()),
+                    format!(
+                        "{} would migrate off its rootful {} daemon in {} steps",
+                        host.hostname,
+                        body.runtime.as_str(),
+                        plan.steps.len()
+                    ),
                     changes,
                 ));
             }
@@ -225,10 +291,22 @@ mod tests {
             system: "baldur".into(),
             from: RuntimeKind::Docker,
             steps: vec![
-                MigrationStep { kind: MigrationStepKind::Inventory, workload: None },
-                MigrationStep { kind: MigrationStepKind::ConvertWorkload, workload: Some("radarr".into()) },
-                MigrationStep { kind: MigrationStepKind::ConvertWorkload, workload: Some("gone".into()) },
-                MigrationStep { kind: MigrationStepKind::StopRootDaemon, workload: None },
+                RuntimeMigrationStep {
+                    kind: MigrationStepKind::Inventory,
+                    workload: None,
+                },
+                RuntimeMigrationStep {
+                    kind: MigrationStepKind::ConvertWorkload,
+                    workload: Some("radarr".into()),
+                },
+                RuntimeMigrationStep {
+                    kind: MigrationStepKind::ConvertWorkload,
+                    workload: Some("gone".into()),
+                },
+                RuntimeMigrationStep {
+                    kind: MigrationStepKind::StopRootDaemon,
+                    workload: None,
+                },
             ],
         };
         let reqs = migration_requests(&plan, &[("radarr".into(), "c-radarr".into())]);

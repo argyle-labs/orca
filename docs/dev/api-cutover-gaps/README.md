@@ -102,6 +102,16 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `GET /v1/workloads/{id}/certs` | planned | system.certs.list, pki.list |
 | `POST /v1/workloads/{id}/certs` | planned | pki.create |
 
+### ci-runners
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/ci-runners` | built |  |
+| `PUT /v1/ci-runners` | built |  |
+| `GET /v1/ci-runners/{id}` | built |  |
+| `DELETE /v1/ci-runners/{id}` | built |  |
+| `POST /v1/ci-runners/{id}/migrate` | built |  |
+
 ### dev
 
 | Endpoint | CutoverStatus | Absorbs |
@@ -117,6 +127,22 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `PATCH /v1/devices` | built |  |
 | `GET /v1/devices/{id}` | built |  |
 | `PATCH /v1/devices/{id}` | built |  |
+
+### disk-guard
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/disk-guard` | built |  |
+| `PUT /v1/disk-guard` | built |  |
+
+### hardening-policies
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/hardening-policies` | built |  |
+| `PUT /v1/hardening-policies` | built |  |
+| `GET /v1/hardening-policies/{id}` | built |  |
+| `DELETE /v1/hardening-policies/{id}` | built |  |
 
 ### instances
 
@@ -247,12 +273,22 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `POST /v1/schemas` | planned | schema.create |
 | `DELETE /v1/schemas/{id}` | planned | schema.delete |
 
+### secret-holders
+
+| Endpoint | CutoverStatus | Absorbs |
+|---|---|---|
+| `GET /v1/secret-holders` | built |  |
+| `POST /v1/secret-holders` | built |  |
+| `GET /v1/secret-holders/{id}` | built |  |
+| `DELETE /v1/secret-holders/{id}` | built |  |
+
 ### secrets
 
 | Endpoint | CutoverStatus | Absorbs |
 |---|---|---|
 | `GET /v1/secrets` | built |  |
 | `POST /v1/secrets` | built |  |
+| `PUT /v1/secrets` | built |  |
 | `PATCH /v1/secrets` | built |  |
 | `GET /v1/secrets/{id}` | built |  |
 | `PATCH /v1/secrets/{id}` | built |  |
@@ -344,6 +380,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `POST /v1/systems/{id}/grant` | built |  |
 | `POST /v1/systems/{id}/init` | built |  |
 | `POST /v1/systems/{id}/join_token` | built |  |
+| `POST /v1/systems/{id}/migrate-runtime` | built |  |
 | `GET /v1/systems/{id}/offers` | built |  |
 | `POST /v1/systems/{id}/pin` | built |  |
 | `GET /v1/systems/{id}/power` | built |  |
@@ -434,6 +471,7 @@ Every `/v1` endpoint that exists or is planned. A row is `built` when the commit
 | `POST /v1/workloads/{id}/devices` | built |  |
 | `POST /v1/workloads/{id}/exec` | built | guest.exec, container.create |
 | `POST /v1/workloads/{id}/files` | built | guest.write_file |
+| `POST /v1/workloads/{id}/harden` | built |  |
 | `GET /v1/workloads/{id}/logs` | built | container.detail |
 | `POST /v1/workloads/{id}/packages` | built |  |
 | `POST /v1/workloads/{id}/reconcile` | built | container.update |

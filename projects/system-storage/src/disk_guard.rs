@@ -377,7 +377,7 @@ pub fn validate_ci_roots(cfg: &DiskGuardConfig, home: Option<&Path>) -> anyhow::
     Ok(())
 }
 
-#[orca::object(omit_empty, args, no_clone)]
+#[orca::object(omit_empty, args)]
 #[orca(default)]
 pub struct DiskGuardConfigUpsertArgs {
     #[arg(long)]
@@ -422,7 +422,10 @@ pub fn upsert(
     verbs(get, upsert)
 )]
 pub struct DiskGuard {
-    #[orca(optional, description = "The scope an upsert wrote; absent on a read, which answers the most specific scope in effect.")]
+    #[orca(
+        optional,
+        description = "The scope an upsert wrote; absent on a read, which answers the most specific scope in effect."
+    )]
     pub scope: Option<String>,
     pub config: DiskGuardConfig,
     #[orca(optional)]
@@ -476,14 +479,21 @@ impl contract::resource::Resource for DiskGuard {
                     .token();
                 let inputs: contract::JsonAny = serde_json::to_value(&draft)?.into();
                 let plan = ExecutionPlan::generic(
-                    <Self as contract::resource::ResourceDecl>::TOOLS.upsert.name,
+                    <Self as contract::resource::ResourceDecl>::TOOLS
+                        .upsert
+                        .name,
                     inputs,
                 )
                 .detailed(
                     format!("disk guard settings for `{scope}` would be replaced"),
-                    vec![PlannedChange::new(format!("{CONFIG_NOUN}/{scope}"), "upsert")],
+                    vec![PlannedChange::new(
+                        format!("{CONFIG_NOUN}/{scope}"),
+                        "upsert",
+                    )],
                 );
-                return Ok(contract::api::Mutation::Plan { plan: Box::new(plan) });
+                return Ok(contract::api::Mutation::Plan {
+                    plan: Box::new(plan),
+                });
             }
             Ok(contract::api::Mutation::Applied {
                 value: upsert(draft, ctx)?.into(),
@@ -1935,8 +1945,11 @@ mod tests {
     #[test]
     fn disk_guard_is_a_v1_singleton_with_get_and_upsert() {
         use contract::resource::{Method, ResourceDecl};
-        assert_eq!(<DiskGuard as ResourceDecl>::TOOLS.upsert.name, "disk-guard.upsert");
-        assert!(<DiskGuard as ResourceDecl>::SINGLETON);
+        assert_eq!(
+            <DiskGuard as ResourceDecl>::TOOLS.upsert.name,
+            "disk-guard.upsert"
+        );
+        const { assert!(<DiskGuard as ResourceDecl>::SINGLETON) };
         assert!(<DiskGuard as ResourceDecl>::declares(Method::Get));
         assert!(<DiskGuard as ResourceDecl>::declares(Method::Upsert));
         assert!(!<DiskGuard as ResourceDecl>::declares(Method::Delete));

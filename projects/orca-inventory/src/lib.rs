@@ -3,6 +3,7 @@ use mesh::{MeshInstance, collect_mesh_instances, match_clusters_instances};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 pub mod device;
+pub mod hardening_verbs;
 pub mod workload;
 
 #[orca::object(verbatim)]

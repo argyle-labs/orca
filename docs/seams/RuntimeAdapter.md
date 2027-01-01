@@ -18,6 +18,21 @@ None.
 
 Errors: `AdapterError`
 
+### `daemon_security`
+
+#### Args
+
+None.
+
+#### Output (`DaemonSecurity`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `rootless` | `boolean` | yes |  |
+| `user` | `string or null` | no | The daemon's user, e.g. `root` or `podman`. |
+
+Errors: `AdapterError`
+
 ### `engine_log_policy`
 
 #### Args
@@ -56,6 +71,26 @@ Errors: `AdapterError`
 
 Errors: `AdapterError`
 
+### `harden`
+
+#### Args
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `change` | `HardeningChange` | yes | One hardening change a runtime adapter applies to a workload or its engine. One of: `convert-to-rootless-podman`, `drop-socket-mount`, `drop-privileged`, `drop-host-network`, `drop-host-pid`, `set-non-root-user`, `drop-capability`, `make-mount-read-only`, `stop-root-daemon`. |
+| `id` | `string or null` | no | The container id; absent for an engine-wide change. |
+| `sourcePath` | `string or null` | no | The compose file or quadlet the workload is declared in. |
+| `target` | `string or null` | no | The socket, capability or mount source the change applies to. |
+
+#### Output (`HardenOutcome`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `changed` | `boolean` | yes |  |
+| `detail` | `string` | yes |  |
+
+Errors: `AdapterError`
+
 ### `inspect`
 
 #### Args
@@ -81,6 +116,7 @@ Errors: `AdapterError`
 | `restartCount` | `integer (uint32)` | yes |  |
 | `restartPolicy` | `RestartPolicy` | yes | Restart policy as declared by the runtime, normalized across docker / lxc / podman / nspawn. The reconciler treats `UnlessStopped` and `Always` as "desired = running" (§2.1 source of truth). `No` and `OnFailure` are read-only signals — the reconciler will not auto-restart these. One of: `no`, `on-failure`, `unless-stopped`, `always`. |
 | `runtime` | `RuntimeKind` | yes | Which container runtime backs an adapter / container row. `RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it. One of: `docker`, `lxc`, `podman`, `nspawn`. |
+| `security` | `ContainerSecurity` | no | A container's security-relevant settings, as its runtime reports them on inspect. |
 | `startedAt` | `string or null` | no | RFC 3339 timestamp the container last entered `Running`. |
 | `startup` | `StartupOrdering or null` | no | Boot-time ordering hints (LXC only today). `None` when the runtime has no ordering primitive (docker). |
 | `state` | `ContainerState` | yes | Observed lifecycle state, normalized across runtimes. docker's full set (`created`, `restarting`, `running`, `removing`, `paused`, `exited`, `dead`) maps directly. lxc's `STOPPED`/`RUNNING`/`FROZEN`/`ABORTING`/ `STARTING`/`STOPPING` map to the closest equivalents. One of: `created`, `starting`, `running`, `paused`, `stopping`, `exited`, `dead`, `unknown`. |
@@ -132,6 +168,7 @@ Errors: `AdapterError`
 | `restartCount` | `integer (uint32)` | yes |  |
 | `restartPolicy` | `RestartPolicy` | yes | Restart policy as declared by the runtime, normalized across docker / lxc / podman / nspawn. The reconciler treats `UnlessStopped` and `Always` as "desired = running" (§2.1 source of truth). `No` and `OnFailure` are read-only signals — the reconciler will not auto-restart these. One of: `no`, `on-failure`, `unless-stopped`, `always`. |
 | `runtime` | `RuntimeKind` | yes | Which container runtime backs an adapter / container row. `RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it. One of: `docker`, `lxc`, `podman`, `nspawn`. |
+| `security` | `ContainerSecurity` | no | A container's security-relevant settings, as its runtime reports them on inspect. |
 | `startedAt` | `string or null` | no | RFC 3339 timestamp the container last entered `Running`. |
 | `startup` | `StartupOrdering or null` | no | Boot-time ordering hints (LXC only today). `None` when the runtime has no ordering primitive (docker). |
 | `state` | `ContainerState` | yes | Observed lifecycle state, normalized across runtimes. docker's full set (`created`, `restarting`, `running`, `removing`, `paused`, `exited`, `dead`) maps directly. lxc's `STOPPED`/`RUNNING`/`FROZEN`/`ABORTING`/ `STARTING`/`STOPPING` map to the closest equivalents. One of: `created`, `starting`, `running`, `paused`, `stopping`, `exited`, `dead`, `unknown`. |
@@ -164,6 +201,7 @@ Errors: —
 | `restartCount` | `integer (uint32)` | yes |  |
 | `restartPolicy` | `RestartPolicy` | yes | Restart policy as declared by the runtime, normalized across docker / lxc / podman / nspawn. The reconciler treats `UnlessStopped` and `Always` as "desired = running" (§2.1 source of truth). `No` and `OnFailure` are read-only signals — the reconciler will not auto-restart these. One of: `no`, `on-failure`, `unless-stopped`, `always`. |
 | `runtime` | `RuntimeKind` | yes | Which container runtime backs an adapter / container row. `RuntimeKind` is the single discriminator the reconciler keys on when it picks a remediation primitive (e.g. `docker start` vs `pct start` vs `machinectl start`). Adding a new runtime in the future means adding a variant here, implementing [`RuntimeAdapter`] for it, and teaching [`detect_available_runtimes`] to probe for it. One of: `docker`, `lxc`, `podman`, `nspawn`. |
+| `security` | `ContainerSecurity` | no | A container's security-relevant settings, as its runtime reports them on inspect. |
 | `startedAt` | `string or null` | no | RFC 3339 timestamp the container last entered `Running`. |
 | `startup` | `StartupOrdering or null` | no | Boot-time ordering hints (LXC only today). `None` when the runtime has no ordering primitive (docker). |
 | `state` | `ContainerState` | yes | Observed lifecycle state, normalized across runtimes. docker's full set (`created`, `restarting`, `running`, `removing`, `paused`, `exited`, `dead`) maps directly. lxc's `STOPPED`/`RUNNING`/`FROZEN`/`ABORTING`/ `STARTING`/`STOPPING` map to the closest equivalents. One of: `created`, `starting`, `running`, `paused`, `stopping`, `exited`, `dead`, `unknown`. |

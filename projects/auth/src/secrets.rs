@@ -365,7 +365,7 @@ pub(crate) fn authorize_vault(
 ) -> anyhow::Result<()> {
     let policies = vault_policy::load(backend)?;
     if vault_policy::authorize(backend, &policies, ref_path, caller)?
-        == vault_policy::Access::Operator
+        == vault_policy::VaultAccess::Operator
     {
         tracing::info!(target: "audit", backend = %backend, ref_path = %ref_path, "operator secret resolve");
     }
@@ -407,7 +407,7 @@ pub(crate) async fn register(registration: SecretRegistration<'_>) -> anyhow::Re
     };
     let _guard = lock_secret(id).await?;
     let previous = secrets::refs::get(id)?;
-    secrets::refs::publish(&secrets::refs::SecretRef {
+    secrets::refs::publish(&secrets::refs::SecretLocation {
         name: id.to_owned(),
         backend: source.to_owned(),
         ref_path: stored_path.to_owned(),
@@ -775,7 +775,11 @@ impl Resource for OrcaSecret {
             }
             if ctx.dry_run() {
                 let planned = planned_changes(&id, current.as_ref(), &changes);
-                let verdict = if current.is_some() { "replaced" } else { "created" };
+                let verdict = if current.is_some() {
+                    "replaced"
+                } else {
+                    "created"
+                };
                 return Ok(plan(
                     Self::TOOLS.upsert.name,
                     "name",

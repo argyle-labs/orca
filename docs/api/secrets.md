@@ -78,6 +78,46 @@ Create secrets; `dryRun` returns the plan.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `secrets_upsert`
+
+Create or replace secrets by its natural key; `dryRun` returns the plan.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PUT` | `/v1/secrets` | `secrets_upsert` | step-up |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`SecretDraft`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `description` | `string or null` | no |  |
+| `grants` | `array or null` | no | Who may read the value. |
+| `name` | `string` | yes |  |
+| `path` | `string or null` | no | The value's path in its source; required for every source but `inline`. |
+| `source` | `string` | no | The source holding the value; `inline` when omitted. |
+| `value` | `string or null` | no | The value of an `inline` secret. Write-only: it is never returned. |
+
+#### Response 200 (`Mutation_for_OrcaSecret`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `OrcaSecret` | no | A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
 ### `secrets_bulk_patch`
 
 Plan a PATCH of every secrets a filter matches, then apply the plan by `planId`.

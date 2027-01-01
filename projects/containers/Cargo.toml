@@ -16,9 +16,6 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 secrets = { workspace = true }
 db = { workspace = true, default-features = true }
-system = { workspace = true }
-mesh = { workspace = true }
-orca-inventory = { workspace = true }
 thiserror = { workspace = true }
 anyhow = { workspace = true }
 tokio = { workspace = true, features = ["rt", "sync", "time"] }

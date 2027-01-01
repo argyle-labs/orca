@@ -22,7 +22,10 @@ pub struct HolderResolveRequest {
     #[arg(long)]
     pub ref_path: String,
     #[arg(long)]
-    #[orca(optional, description = "The tool domain the read is made for; absent for an operator read.")]
+    #[orca(
+        optional,
+        description = "The tool domain the read is made for; absent for an operator read."
+    )]
     pub tool_domain: Option<String>,
 }
 
@@ -34,15 +37,13 @@ pub struct HolderResolved {
 
 impl std::fmt::Debug for HolderResolved {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("HolderResolved").field("value", &"<redacted>").finish()
+        f.debug_struct("HolderResolved")
+            .field("value", &"<redacted>")
+            .finish()
     }
 }
 
-#[orca::object(
-    store = replicated,
-    table = "secret_holder_attestations",
-    description = "The hardening verdict that decides whether a system may hold secret tokens."
-)]
+#[orca::object(store = replicated, table = "secret_holder_attestations")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HolderAttestation {
     #[orca(key)]
@@ -52,11 +53,7 @@ pub struct HolderAttestation {
     pub audited_at: String,
 }
 
-#[orca::object(
-    store = replicated,
-    table = "secret_holders",
-    description = "A system declared to hold the read-only token of one vault."
-)]
+#[orca::object(store = replicated, table = "secret_holders")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretHolder {
     #[orca(key)]
@@ -127,7 +124,10 @@ pub fn get(id: &str) -> Result<Option<SecretHolder>> {
 pub fn local_system_id() -> Result<String> {
     let id = db::pool::Db::process().read(|c| Ok(db::config_store::local_system_id(c)))?;
     if id.is_empty() {
-        return Err(OrcaError::unavailable("this system has no id yet; it cannot route vault reads").into());
+        return Err(OrcaError::unavailable(
+            "this system has no id yet; it cannot route vault reads",
+        )
+        .into());
     }
     Ok(id)
 }
@@ -143,8 +143,9 @@ pub fn mesh_health(system_id: &str) -> bool {
 }
 
 pub fn of_vault(vault: &VaultName) -> Result<Vec<SecretHolder>> {
-    let mut holders =
-        Store::<SecretHolder>::find(&StoreFilter::all().eq(SecretHolderColumn::Vault, vault.as_str()))?;
+    let mut holders = Store::<SecretHolder>::find(
+        &StoreFilter::all().eq(SecretHolderColumn::Vault, vault.as_str()),
+    )?;
     holders.sort_by(|a, b| a.system_id.cmp(&b.system_id));
     Ok(holders)
 }
@@ -160,11 +161,11 @@ pub fn ensure_holder(vault: &VaultName, system_id: &str) -> Result<()> {
     Ok(())
 }
 
-pub trait HolderHealth {
+pub trait HolderHealth: Sync {
     fn healthy(&self, system_id: &str) -> bool;
 }
 
-impl<F: Fn(&str) -> bool> HolderHealth for F {
+impl<F: Fn(&str) -> bool + Sync> HolderHealth for F {
     fn healthy(&self, system_id: &str) -> bool {
         self(system_id)
     }
@@ -191,8 +192,9 @@ pub async fn forward<T, F, Fut>(
     call: F,
 ) -> Result<T>
 where
-    F: FnMut(SecretHolder) -> Fut,
-    Fut: Future<Output = Result<T>>,
+    T: Send,
+    F: FnMut(SecretHolder) -> Fut + Send,
+    Fut: Future<Output = Result<T>> + Send,
 {
     forward_among(vault, of_vault(vault)?, local_system, health, call).await
 }
@@ -246,8 +248,9 @@ async fn forward_among<T, F, Fut>(
     mut call: F,
 ) -> Result<T>
 where
-    F: FnMut(SecretHolder) -> Fut,
-    Fut: Future<Output = Result<T>>,
+    T: Send,
+    F: FnMut(SecretHolder) -> Fut + Send,
+    Fut: Future<Output = Result<T>> + Send,
 {
     let candidates = failover_order(holders, local_system, health);
     if candidates.is_empty() {
@@ -295,8 +298,15 @@ mod tests {
         in_db(|| {
             let media = vault("orca-media");
             assert!(declare(&media, "onepassword", "baldur").is_err());
-            attest("baldur", false, "docker.sock mounted into a third-party container").unwrap();
-            let refused = declare(&media, "onepassword", "baldur").unwrap_err().to_string();
+            attest(
+                "baldur",
+                false,
+                "docker.sock mounted into a third-party container",
+            )
+            .unwrap();
+            let refused = declare(&media, "onepassword", "baldur")
+                .unwrap_err()
+                .to_string();
             assert!(refused.contains("docker.sock"), "{refused}");
             attest("loki", true, "unprivileged LXC, rootless Podman").unwrap();
             declare(&media, "onepassword", "loki").unwrap();
@@ -341,10 +351,9 @@ mod tests {
         let served = forward_among(&media, holders.clone(), "thor", &|_: &str| true, |h| {
             tried.lock().unwrap().push(h.system_id.clone());
             async move {
-                if h.system_id == "frigg" {
-                    anyhow::bail!("connection refused")
-                }
-                Ok(format!("value from {}", h.system_id))
+                (h.system_id != "frigg")
+                    .then(|| format!("value from {}", h.system_id))
+                    .ok_or_else(|| anyhow::anyhow!("connection refused"))
             }
         })
         .await
@@ -352,14 +361,17 @@ mod tests {
         assert_eq!(served, "value from loki");
         assert_eq!(*tried.lock().unwrap(), ["frigg", "loki"]);
 
-        let all_down = forward_among(&media, holders, "thor", &|_: &str| true, |h| async move {
-            anyhow::bail!("{} down", h.system_id)
-        })
-        .await
-        .map(|()| ())
-        .unwrap_err()
-        .to_string();
-        assert!(all_down.contains("frigg down") && all_down.contains("loki down"), "{all_down}");
+        let all_down =
+            forward_among::<(), _, _>(&media, holders, "thor", &|_: &str| true, |h| async move {
+                anyhow::bail!("{} down", h.system_id)
+            })
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            all_down.contains("frigg down") && all_down.contains("loki down"),
+            "{all_down}"
+        );
     }
 
     struct Answering;

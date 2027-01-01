@@ -13,7 +13,6 @@ path = "src/lib.rs"
 in-process = ["contract/in-process"]
 
 [dependencies]
-clap = { workspace = true }
 contract = { workspace = true }
 orca = { workspace = true }
 rustix = { workspace = true, features = ["system"] }

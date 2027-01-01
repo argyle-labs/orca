@@ -3,13 +3,9 @@ use db::store::Store;
 
 use crate::SecretRecord;
 
-#[orca::object(
-    store = replicated,
-    table = "secret_ref_index",
-    description = "A secret's name and where its value lives; replicated mesh-wide, never the value."
-)]
+#[orca::object(store = replicated, table = "secret_ref_index")]
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SecretRef {
+pub struct SecretLocation {
     #[orca(key)]
     pub name: String,
     pub backend: String,
@@ -17,7 +13,7 @@ pub struct SecretRef {
     pub description: Option<String>,
 }
 
-impl From<&SecretRecord> for SecretRef {
+impl From<&SecretRecord> for SecretLocation {
     fn from(record: &SecretRecord) -> Self {
         Self {
             name: record.name.clone(),
@@ -29,11 +25,11 @@ impl From<&SecretRecord> for SecretRef {
 }
 
 pub fn mirror(record: &SecretRecord) -> Result<()> {
-    publish(&SecretRef::from(record))
+    publish(&SecretLocation::from(record))
 }
 
-pub fn publish(secret: &SecretRef) -> Result<()> {
-    Store::<SecretRef>::put(secret).map_err(|e| {
+pub fn publish(secret: &SecretLocation) -> Result<()> {
+    Store::<SecretLocation>::put(secret).map_err(|e| {
         contract::OrcaError::unavailable(format!(
             "secret '{}' was not registered: its reference could not be replicated: {e:#}",
             secret.name
@@ -42,15 +38,12 @@ pub fn publish(secret: &SecretRef) -> Result<()> {
     })
 }
 
-pub fn restore(name: &str, previous: Option<&SecretRef>) -> Result<()> {
-    match previous {
-        Some(previous) => publish(previous),
-        None => forget(name).map(|_| ()),
-    }
+pub fn restore(name: &str, previous: Option<&SecretLocation>) -> Result<()> {
+    previous.map_or_else(|| forget(name).map(|_| ()), publish)
 }
 
 pub fn forget(name: &str) -> Result<bool> {
-    Store::<SecretRef>::delete(name).map_err(|e| {
+    Store::<SecretLocation>::delete(name).map_err(|e| {
         contract::OrcaError::unavailable(format!(
             "secret '{name}' was not removed: its reference could not be retracted mesh-wide: {e:#}"
         ))
@@ -58,8 +51,8 @@ pub fn forget(name: &str) -> Result<bool> {
     })
 }
 
-pub fn get(name: &str) -> Result<Option<SecretRef>> {
-    Ok(Store::<SecretRef>::get(name)?)
+pub fn get(name: &str) -> Result<Option<SecretLocation>> {
+    Ok(Store::<SecretLocation>::get(name)?)
 }
 
 #[cfg(test)]
@@ -87,7 +80,7 @@ mod tests {
             mirror(&record).unwrap();
             let replicated = get("app.token").unwrap().unwrap();
             assert_eq!(replicated.backend, "inline");
-            let wire = serde_json::to_string(&replicated).unwrap();
+            let wire = format!("{replicated:?}");
             assert!(!wire.contains(value), "{wire}");
             let shipped = db::pool::Db::process()
                 .read(|conn| {

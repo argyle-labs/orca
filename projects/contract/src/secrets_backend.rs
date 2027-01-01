@@ -205,16 +205,15 @@ static VAULTS: LazyLock<RwLock<BTreeMap<String, String>>> = LazyLock::new(Defaul
 
 pub fn register_vault(vault: &crate::tool_domain::VaultName, backend: &str) -> Result<()> {
     find(backend)?;
-    let mut vaults = VAULTS.write_now();
-    match vaults.get(vault.as_str()) {
-        Some(held) if held != backend => {
-            anyhow::bail!("vault '{vault}' is already served by backend '{held}'")
-        }
-        _ => {
-            vaults.insert(vault.to_string(), backend.to_owned());
-            Ok(())
-        }
+    let held = VAULTS
+        .write_now()
+        .entry(vault.to_string())
+        .or_insert_with(|| backend.to_owned())
+        .clone();
+    if held != backend {
+        anyhow::bail!("vault '{vault}' is already served by backend '{held}'");
     }
+    Ok(())
 }
 
 pub fn deregister_vault(vault: &crate::tool_domain::VaultName) -> bool {
@@ -247,7 +246,10 @@ pub fn holder_transport() -> Option<Arc<dyn crate::RemoteExec>> {
     HOLDER_TRANSPORT.read_now().clone()
 }
 
-pub async fn resolve_in_vault(vault: &crate::tool_domain::VaultName, ref_path: &str) -> Result<String> {
+pub async fn resolve_in_vault(
+    vault: &crate::tool_domain::VaultName,
+    ref_path: &str,
+) -> Result<String> {
     backend_for_vault(vault)?.resolve(ref_path).await
 }
 

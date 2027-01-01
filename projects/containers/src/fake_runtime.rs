@@ -2,8 +2,8 @@ use std::collections::HashMap;
 use std::sync::Mutex;
 
 use container_runtime::{
-    AdapterError, Container, ContainerExecOutput, ContainerState, HostObservation, ListFilter,
-    Liveness, LogTail, RuntimeAdapter, RuntimeKind, WedgeRecoverer,
+    AdapterError, Container, ContainerExecOutput, ContainerState, DaemonSecurity, HostObservation,
+    ListFilter, Liveness, LogTail, RuntimeAdapter, RuntimeKind, WedgeRecoverer,
 };
 
 pub(crate) struct ScriptedRecoverer {
@@ -50,6 +50,7 @@ pub(crate) struct FakeRuntime {
     observation: Mutex<HostObservation>,
     liveness: Mutex<Vec<Liveness>>,
     recoverer: Option<ScriptedRecoverer>,
+    daemon: Option<DaemonSecurity>,
 }
 
 impl FakeRuntime {
@@ -63,6 +64,7 @@ impl FakeRuntime {
             observation: Mutex::new(HostObservation::default()),
             liveness: Mutex::new(Vec::new()),
             recoverer: None,
+            daemon: None,
         }
     }
 
@@ -72,6 +74,11 @@ impl FakeRuntime {
 
     pub(crate) fn with_liveness(self, sequence: Vec<Liveness>) -> Self {
         *self.liveness.lock().expect("mutex poisoned") = sequence;
+        self
+    }
+
+    pub(crate) fn with_daemon(mut self, daemon: Option<DaemonSecurity>) -> Self {
+        self.daemon = daemon;
         self
     }
 
@@ -179,5 +186,10 @@ impl RuntimeAdapter for FakeRuntime {
     }
     fn wedge_recoverer(&self) -> Option<&dyn WedgeRecoverer> {
         self.recoverer.as_ref().map(as_recoverer)
+    }
+    async fn daemon_security(&self) -> Result<DaemonSecurity, AdapterError> {
+        self.daemon
+            .clone()
+            .ok_or_else(|| AdapterError::Refused("unknown".into()))
     }
 }

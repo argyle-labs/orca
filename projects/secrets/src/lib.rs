@@ -591,7 +591,7 @@ fn replicate_ref(op: &plugin_abi::SecretOp) -> Result<()> {
     match op {
         plugin_abi::SecretOp::Set {
             name, description, ..
-        } => refs::publish(&refs::SecretRef {
+        } => refs::publish(&refs::SecretLocation {
             name: name.clone(),
             backend: BACKEND_INLINE.to_owned(),
             ref_path: String::new(),

@@ -68,12 +68,23 @@ operation in its row; the MCP input is that operation's request body.
 | [`certs_create`](certs.md) | Create certs; `dryRun` returns the plan. | `POST /v1/certs` |
 | [`certs_get`](certs.md) | Read certs. | `GET /v1/certs/{id}` |
 | [`certs_list`](certs.md) | List certs: paged, searchable, filterable and sortable. | `GET /v1/certs` |
+| [`ci-runners_delete`](ci-runners.md) | Delete ci-runners; `dryRun` returns the plan. | `DELETE /v1/ci-runners/{id}` |
+| [`ci-runners_get`](ci-runners.md) | Read ci-runners. | `GET /v1/ci-runners/{id}` |
+| [`ci-runners_list`](ci-runners.md) | List ci-runners: paged, searchable, filterable and sortable. | `GET /v1/ci-runners` |
+| [`ci-runners_migrate_create`](ci-runners.md) | Record one of the migrate of ci-runners by `id`. | `POST /v1/ci-runners/{id}/migrate` |
+| [`ci-runners_upsert`](ci-runners.md) | Create or replace ci-runners by its natural key; `dryRun` returns the plan. | `PUT /v1/ci-runners` |
 | [`dev_get`](dev.md) | Read dev. | `GET /v1/dev` |
 | [`dev_patch`](dev.md) | Set fields of dev; `dryRun` returns the plan. | `PATCH /v1/dev` |
 | [`devices_bulk_patch`](devices.md) | Plan a PATCH of every devices a filter matches, then apply the plan by `planId`. | `PATCH /v1/devices` |
 | [`devices_get`](devices.md) | Read devices. | `GET /v1/devices/{id}` |
 | [`devices_list`](devices.md) | List devices: paged, searchable, filterable and sortable. | `GET /v1/devices` |
 | [`devices_patch`](devices.md) | Set fields of devices; `dryRun` returns the plan. | `PATCH /v1/devices/{id}` |
+| [`disk-guard_get`](disk-guard.md) | Read disk-guard. | `GET /v1/disk-guard` |
+| [`disk-guard_upsert`](disk-guard.md) | Create or replace disk-guard by its natural key; `dryRun` returns the plan. | `PUT /v1/disk-guard` |
+| [`hardening-policies_delete`](hardening-policies.md) | Delete hardening-policies; `dryRun` returns the plan. | `DELETE /v1/hardening-policies/{id}` |
+| [`hardening-policies_get`](hardening-policies.md) | Read hardening-policies. | `GET /v1/hardening-policies/{id}` |
+| [`hardening-policies_list`](hardening-policies.md) | List hardening-policies: paged, searchable, filterable and sortable. | `GET /v1/hardening-policies` |
+| [`hardening-policies_upsert`](hardening-policies.md) | Create or replace hardening-policies by its natural key; `dryRun` returns the plan. | `PUT /v1/hardening-policies` |
 | [`instances_bulk_patch`](instances.md) | Plan a PATCH of every instances a filter matches, then apply the plan by `planId`. | `PATCH /v1/instances` |
 | [`instances_create`](instances.md) | Create instances; `dryRun` returns the plan. | `POST /v1/instances` |
 | [`instances_delete`](instances.md) | Delete instances; `dryRun` returns the plan. | `DELETE /v1/instances/{id}` |
@@ -130,6 +141,10 @@ operation in its row; the MCP input is that operation's request body.
 | [`rules_get`](rules.md) | Read rules. | `GET /v1/rules/{id}` |
 | [`rules_list`](rules.md) | List rules: paged, searchable, filterable and sortable. | `GET /v1/rules` |
 | [`rules_patch`](rules.md) | Set fields of rules; `dryRun` returns the plan. | `PATCH /v1/rules/{id}` |
+| [`secret-holders_create`](secret-holders.md) | Create secret-holders; `dryRun` returns the plan. | `POST /v1/secret-holders` |
+| [`secret-holders_delete`](secret-holders.md) | Delete secret-holders; `dryRun` returns the plan. | `DELETE /v1/secret-holders/{id}` |
+| [`secret-holders_get`](secret-holders.md) | Read secret-holders. | `GET /v1/secret-holders/{id}` |
+| [`secret-holders_list`](secret-holders.md) | List secret-holders: paged, searchable, filterable and sortable. | `GET /v1/secret-holders` |
 | [`secrets_bulk_patch`](secrets.md) | Plan a PATCH of every secrets a filter matches, then apply the plan by `planId`. | `PATCH /v1/secrets` |
 | [`secrets_create`](secrets.md) | Create secrets; `dryRun` returns the plan. | `POST /v1/secrets` |
 | [`secrets_delete`](secrets.md) | Delete secrets; `dryRun` returns the plan. | `DELETE /v1/secrets/{id}` |
@@ -137,6 +152,7 @@ operation in its row; the MCP input is that operation's request body.
 | [`secrets_list`](secrets.md) | List secrets: paged, searchable, filterable and sortable. | `GET /v1/secrets` |
 | [`secrets_patch`](secrets.md) | Set fields of secrets; `dryRun` returns the plan. | `PATCH /v1/secrets/{id}` |
 | [`secrets_reveals_create`](secrets.md) | Record one of the reveals of secrets by `id`. | `POST /v1/secrets/{id}/reveals` |
+| [`secrets_upsert`](secrets.md) | Create or replace secrets by its natural key; `dryRun` returns the plan. | `PUT /v1/secrets` |
 | [`service.instance.create`](service.md) | Register a new service.instance endpoint. Errors if `name` is already taken. | — |
 | [`service.instance.update`](service.md) | Modify an existing service.instance endpoint. PATCH semantics — must already exist. | — |
 | [`sessions_bulk_patch`](sessions.md) | Plan a PATCH of every sessions a filter matches, then apply the plan by `planId`. | `PATCH /v1/sessions` |
@@ -176,6 +192,7 @@ operation in its row; the MCP input is that operation's request body.
 | [`systems_init_create`](systems.md) | Record one of the init of systems by `id`. | `POST /v1/systems/{id}/init` |
 | [`systems_join_token_create`](systems.md) | Record one of the join_token of systems by `id`. | `POST /v1/systems/{id}/join_token` |
 | [`systems_list`](systems.md) | List systems: paged, searchable, filterable and sortable. | `GET /v1/systems` |
+| [`systems_migrate-runtime_create`](systems.md) | Record one of the migrate-runtime of systems by `id`. | `POST /v1/systems/{id}/migrate-runtime` |
 | [`systems_offers_list`](systems.md) | List the offers of one of systems by `id`, paged. | `GET /v1/systems/{id}/offers` |
 | [`systems_patch`](systems.md) | Set fields of systems; `dryRun` returns the plan. | `PATCH /v1/systems/{id}` |
 | [`systems_pin_create`](systems.md) | Record one of the pin of systems by `id`. | `POST /v1/systems/{id}/pin` |
@@ -225,6 +242,7 @@ operation in its row; the MCP input is that operation's request body.
 | [`workloads_exec_create`](workloads.md) | Record one of the exec of workloads by `id`. | `POST /v1/workloads/{id}/exec` |
 | [`workloads_files_create`](workloads.md) | Record one of the files of workloads by `id`. | `POST /v1/workloads/{id}/files` |
 | [`workloads_get`](workloads.md) | Read workloads. | `GET /v1/workloads/{id}` |
+| [`workloads_harden_create`](workloads.md) | Record one of the harden of workloads by `id`. | `POST /v1/workloads/{id}/harden` |
 | [`workloads_list`](workloads.md) | List workloads: paged, searchable, filterable and sortable. | `GET /v1/workloads` |
 | [`workloads_logs_list`](workloads.md) | List the logs of one of workloads by `id`, paged. | `GET /v1/workloads/{id}/logs` |
 | [`workloads_packages_create`](workloads.md) | Record one of the packages of workloads by `id`. | `POST /v1/workloads/{id}/packages` |

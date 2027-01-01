@@ -7,11 +7,7 @@ use utils::BoxFuture;
 
 use crate::hardening::{HardeningPolicy, ScopeLevel, ScopedHardeningPolicy};
 
-#[orca::object(
-    store = replicated,
-    table = "container_hardening_policies",
-    description = "One declared hardening policy, replicated to every member."
-)]
+#[orca::object(store = replicated, table = "container_hardening_policies")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredHardeningPolicy {
     #[orca(key)]
@@ -28,7 +24,11 @@ pub struct StoredHardeningPolicy {
     verbs(list, get, upsert, delete),
 )]
 pub struct HardeningPolicyItem {
-    #[orca(sort(default), search, description = "`fleet`, `class:<name>` or `member:<name>`.")]
+    #[orca(
+        sort(default),
+        search,
+        description = "`fleet`, `class:<name>` or `member:<name>`."
+    )]
     pub id: String,
     #[orca(filter)]
     pub level: ScopeLevel,
@@ -39,18 +39,29 @@ pub struct HardeningPolicyItem {
     pub updated_at: String,
 }
 
-#[orca::object(args, no_default, description = "Address a hardening policy: `fleet`, `class:<name>` or `member:<name>`.")]
+#[orca::object(
+    args,
+    no_default,
+    description = "Address a hardening policy: `fleet`, `class:<name>` or `member:<name>`."
+)]
 pub struct HardeningPolicyKey {
     #[arg(long)]
     pub id: String,
 }
 
-#[orca::object(args, no_default, description = "A hardening policy for one scope; replaces any policy already declared there.")]
+#[orca::object(
+    args,
+    no_default,
+    description = "A hardening policy for one scope; replaces any policy already declared there."
+)]
 pub struct HardeningPolicyDraft {
     #[arg(long, value_enum)]
     pub level: ScopeLevel,
     #[arg(long)]
-    #[orca(optional, description = "The class or member name; absent for `fleet`.")]
+    #[orca(
+        optional,
+        description = "The class or member name; absent for `fleet`."
+    )]
     pub name: Option<String>,
     #[arg(long, value_parser = contract::api::parse_json::<HardeningPolicy>)]
     pub policy: HardeningPolicy,
@@ -60,10 +71,16 @@ fn scope_id(level: ScopeLevel, name: Option<&str>) -> anyhow::Result<String> {
     let name = name.map(str::trim).filter(|n| !n.is_empty());
     match (level, name) {
         (ScopeLevel::Fleet, None) => Ok("fleet".to_owned()),
-        (ScopeLevel::Fleet, Some(_)) => Err(OrcaError::invalid_field("name", "the fleet scope has no name").into()),
+        (ScopeLevel::Fleet, Some(_)) => Err(OrcaError::invalid_field(
+            "name",
+            "the fleet scope has no name",
+        )),
         (ScopeLevel::Class, Some(n)) => Ok(format!("class:{n}")),
         (ScopeLevel::Member, Some(n)) => Ok(format!("member:{n}")),
-        (_, None) => Err(OrcaError::invalid_field("name", "a class or member scope names it").into()),
+        (_, None) => Err(OrcaError::invalid_field(
+            "name",
+            "a class or member scope names it",
+        )),
     }
 }
 
@@ -77,26 +94,32 @@ fn parse_scope(id: &str) -> Option<(ScopeLevel, Option<String>)> {
 }
 
 fn validate(policy: &HardeningPolicy) -> anyhow::Result<()> {
-    if let Some(j) = policy.justifications.iter().find(|j| j.reason.trim().is_empty()) {
+    if let Some(j) = policy
+        .justifications
+        .iter()
+        .find(|j| j.reason.trim().is_empty())
+    {
         return Err(OrcaError::invalid_field(
             "policy.justifications",
             format!("the justification for `{}` gives no reason", j.workload),
-        )
-        .into());
+        ));
     }
     if let Some(p) = policy.writable_host_paths.iter().find(|p| !p.is_absolute()) {
         return Err(OrcaError::invalid_field(
             "policy.writableHostPaths",
             format!("`{}` is not an absolute path", p.display()),
-        )
-        .into());
+        ));
     }
     Ok(())
 }
 
 fn item_of(row: StoredHardeningPolicy) -> anyhow::Result<HardeningPolicyItem> {
-    let (level, name) = parse_scope(&row.scope)
-        .ok_or_else(|| OrcaError::internal(format!("stored hardening scope `{}` is malformed", row.scope)))?;
+    let (level, name) = parse_scope(&row.scope).ok_or_else(|| {
+        OrcaError::internal(format!(
+            "stored hardening scope `{}` is malformed",
+            row.scope
+        ))
+    })?;
     Ok(HardeningPolicyItem {
         policy: serde_json::from_str(&row.policy)?,
         id: row.scope,
@@ -129,17 +152,27 @@ fn not_found(id: &str) -> anyhow::Error {
 }
 
 fn load(id: &str) -> anyhow::Result<HardeningPolicyItem> {
-    Store::<StoredHardeningPolicy>::get(id)?
-        .map_or_else(|| Err(not_found(id)), item_of)
+    Store::<StoredHardeningPolicy>::get(id)?.map_or_else(|| Err(not_found(id)), item_of)
 }
 
 fn planned<T>(tool: &str, id: &str, summary: String, action: &str) -> Mutation<T> {
-    let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": id }).into())
-        .detailed(summary, vec![PlannedChange::new(format!("hardening-policies/{id}"), action)]);
-    Mutation::Plan { plan: Box::new(plan) }
+    let plan = ExecutionPlan::generic(tool, serde_json::json!({ "id": id }).into()).detailed(
+        summary,
+        vec![PlannedChange::new(
+            format!("hardening-policies/{id}"),
+            action,
+        )],
+    );
+    Mutation::Plan {
+        plan: Box::new(plan),
+    }
 }
 
-pub fn save(level: ScopeLevel, name: Option<&str>, policy: &HardeningPolicy) -> anyhow::Result<HardeningPolicyItem> {
+pub fn save(
+    level: ScopeLevel,
+    name: Option<&str>,
+    policy: &HardeningPolicy,
+) -> anyhow::Result<HardeningPolicyItem> {
     validate(policy)?;
     let scope = scope_id(level, name)?;
     Store::<StoredHardeningPolicy>::put(&StoredHardeningPolicy {
@@ -171,12 +204,19 @@ impl Resource for HardeningPolicyItem {
         Box::pin(async move { load(&key.id) })
     }
 
-    fn upsert(draft: HardeningPolicyDraft, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+    fn upsert(
+        draft: HardeningPolicyDraft,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             validate(&draft.policy)?;
             let id = scope_id(draft.level, draft.name.as_deref())?;
             if ctx.dry_run() {
-                let verdict = if load(&id).is_ok() { "replaced" } else { "declared" };
+                let verdict = if load(&id).is_ok() {
+                    "replaced"
+                } else {
+                    "declared"
+                };
                 return Ok(planned(
                     Self::TOOLS.upsert.name,
                     &id,
@@ -190,7 +230,10 @@ impl Resource for HardeningPolicyItem {
         })
     }
 
-    fn delete(key: HardeningPolicyKey, ctx: &ToolCtx) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
+    fn delete(
+        key: HardeningPolicyKey,
+        ctx: &ToolCtx,
+    ) -> BoxFuture<'_, anyhow::Result<Mutation<Self>>> {
         Box::pin(async move {
             let current = load(&key.id)?;
             if ctx.dry_run() {
@@ -244,8 +287,14 @@ mod tests {
     fn scopes_must_name_what_they_cover() {
         assert!(scope_id(ScopeLevel::Fleet, Some("x")).is_err());
         assert!(scope_id(ScopeLevel::Class, None).is_err());
-        assert_eq!(scope_id(ScopeLevel::Class, Some("hypervisor")).unwrap(), "class:hypervisor");
-        assert_eq!(parse_scope("member:thor"), Some((ScopeLevel::Member, Some("thor".into()))));
+        assert_eq!(
+            scope_id(ScopeLevel::Class, Some("hypervisor")).unwrap(),
+            "class:hypervisor"
+        );
+        assert_eq!(
+            parse_scope("member:thor"),
+            Some((ScopeLevel::Member, Some("thor".into())))
+        );
         assert_eq!(parse_scope("member:"), None);
     }
 
