@@ -43,9 +43,9 @@ REST: `GET /v1/activities/{id}` (`activities_get`)
 | `changes` | `PlannedChange[]` | yes | A plan's changes. |
 | `code` | `string or null` | no |  |
 | `confirmation` | `Confirmation or null` | no | What completing a plan needs. |
-| `createdAt` | `integer (int64)` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `detail` | `string` | yes |  |
-| `expiresAt` | `integer or null` | no | When a plan expires, in Unix milliseconds. |
+| `expiresAt` | `Timestamp or null` | no | When a plan expires. |
 | `health` | `Health` | yes | The health carried by every resource: its state and its findings. |
 | `id` | `string (uuid)` | yes |  |
 | `kind` | `ActivityKind` | yes | What an activity is. One of: `action`, `plan`. |
@@ -56,7 +56,7 @@ REST: `GET /v1/activities/{id}` (`activities_get`)
 | `state` | `ActionState` | yes |  |
 | `steps` | `ManualSteps or null` | no | An action's steps. |
 | `tool` | `string` | yes | The tool the activity runs. |
-| `updatedAt` | `integer (int64)` | yes |  |
+| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 
 ## `activities_list`
 

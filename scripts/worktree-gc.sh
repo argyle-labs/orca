@@ -77,7 +77,7 @@ while IFS=$'\t' read -r path branch locked; do
   [ -n "$dry_run" ] && continue
   git worktree remove "$path"
   [ "$branch" = - ] || git branch -D "$branch" >/dev/null
-  rm -rf "$(gate_dir_for "$path")"
+  gate_remove "$(gate_dir_for "$path")"
 done < <(collect)
 
 while IFS= read -r dir; do

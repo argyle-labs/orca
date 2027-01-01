@@ -238,7 +238,7 @@ fn bulk_plan<R: Resource>(
         planned,
     );
     plan.plan_id = Some(plan_id);
-    plan.expires_at_ms = Some(record.expires_at_ms);
+    plan.expires_at = Some(utils::time::Timestamp::at_unix_millis(record.expires_at_ms));
     plan.how_to_execute = format!("send `{{\"planId\"}}` to {}", R::TOOLS.bulk_patch.name);
     Mutation::Plan {
         plan: Box::new(plan),
@@ -2388,7 +2388,7 @@ mod tests {
     async fn the_plan_freezes_the_matched_ids() {
         let plan = planned(args(Some(changes(false, None)), true)).await;
         assert!(plan.plan_id.is_some());
-        assert!(plan.expires_at_ms.is_some());
+        assert!(plan.expires_at.is_some());
         let targets: Vec<_> = plan.changes.iter().map(|c| c.target.as_str()).collect();
         assert_eq!(targets, ["lamp/a", "lamp/b", "lamp/c", "lamp/d"]);
     }

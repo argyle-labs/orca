@@ -246,7 +246,7 @@ REST: `GET /v1/systems/{id}` (`systems_get`)
 |---|---|---|---|
 | `addresses` | `MeshInstanceAddress[]` | yes |  |
 | `alerts` | `integer or null` | no | Active user-audience notifications on this system. Absent when the caller cannot read notifications or the system has not reported. |
-| `asleep_since` | `integer or null` | no | Unix seconds this system announced sleep; `null` while awake. |
+| `asleep_since` | `Timestamp or null` | no | When this system announced sleep; `null` while awake. |
 | `available_versions` | `VersionEntry[]` | yes | Full version list from a `systems.update.create` dry-run probe. Always empty on this endpoint — the page-level probe overlay populates it client-side. |
 | `cert` | `LeafCertState or null` | no | This system's mesh certificate; set on the answering system's own row. |
 | `channel` | `string or null` | no |  |
@@ -255,9 +255,9 @@ REST: `GET /v1/systems/{id}` (`systems_get`)
 | `health` | `string` | yes | `"up"` \| `"down"` \| `"unknown"`. |
 | `id` | `string` | yes |  |
 | `label` | `string` | yes |  |
-| `last_checked` | `integer or null` | no | Unix seconds when this row was assembled, the unit every other `system.list` timestamp uses. |
+| `last_checked` | `Timestamp or null` | no | When this row was assembled. |
 | `last_roll` | `RollStatus or null` | no | The last fleet roll this system ran; set on the answering system's own row. |
-| `last_seen_at` | `integer or null` | no | Unix seconds this system was last seen. Set when `state` is `stale`. |
+| `last_seen_at` | `Timestamp or null` | no | When this system was last seen. Set when `state` is `stale`. |
 | `mode` | `string or null` | no |  |
 | `origin` | `string` | yes | For the synthetic local row this is emitted as `""` — the frontend overwrites it with `window.location.origin` after fetch since the daemon doesn't know how the browser reached it. Remote rows carry the `addr:port` of the peer. |
 | `peer_id` | `string` | yes |  |
@@ -274,7 +274,7 @@ REST: `GET /v1/systems/{id}` (`systems_get`)
 | `target` | `string or null` | no |  |
 | `transport` | `MeshPortStatus or null` | no | This system's mesh port; set on the answering system's own row. |
 | `update_available` | `boolean` | yes |  |
-| `update_checked_secs` | `integer or null` | no |  |
+| `update_checked_at` | `Timestamp or null` | no |  |
 | `update_latest` | `string or null` | no |  |
 | `uptime_secs` | `integer or null` | no |  |
 | `version` | `string or null` | no |  |

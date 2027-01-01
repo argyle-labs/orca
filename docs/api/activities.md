@@ -98,9 +98,9 @@ Read activities.
 | `changes` | `PlannedChange[]` | yes | A plan's changes. |
 | `code` | `string or null` | no |  |
 | `confirmation` | `Confirmation or null` | no | What completing a plan needs. |
-| `createdAt` | `integer (int64)` | yes |  |
+| `createdAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 | `detail` | `string` | yes |  |
-| `expiresAt` | `integer or null` | no | When a plan expires, in Unix milliseconds. |
+| `expiresAt` | `Timestamp or null` | no | When a plan expires. |
 | `health` | `Health` | yes | The health carried by every resource: its state and its findings. |
 | `id` | `string (uuid)` | yes |  |
 | `kind` | `ActivityKind` | yes | What an activity is. One of: `action`, `plan`. |
@@ -111,7 +111,7 @@ Read activities.
 | `state` | `ActionState` | yes |  |
 | `steps` | `ManualSteps or null` | no | An action's steps. |
 | `tool` | `string` | yes | The tool the activity runs. |
-| `updatedAt` | `integer (int64)` | yes |  |
+| `updatedAt` | `Timestamp` | yes | UTC instant as an RFC 3339 string. |
 
 #### Errors
 
@@ -211,7 +211,7 @@ What a gated verb WOULD do. Returned in place of the tool's own output when the 
 | `confirmation` | `Confirmation` | no | What the operator must do before `activities.patch` runs the plan. |
 | `detailed` | `boolean` | yes | Whether `changes` is a real enumeration. False = the generic gate response; the verb refused nothing, it simply cannot yet describe itself. |
 | `dryRun` | `boolean` | yes | Always `true`. Nothing was changed. |
-| `expiresAtMs` | `integer or null` | no | Unix milliseconds after which `activities.patch` answers `plan_expired`. |
+| `expiresAt` | `Timestamp or null` | no | When `activities.patch` starts answering `plan_expired`. |
 | `howToExecute` | `string` | yes | How to actually apply it. |
 | `inputs` | `JsonAny` | yes | The arguments as received, echoed so an operator can confirm the inputs before opting in, with every secret-shaped field redacted (the key is kept, the value replaced — see [`ExecutionPlan::generic`]). Free-form by nature — it is whatever this verb's Args are — which is what `JsonAny` is for. |
 | `planId` | `string or null` | no | Pass to `activities.patch` to run exactly this plan. Absent when the plan was not recorded, e.g. on a nested call. |

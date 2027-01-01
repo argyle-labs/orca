@@ -51,7 +51,8 @@ impl ReconcileProblem {
             Self::Stale => format!(
                 "{} has not been observed since {}; a sync from it refreshes the roster",
                 s.label,
-                s.last_seen_at.unwrap_or_default()
+                s.last_seen_at
+                    .map_or_else(|| "an unknown time".to_owned(), |at| at.to_rfc3339())
             ),
             Self::UpdateAvailable => format!(
                 "{} runs {} and {} is out",

@@ -7,6 +7,7 @@ use contract::resource::{
 };
 use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
+use utils::time::Timestamp;
 
 use super::invite::{self, FederationHandshake, ISSUED};
 use super::link::{Link, LinkState};
@@ -120,7 +121,8 @@ pub struct InviteArgs {
 pub struct InviteToken {
     pub nonce: String,
     pub token: String,
-    pub expires_at: i64,
+    #[orca(optional, description = "Absent on a revoked invite.")]
+    pub expires_at: Option<Timestamp>,
     pub revoked: bool,
 }
 
@@ -129,7 +131,7 @@ pub struct GrantView {
     pub grantor: String,
     pub grantee: String,
     pub scopes: Vec<GrantScope>,
-    pub issued_at: i64,
+    pub issued_at: Timestamp,
 }
 
 fn view(link: &Link) -> MeshView {
@@ -410,7 +412,7 @@ impl SubResource for Invite {
                 value: InviteToken {
                     token: invite::seal(&issued, &super::signing_key()?)?,
                     nonce: issued.nonce,
-                    expires_at: issued.expires_at,
+                    expires_at: Some(Timestamp::at_unix_seconds(issued.expires_at)),
                     revoked: false,
                 },
             })
@@ -440,7 +442,7 @@ fn revoke_invite(
         value: InviteToken {
             nonce,
             token: String::new(),
-            expires_at: 0,
+            expires_at: None,
             revoked,
         },
     })
@@ -463,7 +465,7 @@ impl SubList for GrantView {
                                 grantor: g.body.grantor.clone(),
                                 grantee: g.body.grantee.clone(),
                                 scopes: g.body.scopes.clone(),
-                                issued_at: g.body.issued_at,
+                                issued_at: Timestamp::at_unix_seconds(g.body.issued_at),
                             })
                             .collect::<Vec<_>>()
                     })

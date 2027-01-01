@@ -236,7 +236,9 @@ impl PowerProvider for LinuxPower {
             block_inhibited: manager.block_inhibited().await?,
             delay_inhibited: manager.delay_inhibited().await?,
             idle_hint: manager.idle_hint().await?,
-            idle_since_hint_usec: manager.idle_since_hint().await?,
+            idle_since_hint: Some(manager.idle_since_hint().await?)
+                .filter(|usec| *usec > 0)
+                .and_then(utils::time::Timestamp::from_unix_micros),
             idle_action: manager.idle_action().await?,
             idle_action_usec: manager.idle_action_usec().await?,
         })

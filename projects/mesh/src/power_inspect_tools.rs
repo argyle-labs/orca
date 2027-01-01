@@ -62,8 +62,8 @@ pub struct LogindState {
     pub block_inhibited: String,
     pub delay_inhibited: String,
     pub idle_hint: bool,
-    #[orca(description = "Microseconds since the Unix epoch; 0 when never idle.")]
-    pub idle_since_hint_usec: u64,
+    #[orca(optional, description = "Absent when never idle.")]
+    pub idle_since_hint: Option<utils::time::Timestamp>,
     pub idle_action: String,
     pub idle_action_usec: u64,
 }
