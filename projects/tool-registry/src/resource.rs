@@ -651,7 +651,65 @@ fn cli_run<T: ResourceTool>(
 where
     T::Args: clap::FromArgMatches,
 {
-    crate::cli::run_op_with::<T>(m, ctx, dispatcher, cli_render::<T>, parse_with_stdin::<T>)
+    let follow_up = match T::METHOD {
+        Method::Create => <T::Of as Resource>::CREATE_FOLLOW_UP,
+        _ => None,
+    };
+    match follow_up {
+        Some(follow_up) if ctx.peer().is_none() && !m.get_flag(contract::plan::DRY_RUN_FIELD) => {
+            run_with_follow_up::<T>(m, ctx, dispatcher, follow_up)
+        }
+        _ => {
+            crate::cli::run_op_with::<T>(m, ctx, dispatcher, cli_render::<T>, parse_with_stdin::<T>)
+        }
+    }
+}
+
+fn run_with_follow_up<T: ResourceTool>(
+    m: &ArgMatches,
+    ctx: Arc<ToolCtx>,
+    dispatcher: &'static ToolDispatcher,
+    follow_up: contract::resource::FollowUp,
+) -> CliRunFuture
+where
+    T::Args: clap::FromArgMatches,
+{
+    let m = m.clone();
+    Box::pin(async move {
+        let format = crate::cli::output_format(&m);
+        let args = serde_json::to_value(parse_with_stdin::<T>(&m)?)?;
+        let first = (dispatcher.post_local_daemon)(T::NAME, args.clone().into(), &ctx)
+            .await?
+            .0;
+        let Some(prompt) = first.pointer(follow_up.prompt).filter(|p| !p.is_null()) else {
+            crate::cli::print(&first, format)?;
+            return Ok(());
+        };
+        crate::cli::print(prompt, format)?;
+        let next = follow_up_args(args, &first, follow_up.carry)?;
+        let second = (dispatcher.post_local_daemon)(T::NAME, next.into(), &ctx)
+            .await?
+            .0;
+        crate::cli::print(&second, format)?;
+        Ok(())
+    })
+}
+
+fn follow_up_args(
+    mut args: JsonRpcValue,
+    first: &JsonRpcValue,
+    carry: &[contract::resource::Carry],
+) -> Result<JsonRpcValue> {
+    let obj = args
+        .as_object_mut()
+        .ok_or_else(|| anyhow::anyhow!("follow-up arguments must be an object"))?;
+    for c in carry {
+        let value = first.pointer(c.from).ok_or_else(|| {
+            anyhow::anyhow!("the first result has no `{}` to continue with", c.from)
+        })?;
+        obj.insert(c.into.to_owned(), value.clone());
+    }
+    Ok(args)
 }
 
 #[must_use]
