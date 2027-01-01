@@ -576,6 +576,8 @@ fn tool_flags(t: &dyn ErasedTool) -> Vec<plugin_abi::ToolFlag> {
         (t.tool_callable(), ToolFlag::ToolCallable),
         (t.remote_admin(), ToolFlag::RemoteAdmin),
         (t.sensitive(), ToolFlag::Sensitive),
+        (t.requires_step_up(), ToolFlag::StepUp),
+        (t.requires_second_factor(), ToolFlag::SecondFactor),
     ]
     .into_iter()
     .filter_map(|(on, flag)| on.then_some(flag))

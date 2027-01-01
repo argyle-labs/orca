@@ -4,8 +4,6 @@ use utils::sync::RwLockExt;
 
 static ROLES: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
 static MUTATIONS: OnceLock<HashSet<&'static str>> = OnceLock::new();
-static SECOND_FACTOR: OnceLock<HashSet<&'static str>> = OnceLock::new();
-static STEP_UP: OnceLock<HashSet<&'static str>> = OnceLock::new();
 static PLUGIN_TOOLS: RwLock<Option<HashMap<String, PluginToolPolicy>>> = RwLock::new(None);
 
 pub use plugin_abi::{ToolFlag, ToolRole};
@@ -19,10 +17,12 @@ enum PolicyFlag {
     ToolCallable,
     RemoteAdmin,
     Sensitive,
+    StepUp,
+    SecondFactor,
 }
 
 impl PolicyFlag {
-    const fn bit(self) -> u8 {
+    const fn bit(self) -> u16 {
         match self {
             Self::CorePlanned => 1,
             Self::DryRunAware => 1 << 1,
@@ -31,6 +31,8 @@ impl PolicyFlag {
             Self::ToolCallable => 1 << 4,
             Self::RemoteAdmin => 1 << 5,
             Self::Sensitive => 1 << 6,
+            Self::StepUp => 1 << 7,
+            Self::SecondFactor => 1 << 8,
         }
     }
 }
@@ -38,7 +40,7 @@ impl PolicyFlag {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PluginToolPolicy {
     pub role: &'static str,
-    flags: u8,
+    flags: u16,
 }
 
 impl PluginToolPolicy {
@@ -60,6 +62,8 @@ impl PluginToolPolicy {
             .tool_callable(has(ToolFlag::ToolCallable))
             .remote_admin(has(ToolFlag::RemoteAdmin))
             .sensitive(has(ToolFlag::Sensitive))
+            .step_up(has(ToolFlag::StepUp))
+            .second_factor(has(ToolFlag::SecondFactor))
             .dry_run_aware(has(ToolFlag::DryRunAware))
     }
 
@@ -107,6 +111,16 @@ impl PluginToolPolicy {
     }
 
     #[must_use]
+    pub const fn step_up(self, step_up: bool) -> Self {
+        self.with(PolicyFlag::StepUp, step_up)
+    }
+
+    #[must_use]
+    pub const fn second_factor(self, second_factor: bool) -> Self {
+        self.with(PolicyFlag::SecondFactor, second_factor)
+    }
+
+    #[must_use]
     pub fn dry_run_aware(mut self, dry_run_aware: bool) -> Self {
         if dry_run_aware && matches!(self.role, "any" | "read") {
             self.role = ToolRole::Admin.as_str();
@@ -147,6 +161,16 @@ impl PluginToolPolicy {
     #[must_use]
     pub const fn is_sensitive(self) -> bool {
         self.has(PolicyFlag::Sensitive)
+    }
+
+    #[must_use]
+    pub const fn is_step_up(self) -> bool {
+        self.has(PolicyFlag::StepUp)
+    }
+
+    #[must_use]
+    pub const fn is_second_factor(self) -> bool {
+        self.has(PolicyFlag::SecondFactor)
     }
 
     #[must_use]
@@ -228,22 +252,16 @@ pub fn is_data_mutation(tool: &str) -> bool {
         || plugin_policy(tool).is_some_and(PluginToolPolicy::is_data_mutation)
 }
 
-pub fn install_second_factor(names: impl IntoIterator<Item = &'static str>) {
-    let set: HashSet<&'static str> = names.into_iter().collect();
-    SECOND_FACTOR.set(set).ok();
-}
-
+#[must_use]
 pub fn requires_fresh_second_factor(tool: &str) -> bool {
-    SECOND_FACTOR.get().is_some_and(|s| s.contains(tool))
+    crate::registry::requires_second_factor(tool)
+        || plugin_policy(tool).is_some_and(PluginToolPolicy::is_second_factor)
 }
 
-pub fn install_step_up(names: impl IntoIterator<Item = &'static str>) {
-    let set: HashSet<&'static str> = names.into_iter().collect();
-    STEP_UP.set(set).ok();
-}
-
+#[must_use]
 pub fn requires_fresh_step_up(tool: &str) -> bool {
-    STEP_UP.get().is_some_and(|s| s.contains(tool))
+    crate::registry::requires_step_up(tool)
+        || plugin_policy(tool).is_some_and(PluginToolPolicy::is_step_up)
 }
 
 #[must_use]

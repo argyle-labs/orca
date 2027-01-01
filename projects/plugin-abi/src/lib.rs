@@ -57,6 +57,8 @@ pub enum ToolFlag {
     ToolCallable,
     RemoteAdmin,
     Sensitive,
+    StepUp,
+    SecondFactor,
 }
 
 #[orca_macros::object(no_schema, default, verbatim)]

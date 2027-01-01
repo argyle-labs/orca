@@ -1181,6 +1181,25 @@ async fn the_sign_count_merges_as_max() {
     .await;
 }
 
+#[tokio::test]
+async fn a_peer_sign_count_grows_no_faster_than_the_time_since_the_stored_change() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let mut row = sealed(passkey("cred", &user), 0);
+        row.sign_count = 5;
+        row.updated_at = at(100_000);
+        replicate(std::slice::from_ref(&row));
+        row.sign_count = 5 + 20_000;
+        row.updated_at = at(50_000);
+        replicate(std::slice::from_ref(&row));
+        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5);
+        row.sign_count = 5 + 5_000;
+        replicate(std::slice::from_ref(&row));
+        assert_eq!(store::get("cred").unwrap().unwrap().sign_count, 5_005);
+    })
+    .await;
+}
+
 async fn in_fresh_db<T, F: Future<Output = T>>(test: impl FnOnce() -> F) -> T {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("orca.db");
@@ -1282,6 +1301,23 @@ async fn only_the_registering_member_may_flag_a_passkey_and_a_peer_cannot_clear_
             })
             .unwrap();
         assert!(store::mark_suspect("theirs").is_err());
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_first_passkey_needs_only_step_up_and_a_later_one_a_second_factor() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let ctx =
+            contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
+        assert!(super::second_factor_once_enrolled(&user, &ctx).is_ok());
+        store::insert(passkey("cred", &user)).unwrap();
+        super::set_enrolled(&user).unwrap();
+        assert!(super::second_factor_once_enrolled(&user, &ctx).is_err());
+        let mut verified = ctx;
+        verified.set_second_factor(true);
+        assert!(super::second_factor_once_enrolled(&user, &verified).is_ok());
     })
     .await;
 }

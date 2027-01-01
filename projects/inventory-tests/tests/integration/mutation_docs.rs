@@ -62,7 +62,6 @@ fn every_verb_carrying_a_secret_is_sensitive() {
 #[test]
 fn verb_metadata_matches_what_core_enforces() {
     dispatch::tool_roles::install(dispatch::role_table());
-    dispatch::tool_roles::install_second_factor(dispatch::second_factor_names());
     let local_only = dispatch::local_only_names();
     let mut drift = Vec::new();
     for entry in inventory::iter::<ToolRegistration>

@@ -1,4 +1,3 @@
-users.bootstrap
 users.bootstrap.create
 users.bulk_patch
 users.create

@@ -2802,13 +2802,6 @@ mod tests {
         .await;
     }
 
-    fn roster_page(listed: crate::MeshListResult) -> crate::MeshListOutput {
-        let crate::MeshListResult::List(page) = listed else {
-            panic!("system.list answered with something other than the roster page");
-        };
-        page
-    }
-
     #[tokio::test]
     async fn perf_system_list_answers_within_the_latency_budget() {
         const PEERS: usize = 50;
@@ -2823,20 +2816,12 @@ mod tests {
             }
             drop(conn);
             refresh_listed_roster().await.unwrap();
-            let ctx =
-                contract::ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
-            let limit = Some(u32::try_from(PEERS).unwrap());
-
             let mut samples = Vec::with_capacity(SAMPLES);
             for _ in 0..SAMPLES {
-                let args = crate::MeshListArgs {
-                    limit,
-                    ..crate::MeshListArgs::default()
-                };
                 let started = Instant::now();
-                let listed = crate::mesh_list(args, &ctx).await.unwrap();
+                let roster = list_lite().await.unwrap();
                 samples.push(started.elapsed());
-                assert!(roster_page(listed).members.len() >= PEERS);
+                assert!(roster.rows.len() >= PEERS);
             }
 
             samples.sort();

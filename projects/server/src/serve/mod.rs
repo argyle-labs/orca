@@ -33,12 +33,13 @@ pub const RESTART_EXIT_CODE: i32 = 75;
 
 fn issue_bootstrap_token() {
     match auth::bootstrap::issue_at_startup() {
-        Ok(Some(token)) => {
+        Ok(Some(path)) => {
             let line = format!(
-                "no user exists yet; sign up the first user with bootstrap token {token}\n"
+                "no user exists yet; sign up the first user with the bootstrap token in {}\n",
+                path.display()
             );
             std::io::Write::write_all(&mut std::io::stderr(), line.as_bytes()).ok();
-            tracing::warn!("bootstrap token issued for the first user sign-up");
+            tracing::warn!(path = %path.display(), "bootstrap token written for the first user sign-up");
         }
         Ok(None) => {}
         Err(e) => tracing::warn!("bootstrap token issue failed: {e:#}"),

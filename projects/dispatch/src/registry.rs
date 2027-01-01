@@ -697,32 +697,20 @@ pub(crate) fn remote_admin(name: &str) -> bool {
     find(name).is_some_and(ErasedTool::remote_admin)
 }
 
+pub(crate) fn requires_second_factor(name: &str) -> bool {
+    find(name).is_some_and(ErasedTool::requires_second_factor)
+}
+
+pub(crate) fn requires_step_up(name: &str) -> bool {
+    find(name).is_some_and(ErasedTool::requires_step_up)
+}
+
 #[must_use]
 pub fn data_mutation_names() -> Vec<&'static str> {
     cache()
         .ordered
         .iter()
         .filter(|t| t.data_mutation())
-        .map(|t| t.name())
-        .collect()
-}
-
-#[must_use]
-pub fn second_factor_names() -> Vec<&'static str> {
-    cache()
-        .ordered
-        .iter()
-        .filter(|t| t.requires_second_factor())
-        .map(|t| t.name())
-        .collect()
-}
-
-#[must_use]
-pub fn step_up_names() -> Vec<&'static str> {
-    cache()
-        .ordered
-        .iter()
-        .filter(|t| t.requires_step_up())
         .map(|t| t.name())
         .collect()
 }
@@ -2563,9 +2551,11 @@ mod tests {
         install_fake_policies();
         crate::tool_roles::install_plugin_tools([(
             REPAIR_PLUGIN_TOOL.to_owned(),
-            crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin),
+            crate::tool_roles::PluginToolPolicy::from_flags(
+                crate::tool_roles::ToolRole::Admin,
+                &[crate::tool_roles::ToolFlag::SecondFactor],
+            ),
         )]);
-        crate::tool_roles::install_second_factor([REPAIR_PLUGIN_TOOL]);
         assert!(crate::tool_roles::requires_fresh_second_factor(
             REPAIR_PLUGIN_TOOL
         ));
@@ -2594,9 +2584,11 @@ mod tests {
         install_fake_policies();
         crate::tool_roles::install_plugin_tools([(
             STEP_UP_PLUGIN_TOOL.to_owned(),
-            crate::tool_roles::PluginToolPolicy::from_manifest(crate::tool_roles::ToolRole::Admin),
+            crate::tool_roles::PluginToolPolicy::from_flags(
+                crate::tool_roles::ToolRole::Admin,
+                &[crate::tool_roles::ToolFlag::StepUp],
+            ),
         )]);
-        crate::tool_roles::install_step_up([STEP_UP_PLUGIN_TOOL]);
         let mut ctx = make_ctx().with_auth(identity("host_admin"));
         assert!(authorize_fallback(STEP_UP_PLUGIN_TOOL, &ctx).is_err());
         ctx.set_step_up(true);

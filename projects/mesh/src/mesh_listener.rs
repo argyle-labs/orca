@@ -739,12 +739,7 @@ mod tests {
             ));
 
             let mut client = TcpStream::connect(addr).await.expect("connect");
-            let accepted = async {
-                while tracker.is_empty() {
-                    tokio::task::yield_now().await;
-                }
-            };
-            tokio::time::timeout(Duration::from_secs(10), accepted)
+            tokio::time::timeout(Duration::from_secs(10), tracked(&tracker))
                 .await
                 .expect("the listener never tracked the connection");
 
@@ -790,6 +785,12 @@ mod tests {
         let server = server.await.expect("join");
         assert!(server.is_err(), "the mesh port must refuse a certless peer");
         drop(client);
+    }
+
+    async fn tracked(tracker: &TaskTracker) {
+        while tracker.is_empty() {
+            tokio::task::yield_now().await;
+        }
     }
 
     fn install_provider() {

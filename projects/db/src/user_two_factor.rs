@@ -8,6 +8,8 @@ use utils::json::ReplicaJson;
 
 const TOTP_STEPS: &str = "user_totp_steps";
 const TOTP_STEP_COLUMNS: &[&str] = &["user_id", "last_step_at"];
+const TOTP_STEP_MILLIS: i64 = 30_000;
+const MAX_PEER_STEPS_AHEAD: i64 = 3;
 
 pub fn get(conn: &Connection, user_id: &str) -> Result<UserTwoFactor> {
     let row = conn
@@ -70,6 +72,18 @@ fn export(conn: &Connection) -> Result<ReplicaJson> {
 }
 
 fn merge(conn: &Connection, rows: ReplicaJson) -> Result<usize> {
+    merge_at(conn, rows, utils::time::now_millis_since_epoch())
+}
+
+fn merge_at(conn: &Connection, mut rows: ReplicaJson, now_ms: i64) -> Result<usize> {
+    let latest_plausible = now_ms.saturating_add(MAX_PEER_STEPS_AHEAD * TOTP_STEP_MILLIS);
+    if let Some(rows) = rows.as_array_mut() {
+        rows.retain(|row| {
+            row.get("last_step_at")
+                .and_then(ReplicaJson::as_i64)
+                .is_some_and(|step_at| step_at <= latest_plausible)
+        });
+    }
     ::replicate::replicate_table::merge_table(
         conn,
         ::replicate::replicate_table::TableShape {
@@ -133,6 +147,20 @@ mod tests {
         assert!(!claim_totp_step(&conn, &uid, 3_000_000).unwrap());
         assert!(!claim_totp_step(&conn, &uid, 2_970_000).unwrap());
         assert!(claim_totp_step(&conn, &uid, 3_030_000).unwrap());
+    }
+
+    #[test]
+    fn a_peer_step_more_than_three_steps_ahead_of_the_clock_is_refused() {
+        let conn = test_conn().unwrap();
+        let (near, far) = (utils::id::new(), utils::id::new());
+        let now = 3_000_000;
+        let rows = serde_json::json!([
+            {"user_id": near, "last_step_at": now + 3 * TOTP_STEP_MILLIS},
+            {"user_id": far, "last_step_at": now + 4 * TOTP_STEP_MILLIS},
+        ]);
+        merge_at(&conn, rows, now).unwrap();
+        assert!(!claim_totp_step(&conn, &near, now + 3 * TOTP_STEP_MILLIS).unwrap());
+        assert!(claim_totp_step(&conn, &far, now).unwrap());
     }
 
     #[test]

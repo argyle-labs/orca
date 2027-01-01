@@ -130,7 +130,7 @@ impl std::fmt::Debug for UserInvite {
     ),
     sublist(passkeys = crate::passkeys::UserPasskeyList),
     step_up(tokens, credentials, second_factor, recovery_codes, passkeys),
-    second_factor(tokens, credentials, passkeys),
+    second_factor(tokens, credentials),
 )]
 pub struct OrcaUser {
     pub id: Id,
@@ -203,30 +203,39 @@ pub struct SignupKey {
     args,
     no_debug,
     no_default,
-    description = "The first user, signed up with the one-time bootstrap token."
+    description = "A sign-up: the first user with the one-time bootstrap token, an invite redemption, or an open public sign-up."
 )]
 pub struct BootstrapDraft {
     #[arg(long)]
-    #[orca(description = "The token the daemon prints while no user exists.")]
+    #[orca(
+        optional,
+        description = "The token from `<state>/bootstrap-token`; required while no user exists."
+    )]
     #[schemars(extend("x-orca-secret" = true))]
-    pub token: String,
+    pub token: Option<String>,
     #[arg(long)]
     pub username: String,
     #[arg(long)]
+    #[orca(optional, description = "Required unless redeeming an invite.")]
     #[schemars(extend("x-orca-secret" = true))]
-    pub password: String,
+    pub password: Option<String>,
     #[arg(long)]
     #[orca(optional)]
     pub email: Option<String>,
+    #[arg(long)]
+    #[orca(optional)]
+    #[schemars(extend("x-orca-secret" = true))]
+    pub invite: Option<String>,
 }
 
 impl std::fmt::Debug for BootstrapDraft {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BootstrapDraft")
-            .field("token", &"<redacted>")
+            .field("token", &self.token.as_ref().map(|_| "<redacted>"))
             .field("username", &self.username)
-            .field("password", &"<redacted>")
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
             .field("email", &self.email)
+            .field("invite", &self.invite.as_ref().map(|_| "<redacted>"))
             .finish()
     }
 }
@@ -738,8 +747,7 @@ fn public_signup_enabled(conn: &Connection) -> bool {
         .unwrap_or(false)
 }
 
-const BOOTSTRAP_REFUSED: &str =
-    "the first user signs up through `users.bootstrap` with the token the daemon printed at start";
+const BOOTSTRAP_REFUSED: &str = "the first user signs up with the bootstrap token the daemon wrote to `<state>/bootstrap-token`";
 
 fn open_signup(conn: &Connection) -> anyhow::Result<()> {
     if identities::users::count(conn)? == 0 {
@@ -798,13 +806,24 @@ fn insecure_signup(ctx: &ToolCtx) -> bool {
         .is_some_and(|t| crate::signin::insecure_transport(t.peer, t.tls))
 }
 
-async fn signup(id: &Id, draft: UserDraft, ctx: &ToolCtx) -> anyhow::Result<Mutation<OrcaUser>> {
+async fn signup(
+    id: &Id,
+    body: BootstrapDraft,
+    ctx: &ToolCtx,
+) -> anyhow::Result<Mutation<OrcaUser>> {
+    let draft = UserDraft {
+        state: Some(UserState::Active),
+        username: Some(body.username),
+        password: body.password,
+        email: body.email,
+        ..member_draft()
+    };
     let username = signup_username(&draft)?;
-    if let Some(invite) = draft.invite.as_deref() {
-        if draft.password.is_some() {
+    if let Some(invite) = body.invite.as_deref() {
+        if draft.password.is_some() || body.token.is_some() {
             return Err(OrcaError::invalid_field(
                 "password",
-                "invite sign-up takes no password",
+                "invite sign-up takes no password or token",
             ));
         }
         return redeem_invite(&username, invite, ctx).await;
@@ -818,90 +837,67 @@ async fn signup(id: &Id, draft: UserDraft, ctx: &ToolCtx) -> anyhow::Result<Muta
     }
     if ctx.dry_run() {
         db::pool::Db::process().read(|conn| {
-            open_signup(conn)?;
+            if body.token.is_none() {
+                open_signup(conn)?;
+            }
             if identities::users::find_auth_by_username(conn, &username)?.is_some() {
                 return Err(OrcaError::conflict("username already taken").into());
             }
             Ok(())
         })?;
+        let role = if body.token.is_some() {
+            RoleName::SuperAdmin
+        } else {
+            RoleName::Member
+        };
         return Ok(plan(
             OrcaUser::TOOLS.create.name,
             &username,
-            format!(
-                "`{username}` would sign up as `{}`",
-                RoleName::Member.as_str()
-            ),
+            format!("`{username}` would sign up as `{}`", role.as_str()),
             vec![PlannedChange::new("users", "create")],
         ));
     }
-    let value = sign_up_as(
-        id.as_str(),
-        &UserDraft {
-            state: Some(UserState::Active),
-            username: Some(username),
-            ..draft
-        },
-        |conn| open_signup(conn).map(|()| RoleName::Member),
-    )?;
-    db::pool::Db::process().write(|conn| {
-        crate::signin::start_web_session(conn, ctx, session_user(&value), insecure_signup(ctx))
-    })?;
+    let draft = UserDraft {
+        username: Some(username),
+        ..draft
+    };
+    let value = match body.token {
+        Some(token) => {
+            let (id, path) = (id.clone(), db::db_path_override_snapshot());
+            utils::task::blocking(
+                || "users bootstrap".to_owned(),
+                move || {
+                    let claim = || bootstrap(&id, &token, &draft);
+                    path.map_or_else(claim, |path| db::with_thread_db_path(&path, claim))
+                },
+            )
+            .await??
+        }
+        None => sign_up_as(id.as_str(), &draft, |conn| {
+            open_signup(conn).map(|()| RoleName::Member)
+        })?,
+    };
+    db::pool::Db::process().write(|conn| start_session_unless_signed_in(conn, ctx, &value))?;
     tracing::info!(target: "audit", user_id = %value.id.as_str(), role = %value.role.as_str(), "user signed up");
     Ok(Mutation::Applied { value })
 }
 
-pub fn bootstrap(token: &str, draft: &UserDraft) -> anyhow::Result<OrcaUser> {
+pub fn bootstrap(id: &Id, token: &str, draft: &UserDraft) -> anyhow::Result<OrcaUser> {
     let now_ms = utils::time::now_millis_since_epoch();
-    let value = sign_up_as(&utils::id::new(), draft, |conn| {
+    let value = sign_up_as(id.as_str(), draft, |conn| {
         if identities::users::count(conn)? > 0 || !crate::bootstrap::claim(conn, token, now_ms)? {
             return Err(OrcaError::forbidden(BOOTSTRAP_REFUSED).into());
         }
         Ok(RoleName::SuperAdmin)
     })?;
+    crate::bootstrap::forget_token_file();
     tracing::info!(target: "audit", user_id = %value.id.as_str(), "first user bootstrapped");
     Ok(value)
 }
 
-#[orca::tool(
-    domain = "users",
-    verb = "bootstrap",
-    role = "any",
-    description = "Sign up the first user, a `super-admin`, with the one-time bootstrap token."
-)]
-async fn users_bootstrap(args: BootstrapDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaUser> {
-    let username = signup_username(&UserDraft {
-        username: Some(args.username.clone()),
-        ..empty_draft()
-    })?;
-    if args.password.len() < 8 {
-        return Err(OrcaError::invalid_field(
-            "password",
-            "password must be at least 8 characters",
-        ));
-    }
-    let draft = UserDraft {
-        state: Some(UserState::Active),
-        username: Some(username),
-        password: Some(args.password),
-        email: args.email,
-        ..empty_draft()
-    };
-    let path = db::db_path_override_snapshot();
-    let value = utils::task::blocking(
-        || "users bootstrap".to_owned(),
-        move || match path {
-            Some(path) => db::with_thread_db_path(&path, || bootstrap(&args.token, &draft)),
-            None => bootstrap(&args.token, &draft),
-        },
-    )
-    .await??;
-    db::pool::Db::process().write(|conn| start_session_unless_signed_in(conn, ctx, &value))?;
-    Ok(value)
-}
-
-const fn empty_draft() -> UserDraft {
+const fn member_draft() -> UserDraft {
     UserDraft {
-        role: RoleName::SuperAdmin,
+        role: RoleName::Member,
         state: None,
         username: None,
         password: None,
@@ -1162,13 +1158,13 @@ pub struct UserBootstrap;
 
 impl SubResource for UserBootstrap {
     type Of = OrcaUser;
-    type Body = UserDraft;
+    type Body = BootstrapDraft;
     type Output = OrcaUser;
     const REQUIRED_ROLE: &'static str = "any";
 
     fn post(
         key: UserKey,
-        draft: UserDraft,
+        draft: BootstrapDraft,
         ctx: &ToolCtx,
     ) -> BoxFuture<'_, anyhow::Result<Mutation<OrcaUser>>> {
         Box::pin(async move { signup(&key.id, draft, ctx).await })
@@ -1575,11 +1571,24 @@ mod tests {
 
     fn first(token: &str, username: &str) -> BootstrapDraft {
         BootstrapDraft {
-            token: token.into(),
+            token: Some(token.into()),
             username: username.into(),
-            password: "correct horse battery".into(),
+            password: Some("correct horse battery".into()),
             email: None,
+            invite: None,
         }
+    }
+
+    async fn claim_first(body: BootstrapDraft, ctx: &ToolCtx) -> anyhow::Result<OrcaUser> {
+        UserBootstrap::post(
+            UserKey {
+                id: utils::id::new().parse()?,
+            },
+            body,
+            ctx,
+        )
+        .await
+        .map(|m| applied(Ok(m)))
     }
 
     fn issued_token() -> String {
@@ -1599,18 +1608,58 @@ mod tests {
     async fn a_first_signup_without_the_bootstrap_token_is_refused_even_from_loopback() {
         with_db(|| async {
             issued_token();
-            let signup = UserDraft {
-                state: None,
-                ..draft(RoleName::Member, UserState::Active, "root")
+            let signup = BootstrapDraft {
+                token: None,
+                ..first("", "root")
             };
-            let err = refused(OrcaUser::create(signup, &loopback_ctx()).await);
-            assert!(err.contains("users.bootstrap"), "{err}");
-            let err = users_bootstrap(first("orca_boot_wrong", "root"), &loopback_ctx())
+            let err = claim_first(signup, &loopback_ctx())
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("users.bootstrap"), "{err}");
+            assert!(err.contains("bootstrap token"), "{err}");
+            let err = claim_first(first("orca_boot_wrong", "root"), &loopback_ctx())
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains("bootstrap token"), "{err}");
             assert_eq!(user_count(), 0);
+        })
+        .await;
+    }
+
+    fn session_count() -> i64 {
+        db::pool::Db::process()
+            .read(|c| Ok(c.query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))?))
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_signed_in_caller_who_bootstraps_keeps_their_own_session() {
+        with_db(|| async {
+            let token = issued_token();
+            let mut signed_in = loopback_ctx();
+            signed_in.set_verified_caller(Some(CallerIdentity {
+                user_id: "u_existing".into(),
+                username: "someone".into(),
+                role: "member".into(),
+                can_mutate: false,
+            }));
+            claim_first(first(&token, "root"), &signed_in)
+                .await
+                .unwrap();
+            assert_eq!(session_count(), 0);
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn an_anonymous_bootstrap_starts_the_new_user_a_session() {
+        with_db(|| async {
+            let token = issued_token();
+            claim_first(first(&token, "root"), &loopback_ctx())
+                .await
+                .unwrap();
+            assert_eq!(session_count(), 1);
         })
         .await;
     }
@@ -1619,7 +1668,7 @@ mod tests {
     async fn a_used_bootstrap_token_is_refused() {
         with_db(|| async {
             let token = issued_token();
-            let root = users_bootstrap(first(&token, "root"), &loopback_ctx())
+            let root = claim_first(first(&token, "root"), &loopback_ctx())
                 .await
                 .unwrap();
             assert_eq!(root.role, RoleName::SuperAdmin);
@@ -1633,11 +1682,11 @@ mod tests {
                     Ok(())
                 })
                 .unwrap();
-            let err = users_bootstrap(first(&token, "again"), &loopback_ctx())
+            let err = claim_first(first(&token, "again"), &loopback_ctx())
                 .await
                 .unwrap_err()
                 .to_string();
-            assert!(err.contains("users.bootstrap"), "{err}");
+            assert!(err.contains("bootstrap token"), "{err}");
             assert_eq!(user_count(), 0);
         })
         .await;
@@ -1660,7 +1709,7 @@ mod tests {
                         .unwrap();
                     barrier.wait();
                     runtime.block_on(db::with_db_path(path, async move {
-                        users_bootstrap(first(&token, &format!("root{i}")), &loopback_ctx())
+                        claim_first(first(&token, &format!("root{i}")), &loopback_ctx())
                             .await
                             .is_ok()
                     }))

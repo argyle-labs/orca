@@ -243,21 +243,16 @@ Record one of the bootstrap of users by `id`.
 | `id` | path | `string` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
-#### Request (`PostArgs_for_UserKey_and_UserDraft`)
+#### Request (`PostArgs_for_UserKey_and_BootstrapDraft`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `deviceAccess` | `DeviceAccess or null` | no | Device access an invitee is meant to get. |
-| `email` | `string or null` | no | The user's email; on an invite, an email or E.164 phone number to deliver the link to. |
-| `expiresIn` | `string or null` | no | An invite's lifetime as `<n>h` or `<n>d`, at most 30d; 7d when omitted. |
+| `email` | `string or null` | no |  |
 | `id` | `string (uuid)` | yes |  |
-| `invite` | `string or null` | no | Sign up with this invite token instead of a password; needs no caller. |
-| `maxUses` | `integer or null` | no | How many accounts an invite can create, 1 to 100; 1 when omitted. |
-| `note` | `string or null` | no | An invite's private note for admins. |
-| `password` | `string or null` | no | Required for an `active` user. Write-only: it is never returned. |
-| `role` | `RoleName` | yes | One of: `any`, `read`, `read-only`, `member`, `user`, `admin`, `super-admin`. |
-| `state` | `UserState or null` | no | `invited` when omitted, or `active`. One of: `invited`, `active`, `disabled`, `unknown`. |
-| `username` | `string or null` | no | Required for an `active` user. |
+| `invite` | `string or null` | no |  |
+| `password` | `string or null` | no | Required unless redeeming an invite. |
+| `token` | `string or null` | no | The token from `<state>/bootstrap-token`; required while no user exists. |
+| `username` | `string` | yes |  |
 
 #### Response 200 (`Mutation_for_OrcaUser`)
 
@@ -351,7 +346,7 @@ Record one of the passkeys of users by `id`.
 
 | Method | Path | Operation | Needs |
 |---|---|---|---|
-| `POST` | `/v1/users/{id}/passkeys` | `users_passkeys_create` | step-up and second factor |
+| `POST` | `/v1/users/{id}/passkeys` | `users_passkeys_create` | step-up |
 
 #### Parameters
 

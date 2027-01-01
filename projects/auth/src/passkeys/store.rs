@@ -8,7 +8,8 @@ use std::sync::OnceLock;
 const PASSKEYS: &str = "user_passkeys";
 const CEREMONY_TTL_MS: i64 = 5 * 60 * 1000;
 const MAX_OPEN_CEREMONIES: usize = 1024;
-const MAX_PEER_SIGN_COUNT_STEP: i64 = 1_000_000;
+const MAX_FIRST_SEEN_SIGN_COUNT: i64 = 1_000_000;
+const MAX_SIGNS_PER_SECOND: i64 = 100;
 
 #[orca::object(
     no_schema,
@@ -58,14 +59,25 @@ fn sign_count_is_plausible(conn: &Connection, row: &StoredPasskey) -> bool {
         return false;
     }
     conn.query_row(
-        "SELECT sign_count FROM user_passkeys WHERE id = ?1",
+        "SELECT sign_count, updated_at FROM user_passkeys WHERE id = ?1",
         params![row.id],
-        |r| r.get::<_, i64>(0),
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?)),
     )
     .optional()
     .is_ok_and(|local| {
-        row.sign_count <= local.unwrap_or(0).saturating_add(MAX_PEER_SIGN_COUNT_STEP)
+        let ceiling = local.map_or(MAX_FIRST_SEEN_SIGN_COUNT, |(count, updated_at)| {
+            count.saturating_add(signs_possible_since(&updated_at))
+        });
+        row.sign_count <= ceiling
     })
+}
+
+fn signs_possible_since(updated_at: &str) -> i64 {
+    let elapsed_secs =
+        utils::time::Timestamp::parse_stored(updated_at).map_or(0, |at| at.elapsed_seconds());
+    elapsed_secs
+        .saturating_add(1)
+        .saturating_mul(MAX_SIGNS_PER_SECOND)
 }
 
 #[orca::object(no_schema, copy, eq, rename_all = "snake_case")]

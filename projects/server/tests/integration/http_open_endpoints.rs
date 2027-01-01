@@ -43,39 +43,39 @@ async fn mcp_catalog_has_version_and_tools() -> anyhow::Result<()> {
 async fn signup_refuses_the_first_user_until_bootstrap_claims_it() -> anyhow::Result<()> {
     let env = with_isolated_env()?;
     let router = env.router()?;
-    let token = auth::bootstrap::issue_at_startup()?.expect("no user exists yet");
+    let token_file = db::with_thread_db_path(&env.db_path, auth::bootstrap::issue_at_startup)?
+        .expect("no user exists yet");
+    let token = std::fs::read_to_string(&token_file)?;
     let (status, body) = oneshot_json(router.clone(), "GET", "/v1/signup", None, None).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["reason"], "bootstrap", "{body}");
-    let (status, body) = oneshot_json(
-        router.clone(),
-        "POST",
-        "/v1/users/01936f5e-0000-7000-8000-000000000001/bootstrap",
-        None,
-        Some(serde_json::json!({
-            "role": "super-admin",
-            "username": "root",
-            "password": "correct horse battery",
-        })),
-    )
-    .await?;
+    let bootstrap = |token: Option<&str>| {
+        oneshot_json(
+            router.clone(),
+            "POST",
+            "/v1/users/01936f5e-0000-7000-8000-000000000001/bootstrap",
+            None,
+            Some(serde_json::json!({
+                "token": token,
+                "username": "root",
+                "password": "correct horse battery",
+            })),
+        )
+    };
+    let (status, body) = bootstrap(None).await?;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
-    let root = auth::users::bootstrap(
-        &token,
-        &auth::users::UserDraft {
-            role: contract::roles::RoleName::SuperAdmin,
-            state: Some(auth::users::UserState::Active),
-            username: Some("root".into()),
-            password: Some("correct horse battery".into()),
-            email: None,
-            note: None,
-            expires_in: None,
-            max_uses: None,
-            device_access: None,
-            invite: None,
-        },
-    )?;
-    assert_eq!(root.role, contract::roles::RoleName::SuperAdmin);
+    let (status, body) = bootstrap(Some("orca_boot_wrong")).await?;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = bootstrap(Some(&token)).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["role"], "super-admin", "{body}");
+    assert!(
+        !token_file.exists(),
+        "a claimed token leaves no file behind"
+    );
+    let (status, body) = oneshot_json(router.clone(), "GET", "/v1/signup", None, None).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["reason"], "closed", "{body}");
     let (status, _) = oneshot_json(router, "GET", "/v1/users", None, None).await?;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     drop(env);
@@ -348,7 +348,7 @@ async fn invite_sign_ups_share_one_invite_throttle() -> anyhow::Result<()> {
         "POST",
         "/v1/users/01936f5e-0000-7000-8000-000000000001/bootstrap",
         None,
-        Some(serde_json::json!({ "role": "user", "username": "pat", "invite": "tok-bogus" })),
+        Some(serde_json::json!({ "username": "pat", "invite": "tok-bogus" })),
     )
     .await?;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
