@@ -1035,6 +1035,21 @@ mod tests {
         Ok((conn, ConsistentTables::default().with(&CREDENTIALS)))
     }
 
+    const POLICIES: [ConsistentTable; 3] = [
+        ConsistentTable {
+            verify: Some(kept),
+            ..CREDENTIALS
+        },
+        ConsistentTable {
+            delete: DeletePolicy::AppendOnly,
+            ..CREDENTIALS
+        },
+        ConsistentTable {
+            delete: DeletePolicy::SealedTombstone,
+            ..CREDENTIALS
+        },
+    ];
+
     fn kept(_: &Connection, _: Option<&[Value]>, row: Option<&[Value]>) -> bool {
         row.is_some()
     }
@@ -1044,20 +1059,6 @@ mod tests {
         let (conn, _) = credentials()?;
         conn.execute_batch(TOMBSTONES)?;
         let cred = credential("ann", "laptop");
-        const POLICIES: [ConsistentTable; 3] = [
-            ConsistentTable {
-                verify: Some(kept),
-                ..CREDENTIALS
-            },
-            ConsistentTable {
-                delete: DeletePolicy::AppendOnly,
-                ..CREDENTIALS
-            },
-            ConsistentTable {
-                delete: DeletePolicy::SealedTombstone,
-                ..CREDENTIALS
-            },
-        ];
         let policies: &'static [ConsistentTable; 3] = &POLICIES;
         for table in policies {
             let delete = table.delete;
