@@ -95,7 +95,11 @@ impl ObjectAttr {
                 Meta::NameValue(nv) if nv.path.is_ident("table") => {
                     out.body = ObjectKind::Row(crate::lit_str(&nv.value)?);
                 }
-                Meta::List(l) if l.path.is_ident("index") || l.path.is_ident("trigger") => {
+                Meta::List(l)
+                    if l.path.is_ident("index")
+                        || l.path.is_ident("trigger")
+                        || l.path.is_ident("conflict") =>
+                {
                     out.table_extras.push(l.clone());
                 }
                 Meta::List(l) if l.path.is_ident("table") => {
@@ -122,7 +126,7 @@ impl ObjectAttr {
         {
             return Err(syn::Error::new_spanned(
                 first,
-                "`index` and `trigger` belong to a `table = \"...\"` row",
+                "`index`, `trigger` and `conflict` belong to a `table = \"...\"` row",
             ));
         }
         Ok(out)

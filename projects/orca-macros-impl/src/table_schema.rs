@@ -300,20 +300,46 @@ impl TableParts {
     }
 }
 
-fn extras_schema(
-    db: &TokenStream2,
-    extras: &[MetaList],
-) -> syn::Result<(Vec<TokenStream2>, Vec<TokenStream2>)> {
-    let mut indexes = Vec::new();
-    let mut triggers = Vec::new();
-    for extra in extras {
-        if extra.path.is_ident("index") {
-            indexes.push(index_schema(db, extra)?);
-        } else {
-            triggers.push(trigger_schema(db, extra)?);
+fn conflict_columns(list: &MetaList) -> syn::Result<Vec<String>> {
+    let mut columns = Vec::new();
+    for meta in list.parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)? {
+        match &meta {
+            Meta::NameValue(nv) if nv.path.is_ident("columns") => {
+                columns = string_list(&nv.value)?.iter().map(LitStr::value).collect();
+            }
+            Meta::Path(_) | Meta::List(_) | Meta::NameValue(_) => {
+                return Err(syn::Error::new_spanned(
+                    &meta,
+                    "a conflict takes only: columns = [\"...\"]",
+                ));
+            }
         }
     }
-    Ok((indexes, triggers))
+    if columns.is_empty() {
+        return Err(syn::Error::new_spanned(list, "a conflict needs `columns`"));
+    }
+    Ok(columns)
+}
+
+#[derive(Default)]
+struct Extras {
+    indexes: Vec<TokenStream2>,
+    triggers: Vec<TokenStream2>,
+    conflict: Vec<String>,
+}
+
+fn extras_schema(db: &TokenStream2, extras: &[MetaList]) -> syn::Result<Extras> {
+    let mut out = Extras::default();
+    for extra in extras {
+        if extra.path.is_ident("index") {
+            out.indexes.push(index_schema(db, extra)?);
+        } else if extra.path.is_ident("conflict") {
+            out.conflict = conflict_columns(extra)?;
+        } else {
+            out.triggers.push(trigger_schema(db, extra)?);
+        }
+    }
+    Ok(out)
 }
 
 fn changeable(
@@ -393,8 +419,12 @@ pub(crate) fn expand(
     extras: &[MetaList],
     mut input: DeriveInput,
 ) -> syn::Result<TokenStream2> {
-    let db = crate::crate_path("db");
-    let (indexes, triggers) = extras_schema(&db, extras)?;
+    let db = crate::table_db_path();
+    let Extras {
+        indexes,
+        triggers,
+        conflict,
+    } = extras_schema(&db, extras)?;
     let mut parts = TableParts::default();
     let mut fields = 0;
     for field in named_fields_mut(&mut input) {
@@ -408,6 +438,12 @@ pub(crate) fn expand(
         ));
     }
     kept_by_the_lock(table, &parts)?;
+    if let Some(unknown) = conflict.iter().find(|c| !parts.columns.contains(c)) {
+        return Err(syn::Error::new_spanned(
+            table,
+            format!("conflict column `{unknown}` is not a column of the table"),
+        ));
+    }
     let TableParts {
         changes,
         renamed_from: _,
@@ -429,6 +465,7 @@ pub(crate) fn expand(
         &TableRowParts {
             table: table.value(),
             key: key_field.to_string(),
+            conflict,
             key_field,
             columns,
             reads,

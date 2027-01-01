@@ -314,6 +314,25 @@ pub fn crate_path(dependency: &str) -> TokenStream2 {
 }
 
 #[must_use]
+pub fn table_db_path() -> TokenStream2 {
+    let declared = calling_crate().is_some_and(|caller| {
+        caller
+            .manifest
+            .get("dependencies")
+            .and_then(toml::Value::as_table)
+            .is_some_and(|deps| {
+                deps.iter()
+                    .any(|(key, spec)| key == "db" && depends_on(key, spec, "orca-db"))
+            })
+    });
+    if declared {
+        quote!(::db)
+    } else {
+        crate_path("db")
+    }
+}
+
+#[must_use]
 pub fn enum_str_home() -> Option<syn::Path> {
     let caller = calling_crate()?;
     let package = caller

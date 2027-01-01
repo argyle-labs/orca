@@ -24,6 +24,10 @@ pub enum Severity {
     Critical,
 }
 
+impl db::schema::Column for Severity {
+    const KIND: db::schema::ColumnKind = db::schema::ColumnKind::Text;
+}
+
 #[orca::object(
     args,
     copy,
@@ -36,6 +40,10 @@ pub enum Severity {
 pub enum Audience {
     User,
     System,
+}
+
+impl db::schema::Column for Audience {
+    const KIND: db::schema::ColumnKind = db::schema::ColumnKind::Text;
 }
 
 #[orca::object(
@@ -54,6 +62,10 @@ pub enum State {
     Dismissed,
     #[orca(description = "\"Ignore permanently\" — a later re-raise is a no-op.")]
     Suppressed,
+}
+
+impl db::schema::Column for State {
+    const KIND: db::schema::ColumnKind = db::schema::ColumnKind::Text;
 }
 
 #[orca::object(
@@ -85,8 +97,6 @@ db::json_column!(Fix);
     filter(name = AlertFilter, description = "Which alerts a list returns."),
     sort(name = AlertSortKey, description = "What an alert list is ordered by."),
 )]
-#[derive(orca::SqlRow)]
-#[sql(table = "dismissable_notifications", key = "key", resource)]
 pub struct Notification {
     pub id: Id,
     #[orca(
@@ -129,6 +139,53 @@ pub struct Notification {
     pub created_at: Timestamp,
     #[orca(sort(default))]
     pub updated_at: Timestamp,
+}
+
+#[orca::object(
+    table = "dismissable_notifications",
+    index(name = "dismissable_notifications_id", columns = ["id"], unique)
+)]
+#[derive(Debug, Clone)]
+pub struct NotificationRow {
+    #[orca(optional)]
+    pub id: Id,
+    #[orca(key)]
+    pub key: String,
+    pub source: String,
+    pub source_ref: Option<String>,
+    pub severity: Severity,
+    #[orca(default = false)]
+    pub actionable: bool,
+    pub fix: Option<Fix>,
+    pub title: String,
+    pub body: Option<String>,
+    pub audience: Audience,
+    #[orca(default = "active")]
+    pub state: State,
+    pub user_id: Option<Id>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
+}
+
+impl From<NotificationRow> for Notification {
+    fn from(row: NotificationRow) -> Self {
+        Self {
+            id: row.id,
+            key: row.key,
+            source: row.source,
+            source_ref: row.source_ref,
+            severity: row.severity,
+            actionable: row.actionable,
+            fix: row.fix,
+            title: row.title,
+            body: row.body,
+            audience: row.audience,
+            state: row.state,
+            user_id: row.user_id,
+            created_at: row.created_at,
+            updated_at: row.updated_at,
+        }
+    }
 }
 
 #[orca::object(args, no_default, description = "Address an alert by id.")]
@@ -183,7 +240,37 @@ pub struct AlertChanges {
     pub state: Option<State>,
 }
 
-type AlertRows = Table<Notification>;
+type AlertRows = Table<NotificationRow>;
+
+impl contract::resource::ResourceStore<Self> for Notification {
+    fn all(
+        _ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, Result<contract::resource::Listed<Self>>> {
+        Box::pin(async {
+            let rows = AlertRows::all()?;
+            Ok((rows.into_iter().map(Self::from).collect(), Vec::new()))
+        })
+    }
+
+    fn page<Q: contract::resource::Resource<Item = Self>>(
+        query: contract::resource::Query<Q>,
+        ctx: &contract::ToolCtx,
+    ) -> utils::BoxFuture<'_, Result<contract::paging::Page<Self>>> {
+        Box::pin(async move {
+            let Some(listing) = db::table::Listing::of::<Q>(&query) else {
+                let (items, _) = Self::all(ctx).await?;
+                return contract::paging::paged::<Q>(items, &query);
+            };
+            let page = AlertRows::page(&listing)?;
+            let items = page.items.into_iter().map(Self::from).collect();
+            Ok(contract::paging::Page::keyset(
+                items,
+                page.next_cursor,
+                page.total,
+            ))
+        })
+    }
+}
 
 #[must_use]
 pub fn derive_audience(severity: Severity, actionable: bool) -> Audience {
@@ -200,7 +287,7 @@ pub fn raise(input: &RaiseInput) -> Result<Notification> {
         return Ok(found.clone());
     }
     let now = utils::time::now();
-    let row = Notification {
+    let row = NotificationRow {
         id: existing.as_ref().map_or_else(Id::mint, |n| n.id.clone()),
         key: input.key.clone(),
         source: input.source.clone(),
@@ -222,13 +309,13 @@ pub fn raise(input: &RaiseInput) -> Result<Notification> {
 
 pub fn set_state(key: &str, state: State) -> Result<Option<Notification>> {
     db::table::in_transaction(|tx| {
-        let Some(mut alert) = tx.get::<Notification, _>(&key)? else {
+        let Some(mut alert) = tx.get::<NotificationRow, _>(&key)? else {
             return Ok(None);
         };
         alert.state = state;
         alert.updated_at = utils::time::now();
         tx.upsert(&alert)?;
-        Ok(Some(alert))
+        Ok(Some(alert.into()))
     })
 }
 
@@ -240,21 +327,29 @@ pub fn suppress(key: &str) -> Result<Option<Notification>> {
     set_state(key, State::Suppressed)
 }
 
+pub fn by_id(id: &Id) -> Result<Option<Notification>> {
+    Ok(AlertRows::matching(&[("id", db::table::value(id)?)])?
+        .into_iter()
+        .next()
+        .map(Notification::from))
+}
+
 pub fn get(key: &str) -> Result<Option<Notification>> {
-    AlertRows::get(&key)
+    Ok(AlertRows::get(&key)?.map(Notification::from))
 }
 
 pub fn list(filter: &AlertFilter) -> Result<Vec<Notification>> {
     use contract::resource::Filterable;
     Ok(AlertRows::all()?
         .into_iter()
+        .map(Notification::from)
         .filter(|n| filter.matches(n))
         .collect())
 }
 
 pub const AUDIT_SOURCE: &str = "diagnostics:";
 
-pub const AUDITS_TABLE: &str = <Notification as db::table::TableRow>::TABLE;
+pub const AUDITS_TABLE: &str = <NotificationRow as db::table::TableRow>::TABLE;
 
 #[derive(Debug, Default)]
 pub struct OpenAudits(Vec<Notification>);
@@ -264,13 +359,17 @@ impl OpenAudits {
         let active = db::table::value(&State::Active)?;
         let mut open = Vec::new();
         for provider in providers {
-            open.extend(AlertRows::matching(&[
-                (
-                    "source",
-                    SqlValue::Text(format!("{AUDIT_SOURCE}{provider}")),
-                ),
-                ("state", active.clone()),
-            ])?);
+            open.extend(
+                AlertRows::matching(&[
+                    (
+                        "source",
+                        SqlValue::Text(format!("{AUDIT_SOURCE}{provider}")),
+                    ),
+                    ("state", active.clone()),
+                ])?
+                .into_iter()
+                .map(Notification::from),
+            );
         }
         Ok(Self(open))
     }
@@ -365,6 +464,11 @@ mod tests {
             let b = audits.health(ok, |_, id| id == "share-b");
             assert!(b.findings.is_empty());
         });
+    }
+
+    #[test]
+    fn schema_lock_matches_the_declared_tables() {
+        db::schema::check_drift(include_str!("../../../schema.lock")).unwrap();
     }
 
     #[test]

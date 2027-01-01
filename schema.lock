@@ -1,3 +1,84 @@
+[table.dismissable_notifications]
+triggers = []
+
+[[table.dismissable_notifications.columns]]
+name = "id"
+type = "text"
+nullable = true
+
+[[table.dismissable_notifications.columns]]
+name = "key"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.dismissable_notifications.columns]]
+name = "source"
+type = "text"
+nullable = false
+
+[[table.dismissable_notifications.columns]]
+name = "source_ref"
+type = "text"
+nullable = true
+
+[[table.dismissable_notifications.columns]]
+name = "severity"
+type = "text"
+nullable = false
+
+[[table.dismissable_notifications.columns]]
+name = "actionable"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.dismissable_notifications.columns]]
+name = "fix"
+type = "text"
+nullable = true
+
+[[table.dismissable_notifications.columns]]
+name = "title"
+type = "text"
+nullable = false
+
+[[table.dismissable_notifications.columns]]
+name = "body"
+type = "text"
+nullable = true
+
+[[table.dismissable_notifications.columns]]
+name = "audience"
+type = "text"
+nullable = false
+
+[[table.dismissable_notifications.columns]]
+name = "state"
+type = "text"
+nullable = false
+default = "'active'"
+
+[[table.dismissable_notifications.columns]]
+name = "user_id"
+type = "text"
+nullable = true
+
+[[table.dismissable_notifications.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+
+[[table.dismissable_notifications.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+
+[[table.dismissable_notifications.indexes]]
+name = "dismissable_notifications_id"
+columns = ["id"]
+unique = true
+
 [table.model_secrets]
 indexes = []
 triggers = []

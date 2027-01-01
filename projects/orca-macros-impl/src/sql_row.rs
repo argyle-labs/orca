@@ -120,6 +120,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     let row = TableRowParts {
         table: name.value(),
         key: key.value(),
+        conflict: Vec::new(),
         key_field,
         columns,
         reads,
@@ -135,6 +136,7 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 pub(crate) struct TableRowParts {
     pub table: String,
     pub key: String,
+    pub conflict: Vec<String>,
     pub key_field: syn::Ident,
     pub columns: Vec<String>,
     pub reads: Vec<TokenStream2>,
@@ -149,6 +151,7 @@ pub(crate) fn table_row(
     let TableRowParts {
         table,
         key,
+        conflict,
         key_field,
         columns,
         reads,
@@ -161,6 +164,7 @@ pub(crate) fn table_row(
             const KEY: &'static str = #key;
             const COLUMNS: &'static [&'static str] = &[#(#columns),*];
             const WRITTEN: &'static [&'static str] = &[#(#written_names),*];
+            const CONFLICT: &'static [&'static str] = &[#(#conflict),*];
 
             fn key(&self) -> #db::table::sqlite::Result<#db::table::SqlValue> {
                 #db::table::value(&self.#key_field)

@@ -14,14 +14,11 @@ use utils::id::Id;
 pub struct Alerts;
 
 fn by_id(id: &Id) -> Result<Notification> {
-    db::table::Table::<Notification>::matching(&[("id", db::table::value(id)?)])?
-        .into_iter()
-        .next()
-        .ok_or_else(|| {
-            OrcaError::not_found(format!("no alert has the id `{id}`"))
-                .with_code(contract::ErrorCode::AlertsNotFound)
-                .into()
-        })
+    notifications::dismissable::by_id(id)?.ok_or_else(|| {
+        OrcaError::not_found(format!("no alert has the id `{id}`"))
+            .with_code(contract::ErrorCode::AlertsNotFound)
+            .into()
+    })
 }
 async fn fan_out(n: &Notification) {
     if n.audience != Audience::User || n.state != State::Active {
