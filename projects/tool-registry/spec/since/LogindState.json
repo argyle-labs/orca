@@ -1,0 +1,9 @@
+{
+  "LogindState.blockInhibited": "0.2.28",
+  "LogindState.delayInhibited": "0.2.28",
+  "LogindState.idleAction": "0.2.28",
+  "LogindState.idleActionUsec": "0.2.28",
+  "LogindState.idleHint": "0.2.28",
+  "LogindState.idleSinceHint": "0.2.28",
+  "LogindState.inhibitors": "0.2.28"
+}

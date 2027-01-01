@@ -1,0 +1,9 @@
+{
+  "ManualStep.command": "v1",
+  "ManualStep.detail": "v1",
+  "ManualStep.file": "v1",
+  "ManualStep.host": "v1",
+  "ManualStep.runAs": "v1",
+  "ManualStep.title": "v1",
+  "ManualStep.verify": "v1"
+}

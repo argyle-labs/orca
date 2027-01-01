@@ -1,0 +1,8 @@
+meshes.bulk_patch
+meshes.create
+meshes.delete
+meshes.get
+meshes.grants.list
+meshes.invite.create
+meshes.list
+meshes.patch

@@ -1,0 +1,12 @@
+{
+  "PatchArgs_for_TitleKey_and_TitleChanges.blocklist": "0.2.27",
+  "PatchArgs_for_TitleKey_and_TitleChanges.collections": "0.2.27",
+  "PatchArgs_for_TitleKey_and_TitleChanges.id": "0.2.27",
+  "PatchArgs_for_TitleKey_and_TitleChanges.import": "0.2.27",
+  "PatchArgs_for_TitleKey_and_TitleChanges.metadata": "0.2.27",
+  "PatchArgs_for_TitleKey_and_TitleChanges.prefer": "0.2.27",
+  "PatchArgs_for_TitleKey_and_TitleChanges.reject": "0.2.27",
+  "PatchArgs_for_TitleKey_and_TitleChanges.rescan": "0.2.27",
+  "PatchArgs_for_TitleKey_and_TitleChanges.search": "0.2.27",
+  "PatchArgs_for_TitleKey_and_TitleChanges.wanted": "0.2.27"
+}

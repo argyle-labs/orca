@@ -1674,7 +1674,7 @@ mod tests {
             let server = tokio::spawn(async move {
                 let (tcp, _) = listener.accept().await.unwrap();
                 let _tls = acceptor.accept(tcp).await;
-                tokio::time::sleep(Duration::from_secs(5)).await;
+                std::future::pending::<()>().await;
             });
             let targets = vec!["127.0.0.1".to_owned()];
             let err =

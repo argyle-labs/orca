@@ -1,0 +1,3 @@
+certs.create
+certs.get
+certs.list

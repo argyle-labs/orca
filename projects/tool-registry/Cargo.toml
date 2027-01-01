@@ -30,6 +30,10 @@ tracing = { workspace = true }
 utils = { workspace = true }
 scrub = { workspace = true }
 
+[build-dependencies]
+environment = { workspace = true }
+serde_json = { workspace = true }
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt"] }
 

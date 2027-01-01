@@ -739,7 +739,14 @@ mod tests {
             ));
 
             let mut client = TcpStream::connect(addr).await.expect("connect");
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            let accepted = async {
+                while tracker.is_empty() {
+                    tokio::task::yield_now().await;
+                }
+            };
+            tokio::time::timeout(Duration::from_secs(10), accepted)
+                .await
+                .expect("the listener never tracked the connection");
 
             shutdown.cancel();
             tokio::time::timeout(Duration::from_secs(2), serve_handle)
@@ -748,9 +755,9 @@ mod tests {
                 .expect("serve task joins");
 
             tracker.close();
-            let early = tokio::time::timeout(Duration::from_millis(200), tracker.wait()).await;
-            assert!(
-                early.is_err(),
+            assert_eq!(
+                tracker.len(),
+                1,
                 "tracker.wait() must block while the roster member's handshake is in flight"
             );
 

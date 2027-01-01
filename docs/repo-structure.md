@@ -113,7 +113,7 @@ never gets `sudo`. See [`install-runbook.md`](install-runbook.md).
 | `dev.sh` | Dev-mode launcher |
 | `setup.sh` | Repo bootstrap (`make init` / `make doctor`) |
 | `check-fast.sh` | Quick lint/format gate |
-| `test-changed.sh` | Run tests only for changed crates (`make test-changed`) |
+| `test-changed.sh` | nextest on the crates `prepush-scope.sh` selects (`make test-changed`) |
 | `linux-coverage.sh` | Linux llvm-cov coverage run |
 | `scaffold-plugin.sh` | Generate a new out-of-process plugin skeleton |
 | `unraid-install-plg.sh` | Build + install orca on an Unraid host via the plugin manager (`make unraid-install`) |

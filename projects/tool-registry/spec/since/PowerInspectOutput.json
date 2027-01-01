@@ -1,0 +1,10 @@
+{
+  "PowerInspectOutput.acpiWakeup": "0.2.28",
+  "PowerInspectOutput.deviceWakeup": "0.2.28",
+  "PowerInspectOutput.errors": "0.2.28",
+  "PowerInspectOutput.logind": "0.2.28",
+  "PowerInspectOutput.memSleep": "0.2.28",
+  "PowerInspectOutput.nics": "0.2.28",
+  "PowerInspectOutput.sleepEvents": "0.2.28",
+  "PowerInspectOutput.sleepStates": "0.2.28"
+}

@@ -5,12 +5,27 @@ set -euo pipefail
 
 base="$1"
 sha="$2"
-actions_dir="${ORCA_ACTIONS_DIR:-$(dirname "$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --path-format=absolute --git-common-dir)")/../.github}"
-manifest_inputs="$actions_dir/.github/actions/crate-hashes/manifest-inputs.sh"
-embeds_script="$actions_dir/.github/actions/crate-hashes/embeds.sh"
+here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+sibling_actions="$(dirname "$(git -C "$here" rev-parse --path-format=absolute --git-common-dir)")/../.github/.github/actions"
+if [ -n "${ORCA_ACTIONS_DIR:-}" ]; then
+  actions="$ORCA_ACTIONS_DIR/.github/actions"
+elif [ -d "$sibling_actions/crate-hashes" ]; then
+  actions="$sibling_actions"
+else
+  cache="${XDG_CACHE_HOME:-$HOME/.cache}/orca/argyle-labs-github"
+  origin="$(git -C "$here" remote get-url origin)"
+  if [ -d "$cache/.git" ]; then
+    git -C "$cache" pull -q --ff-only || echo "prepush-scope: could not refresh $cache; using it as is" >&2
+  else
+    git clone -q --depth 1 "${origin%/*}/.github.git" "$cache"
+  fi
+  actions="$cache/.github/actions"
+fi
+manifest_inputs="$actions/crate-hashes/manifest-inputs.sh"
+embeds_script="$actions/crate-hashes/embeds.sh"
 for script in "$manifest_inputs" "$embeds_script"; do
   [ -f "$script" ] || {
-    echo "prepush-scope: $script not found; check out a current argyle-labs/.github beside orca or set ORCA_ACTIONS_DIR" >&2
+    echo "prepush-scope: $script not found" >&2
     exit 1
   }
 done

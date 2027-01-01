@@ -1,0 +1,14 @@
+users.bootstrap
+users.bootstrap.create
+users.bulk_patch
+users.create
+users.credentials.create
+users.delete
+users.get
+users.list
+users.passkeys.create
+users.passkeys.list
+users.patch
+users.recovery_codes.create
+users.second_factor.create
+users.tokens.create

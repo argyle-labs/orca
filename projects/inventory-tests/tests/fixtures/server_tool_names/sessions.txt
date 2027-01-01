@@ -1,0 +1,8 @@
+sessions.bulk_patch
+sessions.create
+sessions.delete
+sessions.get
+sessions.password.create
+sessions.patch
+sessions.second_factor.create
+sessions.step_up.create

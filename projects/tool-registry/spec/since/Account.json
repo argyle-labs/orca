@@ -1,0 +1,16 @@
+{
+  "Account.createdAt": "0.2.28",
+  "Account.enabled": "0.2.28",
+  "Account.id": "0.2.28",
+  "Account.kind": "0.2.28",
+  "Account.managed": "0.2.28",
+  "Account.name": "0.2.28",
+  "Account.ownerUserId": "0.2.28",
+  "Account.provider": "0.2.28",
+  "Account.roles": "0.2.28",
+  "Account.secretRef": "0.2.28",
+  "Account.state": "0.2.28",
+  "Account.tags": "0.2.28",
+  "Account.unitId": "0.2.28",
+  "Account.updatedAt": "0.2.28"
+}

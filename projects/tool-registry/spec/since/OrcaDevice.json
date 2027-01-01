@@ -1,0 +1,14 @@
+{
+  "OrcaDevice.area": "0.2.27",
+  "OrcaDevice.claimedBy": "0.2.27",
+  "OrcaDevice.id": "0.2.27",
+  "OrcaDevice.identities": "0.2.27",
+  "OrcaDevice.ip": "0.2.27",
+  "OrcaDevice.kind": "0.2.27",
+  "OrcaDevice.mac": "0.2.27",
+  "OrcaDevice.manufacturer": "0.2.27",
+  "OrcaDevice.model": "0.2.27",
+  "OrcaDevice.name": "0.2.27",
+  "OrcaDevice.provenance": "0.2.27",
+  "OrcaDevice.sources": "0.2.27"
+}

@@ -1,0 +1,6 @@
+automations.bulk_patch
+automations.create
+automations.delete
+automations.get
+automations.list
+automations.patch

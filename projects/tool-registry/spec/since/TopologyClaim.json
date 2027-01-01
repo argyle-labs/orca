@@ -1,0 +1,18 @@
+{
+  "TopologyClaim.endpoints": "0.2.28",
+  "TopologyClaim.id": "0.2.28",
+  "TopologyClaim.image": "0.2.28",
+  "TopologyClaim.kind": "0.2.28",
+  "TopologyClaim.labels": "0.2.28",
+  "TopologyClaim.macs": "0.2.28",
+  "TopologyClaim.name": "0.2.28",
+  "TopologyClaim.provider": "0.2.28",
+  "TopologyClaim.provider_instance": "0.2.28",
+  "TopologyClaim.routes": "0.2.28",
+  "TopologyClaim.runs_on": "0.2.28",
+  "TopologyClaim.service_identity": "0.2.28",
+  "TopologyClaim.service_role": "0.2.28",
+  "TopologyClaim.stack_uuid": "0.2.28",
+  "TopologyClaim.state": "0.2.28",
+  "TopologyClaim.uuid": "0.2.28"
+}

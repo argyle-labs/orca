@@ -1,0 +1,13 @@
+{
+  "ConfigRepoUpsertArgs.allowUnsigned": "v1",
+  "ConfigRepoUpsertArgs.allowedSigners": "v1",
+  "ConfigRepoUpsertArgs.branch": "v1",
+  "ConfigRepoUpsertArgs.checkout": "v1",
+  "ConfigRepoUpsertArgs.credential": "v1",
+  "ConfigRepoUpsertArgs.credentialUsername": "v1",
+  "ConfigRepoUpsertArgs.knownHosts": "v1",
+  "ConfigRepoUpsertArgs.pollIntervalSecs": "v1",
+  "ConfigRepoUpsertArgs.revocationFile": "v1",
+  "ConfigRepoUpsertArgs.url": "v1",
+  "ConfigRepoUpsertArgs.webhookSecret": "v1"
+}

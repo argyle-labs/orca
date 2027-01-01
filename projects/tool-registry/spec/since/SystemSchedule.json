@@ -1,0 +1,10 @@
+{
+  "SystemSchedule.cron": "0.2.28",
+  "SystemSchedule.job": "0.2.28",
+  "SystemSchedule.lastRunError": "0.2.28",
+  "SystemSchedule.lastRunOk": "0.2.28",
+  "SystemSchedule.lastRunStarted": "0.2.28",
+  "SystemSchedule.name": "0.2.28",
+  "SystemSchedule.nextRun": "0.2.28",
+  "SystemSchedule.ownerless": "0.2.28"
+}

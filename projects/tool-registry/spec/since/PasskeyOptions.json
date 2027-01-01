@@ -1,0 +1,13 @@
+{
+  "PasskeyOptions.allowCredentials": "0.2.28",
+  "PasskeyOptions.attestation": "0.2.28",
+  "PasskeyOptions.authenticatorSelection": "0.2.28",
+  "PasskeyOptions.challenge": "0.2.28",
+  "PasskeyOptions.excludeCredentials": "0.2.28",
+  "PasskeyOptions.pubKeyCredParams": "0.2.28",
+  "PasskeyOptions.rp": "0.2.28",
+  "PasskeyOptions.rpId": "0.2.28",
+  "PasskeyOptions.timeout": "0.2.28",
+  "PasskeyOptions.user": "0.2.28",
+  "PasskeyOptions.userVerification": "0.2.28"
+}

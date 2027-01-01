@@ -1,0 +1,9 @@
+{
+  "ArmReport.enabled": "0.2.28",
+  "ArmReport.iface": "0.2.28",
+  "ArmReport.liveError": "0.2.28",
+  "ArmReport.mac": "0.2.28",
+  "ArmReport.persistError": "0.2.28",
+  "ArmReport.persistedBy": "0.2.28",
+  "ArmReport.readError": "0.2.28"
+}

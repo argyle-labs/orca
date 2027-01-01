@@ -58,7 +58,7 @@ enum CatalogSlot {
     Cold,
     Filling(Vec<CatalogEntry>),
     Filled {
-        expires: std::time::Instant,
+        expires: tokio::time::Instant,
         entries: Vec<CatalogEntry>,
     },
 }
@@ -69,6 +69,7 @@ pub struct PluginCatalog {
     filled: Arc<tokio::sync::watch::Sender<()>>,
     first_fill: Arc<tokio::sync::Mutex<()>>,
     source: DiscoverySource,
+    fill_budget: std::time::Duration,
 }
 
 enum CatalogState {
@@ -84,8 +85,8 @@ enum FillNeed {
     Discovered,
 }
 
-fn is_fresh(expires: std::time::Instant) -> bool {
-    std::time::Instant::now() < expires
+fn is_fresh(expires: tokio::time::Instant) -> bool {
+    tokio::time::Instant::now() < expires
 }
 
 impl Default for PluginCatalog {
@@ -101,6 +102,7 @@ impl PluginCatalog {
             filled: Arc::new(tokio::sync::watch::Sender::new(())),
             first_fill: Arc::default(),
             source,
+            fill_budget: CATALOG_FIRST_FILL_BUDGET,
         }
     }
 
@@ -109,7 +111,7 @@ impl PluginCatalog {
     pub fn seeded(entries: Vec<CatalogEntry>) -> Self {
         let catalog = Self::default();
         *catalog.slot() = CatalogSlot::Filled {
-            expires: std::time::Instant::now() + CATALOG_TTL,
+            expires: tokio::time::Instant::now() + CATALOG_TTL,
             entries,
         };
         catalog
@@ -218,7 +220,7 @@ async fn discover_into(
         ttl
     };
     *catalog.slot() = CatalogSlot::Filled {
-        expires: std::time::Instant::now() + ttl,
+        expires: tokio::time::Instant::now() + ttl,
         entries: resolved.clone(),
     };
     catalog.filled.send_replace(());
@@ -231,7 +233,7 @@ async fn catalog_resolved(ctx: &ToolCtx) -> Vec<CatalogEntry> {
         CatalogState::Fresh(cached) => cached,
         CatalogState::Stale(previous) => discover_into(&catalog, previous, &ctx.config).await,
         CatalogState::Filling(_) | CatalogState::Cold => tokio::time::timeout(
-            CATALOG_FIRST_FILL_BUDGET,
+            catalog.fill_budget,
             first_catalog_fill(&catalog, &ctx.config, FillNeed::Discovered),
         )
         .await
@@ -251,7 +253,7 @@ async fn catalog_current(ctx: &ToolCtx) -> Vec<CatalogEntry> {
         CatalogState::Filling(_) | CatalogState::Cold => {}
     }
     tokio::time::timeout(
-        CATALOG_FIRST_FILL_BUDGET,
+        catalog.fill_budget,
         first_catalog_fill(&catalog, &ctx.config, FillNeed::AnyKnownCatalog),
     )
     .await
@@ -312,7 +314,7 @@ impl Drop for FillGuard {
         let mut slot = self.catalog.slot();
         if matches!(*slot, CatalogSlot::Filling(_)) {
             *slot = CatalogSlot::Filled {
-                expires: std::time::Instant::now() + CATALOG_ABORTED_RETRY,
+                expires: tokio::time::Instant::now() + CATALOG_ABORTED_RETRY,
                 entries: std::mem::take(&mut self.previous),
             };
             drop(slot);
@@ -2986,7 +2988,7 @@ mod tests {
 
     fn seed_catalog(ctx: &ToolCtx, entries: Vec<CatalogEntry>) {
         *PluginCatalog::for_ctx(ctx).slot() = CatalogSlot::Filled {
-            expires: std::time::Instant::now() + CATALOG_TTL,
+            expires: tokio::time::Instant::now() + CATALOG_TTL,
             entries,
         };
     }
@@ -3486,9 +3488,10 @@ mod tests {
             .await;
         let tmp = tempfile::tempdir().unwrap();
         let mut ctx = guard_ctx(&tmp);
-        ctx.register_service(PluginCatalog::with_discovery_source(test_source(
-            &server.uri(),
-        )));
+        ctx.register_service(PluginCatalog {
+            fill_budget: std::time::Duration::MAX,
+            ..PluginCatalog::with_discovery_source(test_source(&server.uri()))
+        });
         (server, tmp, Arc::new(ctx))
     }
 
@@ -3533,7 +3536,21 @@ mod tests {
         assert_discovered(callers).await;
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    #[tokio::test(start_paused = true)]
+    async fn the_first_fill_budget_cuts_off_a_discovery_that_never_finishes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut ctx = guard_ctx(&tmp);
+        ctx.register_service(PluginCatalog {
+            fill_budget: std::time::Duration::from_millis(50),
+            ..PluginCatalog::with_discovery_source(test_source("http://127.0.0.1:9"))
+        });
+        let catalog = PluginCatalog::for_ctx(&ctx);
+        fill_in_background(&catalog, Vec::new(), std::future::pending());
+        assert!(catalog_current(&ctx).await.is_empty());
+        assert!(catalog_resolved(&ctx).await.is_empty());
+    }
+
+    #[tokio::test]
     async fn a_panicking_discovery_releases_waiters_and_retries() {
         let (_server, _tmp, ctx) = slow_discovery_ctx().await;
         let catalog = PluginCatalog::for_ctx(&ctx);
@@ -3551,7 +3568,9 @@ mod tests {
         assert!(current.await.unwrap().is_empty());
         assert!(resolved.await.unwrap().is_empty());
         assert!(started.elapsed() < CATALOG_FIRST_FILL_BUDGET);
-        tokio::time::sleep(CATALOG_ABORTED_RETRY * 2).await;
+        tokio::time::pause();
+        tokio::time::advance(CATALOG_ABORTED_RETRY * 2).await;
+        tokio::time::resume();
         let retried = catalog_resolved(&ctx).await;
         assert_eq!(retried.len(), 1);
         assert_eq!(retried[0].name, "nut");

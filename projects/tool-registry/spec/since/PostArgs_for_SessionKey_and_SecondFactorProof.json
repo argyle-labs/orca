@@ -1,0 +1,8 @@
+{
+  "PostArgs_for_SessionKey_and_SecondFactorProof.ceremony": "0.2.28",
+  "PostArgs_for_SessionKey_and_SecondFactorProof.code": "0.2.28",
+  "PostArgs_for_SessionKey_and_SecondFactorProof.credential": "0.2.28",
+  "PostArgs_for_SessionKey_and_SecondFactorProof.id": "0.2.28",
+  "PostArgs_for_SessionKey_and_SecondFactorProof.method": "0.2.28",
+  "PostArgs_for_SessionKey_and_SecondFactorProof.phase": "0.2.28"
+}

@@ -1,0 +1,8 @@
+{
+  "RollStatus.ageSecs": "0.2.28",
+  "RollStatus.dryRun": "0.2.28",
+  "RollStatus.failed": "0.2.28",
+  "RollStatus.record": "0.2.28",
+  "RollStatus.skipped": "0.2.28",
+  "RollStatus.updated": "0.2.28"
+}

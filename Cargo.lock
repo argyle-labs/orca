@@ -4817,6 +4817,7 @@ dependencies = [
  "futures",
  "inventory",
  "orca-contract",
+ "orca-env",
  "orca-macros",
  "orca-plugin-abi",
  "orca-scrub",
