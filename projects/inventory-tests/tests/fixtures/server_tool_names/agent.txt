@@ -1,0 +1,2 @@
+agent.detail
+agent.list

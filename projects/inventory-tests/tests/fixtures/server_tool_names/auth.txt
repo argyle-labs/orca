@@ -1,0 +1,13 @@
+auth.invite.create
+auth.invite.delete
+auth.invite.list
+auth.login
+auth.logout
+auth.session.create
+auth.session.delete
+auth.session.detail
+auth.token.create
+auth.token.delete
+auth.token.list
+auth.trusted_proxies.detail
+auth.trusted_proxies.update

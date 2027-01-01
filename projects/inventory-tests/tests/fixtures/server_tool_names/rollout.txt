@@ -1,0 +1,7 @@
+rollout.control
+rollout.detail
+rollout.list
+rollout.overview
+rollout.policy.apply
+rollout.policy.detail
+rollout.policy.retire

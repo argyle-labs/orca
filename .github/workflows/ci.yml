@@ -754,7 +754,7 @@ jobs:
           name: openapi-emitted
           path: |
             /tmp/openapi-emitted.json
-            /tmp/since.json
+            /tmp/since/
           if-no-files-found: ignore
       - name: Record tree pass
         if: >-

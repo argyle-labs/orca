@@ -204,7 +204,9 @@ mod tests {
             tokio::spawn(serve(listener, acceptor, shutdown.clone(), tracker.clone()));
 
         let mut client = tokio::net::TcpStream::connect(addr).await.expect("connect");
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        while tracker.is_empty() {
+            tokio::task::yield_now().await;
+        }
 
         shutdown.cancel();
         tokio::time::timeout(Duration::from_secs(2), serve_handle)
@@ -213,9 +215,9 @@ mod tests {
             .expect("serve task joins");
 
         tracker.close();
-        let early = tokio::time::timeout(Duration::from_millis(200), tracker.wait()).await;
-        assert!(
-            early.is_err(),
+        assert_eq!(
+            tracker.len(),
+            1,
             "tracker.wait() must block while the connection is in-flight"
         );
 

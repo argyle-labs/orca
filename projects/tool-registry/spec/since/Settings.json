@@ -1,0 +1,9 @@
+{
+  "Settings.allowedRefs": "0.2.25",
+  "Settings.autoUpdate": "v1",
+  "Settings.channel": "v1",
+  "Settings.configRepo": "v1",
+  "Settings.releaseSources": "v1",
+  "Settings.secretSources": "0.2.25",
+  "Settings.timezone": "v1"
+}

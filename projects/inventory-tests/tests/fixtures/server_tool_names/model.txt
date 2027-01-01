@@ -1,0 +1,6 @@
+model.backends_check
+model.create
+model.delete
+model.detail
+model.list
+model.update

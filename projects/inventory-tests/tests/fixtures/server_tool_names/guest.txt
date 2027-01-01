@@ -1,0 +1,3 @@
+guest.exec
+guest.read_packages
+guest.write_file

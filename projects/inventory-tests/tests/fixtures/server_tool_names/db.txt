@@ -1,0 +1,2 @@
+db.detail
+db.update

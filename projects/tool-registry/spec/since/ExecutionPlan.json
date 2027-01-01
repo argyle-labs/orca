@@ -1,0 +1,16 @@
+{
+  "ExecutionPlan.changes": "v1",
+  "ExecutionPlan.confirmation": "v1",
+  "ExecutionPlan.detailed": "v1",
+  "ExecutionPlan.dryRun": "v1",
+  "ExecutionPlan.expiresAtMs": "v1",
+  "ExecutionPlan.howToExecute": "v1",
+  "ExecutionPlan.inputs": "v1",
+  "ExecutionPlan.planId": "v1",
+  "ExecutionPlan.reaches": "v1",
+  "ExecutionPlan.refusals": "v1",
+  "ExecutionPlan.replay": "v1",
+  "ExecutionPlan.risk": "v1",
+  "ExecutionPlan.summary": "v1",
+  "ExecutionPlan.tool": "v1"
+}

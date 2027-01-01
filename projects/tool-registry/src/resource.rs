@@ -968,13 +968,16 @@ fn operation(route: &RestRoute, generator: &mut SchemaGenerator) -> OpenApiOpera
 pub const SINCE_EXTENSION: &str = "x-orca-since";
 pub const SENSITIVE_EXTENSION: &str = "x-orca-sensitive";
 const COMPONENTS: &str = "#/components/schemas/";
-const SINCE_BASELINE: &str = include_str!("../spec/since.json");
+include!(concat!(env!("OUT_DIR"), "/since_files.rs"));
 
 pub type SinceBaseline = BTreeMap<String, String>;
 
 #[must_use]
 pub fn recorded_since() -> SinceBaseline {
-    serde_json::from_str(SINCE_BASELINE).unwrap_or_default()
+    SINCE_FILES
+        .iter()
+        .flat_map(|file| serde_json::from_str::<SinceBaseline>(file).unwrap_or_default())
+        .collect()
 }
 
 fn tag_value<'v>(variant: &'v JsonSchemaDoc, tag: &str) -> Option<&'v str> {
@@ -1263,7 +1266,7 @@ mod tests {
             .collect();
         assert!(
             placeholders.is_empty(),
-            "since.json entries stamped 0.0.0: {placeholders:?}"
+            "spec/since entries stamped 0.0.0: {placeholders:?}"
         );
     }
 

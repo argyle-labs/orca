@@ -1,0 +1,6 @@
+network.bulk_patch
+network.create
+network.delete
+network.get
+network.list
+network.patch

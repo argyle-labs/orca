@@ -29,6 +29,18 @@ make dev       # hot-reload dev mode (Rust :12000)
 `make dev` / `make run` inject secrets via the 1Password CLI and need
 `OP_ACCOUNT` in your environment — see the [README](README.md#development).
 
+### Compile cache
+
+All worktrees share one compile cache: `cargo-slot`, the hooks, `make` and the
+repo scripts source `scripts/sccache-env.sh`, which sets
+`RUSTC_WRAPPER=sccache` when sccache is installed, with `SCCACHE_DIR` in
+`~/.cache/sccache` and `SCCACHE_BASEDIRS` set to the worktree root so the same
+crate hits the cache from any worktree. Target dirs stay per worktree: path
+crates with the same name in two worktrees would overwrite each other's
+fingerprints in a shared one.
+
+The pre-commit hook runs no Rust and no advisory check; PR CI runs cargo-deny.
+
 ## Before you open a PR
 
 The pre-push hook is a fast, scoped gate. Its scope is the branch's own diff,
@@ -69,8 +81,11 @@ To run the full suite locally anyway (opt-in):
 make ci-local  # fmt, lint ratchet, full nextest + doctests, coverage floor
 ```
 
-For a fast inner loop scoped to changed crates: `./scripts/check-fast.sh` and
-`make test-changed`.
+`scripts/prepush-scope.sh <base> <sha>` selects the affected crates: those
+owning a changed file plus their reverse deps, from `cargo metadata`. The
+pre-push hook, PR CI lint/build/test and `make test-changed` (nextest on that
+set, via `cargo-slot`) all use it; CI reuses a crate's result while its input
+hash is unchanged. Only toolchain, cargo config or profile changes select all.
 
 ## Acceptance criteria
 

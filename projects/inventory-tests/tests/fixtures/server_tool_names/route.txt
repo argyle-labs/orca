@@ -1,0 +1,6 @@
+route.bulk_patch
+route.create
+route.delete
+route.get
+route.list
+route.patch

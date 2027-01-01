@@ -1,0 +1,5 @@
+container.create
+container.detail
+container.list
+container.publish.audit
+container.update
