@@ -75,6 +75,7 @@ pub struct ConsistentTable {
     pub verify: Option<VerifyFn>,
     pub delete: DeletePolicy,
     pub expires: Option<&'static str>,
+    pub node_only_read: bool,
 }
 
 ::inventory::collect!(ConsistentTable);

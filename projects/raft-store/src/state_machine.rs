@@ -258,6 +258,10 @@ impl StateMachine {
         })
     }
 
+    pub(crate) fn node_only_read(&self, table: &str) -> bool {
+        self.tables.node_only_read(table)
+    }
+
     pub(crate) async fn read(&self, key: &RowKey) -> anyhow::Result<Option<Vec<Cell>>> {
         self.tables.read(&*self.reader.lock().await, key)
     }

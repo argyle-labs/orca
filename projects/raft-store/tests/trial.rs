@@ -18,6 +18,8 @@ use utils::sync::LockExt;
 
 const WAIT: Duration = Duration::from_mins(2);
 const POLL: Duration = Duration::from_millis(5);
+const CATCH_UP: Duration = Duration::from_secs(25);
+const STALL: Duration = Duration::from_secs(8);
 const NO_COMPACTION: (u64, u64) = (10_000, 1_000);
 const COMPACTION: (u64, u64) = (200, 50);
 const SYSTEM: &str = "raft-trial";
@@ -281,7 +283,22 @@ impl Cluster {
             .status()
             .applied
             .context("leader applied nothing")?;
-        self.node(id)?.wait_for_applied(target, WAIT).await
+        let node = self.node(id)?;
+        let deadline = Instant::now() + CATCH_UP;
+        let mut seen = node.status().applied;
+        while node.wait_for_applied(target, STALL).await.is_err() {
+            let applied = node.status().applied;
+            anyhow::ensure!(
+                applied > seen,
+                "node {id} applied nothing new in {STALL:?} (at {applied:?}, target {target})"
+            );
+            anyhow::ensure!(
+                Instant::now() < deadline,
+                "node {id} did not catch up within {CATCH_UP:?} (at {applied:?}, target {target})"
+            );
+            seen = applied;
+        }
+        Ok(())
     }
 }
 

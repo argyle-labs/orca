@@ -18,12 +18,13 @@ impl Schedule {
 
     #[must_use]
     pub fn next_after(&self, after: Timestamp) -> Option<Timestamp> {
-        let after = chrono::DateTime::from_timestamp(after.unix_seconds(), after.subsec_nanos())?;
-        let next = self.0.find_next_occurrence(&after, false).ok()?;
-        Timestamp::from_unix_nanos(
-            i128::from(next.timestamp()) * 1_000_000_000
-                + i128::from(next.timestamp_subsec_nanos()),
+        let after = jiff::Timestamp::from_nanosecond(
+            i128::from(after.unix_seconds()) * 1_000_000_000 + i128::from(after.subsec_nanos()),
         )
+        .ok()?
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        let next = self.0.find_next_occurrence(&after, false).ok()?;
+        Timestamp::from_unix_nanos(next.timestamp().as_nanosecond())
     }
 
     #[must_use]

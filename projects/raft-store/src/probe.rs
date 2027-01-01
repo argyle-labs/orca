@@ -2,7 +2,8 @@ use db::consistent::{ConsistentTable, DeletePolicy};
 use db::table::{SqlRow, SqlValue, TableRow, value};
 
 pub const SCHEMA: &str =
-    "CREATE TABLE IF NOT EXISTS probe_entries (key TEXT PRIMARY KEY, value TEXT NOT NULL)";
+    "CREATE TABLE IF NOT EXISTS probe_entries (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS probe_secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);";
 
 pub const PROBE: ConsistentTable = ConsistentTable {
     table: "probe_entries",
@@ -13,6 +14,13 @@ pub const PROBE: ConsistentTable = ConsistentTable {
     verify: None,
     delete: DeletePolicy::Verified,
     expires: None,
+    node_only_read: false,
+};
+
+pub const SECRET_PROBE: ConsistentTable = ConsistentTable {
+    table: "probe_secrets",
+    node_only_read: true,
+    ..PROBE
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

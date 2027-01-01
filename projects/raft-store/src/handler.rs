@@ -22,7 +22,6 @@ use utils::sync::LockExt;
 const LEADER_ATTEMPTS: u32 = 40;
 const LEADER_BACKOFF: Duration = Duration::from_millis(25);
 const STALE_UPLOAD: Duration = CALL_TIMEOUT;
-const AUTH_TABLES: [&str; 2] = ["sessions", "user_passkeys"];
 const MAX_OPS: usize = 256;
 const MAX_CELLS: usize = 64;
 const MAX_COMMAND_BYTES: usize = 8 << 20;
@@ -42,7 +41,10 @@ fn within_caps(command: &StoreCommand) -> anyhow::Result<()> {
             RowOp::Upsert { row } | RowOp::InsertUnique { row } => vec![row.len()],
             RowOp::Update { set, .. } => vec![set.len()],
             RowOp::CompareDelete { expected, .. } => vec![expected.len()],
-            RowOp::Delete { .. } => Vec::new(),
+            RowOp::Delete { .. }
+            | RowOp::SealedDelete { .. }
+            | RowOp::PruneExpired { .. }
+            | RowOp::PruneTombstones { .. } => Vec::new(),
             RowOp::Import { rows } => rows.iter().map(Vec::len).collect(),
         })
         .max()
@@ -107,21 +109,21 @@ enum PeerAccess {
 }
 
 impl PeerAccess {
-    fn reading(table: &str) -> Self {
-        if AUTH_TABLES.contains(&table) {
+    fn reading(state: &StateMachine, table: &str) -> Self {
+        if state.node_only_read(table) {
             Self::Node
         } else {
             Self::Local
         }
     }
 
-    fn required(request: &RaftRequest) -> Self {
+    fn required(state: &StateMachine, request: &RaftRequest) -> Self {
         match request {
             RaftRequest::Status => Self::Anyone,
             RaftRequest::Read(key) | RaftRequest::ReadLinearizable(key) => {
-                Self::reading(&key.table)
+                Self::reading(state, &key.table)
             }
-            RaftRequest::Rows { table, .. } => Self::reading(table),
+            RaftRequest::Rows { table, .. } => Self::reading(state, table),
             RaftRequest::Lead(LeaderOp::Write(_) | LeaderOp::Barrier)
             | RaftRequest::AtLeader(LeaderOp::Write(_) | LeaderOp::Barrier) => Self::Participant,
             RaftRequest::Append(AppendEntriesRequest { vote, .. })
@@ -227,7 +229,7 @@ impl RaftHandler {
     }
 
     fn authorize(&self, caller: &Caller, request: &RaftRequest) -> anyhow::Result<()> {
-        let access = PeerAccess::required(request);
+        let access = PeerAccess::required(&self.state, request);
         let system = match caller {
             Caller::Node => return Ok(()),
             Caller::Operator => {
@@ -331,11 +333,11 @@ impl RaftHandler {
             RaftRequest::AtLeader(op) => self.at_leader(op).await?,
             RaftRequest::Read(key) => RaftResponse::Value(self.state.read(&key).await?),
             RaftRequest::ReadLinearizable(key) => {
-                self.caught_up().await?;
+                self.reach_leader_commit().await?;
                 RaftResponse::Value(self.state.read(&key).await?)
             }
             RaftRequest::Rows { table, matching } => {
-                self.caught_up().await?;
+                self.reach_leader_commit().await?;
                 RaftResponse::Rows(self.state.rows(&table, &matching).await?)
             }
             RaftRequest::Initialize(members) => {
@@ -354,7 +356,7 @@ impl RaftHandler {
         }
     }
 
-    async fn caught_up(&self) -> anyhow::Result<()> {
+    async fn reach_leader_commit(&self) -> anyhow::Result<()> {
         let index = self
             .lead(LeaderOp::Barrier)
             .await?

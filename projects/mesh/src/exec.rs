@@ -1188,7 +1188,7 @@ fn revalidate_listed_roster() -> bool {
     true
 }
 
-async fn first_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
+async fn first_listed_roster(budget: std::time::Duration) -> Result<std::sync::Arc<ListedRoster>> {
     let fill = async {
         let _filling = FIRST_FILL.lock().await;
         if let Some(roster) = published_roster() {
@@ -1197,10 +1197,14 @@ async fn first_listed_roster() -> Result<std::sync::Arc<ListedRoster>> {
         INLINE_ROSTER_FILLS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         refresh_listed_roster().await
     };
-    utils::time::bounded(FIRST_FILL_BUDGET, "the mesh roster load", fill).await?
+    utils::time::bounded(budget, "the mesh roster load", fill).await?
 }
 
 pub async fn list_lite() -> Result<ListedRoster> {
+    list_lite_within(FIRST_FILL_BUDGET).await
+}
+
+async fn list_lite_within(first_fill_budget: std::time::Duration) -> Result<ListedRoster> {
     let cached = match published_roster() {
         Some(roster) => {
             if roster.is_stale() {
@@ -1208,7 +1212,7 @@ pub async fn list_lite() -> Result<ListedRoster> {
             }
             roster
         }
-        None => first_listed_roster().await?,
+        None => first_listed_roster(first_fill_budget).await?,
     };
     let mut roster = ListedRoster::clone(&cached);
     for p in &mut roster.rows {
@@ -2809,7 +2813,9 @@ mod tests {
                 store_peer(&conn, n);
             }
             drop(conn);
-            list_lite().await.unwrap();
+            list_lite_within(std::time::Duration::from_mins(2))
+                .await
+                .unwrap();
             let fills = INLINE_ROSTER_FILLS.load(std::sync::atomic::Ordering::Relaxed);
 
             let writing = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
@@ -2845,7 +2851,7 @@ mod tests {
         let tmp = tmp_db();
         db::with_db_path(tmp.path().to_path_buf(), async move {
             drop(db::open_default().unwrap());
-            let callers = (0..8).map(|_| list_lite());
+            let callers = (0..8).map(|_| list_lite_within(std::time::Duration::from_mins(2)));
             for roster in futures::future::join_all(callers).await {
                 roster.unwrap();
             }

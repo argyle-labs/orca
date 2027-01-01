@@ -18,8 +18,9 @@ retries = 1
 final-status-level = "fail"
 
 [test-groups]
-raft-store-tls-trial = { max-threads = 1 }
+raft-store-trial = { max-threads = 1 }
 
 [[profile.default.overrides]]
-filter = 'package(orca-raft-store) & binary(trial) & test(/^tls_/)'
-test-group = 'raft-store-tls-trial'
+filter = 'package(orca-raft-store) & binary(trial)'
+test-group = 'raft-store-trial'
+slow-timeout = { period = "30s", terminate-after = 2 }

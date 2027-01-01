@@ -85,6 +85,17 @@ fn replicate_string(value: &Expr) -> syn::Result<String> {
     }
 }
 
+fn replicate_bool(value: &Expr) -> syn::Result<bool> {
+    if let Expr::Lit(ExprLit {
+        lit: Lit::Bool(b), ..
+    }) = value
+    {
+        Ok(b.value)
+    } else {
+        Err(syn::Error::new_spanned(value, "expected a bool literal"))
+    }
+}
+
 impl ReplicateAttrBuilder {
     fn apply(&mut self, nv: &MetaNameValue) -> syn::Result<()> {
         let key = nv
@@ -171,6 +182,7 @@ struct ConsistentAttr {
     verify: Option<syn::Path>,
     delete: DeleteAttr,
     expires: Option<String>,
+    node_only_read: bool,
     crate_path: syn::Path,
 }
 
@@ -228,6 +240,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
     let mut verify = None;
     let mut delete = DeleteAttr::Verified;
     let mut expires = None;
+    let mut node_only_read = false;
     let mut crate_path = None;
     for nv in items {
         let key = nv
@@ -242,6 +255,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
             "verify" => verify = Some(parse_path(&nv.value)?),
             "delete" => delete = DeleteAttr::parse(&nv.value)?,
             "expires" => expires = Some(replicate_string(&nv.value)?),
+            "node_only_read" => node_only_read = replicate_bool(&nv.value)?,
             "table" => table = Some(replicate_string(&nv.value)?),
             "pk" => pk = Some(replicate_string(&nv.value)?),
             "mutable" => mutable = field_list(&replicate_string(&nv.value)?),
@@ -262,6 +276,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
         verify,
         delete,
         expires,
+        node_only_read,
         crate_path: crate_path.unwrap_or_else(crate::default_crate_path),
     })
 }
@@ -292,6 +307,7 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
     let mutable = &cfg.mutable;
     let delete = cfg.delete.variant();
     let expires = optional(cfg.expires.as_ref());
+    let node_only_read = cfg.node_only_read;
     let on_apply = optional(cfg.on_apply.as_ref());
     let (verify_fn, verify) = cfg.verify.as_ref().map_or_else(
         || (quote! {}, quote! { ::std::option::Option::None }),
@@ -349,6 +365,7 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
                     verify: #verify,
                     delete: #crate_path::DeletePolicy::#delete,
                     expires: #expires,
+                    node_only_read: #node_only_read,
                 }
             }
         };

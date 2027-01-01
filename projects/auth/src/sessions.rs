@@ -6,7 +6,7 @@ use db::consistent::{Consistent, WriteOutcome};
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, tier = "consistent", table = "sessions", mutable = "last_used_at,expires_at,revoked_at,sealed_by,sealed_at,seal", verify = session_sealed)
+    replicate(crate = ::orca, tier = "consistent", table = "sessions", mutable = "last_used_at,expires_at,revoked_at,sealed_by,sealed_at,seal", verify = session_sealed, delete = "append_only", node_only_read = true)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "sessions", key = "id")]

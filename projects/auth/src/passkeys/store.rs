@@ -14,7 +14,7 @@ const MAX_OPEN_CEREMONIES: usize = 1024;
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, tier = "consistent", table = "user_passkeys", mutable = "name,sign_count,backup,suspect,version,last_used_at,updated_at,sealed_by,sealed_at,seal", verify = seal_holds, delete = "sealed_tombstone")
+    replicate(crate = ::orca, tier = "consistent", table = "user_passkeys", mutable = "name,sign_count,backup,suspect,version,last_used_at,updated_at,sealed_by,sealed_at,seal", verify = seal_holds, delete = "sealed_tombstone", node_only_read = true)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "user_passkeys", key = "id")]

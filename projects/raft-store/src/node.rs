@@ -93,7 +93,9 @@ impl NodeConfig {
 
     #[must_use]
     pub fn with_probe(mut self) -> Self {
-        self.tables = ConsistentTables::default().with(&crate::probe::PROBE);
+        self.tables = ConsistentTables::default()
+            .with(&crate::probe::PROBE)
+            .with(&crate::probe::SECRET_PROBE);
         self.schema = crate::probe::SCHEMA;
         self
     }
@@ -782,12 +784,12 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn peers_read_nothing_and_auth_tables_stay_with_the_node() -> anyhow::Result<()> {
+    async fn peers_read_nothing_and_node_only_tables_stay_with_the_node() -> anyhow::Result<()> {
         let root = tempfile::tempdir()?;
         let (voter, learner) = voter_and_learner(root.path()).await?;
         let probe = RowKey::of::<crate::probe::ProbeEntry, _>(&"k")?;
-        let session = RowKey {
-            table: "sessions".to_owned(),
+        let secret = RowKey {
+            table: "probe_secrets".to_owned(),
             key: Cell::Text("s".to_owned()),
         };
         let rows = |table: &str| RaftRequest::Rows {
@@ -805,7 +807,7 @@ mod tests {
                     .contains("lacks Local")
             );
         }
-        for request in [RaftRequest::Read(session), rows("user_passkeys")] {
+        for request in [RaftRequest::Read(secret), rows("probe_secrets")] {
             assert!(
                 refusal_as(&voter, &Caller::Operator, request)
                     .await

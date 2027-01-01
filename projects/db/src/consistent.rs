@@ -227,6 +227,7 @@ struct TableSpec {
     verify: Option<::replicate::VerifyFn>,
     delete: DeletePolicy,
     expires: Option<&'static str>,
+    node_only_read: bool,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -669,8 +670,19 @@ impl ConsistentTables {
                 key(at)?;
                 row(expected)
             }
-            RowOp::Delete { key: at } => key(at),
+            RowOp::Delete { key: at } | RowOp::SealedDelete { key: at, .. } => key(at),
             RowOp::Import { rows } => rows.iter().try_for_each(|cells| row(cells)),
+            RowOp::PruneExpired { .. } => {
+                anyhow::ensure!(spec.expires.is_some(), "`{table}` rows never expire");
+                Ok(())
+            }
+            RowOp::PruneTombstones { .. } => {
+                anyhow::ensure!(
+                    spec.delete == DeletePolicy::SealedTombstone,
+                    "`{table}` keeps no tombstones"
+                );
+                Ok(())
+            }
         }
     }
 
@@ -691,9 +703,17 @@ impl ConsistentTables {
                 verify: table.verify,
                 delete: table.delete,
                 expires: table.expires,
+                node_only_read: table.node_only_read,
             },
         );
         self
+    }
+
+    #[must_use]
+    pub fn node_only_read(&self, table: &str) -> bool {
+        self.specs
+            .get(table)
+            .is_some_and(|spec| spec.node_only_read)
     }
 
     #[must_use]
@@ -1143,6 +1163,7 @@ mod tests {
         verify: None,
         delete: DeletePolicy::Verified,
         expires: None,
+        node_only_read: false,
     };
 
     inventory::submit! { CREDENTIALS }
