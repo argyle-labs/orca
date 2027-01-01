@@ -402,10 +402,10 @@ fn registrations(attr: &ObjectAttr, ty: &Ident, name: &LitStr) -> TokenStream2 {
         },
     );
     let federated = attr.federated.then(|| {
-        let watch = if !watchable {
-            quote!(None)
-        } else {
+        let watch = if watchable {
             quote!(Some(#registry::federation::watch::<#ty>))
+        } else {
+            quote!(None)
         };
         quote! {
             #registry::inventory::submit! {

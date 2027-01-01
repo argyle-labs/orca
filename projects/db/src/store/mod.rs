@@ -865,8 +865,10 @@ impl View<'_> {
 }
 
 #[doc(hidden)]
-pub fn valid_hook<T: Stored>(conn: &Connection, row: &[Value]) -> bool {
-    consistent::row_of::<T>(conn, row).is_ok_and(|row| row.validate().is_ok())
+pub fn valid_hook<T: Stored>(conn: &Connection, row: &[Value]) -> Result<(), String> {
+    consistent::row_of::<T>(conn, row)
+        .map_err(|e| format!("the row does not decode: {e}"))?
+        .validate()
 }
 
 #[doc(hidden)]

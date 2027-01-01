@@ -955,11 +955,10 @@ pub struct RestRoute {
     pub path: &'static str,
     pub item: bool,
     pub sensitive: bool,
-    pub role: &'static str,
+    pub requirement: crate::ToolRequirement<'static>,
     pub needs: crate::Needs,
     pub schemas: fn(&mut SchemaGenerator) -> (Schema, Schema),
     pub call: RestCall,
-    pub data_mutation: bool,
 }
 
 inventory::collect!(RestRoute);
@@ -1148,11 +1147,10 @@ pub const fn rest_route<T: ResourceTool>(path: &'static str, item: bool) -> Rest
         path,
         item,
         sensitive: T::SENSITIVE,
-        role: T::REQUIRED_ROLE,
+        requirement: crate::ToolRequirement::new(T::REQUIRED_ROLE, T::DATA_MUTATION),
         needs: crate::Needs::of::<T>(),
         schemas: route_schemas::<T>,
         call: rest_call::<T>,
-        data_mutation: T::DATA_MUTATION,
     }
 }
 
@@ -2387,7 +2385,12 @@ mod tests {
     #[test]
     fn every_list_is_watchable() {
         for route in rest_routes().filter(|r| matches!(r.method, Method::List) && !r.item) {
-            if route.tool.ends_with(".list") && route.tool.matches('.').count() == 1 {
+            if route
+                .tool
+                .rsplit_once('.')
+                .is_some_and(|(_, verb)| verb == "list")
+                && route.tool.matches('.').count() == 1
+            {
                 assert!(
                     watch_route(route.path).is_some(),
                     "{} is not watchable",

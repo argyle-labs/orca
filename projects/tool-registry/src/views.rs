@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use contract::resource::Method;
 use contract::view::{
     FieldConstraints, FieldWidget, ResourceView, Severity, StatusMapping, VIEW_EXTENSION,
-    VerbAccess, ViewColumn, ViewField, ViewSection, ViewVerb, ViewsDocument,
+    VIEWS_SCHEMA_VERSION, VerbAccess, ViewColumn, ViewField, ViewSection, ViewVerb, ViewsDocument,
 };
 use schemars::Schema;
 use utils::json::JsonSchemaDoc;
@@ -77,20 +77,21 @@ pub fn title_case(key: &str) -> String {
 
 #[must_use]
 pub fn singular_of(word: &str) -> String {
-    if let Some(stem) = word.strip_suffix("ies") {
-        format!("{stem}y")
-    } else if let Some((stem, kept)) = ["sses", "xes", "shes", "ches"].iter().find_map(|suffix| {
-        word.strip_suffix(suffix)
-            .map(|stem| (stem, &suffix[..suffix.len() - 2]))
-    }) {
-        format!("{stem}{kept}")
-    } else if let Some(stem) = word.strip_suffix('s')
-        && !stem.ends_with('s')
-    {
-        stem.to_owned()
-    } else {
-        word.to_owned()
-    }
+    let es_plural = [("sses", "ss"), ("xes", "x"), ("shes", "sh"), ("ches", "ch")]
+        .iter()
+        .find_map(|(suffix, kept)| {
+            word.strip_suffix(suffix)
+                .map(|stem| format!("{stem}{kept}"))
+        });
+    word.strip_suffix("ies")
+        .map(|stem| format!("{stem}y"))
+        .or(es_plural)
+        .or_else(|| {
+            word.strip_suffix('s')
+                .filter(|stem| !stem.ends_with('s'))
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| word.to_owned())
 }
 
 #[must_use]
@@ -172,8 +173,10 @@ fn constraints(schemas: &Schemas, value: &JsonSchemaDoc) -> FieldConstraints {
     FieldConstraints {
         minimum: number("minimum").or_else(|| number("exclusiveMinimum")),
         maximum: number("maximum").or_else(|| number("exclusiveMaximum")),
-        min_length: count("minLength").or_else(|| count("minItems")),
-        max_length: count("maxLength").or_else(|| count("maxItems")),
+        min_length: count("minLength"),
+        max_length: count("maxLength"),
+        min_items: count("minItems"),
+        max_items: count("maxItems"),
         pattern: value
             .get("pattern")
             .and_then(JsonSchemaDoc::as_str)
@@ -243,6 +246,7 @@ fn columns(
         key: key.to_owned(),
         title: title_case(key),
         widget: widget(schemas, value),
+        priority: 0,
     };
     let find = |key: &str| item.properties.iter().find(|(k, _)| *k == key);
     let mut picked: Vec<ViewColumn> = Vec::new();
@@ -268,6 +272,9 @@ fn columns(
         }
     }
     picked.truncate(MAX_COLUMNS);
+    for (priority, column) in (0..).zip(picked.iter_mut()) {
+        column.priority = priority;
+    }
     picked
 }
 
@@ -279,20 +286,35 @@ fn sections(schemas: &Schemas, item: &Object<'_>) -> Vec<ViewSection> {
         match widget(schemas, v) {
             FieldWidget::Object | FieldWidget::List => nested.push((*k).to_owned()),
             FieldWidget::Timestamp => times.push((*k).to_owned()),
-            _ if is_timestamp(k) => times.push((*k).to_owned()),
-            _ => summary.push((*k).to_owned()),
+            FieldWidget::Text
+            | FieldWidget::Number
+            | FieldWidget::Toggle
+            | FieldWidget::Select
+            | FieldWidget::Secret
+                if is_timestamp(k) =>
+            {
+                times.push((*k).to_owned());
+            }
+            FieldWidget::Text
+            | FieldWidget::Number
+            | FieldWidget::Toggle
+            | FieldWidget::Select
+            | FieldWidget::Secret => summary.push((*k).to_owned()),
         }
     }
     let mut out = vec![ViewSection {
+        name: "summary".to_owned(),
         title: "Summary".to_owned(),
         fields: summary,
     }];
     out.extend(nested.into_iter().map(|key| ViewSection {
+        name: key.clone(),
         title: title_case(&key),
         fields: vec![key],
     }));
     if !times.is_empty() {
         out.push(ViewSection {
+            name: "timestamps".to_owned(),
             title: "Timestamps".to_owned(),
             fields: times,
         });
@@ -343,7 +365,12 @@ fn response_item<'s>(
             .and_then(|p| p.get("items"))
             .and_then(|items| items.get("items"))
             .map_or(out, |item| deref(schemas, item)),
-        _ => out,
+        Method::Get
+        | Method::Create
+        | Method::Patch
+        | Method::BulkPatch
+        | Method::Delete
+        | Method::Upsert => out,
     })
 }
 
@@ -381,6 +408,60 @@ fn text(over: &serde_json::Map<String, JsonSchemaDoc>, key: &str) -> Option<Stri
         .map(str::to_owned)
 }
 
+fn forms(
+    schemas: &Schemas,
+    routes: &[&RestRoute],
+    doc: &crate::resource::OpenApiDocument,
+) -> BTreeMap<ViewVerb, Vec<ViewField>> {
+    let form: Vec<ViewField> = routes
+        .iter()
+        .find(|r| r.method == Method::Create)
+        .and_then(|r| request_body(schemas, r, doc))
+        .map(|body| {
+            let body = object(schemas, body);
+            body.properties
+                .iter()
+                .filter(|(k, _)| *k != contract::plan::DRY_RUN_FIELD)
+                .map(|(k, v)| field(schemas, k, v, body.required.contains(k)))
+                .collect()
+        })
+        .unwrap_or_default();
+    (!form.is_empty())
+        .then_some((ViewVerb::Create, form))
+        .into_iter()
+        .collect()
+}
+
+fn verbs(routes: &[&RestRoute]) -> BTreeMap<ViewVerb, VerbAccess> {
+    let mut verbs: BTreeMap<ViewVerb, VerbAccess> = routes
+        .iter()
+        .map(|r| {
+            (
+                ViewVerb::of(r.method),
+                VerbAccess {
+                    role: r.requirement.role.to_owned(),
+                    step_up: r.needs.step_up,
+                    second_factor: r.needs.second_factor,
+                },
+            )
+        })
+        .collect();
+    if let Some(list) = routes
+        .iter()
+        .find(|r| r.method == Method::List && watch_route(r.path).is_some())
+    {
+        verbs.insert(
+            ViewVerb::Watch,
+            VerbAccess {
+                role: list.requirement.role.to_owned(),
+                step_up: false,
+                second_factor: false,
+            },
+        );
+    }
+    verbs
+}
+
 fn resource_view(
     resource: &str,
     routes: &[&RestRoute],
@@ -409,46 +490,11 @@ fn resource_view(
             .map_or_else(|| "id".to_owned(), |c| (*c).to_owned())
     });
     let status = status(schemas, &item);
-    let form = routes
-        .iter()
-        .find(|r| r.method == Method::Create)
-        .and_then(|r| request_body(schemas, r, doc))
-        .map(|body| {
-            let body = object(schemas, body);
-            body.properties
-                .iter()
-                .filter(|(k, _)| *k != contract::plan::DRY_RUN_FIELD)
-                .map(|(k, v)| field(schemas, k, v, body.required.contains(k)))
-                .collect()
-        })
-        .unwrap_or_default();
-    let mut verbs: BTreeMap<ViewVerb, VerbAccess> = routes
-        .iter()
-        .map(|r| {
-            (
-                ViewVerb::of(r.method),
-                VerbAccess {
-                    role: r.role.to_owned(),
-                    step_up: r.needs.step_up,
-                    second_factor: r.needs.second_factor,
-                },
-            )
-        })
-        .collect();
-    if let Some(list) = routes
-        .iter()
-        .find(|r| r.method == Method::List && watch_route(r.path).is_some())
-    {
-        verbs.insert(
-            ViewVerb::Watch,
-            VerbAccess {
-                role: list.role.to_owned(),
-                step_up: false,
-                second_factor: false,
-            },
-        );
-    }
+    let forms = forms(schemas, routes, doc);
+    let verbs = verbs(routes);
     ResourceView {
+        version: VIEWS_SCHEMA_VERSION,
+        key: text(&over, "key"),
         resource: resource.to_owned(),
         plural: text(&over, "plural").unwrap_or_else(|| plural_of(&label)),
         description: text(&over, "description").or_else(|| {
@@ -457,13 +503,13 @@ fn resource_view(
                 .and_then(JsonSchemaDoc::as_str)
                 .map(str::to_owned)
         }),
-        icon: text(&over, "icon").unwrap_or_else(|| {
+        icon: Some(text(&over, "icon").unwrap_or_else(|| {
             resource
                 .split('.')
                 .next_back()
                 .unwrap_or(resource)
                 .to_owned()
-        }),
+        })),
         group: text(&over, "group").unwrap_or_else(|| {
             resource
                 .split_once('.')
@@ -484,7 +530,7 @@ fn resource_view(
         ),
         sections: sections(schemas, &item),
         primary,
-        form,
+        forms,
         verbs,
         status,
         label,
@@ -540,7 +586,7 @@ mod tests {
         doc
     }
 
-    fn widget_item(extra: JsonSchemaDoc) -> JsonSchemaDoc {
+    fn widget_item(extra: &JsonSchemaDoc) -> JsonSchemaDoc {
         let mut item = json!({
             "type": "object",
             "description": "A widget.",
@@ -601,7 +647,7 @@ mod tests {
             method: Method::Get,
             path: "/v1/fleet.widgets/{id}",
             item: true,
-            role: "read",
+            requirement: crate::ToolRequirement::new("read", false),
             ..template
         };
         let create_route = RestRoute {
@@ -609,7 +655,7 @@ mod tests {
             method: Method::Create,
             path: "/v1/fleet.widgets",
             item: false,
-            role: "admin",
+            requirement: crate::ToolRequirement::new("admin", false),
             ..template
         };
         views_of(&doc, &[&get_route, &create_route])
@@ -620,11 +666,11 @@ mod tests {
 
     #[test]
     fn a_resource_with_no_overrides_gets_its_view_by_convention() {
-        let view = view_of(widget_item(json!({})));
+        let view = view_of(widget_item(&json!({})));
         assert_eq!(view.label, "Widget");
         assert_eq!(view.plural, "Widgets");
         assert_eq!(view.group, "fleet");
-        assert_eq!(view.icon, "widgets");
+        assert_eq!(view.icon.as_deref(), Some("widgets"));
         assert_eq!(view.primary, "name");
         assert_eq!(view.description.as_deref(), Some("A widget."));
         let columns: Vec<&str> = view.columns.iter().map(|c| c.key.as_str()).collect();
@@ -636,32 +682,28 @@ mod tests {
         assert_eq!(status.severities["failed"], Severity::Critical);
         assert_eq!(view.verbs[&ViewVerb::Get].role, "read");
         assert_eq!(view.verbs[&ViewVerb::Create].role, "admin");
-        let name = view
-            .form
-            .iter()
-            .find(|f| f.key == "name")
-            .expect("name field");
+        let create = &view.forms[&ViewVerb::Create];
+        let name = create.iter().find(|f| f.key == "name").expect("name field");
         assert!(name.required);
         assert_eq!(name.constraints.max_length, Some(63));
         assert_eq!(name.constraints.pattern.as_deref(), Some("^[a-z]+$"));
-        let replicas = view
-            .form
+        let replicas = create
             .iter()
             .find(|f| f.key == "replicas")
             .expect("replicas");
         assert_eq!(replicas.widget, FieldWidget::Number);
         assert_eq!(replicas.constraints.maximum, Some(9.0));
-        assert!(view.form.iter().all(|f| f.key != "dryRun"));
+        assert!(create.iter().all(|f| f.key != "dryRun"));
     }
 
     #[test]
     fn object_overrides_replace_the_conventions() {
-        let view = view_of(widget_item(json!({
+        let view = view_of(widget_item(&json!({
             VIEW_EXTENSION: {"label": "Gadget", "icon": "cog", "group": "tools", "order": 2, "primary": "id"}
         })));
         assert_eq!(view.label, "Gadget");
         assert_eq!(view.plural, "Gadgets");
-        assert_eq!(view.icon, "cog");
+        assert_eq!(view.icon.as_deref(), Some("cog"));
         assert_eq!(view.group, "tools");
         assert_eq!(view.order, 2);
         assert_eq!(view.primary, "id");
@@ -669,14 +711,14 @@ mod tests {
 
     #[test]
     fn role_filtering_drops_verbs_and_unreadable_resources() {
-        let view = view_of(widget_item(json!({})));
+        let view = view_of(widget_item(&json!({})));
         let reader = view.clone().for_role("read").expect("readable");
         assert!(!reader.verbs.contains_key(&ViewVerb::Create));
-        assert!(reader.form.is_empty());
+        assert!(reader.forms.is_empty());
         assert!(
             view.clone()
                 .for_role("admin")
-                .is_some_and(|v| !v.form.is_empty())
+                .is_some_and(|v| !v.forms.is_empty())
         );
         assert!(view.for_role("").is_none());
     }

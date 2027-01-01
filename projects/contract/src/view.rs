@@ -62,6 +62,7 @@ pub enum ViewVerb {
     Patch,
     BulkPatch,
     Delete,
+    Upsert,
     Watch,
 }
 
@@ -75,6 +76,7 @@ impl ViewVerb {
             Method::Patch => Self::Patch,
             Method::BulkPatch => Self::BulkPatch,
             Method::Delete => Self::Delete,
+            Method::Upsert => Self::Upsert,
         }
     }
 }
@@ -308,8 +310,8 @@ pub fn pluralize(label: &str) -> String {
         && !lower.ends_with("ey")
         && !lower.ends_with("oy")
         && !lower.ends_with("uy");
-    if consonant_y {
-        format!("{}ies", &label[..label.len() - 1])
+    if consonant_y && let Some(stem) = label.strip_suffix(['y', 'Y']) {
+        format!("{stem}ies")
     } else if ["s", "x", "z", "ch", "sh"]
         .iter()
         .any(|end| lower.ends_with(end))

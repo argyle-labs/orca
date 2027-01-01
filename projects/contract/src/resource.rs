@@ -394,6 +394,7 @@ impl<T: Clone + Send> ChangeFeed for BroadcastChanges<T> {
 }
 
 pub trait Watchable: Resource {
+    #[must_use]
     fn changes() -> Box<dyn ChangeFeed> {
         writes::every_write()
     }
