@@ -915,18 +915,13 @@ fn raise_load_failure(software: &str, error: &PluginLoadError) {
 
 fn raise_plugin_finding(software: &str, code: &str, detail: &str, steps: &contract::ManualSteps) {
     let dedup_key = format!("{code}:{software}");
-    let raised = db::open_default().and_then(|conn| {
-        db::action_items::raise(
-            &conn,
-            db::action_items::Raise {
-                dedup_key: &dedup_key,
-                tool: UPDATE_TOOL,
-                code: Some(code),
-                detail,
-                steps,
-                caller: None,
-            },
-        )
+    let raised = system::action_items::raise(system::action_items::Raise {
+        dedup_key: &dedup_key,
+        tool: UPDATE_TOOL,
+        code: Some(code),
+        detail,
+        steps,
+        caller: None,
     });
     if let Err(e) = raised {
         tracing::warn!(plugin = software, code, error = %format!("{e:#}"), "could not raise plugin action item");
@@ -2519,8 +2514,7 @@ mod tests {
         let json = serde_json::to_value(&rows[0]).unwrap();
         assert!(json["loadError"]["reason"].is_string(), "{json}");
 
-        let conn = db::open_default().unwrap();
-        let items = db::action_items::list(&conn, None).unwrap();
+        let items = system::action_items::list(None).unwrap();
         assert!(
             items
                 .iter()

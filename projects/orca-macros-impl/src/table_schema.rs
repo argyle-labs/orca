@@ -213,7 +213,8 @@ struct TableParts {
     columns: Vec<String>,
     reads: Vec<TokenStream2>,
     written: Vec<syn::Ident>,
-    key_field: Option<syn::Ident>,
+    keys: Vec<syn::Ident>,
+    table_key: Vec<String>,
 }
 
 fn optional_tokens<T: ToTokens>(value: Option<T>) -> TokenStream2 {
@@ -224,6 +225,34 @@ fn optional_tokens<T: ToTokens>(value: Option<T>) -> TokenStream2 {
 }
 
 impl TableParts {
+    fn claim_key(
+        &mut self,
+        ident: &syn::Ident,
+        name: &str,
+        keys: &mut ColumnKeys,
+    ) -> syn::Result<bool> {
+        if self.table_key.iter().any(|k| k == name) {
+            if keys.constraint.is_some() {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    "a column of the table's `key` takes no `key`, `unique` or `index`",
+                ));
+            }
+            keys.constraint = Some(ColumnRole::Key);
+        }
+        let key = keys.constraint == Some(ColumnRole::Key);
+        if key {
+            if !self.table_key.is_empty() && !self.table_key.iter().any(|k| k == name) {
+                return Err(syn::Error::new_spanned(
+                    ident,
+                    "the table declares its `key`; list this column there",
+                ));
+            }
+            self.keys.push(ident.clone());
+        }
+        Ok(key)
+    }
+
     fn add(&mut self, db: &TokenStream2, field: &mut syn::Field) -> syn::Result<()> {
         let mut keys = ColumnKeys::default();
         split_orca_metas(&mut field.attrs, |meta| keys.claim(&meta))?;
@@ -238,13 +267,7 @@ impl TableParts {
             self.dropped.push(name);
             return Ok(());
         }
-        let key = keys.constraint == Some(ColumnRole::Key);
-        if key && self.key_field.replace(ident.clone()).is_some() {
-            return Err(syn::Error::new_spanned(
-                &ident,
-                "a table has one `key` field",
-            ));
-        }
+        let key = self.claim_key(&ident, &name, &mut keys)?;
         let ty = &field.ty;
         let constraint = optional_tokens(keys.constraint.map(|constraint| {
             let variant = match constraint {
@@ -414,9 +437,37 @@ fn kept_by_the_lock(table: &LitStr, parts: &TableParts) -> syn::Result<()> {
     Ok(())
 }
 
+fn keys_declared(
+    table: &LitStr,
+    row: &syn::Ident,
+    keys: &[syn::Ident],
+    table_key: &[String],
+) -> syn::Result<()> {
+    if keys.is_empty() {
+        return Err(syn::Error::new_spanned(
+            row,
+            "a table needs one `key` field or a `key = [\"a\", \"b\"]`",
+        ));
+    }
+    if !table_key.is_empty() && keys.len() != table_key.len() {
+        return Err(syn::Error::new_spanned(
+            table,
+            "every column in the table's `key` must be a field",
+        ));
+    }
+    if table_key.is_empty() && keys.len() > 1 {
+        return Err(syn::Error::new_spanned(
+            row,
+            "a table has one `key` field; declare a composite key with `key = [\"a\", \"b\"]`",
+        ));
+    }
+    Ok(())
+}
+
 pub(crate) fn expand(
     table: &LitStr,
     extras: &[MetaList],
+    table_key: Option<&Expr>,
     mut input: DeriveInput,
 ) -> syn::Result<TokenStream2> {
     let db = crate::table_db_path();
@@ -425,7 +476,16 @@ pub(crate) fn expand(
         triggers,
         conflict,
     } = extras_schema(&db, extras)?;
-    let mut parts = TableParts::default();
+    let mut parts = TableParts {
+        table_key: table_key
+            .map(string_list)
+            .transpose()?
+            .unwrap_or_default()
+            .iter()
+            .map(LitStr::value)
+            .collect(),
+        ..TableParts::default()
+    };
     let mut fields = 0;
     for field in named_fields_mut(&mut input) {
         fields += 1;
@@ -452,10 +512,10 @@ pub(crate) fn expand(
         columns,
         reads,
         written,
-        key_field,
+        keys,
+        table_key,
     } = parts;
-    let key_field = key_field
-        .ok_or_else(|| syn::Error::new_spanned(&input.ident, "a table needs one `key` field"))?;
+    keys_declared(table, &input.ident, &keys, &table_key)?;
     let ident = &input.ident;
     let vis = &input.vis;
     let changeable = changeable(&db, ident, vis, &changes);
@@ -464,9 +524,8 @@ pub(crate) fn expand(
         ident,
         &TableRowParts {
             table: table.value(),
-            key: key_field.to_string(),
             conflict,
-            key_field,
+            keys,
             columns,
             reads,
             written,

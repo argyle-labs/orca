@@ -210,7 +210,7 @@ fn admin(ctx: &ToolCtx) -> bool {
 
 fn listed(ctx: &ToolCtx) -> anyhow::Result<Vec<ActivityItem>> {
     let mut items = if admin(ctx) {
-        db::action_items::list(&db::open_default()?, None)?
+        system::action_items::list(None)?
             .into_iter()
             .map(of_action)
             .collect::<anyhow::Result<Vec<_>>>()?
@@ -233,8 +233,7 @@ fn find(id: &Id, ctx: &ToolCtx) -> anyhow::Result<ActivityItem> {
 }
 
 fn action_now(id: &Id) -> anyhow::Result<ActivityItem> {
-    let conn = db::open_default()?;
-    db::action_items::get(&conn, id.as_str())?
+    system::action_items::get(id.as_str())?
         .ok_or_else(|| OrcaError::not_found(format!("no activity has the id `{id}`")))
         .map_err(anyhow::Error::from)
         .and_then(of_action)
@@ -257,8 +256,7 @@ async fn complete(
             })
         }
         ActivityKind::Action => {
-            let conn = db::open_default()?;
-            let item = db::action_items::get(&conn, current.id.as_str())?.ok_or_else(|| {
+            let item = system::action_items::get(current.id.as_str())?.ok_or_else(|| {
                 OrcaError::not_found(format!("no activity has the id `{}`", current.id))
             })?;
             let plain = crate::action_items::parse_values(&changes.values)?;

@@ -64,7 +64,7 @@ pub struct ModelRow {
 Source: `ModelRow` in [`projects/model/src/rows.rs`](../projects/model/src/rows.rs). The API type is declared separately with `resource = "models"`. [`projects/scenes`](../projects/scenes/src) is the smallest whole example: `SceneRow`, its generated migration, and the `scenes` resource on REST, CLI and MCP.
 
 - The row struct owns the table's schema. It has no REST, CLI or MCP surface.
-- Column keys: `key`, `unique`, `index`, `optional`, `clear`, `references = Row`, `default = <literal or now>`, `was = "old"`, `drop`. Table keys: `index(name, columns, unique, filter)`, `trigger(name, sql)` and `conflict(columns)`.
+- Column keys: `key`, `unique`, `index`, `optional`, `clear`, `references = Row`, `default = <literal or now>`, `was = "old"`, `drop`. Table keys: `key = ["a", "b"]` (composite key; `get` and `delete` take a tuple), `index(name, columns, unique, filter)`, `trigger(name, sql)` and `conflict(columns)`.
 - `db::table::Table<Row>` is its store: `get`, `matching`, `count`, `page`, `held`, `insert`, `insert_new`, `insert_returning`, `update(key, changes)`, `update_returning`, `update_matching`, `upsert`, `delete`, `delete_matching`, `writing`, and `db::table::in_transaction` across tables.
 - A column in `schema.lock` with no field, `drop` or `was` fails to compile.
 - `orca db migrate --name <change>` (run from the repo root) diffs every declared table against `schema.lock`. It writes `projects/db/migrations/<timestamp>__<change>.up.sql` and `.down.sql` and updates the lock. `--check` fails on drift. See [`cli/db.md`](cli/db.md).

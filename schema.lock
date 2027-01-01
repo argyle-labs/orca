@@ -1,3 +1,95 @@
+[table.action_items]
+triggers = []
+
+[[table.action_items.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.action_items.columns]]
+name = "dedup_key"
+type = "text"
+nullable = false
+
+[[table.action_items.columns]]
+name = "tool"
+type = "text"
+nullable = false
+
+[[table.action_items.columns]]
+name = "code"
+type = "text"
+nullable = true
+
+[[table.action_items.columns]]
+name = "detail"
+type = "text"
+nullable = false
+
+[[table.action_items.columns]]
+name = "steps"
+type = "text"
+nullable = false
+
+[[table.action_items.columns]]
+name = "principal"
+type = "text"
+nullable = true
+
+[[table.action_items.columns]]
+name = "role"
+type = "text"
+nullable = true
+
+[[table.action_items.columns]]
+name = "state"
+type = "text"
+nullable = false
+default = "'pending'"
+
+[[table.action_items.columns]]
+name = "outcome"
+type = "text"
+nullable = true
+
+[[table.action_items.columns]]
+name = "created_at"
+type = "integer"
+nullable = false
+
+[[table.action_items.columns]]
+name = "updated_at"
+type = "integer"
+nullable = false
+
+[[table.action_items.indexes]]
+name = "idx_action_items_pending_dedup"
+columns = ["dedup_key"]
+unique = true
+filter = "state IN ('pending', 'running')"
+
+[table.applied_tokens]
+indexes = []
+triggers = []
+
+[[table.applied_tokens.columns]]
+name = "kind"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.applied_tokens.columns]]
+name = "token"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.applied_tokens.columns]]
+name = "applied_at"
+type = "integer"
+nullable = false
+
 [table.dismissable_notifications]
 triggers = []
 

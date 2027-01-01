@@ -1,3 +1,4 @@
+pub mod action_items;
 pub mod capability;
 pub mod capability_tools;
 pub mod config_parse_log;
@@ -13,6 +14,7 @@ pub mod remediation;
 pub mod root_owned;
 pub mod schedule;
 pub mod supervisor;
+pub mod sync_findings;
 pub mod system_detail_view;
 pub mod system_id;
 pub mod system_info;

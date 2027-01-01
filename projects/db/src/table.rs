@@ -18,12 +18,12 @@ pub use serde_json as json;
 
 pub trait TableRow: Sized + Send + 'static {
     const TABLE: &'static str;
-    const KEY: &'static str;
+    const KEY: &'static [&'static str];
     const COLUMNS: &'static [&'static str];
     const WRITTEN: &'static [&'static str];
     const CONFLICT: &'static [&'static str] = &[];
 
-    fn key(&self) -> rusqlite::Result<Value>;
+    fn key(&self) -> rusqlite::Result<Vec<Value>>;
     fn written(&self) -> rusqlite::Result<Vec<Value>>;
     fn read(row: &SqlRow<'_>) -> rusqlite::Result<Self>;
 }
@@ -50,6 +50,76 @@ pub fn value<T: ToSql + ?Sized>(field: &T) -> rusqlite::Result<Value> {
             ));
         }
     })
+}
+
+pub trait KeyPart {
+    fn part(&self) -> rusqlite::Result<Value>;
+}
+
+macro_rules! key_parts {
+    ($($ty:ty),*) => {
+        $(impl KeyPart for $ty {
+            fn part(&self) -> rusqlite::Result<Value> {
+                value(self)
+            }
+        })*
+    };
+}
+
+key_parts!(str, String, i32, i64, u32, bool);
+
+impl<M> KeyPart for utils::id::Id<M> {
+    fn part(&self) -> rusqlite::Result<Value> {
+        value(self)
+    }
+}
+
+impl<T: KeyPart + ?Sized> KeyPart for &T {
+    fn part(&self) -> rusqlite::Result<Value> {
+        (**self).part()
+    }
+}
+
+pub trait TableKey {
+    fn values(&self) -> rusqlite::Result<Vec<Value>>;
+}
+
+impl<T: KeyPart + ?Sized> TableKey for T {
+    fn values(&self) -> rusqlite::Result<Vec<Value>> {
+        Ok(vec![self.part()?])
+    }
+}
+
+impl<A: KeyPart, B: KeyPart> TableKey for (A, B) {
+    fn values(&self) -> rusqlite::Result<Vec<Value>> {
+        Ok(vec![self.0.part()?, self.1.part()?])
+    }
+}
+
+impl<A: KeyPart, B: KeyPart, C: KeyPart> TableKey for (A, B, C) {
+    fn values(&self) -> rusqlite::Result<Vec<Value>> {
+        Ok(vec![self.0.part()?, self.1.part()?, self.2.part()?])
+    }
+}
+
+fn keyed<R: TableRow>(first: usize) -> String {
+    R::KEY
+        .iter()
+        .enumerate()
+        .map(|(i, c)| format!("{c} = ?{}", first + i))
+        .collect::<Vec<_>>()
+        .join(" AND ")
+}
+
+fn key_values<R: TableRow, K: TableKey + ?Sized>(key: &K) -> Result<Vec<Value>> {
+    let values = key.values()?;
+    anyhow::ensure!(
+        values.len() == R::KEY.len(),
+        "{} is keyed by {}",
+        R::TABLE,
+        R::KEY.join(", ")
+    );
+    Ok(values)
 }
 
 #[doc(hidden)]
@@ -131,7 +201,7 @@ fn select<R: TableRow>() -> String {
 
 fn conflict<R: TableRow>() -> String {
     if R::CONFLICT.is_empty() {
-        R::KEY.to_owned()
+        R::KEY.join(", ")
     } else {
         R::CONFLICT.join(", ")
     }
@@ -150,7 +220,7 @@ impl<R: TableRow> Table<R> {
         reading(|tx| tx.matching(columns))
     }
 
-    pub fn get<K: ToSql>(key: &K) -> Result<Option<R>> {
+    pub fn get<K: TableKey + ?Sized>(key: &K) -> Result<Option<R>> {
         reading(|tx| tx.get(key))
     }
 
@@ -190,14 +260,17 @@ impl<R: TableRow> Table<R> {
         announced::<R, _>(in_transaction(|tx| tx.upsert(row)))
     }
 
-    pub fn update<K: ToSql>(key: &K, changes: &R::Changes) -> Result<bool>
+    pub fn update<K: TableKey + ?Sized>(key: &K, changes: &R::Changes) -> Result<bool>
     where
         R: Changeable,
     {
         announced::<R, _>(in_transaction(|tx| tx.update::<R, K>(key, changes)))
     }
 
-    pub fn update_returning<K: ToSql>(key: &K, changes: &R::Changes) -> Result<Option<R>>
+    pub fn update_returning<K: TableKey + ?Sized>(
+        key: &K,
+        changes: &R::Changes,
+    ) -> Result<Option<R>>
     where
         R: Changeable,
     {
@@ -215,22 +288,23 @@ impl<R: TableRow> Table<R> {
         }))
     }
 
-    pub fn delete<K: ToSql>(key: &K) -> Result<bool> {
+    pub fn delete<K: TableKey + ?Sized>(key: &K) -> Result<bool> {
         announced::<R, _>(in_transaction(|tx| tx.delete::<R, K>(key)))
     }
 
-    pub fn take<K: ToSql>(key: &K) -> Result<Option<R>> {
+    pub fn take<K: TableKey + ?Sized>(key: &K) -> Result<Option<R>> {
         let sql = format!(
-            "DELETE FROM {} WHERE {} = ?1 RETURNING {}",
+            "DELETE FROM {} WHERE {} RETURNING {}",
             R::TABLE,
-            R::KEY,
+            keyed::<R>(1),
             R::COLUMNS.join(", ")
         );
-        let key = value(key)?;
-        announced::<R, _>(
-            Db::process()
-                .write(|conn| Ok(conn.query_row(&sql, [key], |r| R::read(r)).optional()?)),
-        )
+        let key = key_values::<R, K>(key)?;
+        announced::<R, _>(Db::process().write(|conn| {
+            Ok(conn
+                .query_row(&sql, params_from_iter(key), |r| R::read(r))
+                .optional()?)
+        }))
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
@@ -288,11 +362,13 @@ impl Tx<'_> {
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
-    pub fn get<R: TableRow, K: ToSql>(&self, key: &K) -> Result<Option<R>> {
-        let sql = format!("{} WHERE {} = ?1", select::<R>(), R::KEY);
+    pub fn get<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<Option<R>> {
+        let sql = format!("{} WHERE {}", select::<R>(), keyed::<R>(1));
         Ok(self
             .0
-            .query_row(&sql, [value(key)?], |r| R::read(r))
+            .query_row(&sql, params_from_iter(key_values::<R, K>(key)?), |r| {
+                R::read(r)
+            })
             .optional()?)
     }
 
@@ -343,13 +419,12 @@ impl Tx<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "UPDATE {} SET {sets} WHERE {} = ?{}",
+            "UPDATE {} SET {sets} WHERE {}",
             R::TABLE,
-            R::KEY,
-            R::WRITTEN.len() + 1
+            keyed::<R>(R::WRITTEN.len() + 1)
         );
         let mut values = row.written()?;
-        values.push(row.key()?);
+        values.extend(row.key()?);
         Ok(self.0.execute(&sql, params_from_iter(values))? > 0)
     }
 
@@ -369,7 +444,7 @@ impl Tx<'_> {
     pub fn upsert<R: TableRow>(&self, row: &R) -> Result<()> {
         let sets = R::WRITTEN
             .iter()
-            .filter(|c| **c != R::KEY && !R::CONFLICT.contains(c))
+            .filter(|c| !R::KEY.contains(c) && !R::CONFLICT.contains(c))
             .map(|c| format!("{c} = excluded.{c}"))
             .collect::<Vec<_>>()
             .join(", ");
@@ -382,11 +457,15 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub fn update<R: Changeable, K: ToSql>(&self, key: &K, changes: &R::Changes) -> Result<bool> {
+    pub fn update<R: Changeable, K: TableKey + ?Sized>(
+        &self,
+        key: &K,
+        changes: &R::Changes,
+    ) -> Result<bool> {
         Ok(self.update_returning::<R, K>(key, changes)?.is_some())
     }
 
-    pub fn update_returning<R: Changeable, K: ToSql>(
+    pub fn update_returning<R: Changeable, K: TableKey + ?Sized>(
         &self,
         key: &K,
         changes: &R::Changes,
@@ -402,14 +481,13 @@ impl Tx<'_> {
             .collect::<Vec<_>>()
             .join(", ");
         let sql = format!(
-            "UPDATE {} SET {sets} WHERE {} = ?{} RETURNING {}",
+            "UPDATE {} SET {sets} WHERE {} RETURNING {}",
             R::TABLE,
-            R::KEY,
-            columns.len() + 1,
+            keyed::<R>(columns.len() + 1),
             R::COLUMNS.join(", ")
         );
         let mut values: Vec<Value> = columns.into_iter().map(|(_, v)| v).collect();
-        values.push(value(key)?);
+        values.extend(key_values::<R, K>(key)?);
         Ok(self
             .0
             .query_row(&sql, params_from_iter(values), |r| R::read(r))
@@ -453,9 +531,12 @@ impl Tx<'_> {
         Ok(self.0.execute(&sql, params_from_iter(values))?)
     }
 
-    pub fn delete<R: TableRow, K: ToSql>(&self, key: &K) -> Result<bool> {
-        let sql = format!("DELETE FROM {} WHERE {} = ?1", R::TABLE, R::KEY);
-        Ok(self.0.execute(&sql, [value(key)?])? > 0)
+    pub fn delete<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<bool> {
+        let sql = format!("DELETE FROM {} WHERE {}", R::TABLE, keyed::<R>(1));
+        Ok(self
+            .0
+            .execute(&sql, params_from_iter(key_values::<R, K>(key)?))?
+            > 0)
     }
 
     pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
@@ -756,12 +837,12 @@ mod tests {
 
     impl TableRow for Row {
         const TABLE: &'static str = "paging_rows";
-        const KEY: &'static str = "id";
+        const KEY: &'static [&'static str] = &["id"];
         const COLUMNS: &'static [&'static str] = &["id", "rank"];
         const WRITTEN: &'static [&'static str] = &["id", "rank"];
 
-        fn key(&self) -> rusqlite::Result<Value> {
-            value(&self.id)
+        fn key(&self) -> rusqlite::Result<Vec<Value>> {
+            Ok(vec![value(&self.id)?])
         }
 
         fn written(&self) -> rusqlite::Result<Vec<Value>> {
@@ -858,6 +939,104 @@ mod tests {
         assert!(!Table::<Row>::insert_new(&fresh).unwrap());
         assert_eq!(Table::<Row>::delete_matching(&rank(3)).unwrap(), 2);
         assert_eq!(Table::<Row>::count(&[]).unwrap(), 9);
+    }
+
+    #[orca::object(table = "score_rows", conflict(columns = ["name"]))]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct ScoreRow {
+        #[orca(key)]
+        id: String,
+        #[orca(unique)]
+        name: String,
+        score: i64,
+    }
+
+    #[orca::object(table = "pair_rows", key = ["kind", "token"])]
+    #[derive(Debug, Clone, PartialEq, Eq)]
+    struct PairRow {
+        kind: String,
+        token: String,
+        uses: i64,
+    }
+
+    fn score(id: &str, name: &str, score: i64) -> ScoreRow {
+        ScoreRow {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            score,
+        }
+    }
+
+    #[test]
+    fn declared_conflicts_changes_and_composite_keys_drive_the_store() {
+        let dir = tempfile::tempdir().unwrap();
+        crate::with_thread_db_path(&dir.path().join("orca.db"), declared_in);
+    }
+
+    fn declared_in() {
+        drop(crate::open_default().unwrap());
+        Db::process()
+            .write(|conn| {
+                conn.execute_batch(
+                    "CREATE TABLE score_rows (id TEXT PRIMARY KEY, name TEXT NOT NULL UNIQUE, score INTEGER NOT NULL);
+                     CREATE TABLE pair_rows (kind TEXT NOT NULL, token TEXT NOT NULL, uses INTEGER NOT NULL, PRIMARY KEY (kind, token));",
+                )?;
+                Ok(())
+            })
+            .unwrap();
+        Table::<ScoreRow>::insert(&score("a", "ann", 1)).unwrap();
+        Table::<ScoreRow>::upsert(&score("b", "ann", 5)).unwrap();
+        assert_eq!(
+            Table::<ScoreRow>::all().unwrap(),
+            vec![score("a", "ann", 5)]
+        );
+        assert!(!Table::<ScoreRow>::insert_new(&score("c", "ann", 9)).unwrap());
+
+        let raised = ScoreRowChanges {
+            score: Some(7),
+            ..ScoreRowChanges::default()
+        };
+        assert_eq!(
+            Table::<ScoreRow>::update_returning(&"a", &raised).unwrap(),
+            Some(score("a", "ann", 7))
+        );
+        assert_eq!(
+            Table::<ScoreRow>::update_returning(&"z", &raised).unwrap(),
+            None
+        );
+        Table::<ScoreRow>::insert(&score("d", "dee", 7)).unwrap();
+        let zeroed = ScoreRowChanges {
+            score: Some(0),
+            ..ScoreRowChanges::default()
+        };
+        let sevens = [("score", Value::Integer(7))];
+        assert_eq!(
+            Table::<ScoreRow>::update_matching(&sevens, &zeroed).unwrap(),
+            2
+        );
+        assert_eq!(Table::<ScoreRow>::count(&sevens).unwrap(), 0);
+
+        let pair = PairRow {
+            kind: "import".to_owned(),
+            token: "t1".to_owned(),
+            uses: 1,
+        };
+        assert!(Table::<PairRow>::insert_new(&pair).unwrap());
+        assert!(!Table::<PairRow>::insert_new(&pair).unwrap());
+        assert!(
+            Table::<PairRow>::insert_new(&PairRow {
+                kind: "search".to_owned(),
+                ..pair.clone()
+            })
+            .unwrap()
+        );
+        assert_eq!(
+            Table::<PairRow>::get(&("import", "t1")).unwrap(),
+            Some(pair)
+        );
+        assert!(Table::<PairRow>::get(&"import").is_err());
+        assert!(Table::<PairRow>::delete(&("import", "t1")).unwrap());
+        assert_eq!(Table::<PairRow>::count(&[]).unwrap(), 1);
     }
 
     #[test]

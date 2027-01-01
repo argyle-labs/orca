@@ -119,9 +119,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
     });
     let row = TableRowParts {
         table: name.value(),
-        key: key.value(),
         conflict: Vec::new(),
-        key_field,
+        keys: vec![key_field],
         columns,
         reads,
         written,
@@ -135,9 +134,8 @@ pub fn expand(input: &DeriveInput) -> syn::Result<TokenStream2> {
 
 pub(crate) struct TableRowParts {
     pub table: String,
-    pub key: String,
     pub conflict: Vec<String>,
-    pub key_field: syn::Ident,
+    pub keys: Vec<syn::Ident>,
     pub columns: Vec<String>,
     pub reads: Vec<TokenStream2>,
     pub written: Vec<syn::Ident>,
@@ -150,24 +148,24 @@ pub(crate) fn table_row(
 ) -> TokenStream2 {
     let TableRowParts {
         table,
-        key,
         conflict,
-        key_field,
+        keys,
         columns,
         reads,
         written,
     } = row;
     let written_names: Vec<String> = written.iter().map(ToString::to_string).collect();
+    let key_names: Vec<String> = keys.iter().map(ToString::to_string).collect();
     quote! {
         impl #db::table::TableRow for #ident {
             const TABLE: &'static str = #table;
-            const KEY: &'static str = #key;
+            const KEY: &'static [&'static str] = &[#(#key_names),*];
             const COLUMNS: &'static [&'static str] = &[#(#columns),*];
             const WRITTEN: &'static [&'static str] = &[#(#written_names),*];
             const CONFLICT: &'static [&'static str] = &[#(#conflict),*];
 
-            fn key(&self) -> #db::table::sqlite::Result<#db::table::SqlValue> {
-                #db::table::value(&self.#key_field)
+            fn key(&self) -> #db::table::sqlite::Result<::std::vec::Vec<#db::table::SqlValue>> {
+                ::std::result::Result::Ok(::std::vec![#(#db::table::value(&self.#keys)?),*])
             }
 
             fn written(&self) -> #db::table::sqlite::Result<::std::vec::Vec<#db::table::SqlValue>> {

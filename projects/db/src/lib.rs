@@ -1,5 +1,3 @@
-pub mod action_items;
-pub mod approvals;
 pub mod bulk_plans;
 pub mod cache;
 pub mod config_store;
@@ -21,7 +19,6 @@ pub mod plugin_installs;
 pub mod plugin_manifest;
 pub mod plugin_tables;
 pub mod plugin_tools;
-pub mod plugin_types;
 pub mod plugins;
 pub mod pool;
 pub mod reachability;
@@ -43,8 +40,6 @@ pub mod stable_ids;
 #[cfg(feature = "config")]
 pub mod startup;
 pub mod table;
-pub mod tokens;
-pub mod tool_mappings;
 pub mod user_two_factor;
 
 use anyhow::{Context, Result};

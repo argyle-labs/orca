@@ -52,6 +52,7 @@ struct ObjectAttr {
     parent: Option<Parent>,
     parent_guards: ParentGuards,
     table_extras: Vec<MetaList>,
+    table_key: Option<Expr>,
 }
 
 struct Parent {
@@ -92,6 +93,9 @@ impl ObjectAttr {
                     out.resource = Some(crate::lit_str(&nv.value)?);
                 }
                 Meta::List(l) if l.path.is_ident("replicate") => out.replicate = Some(l.clone()),
+                Meta::NameValue(nv) if nv.path.is_ident("key") => {
+                    out.table_key = Some(nv.value.clone());
+                }
                 Meta::NameValue(nv) if nv.path.is_ident("table") => {
                     out.body = ObjectKind::Row(crate::lit_str(&nv.value)?);
                 }
@@ -261,9 +265,12 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
             let item: syn::ItemStruct = syn::parse2(input.to_token_stream())?;
             crate::endpoint_resource_attr::expand(table, &item)?
         }
-        ObjectKind::Row(table) => {
-            crate::table_schema::expand(table, &attr.table_extras, input.clone())?
-        }
+        ObjectKind::Row(table) => crate::table_schema::expand(
+            table,
+            &attr.table_extras,
+            attr.table_key.as_ref(),
+            input.clone(),
+        )?,
         ObjectKind::Plain => input.to_token_stream(),
         ObjectKind::Shape => {
             let shape = &attr.shape;

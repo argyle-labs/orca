@@ -28,7 +28,8 @@ pub enum Stream {
 }
 
 impl Stream {
-    const fn label(self) -> &'static str {
+    #[must_use]
+    pub const fn label(self) -> &'static str {
         match self {
             Self::CatchUp => "catch-up sync",
             Self::Roster => "roster sync",
@@ -175,7 +176,9 @@ pub fn admit_catch_up(peer: &str) -> bool {
 
 pub fn succeeded(stream: Stream, peer: &str) {
     with_guard(|g| g.succeeded(stream, peer));
-    resolve_finding(stream, peer);
+    for SyncWatcher(watch) in inventory::iter::<SyncWatcher> {
+        watch(SyncSignal::Recovered { stream, peer });
+    }
 }
 
 pub fn retain_peers<S: std::hash::BuildHasher>(roster: &HashSet<String, S>) {
@@ -225,81 +228,36 @@ pub fn failed(stream: Stream, peer: &str, error: &str) -> SyncFailureVerdict {
         }
     }
     if verdict.escalates() {
-        raise_finding(stream, peer, error);
+        for SyncWatcher(watch) in inventory::iter::<SyncWatcher> {
+            watch(SyncSignal::Escalated {
+                stream,
+                peer,
+                error,
+                retry_cap: RETRY_CAP,
+            });
+        }
     }
     verdict
 }
 
-pub const FINDING_CODE: &str = "mesh.sync.deterministic";
-
-fn finding_steps(stream: Stream, peer: &str, error: &str) -> contract::ManualSteps {
-    contract::ManualSteps::new(format!(
-        "{} with {peer} fails the same way on every attempt: {error}",
-        stream.label()
-    ))
-    .step(
-        "Run the same orca release on both systems",
-        "A missing column or table means the two systems are on different database schemas; update the older one.",
-    )
-    .step(
-        "Check the pairing",
-        "An authorization refusal means this system is not allowed to sync with the peer; re-pair it or grant the role it needs.",
-    )
-    .command("orca workloads list")
-    .verify(format!(
-        "orca retries {} with {peer} at most every {} minutes and clears this once it succeeds",
-        stream.label(),
-        RETRY_CAP.as_secs() / 60
-    ))
+#[derive(Clone, Copy, Debug)]
+pub enum SyncSignal<'a> {
+    Escalated {
+        stream: Stream,
+        peer: &'a str,
+        error: &'a str,
+        retry_cap: Duration,
+    },
+    Recovered {
+        stream: Stream,
+        peer: &'a str,
+    },
 }
 
-fn finding_key(stream: Stream, peer: &str) -> String {
-    format!("{FINDING_CODE}:{}:{peer}", stream.label())
-}
+#[derive(Debug, Clone, Copy)]
+pub struct SyncWatcher(pub fn(SyncSignal<'_>));
 
-fn raise_finding(stream: Stream, peer: &str, error: &str) {
-    let dedup_key = finding_key(stream, peer);
-    let steps = finding_steps(stream, peer, error);
-    let detail = format!("{} with {peer} keeps failing: {error}", stream.label());
-    let raised = crate::pool::with_pooled_or_open(|conn| {
-        crate::action_items::raise(
-            conn,
-            crate::action_items::Raise {
-                dedup_key: &dedup_key,
-                tool: "workloads.list",
-                code: Some(FINDING_CODE),
-                detail: &detail,
-                steps: &steps,
-                caller: None,
-            },
-        )
-    });
-    if let Err(e) = raised {
-        tracing::warn!(peer, error = %format!("{e:#}"), "could not raise the sync finding");
-    }
-}
-
-fn resolve_open_finding(conn: &rusqlite::Connection, dedup_key: &str) -> anyhow::Result<()> {
-    if let Some(item) = crate::action_items::find(conn, dedup_key, contract::ActionState::Pending)?
-    {
-        crate::action_items::transition(
-            conn,
-            &item.id,
-            contract::ActionState::Pending,
-            contract::ActionState::Completed,
-            Some("sync with the peer succeeded"),
-        )?;
-    }
-    Ok(())
-}
-
-fn resolve_finding(stream: Stream, peer: &str) {
-    let dedup_key = finding_key(stream, peer);
-    if let Err(e) = crate::pool::with_pooled_or_open(|conn| resolve_open_finding(conn, &dedup_key))
-    {
-        tracing::warn!(peer, error = %format!("{e:#}"), "could not resolve the sync finding");
-    }
-}
+inventory::collect!(SyncWatcher);
 
 #[cfg(test)]
 mod tests {
@@ -390,30 +348,6 @@ mod tests {
         }
         g.retain_peers(&HashSet::new());
         assert!(g.at_cap.is_empty());
-    }
-
-    #[test]
-    fn succeeding_completes_a_finding_raised_before_a_restart() {
-        let conn = crate::testing::test_conn().unwrap();
-        let key = finding_key(Stream::Roster, PEER);
-        let steps = finding_steps(Stream::Roster, PEER, "timed out");
-        let item = crate::action_items::raise(
-            &conn,
-            crate::action_items::Raise {
-                dedup_key: &key,
-                tool: "workloads.list",
-                code: Some(FINDING_CODE),
-                detail: "d",
-                steps: &steps,
-                caller: None,
-            },
-        )
-        .unwrap();
-        let mut restarted = SyncGuard::new();
-        restarted.succeeded(Stream::Roster, PEER);
-        resolve_open_finding(&conn, &key).unwrap();
-        let after = crate::action_items::get(&conn, &item.id).unwrap().unwrap();
-        assert_eq!(after.state, contract::ActionState::Completed);
     }
 
     #[test]

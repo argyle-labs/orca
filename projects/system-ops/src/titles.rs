@@ -574,7 +574,7 @@ async fn apply(t: &TitleItem, changes: TitleChanges) -> anyhow::Result<()> {
         each!(ty, Blocklist, |b| b.blocklist(&req))?;
     }
     if let Some(token) = changes.import
-        && db::tokens::claim("titles.import", &token)?
+        && crate::tokens::claim("titles.import", &token)?
     {
         let req = ImportRequest {
             identity: Some(who.clone()),
@@ -583,7 +583,7 @@ async fn apply(t: &TitleItem, changes: TitleChanges) -> anyhow::Result<()> {
         each!(ty, ImportTrigger, |b| b.import_trigger(&req))?;
     }
     if let Some(token) = changes.search
-        && db::tokens::claim("titles.search", &token)?
+        && crate::tokens::claim("titles.search", &token)?
     {
         let req = WantedSearchRequest {
             identities: vec![who.clone()],
@@ -592,7 +592,7 @@ async fn apply(t: &TitleItem, changes: TitleChanges) -> anyhow::Result<()> {
         each!(ty, WantedSearch, |b| b.wanted_search(&req))?;
     }
     if let Some(token) = changes.rescan
-        && db::tokens::claim("titles.rescan", &token)?
+        && crate::tokens::claim("titles.rescan", &token)?
     {
         let target = RescanTarget {
             change: PathChange::Replaced,

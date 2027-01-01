@@ -67,18 +67,13 @@ fn raise(
         return None;
     }
     let key = dedup_key(tool, code, steps);
-    let stored = db::open_default().and_then(|conn| {
-        db::action_items::raise(
-            &conn,
-            db::action_items::Raise {
-                dedup_key: &key,
-                tool,
-                code,
-                detail,
-                steps,
-                caller: caller.map(|c| (c.username.as_str(), c.role.as_str())),
-            },
-        )
+    let stored = system::action_items::raise(system::action_items::Raise {
+        dedup_key: &key,
+        tool,
+        code,
+        detail,
+        steps,
+        caller: caller.map(|c| (c.username.as_str(), c.role.as_str())),
     });
     match stored {
         Ok(item) => Some(item.id),
@@ -413,14 +408,12 @@ pub(crate) async fn complete(
     secret: &Map<String, JsonRpcValue>,
     ctx: &contract::ToolCtx,
 ) -> anyhow::Result<Option<JsonRpcValue>> {
-    let conn = db::open_default()?;
     let values = collect_values(&item.steps, plain, secret)?;
     retry_args(&item.steps, &values)?;
     let caller = ctx.relay_caller();
     authorize_completer(&item, caller.as_ref())?;
     authorize_retry(&item, caller.as_ref())?;
-    if !db::action_items::transition(
-        &conn,
+    if !system::action_items::transition(
         &item.id,
         ActionState::Pending,
         ActionState::Running,
@@ -431,28 +424,26 @@ pub(crate) async fn complete(
         );
     }
     let result = run_completion(&item, &values, ctx).await;
-    let conn = db::open_default()?;
     match result {
         Ok(retried) => {
             let outcome = match &retried {
                 Some(_) => "done; call retried",
                 None => "done",
             };
-            if let Err(e) = db::action_items::transition(
-                &conn,
+            if let Err(e) = system::action_items::transition(
                 &item.id,
                 ActionState::Running,
                 ActionState::Completed,
                 Some(outcome),
             ) {
-                release(&conn, &item.id, &format!("{e:#}"));
+                release(&item.id, &format!("{e:#}"));
                 return Err(e);
             }
             Ok(retried)
         }
         Err(e) => {
             let text = redact(&format!("{e:#}"), plain, secret);
-            release(&conn, &item.id, &text);
+            release(&item.id, &text);
             Err(OrcaError::unavailable(format!(
                 "action item '{}' is not done yet: {text}",
                 item.id
@@ -462,9 +453,8 @@ pub(crate) async fn complete(
     }
 }
 
-fn release(conn: &db::Conn, id: &str, outcome: &str) {
-    if let Err(e) = db::action_items::transition(
-        conn,
+fn release(id: &str, outcome: &str) {
+    if let Err(e) = system::action_items::transition(
         id,
         ActionState::Running,
         ActionState::Pending,
@@ -475,12 +465,10 @@ fn release(conn: &db::Conn, id: &str, outcome: &str) {
 }
 
 pub(crate) fn dismiss(id: &str) -> anyhow::Result<bool> {
-    let conn = db::open_default()?;
     let mut dismissed = false;
     for from in [ActionState::Pending, ActionState::Running] {
         dismissed = dismissed
-            || db::action_items::transition(
-                &conn,
+            || system::action_items::transition(
                 id,
                 from,
                 ActionState::Dismissed,
@@ -646,8 +634,8 @@ mod tests {
 
     #[test]
     fn only_the_originator_or_an_owner_completes() {
-        let conn = db::testing::test_conn().unwrap();
-        let a = raised(&conn, &steps());
+        let _db = test_db();
+        let a = raised(&steps());
         let who = |name: &str, role: &str| CallerIdentity {
             user_id: "u".into(),
             username: name.into(),
@@ -674,19 +662,24 @@ mod tests {
         );
     }
 
-    fn raised(conn: &db::Conn, s: &ManualSteps) -> ActionItem {
+    fn test_db() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orca.db");
+        db::set_thread_db_path(Some(path.to_str().unwrap()));
+        drop(db::open_default().unwrap());
+        dir
+    }
+
+    fn raised(s: &ManualSteps) -> ActionItem {
         let key = dedup_key(CREATE, Some("c"), s);
-        db::action_items::raise(
-            conn,
-            db::action_items::Raise {
-                dedup_key: &key,
-                tool: CREATE,
-                code: Some("c"),
-                detail: "d",
-                steps: s,
-                caller: Some(("alice", "admin")),
-            },
-        )
+        system::action_items::raise(system::action_items::Raise {
+            dedup_key: &key,
+            tool: CREATE,
+            code: Some("c"),
+            detail: "d",
+            steps: s,
+            caller: Some(("alice", "admin")),
+        })
         .unwrap()
     }
 
@@ -713,40 +706,33 @@ mod tests {
 
     #[test]
     fn bad_input_is_refused_before_the_claim() {
-        let conn = db::testing::test_conn().unwrap();
+        let _db = test_db();
         let s = steps_with(vec![input("v", false, Some("node"))], CREATE, None);
-        let a = raised(&conn, &s);
+        let a = raised(&s);
         let values = collect_values(&a.steps, &map(&[("v", "x")]), &Map::new()).unwrap();
         assert!(retry_args(&a.steps, &values).is_err());
         assert_eq!(
-            db::action_items::get(&conn, &a.id).unwrap().unwrap().state,
+            system::action_items::get(&a.id).unwrap().unwrap().state,
             ActionState::Pending
         );
     }
 
     #[test]
     fn a_failed_completion_releases_and_a_stuck_claim_can_be_dismissed() {
-        let conn = db::testing::test_conn().unwrap();
-        let a = raised(&conn, &steps());
+        let _db = test_db();
+        let a = raised(&steps());
         let claim = |id: &str| {
-            db::action_items::transition(
-                &conn,
-                id,
-                ActionState::Pending,
-                ActionState::Running,
-                None,
-            )
-            .unwrap()
+            system::action_items::transition(id, ActionState::Pending, ActionState::Running, None)
+                .unwrap()
         };
         assert!(claim(&a.id));
-        release(&conn, &a.id, "retry failed: ***");
-        let back = db::action_items::get(&conn, &a.id).unwrap().unwrap();
+        release(&a.id, "retry failed: ***");
+        let back = system::action_items::get(&a.id).unwrap().unwrap();
         assert_eq!(back.state, ActionState::Pending);
         assert_eq!(back.outcome.as_deref(), Some("retry failed: ***"));
         assert!(claim(&a.id));
         assert!(
-            db::action_items::transition(
-                &conn,
+            system::action_items::transition(
                 &a.id,
                 ActionState::Running,
                 ActionState::Dismissed,
@@ -758,8 +744,8 @@ mod tests {
 
     #[test]
     fn retry_needs_the_originating_role() {
-        let conn = db::testing::test_conn().unwrap();
-        let a = raised(&conn, &steps());
+        let _db = test_db();
+        let a = raised(&steps());
         let who = |role: &str| CallerIdentity {
             user_id: "u".into(),
             username: "bob".into(),
@@ -776,11 +762,10 @@ mod tests {
 
     #[test]
     fn claim_lets_exactly_one_completion_run() {
-        let conn = db::testing::test_conn().unwrap();
-        let a = raised(&conn, &steps());
+        let _db = test_db();
+        let a = raised(&steps());
         let claim = || {
-            db::action_items::transition(
-                &conn,
+            system::action_items::transition(
                 &a.id,
                 ActionState::Pending,
                 ActionState::Running,
@@ -791,8 +776,7 @@ mod tests {
         assert!(claim());
         assert!(!claim());
         assert!(
-            db::action_items::transition(
-                &conn,
+            system::action_items::transition(
                 &a.id,
                 ActionState::Running,
                 ActionState::Pending,
