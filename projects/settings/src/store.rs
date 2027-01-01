@@ -131,7 +131,7 @@ mod tests {
                 let written = db::table::in_transaction(|tx| {
                     set_in(tx, "tx.one", "1")?;
                     set_in(tx, "tx.two", "2")?;
-                    assert_eq!(get_in(tx, "tx.one")?.as_deref(), Some("1"));
+                    assert_eq!(get("tx.one")?.as_deref(), Some("1"));
                     Ok(())
                 })
                 .map(|()| list_prefix("tx.").unwrap());
