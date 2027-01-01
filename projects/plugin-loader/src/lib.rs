@@ -3364,7 +3364,8 @@ mod loader_tests {
         let report =
             spawn_plugin(&exe, "loaderfakeplugin", &OrcaEnv::default()).expect("fake plugin loads");
         assert_fake_plugin_registered(&report);
-        let ctx = ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
+        let mut ctx = ToolCtx::new(Arc::new(contract::config::Config::sandboxed()));
+        ctx.set_owner_cli(true);
         assert_fake_plugin_dispatches(&ctx).await;
         assert_fake_plugin_unloads(&ctx);
     }

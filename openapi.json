@@ -26214,6 +26214,120 @@
         ],
         "type": "object"
       },
+      "PostArgs_for_UserKey_and_UserDraft": {
+        "description": "The arguments of a POST to a sub-resource: which row, and the body to record under it.",
+        "properties": {
+          "deviceAccess": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DeviceAccess"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Device access an invitee is meant to get.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "email": {
+            "description": "The user's email; on an invite, an email or E.164 phone number to deliver the link to.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "expiresIn": {
+            "description": "An invite's lifetime as `<n>h` or `<n>d`, at most 30d; 7d when omitted.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "invite": {
+            "description": "Sign up with this invite token instead of a password; needs no caller.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-secret": true,
+            "x-orca-sensitive": true,
+            "x-orca-since": "0.2.28"
+          },
+          "maxUses": {
+            "description": "How many accounts an invite can create, 1 to 100; 1 when omitted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "note": {
+            "description": "An invite's private note for admins.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "password": {
+            "description": "Required for an `active` user. Write-only: it is never returned.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-secret": true,
+            "x-orca-sensitive": true,
+            "x-orca-since": "0.2.28"
+          },
+          "role": {
+            "$ref": "#/components/schemas/RoleName",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "state": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/UserState"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "`invited` when omitted, or `active`.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "username": {
+            "description": "Required for an `active` user.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id",
+          "role"
+        ],
+        "type": "object"
+      },
       "PostArgs_for_UserKey_and_UserTokenBody": {
         "description": "The arguments of a POST to a sub-resource: which row, and the body to record under it.",
         "properties": {
@@ -49360,6 +49474,84 @@
           }
         ],
         "summary": "Set fields of users; `dryRun` returns the plan.",
+        "tags": [
+          "users"
+        ]
+      }
+    },
+    "/v1/users/{id}/bootstrap": {
+      "post": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "users_bootstrap_create",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PostArgs_for_UserKey_and_UserDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_OrcaUser"
+                }
+              }
+            },
+            "description": "Record one of the bootstrap of users by `id`."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Record one of the bootstrap of users by `id`.",
         "tags": [
           "users"
         ]

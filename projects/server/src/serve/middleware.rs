@@ -248,11 +248,19 @@ const OPTIONAL_AUTH_REQUESTS: &[(&str, &str)] = &[
     ("POST", "/v1/sessions"),
     ("DELETE", "/v1/sessions/current"),
     ("GET", "/v1/signup"),
-    ("POST", "/v1/users"),
 ];
+
+fn is_bootstrap_request(method: &axum::http::Method, path: &str) -> bool {
+    method == axum::http::Method::POST
+        && path
+            .strip_prefix("/v1/users/")
+            .and_then(|rest| rest.strip_suffix("/bootstrap"))
+            .is_some_and(|id| !id.is_empty() && !id.contains('/'))
+}
 
 fn optional_auth(method: &axum::http::Method, path: &str) -> bool {
     OPTIONAL_AUTH_PATHS.contains(&path)
+        || is_bootstrap_request(method, path)
         || OPTIONAL_AUTH_REQUESTS
             .iter()
             .any(|(verb, open)| *open == path && method.as_str() == *verb)
@@ -1126,6 +1134,10 @@ mod tests {
                 axum::routing::post(|| async { StatusCode::OK }).get(|| async { StatusCode::OK }),
             )
             .route(
+                "/v1/users/{id}/bootstrap",
+                axum::routing::post(|| async { StatusCode::OK }),
+            )
+            .route(
                 "/v1/sessions",
                 axum::routing::post(|| async { StatusCode::OK }),
             )
@@ -1142,8 +1154,18 @@ mod tests {
             router.clone().oneshot(req)
         };
         assert_eq!(
-            send("POST", "/v1/users").await.unwrap().status(),
+            send(
+                "POST",
+                "/v1/users/01936f5e-0000-7000-8000-000000000001/bootstrap"
+            )
+            .await
+            .unwrap()
+            .status(),
             StatusCode::OK
+        );
+        assert_eq!(
+            send("POST", "/v1/users").await.unwrap().status(),
+            StatusCode::UNAUTHORIZED
         );
         assert_eq!(
             send("POST", "/v1/sessions").await.unwrap().status(),
@@ -1161,7 +1183,12 @@ mod tests {
         assert!(optional_auth(&Method::POST, "/v1/sessions"));
         assert!(optional_auth(&Method::DELETE, "/v1/sessions/current"));
         assert!(optional_auth(&Method::GET, "/v1/signup"));
-        assert!(optional_auth(&Method::POST, "/v1/users"));
+        assert!(optional_auth(
+            &Method::POST,
+            "/v1/users/01936f5e-0000-7000-8000-000000000001/bootstrap"
+        ));
+        assert!(!optional_auth(&Method::POST, "/v1/users"));
+        assert!(!optional_auth(&Method::POST, "/v1/users/a/b/bootstrap"));
         assert!(!optional_auth(&Method::GET, "/v1/users"));
         assert!(!optional_auth(&Method::GET, "/v1/sessions/current"));
         assert!(!optional_auth(&Method::PATCH, "/v1/sessions/current"));

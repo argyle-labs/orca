@@ -162,6 +162,7 @@ titles.list
 titles.patch
 unit.identity.detail
 unit.identity.list
+users.bootstrap.create
 users.bulk_patch
 users.create
 users.credentials.create
