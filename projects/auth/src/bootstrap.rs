@@ -17,8 +17,10 @@ pub fn issue(conn: &Connection, now_ms: i64) -> Result<Option<String>> {
     let token = format!("{TOKEN_PREFIX}{}", hash::hex_encode(&raw));
     let stored = conn.execute(
         "INSERT INTO bootstrap_token (id, token_hash, created_at) VALUES (1, ?1, ?2)
-         ON CONFLICT(id) DO UPDATE SET token_hash = excluded.token_hash, created_at = excluded.created_at
-         WHERE bootstrap_token.used_at IS NULL",
+         ON CONFLICT(id) DO UPDATE SET
+             token_hash = excluded.token_hash,
+             created_at = excluded.created_at,
+             used_at    = NULL",
         params![hash::sha256_hex(token.as_bytes()), now_ms],
     )?;
     Ok((stored == 1).then_some(token))

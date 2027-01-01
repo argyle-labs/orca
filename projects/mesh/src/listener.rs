@@ -925,7 +925,8 @@ fn handle_replicate_export(peer_cn: &str, request: Request) -> Result<pki::Signe
         valid_ca_holder_nonce(&params.nonce),
         "mesh/replicate-export refused: invalid request nonce"
     );
-    let entities = db::pool::with_pooled_or_open(db::replicate::export_all)?;
+    let entities =
+        db::pool::with_pooled_or_open(|conn| db::replicate_engine::export_for(conn, peer_cn))?;
     crate::transport::sign_bundle(
         entities,
         MESH_REPLICATE_EXPORT_METHOD,

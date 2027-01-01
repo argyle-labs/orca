@@ -114,6 +114,48 @@ mod tests {
     use crate::testing::test_conn;
 
     #[test]
+    fn the_step_table_migration_carries_legacy_steps_both_ways() {
+        let conn = test_conn().unwrap();
+        let step_key = "auth.totp_last_step.u1";
+        conn.execute_batch(include_str!(
+            "../migrations/20270101050100__user_totp_steps.down.sql"
+        ))
+        .unwrap();
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, '5')",
+            params![step_key],
+        )
+        .unwrap();
+        conn.execute_batch(include_str!(
+            "../migrations/20270101050100__user_totp_steps.up.sql"
+        ))
+        .unwrap();
+        let step_at: i64 = conn
+            .query_row(
+                "SELECT last_step_at FROM user_totp_steps WHERE user_id = 'u1'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(step_at, 5 * TOTP_STEP_MILLIS);
+        let legacy = |conn: &Connection| -> Option<String> {
+            conn.query_row(
+                "SELECT value FROM settings WHERE key = ?1",
+                params![step_key],
+                |r| r.get(0),
+            )
+            .optional()
+            .unwrap()
+        };
+        assert_eq!(legacy(&conn), None);
+        conn.execute_batch(include_str!(
+            "../migrations/20270101050100__user_totp_steps.down.sql"
+        ))
+        .unwrap();
+        assert_eq!(legacy(&conn).as_deref(), Some("5"));
+    }
+
+    #[test]
     fn missing_row_is_unenrolled_default() {
         let conn = test_conn().unwrap();
         assert_eq!(

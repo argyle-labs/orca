@@ -5,15 +5,6 @@ Every `/v1` endpoint that exists or is planned. `built` rows are in the committe
 `planned` rows name the legacy tool ids they absorb. Build an endpoint and flip its row to `built`;
 `openapi_emit` fails if a `built` row is missing from the spec or a spec `/v1` path has no row.
 
-Per-slice detail (source, args, callers of every removed tool):
-
-- [core](core.md)
-- [system](system.md)
-- [storage](storage.md)
-- [auth](auth.md)
-- [config](config.md)
-- [legacy-openapi.json](legacy-openapi.json): the pre-cutover spec
-
 ## Endpoints
 
 ### activities

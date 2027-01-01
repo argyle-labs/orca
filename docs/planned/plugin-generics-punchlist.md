@@ -28,7 +28,7 @@ Effort key: **S** ≈ ½–1 day · **M** ≈ 2–4 days · **L** ≈ multi-day 
 
 These exist today; several punchlist items are just "adopt the existing thing."
 
-- **`#[orca::object(table(...))]`** (`projects/orca-macros/src/orca::object(table).rs`) — generates the endpoint row
+- **`#[orca::object(table(...))]`** (`projects/orca-macros-impl/src/table_schema.rs`) — generates the endpoint row
   struct, `EndpointEntry` (secret-filtered), `endpoint_db::{list,get,require,insert,update,upsert,remove}`,
   the 5 CRUD `#[orca::tool]`s, SQL schema, **and a built-in `routes: Vec<Route>` column + `enabled`**
   (the column/type is `addresses`/`Address` in current code; WS2 renames it to `routes`/`Route` — see N3).

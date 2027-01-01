@@ -278,6 +278,8 @@ async fn pull_and_merge(t: &dyn ReplicationTransport, p: &TransportPeer) -> Sync
         Err(e) => return SyncOutcome::Failed(format!("fetch: {e:#}")),
     };
     let merged = crate::pool::with_pooled_or_open(|conn| {
+        let mut bundle = bundle;
+        crate::replicate::withhold(&p.peer_id, &mut bundle);
         ::replicate::replicate_table::with_merge_peer(&p.peer_id, || {
             crate::replicate::merge_bundle(conn, bundle)
         })
@@ -306,13 +308,19 @@ async fn sync_peer(
     if crate::reachability::record_probe(&p.peer_id, true, started).became_reachable {
         crate::reachability::notify_reachable(&p.peer_id);
     }
-    if *local_roots == remote_roots {
+    let shared_roots = |local: &BTreeMap<String, String>| {
+        let (mut local, mut remote) = (local.clone(), remote_roots.clone());
+        crate::replicate::withhold(&p.peer_id, &mut local);
+        crate::replicate::withhold(&p.peer_id, &mut remote);
+        local == remote
+    };
+    if shared_roots(local_roots) {
         clear_backoff(&p.peer_id);
         return Ok(SyncOutcome::InSync);
     }
     let outcome = pull_and_merge(t, p).await;
     if !matches!(outcome, SyncOutcome::Failed(_)) {
-        let bundle = crate::pool::with_pooled_or_open(crate::replicate::export_all)?;
+        let bundle = crate::pool::with_pooled_or_open(|conn| export_for(conn, &p.peer_id))?;
         if let Err(e) = t.push(p, &bundle).await {
             debug!(
                 "[replicate.repair] mutual-push to {} failed: {e:#}",
@@ -321,7 +329,7 @@ async fn sync_peer(
         }
     }
     *local_roots = crate::pool::with_pooled_or_open(crate::replicate::roots)?;
-    if *local_roots == remote_roots {
+    if shared_roots(local_roots) {
         clear_backoff(&p.peer_id);
     } else {
         note_divergence(p, started);
@@ -362,7 +370,16 @@ pub async fn push_now() -> Result<()> {
             continue;
         }
         let t = Arc::clone(&t);
-        let bundle = Arc::clone(&bundle);
+        let withheld = crate::replicate::withheld_from(&p.peer_id);
+        let bundle = if withheld.is_empty() {
+            Arc::clone(&bundle)
+        } else {
+            let mut own = (*bundle).clone();
+            for table in withheld {
+                own.remove(table);
+            }
+            Arc::new(own)
+        };
         handles.push(tokio::spawn(async move {
             let ok = match t.push(&p, bundle.as_ref()).await {
                 Ok(n) => {
@@ -383,8 +400,18 @@ pub async fn push_now() -> Result<()> {
     Ok(())
 }
 
-pub fn merge_into_local(peer: &str, bundle: BTreeMap<String, ReplicaJson>) -> Result<usize> {
+pub fn export_for(
+    conn: &rusqlite::Connection,
+    peer: &str,
+) -> Result<BTreeMap<String, ReplicaJson>> {
+    let mut bundle = crate::replicate::export_all(conn)?;
+    crate::replicate::withhold(peer, &mut bundle);
+    Ok(bundle)
+}
+
+pub fn merge_into_local(peer: &str, mut bundle: BTreeMap<String, ReplicaJson>) -> Result<usize> {
     crate::pool::with_pooled_or_open(|conn| {
+        crate::replicate::withhold(peer, &mut bundle);
         ::replicate::replicate_table::with_merge_peer(peer, || {
             crate::replicate::merge_bundle(conn, bundle)
         })
