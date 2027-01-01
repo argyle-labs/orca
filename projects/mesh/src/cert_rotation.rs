@@ -493,7 +493,10 @@ async fn call_refresh(
 ) -> Result<(String, String)> {
     let pki_d = pki_dir();
     let bundle = pki::load_mesh_client(&pki_d)?;
-    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(&bundle)?));
+    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(
+        &bundle,
+        &wire::mesh_frame::ALPN_PROTOCOLS,
+    )?));
     let target = format!("{host}:{port}");
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&target))
         .await
@@ -1148,9 +1151,14 @@ mod tests {
             };
             let sni = tls.get_ref().1.server_name().unwrap_or_default().to_owned();
             if pki::mesh_compat::accepts_bootstrap_sni(&sni) {
-                crate::bootstrap::handle_mesh_bootstrap_connection_as(tls, peer, &serve_as)
-                    .await
-                    .unwrap();
+                crate::bootstrap::handle_mesh_bootstrap_connection_as(
+                    tls,
+                    peer,
+                    &serve_as,
+                    crate::bootstrap::BootstrapSurface::CertlessRoster,
+                )
+                .await
+                .unwrap();
             }
         }
     }
@@ -1174,7 +1182,7 @@ mod tests {
 
             let key = pki::load_or_init_bootstrap_key(&pki).unwrap();
             let fp = pki::bootstrap_pubkey_fingerprint(&key.verifying_key());
-            let acceptor = crate::mesh_listener::build_acceptor(&pki).unwrap();
+            let acceptor = crate::mesh_listener::build_certless_acceptor(&pki).unwrap();
             let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
             let port = listener.local_addr().unwrap().port();
             let signer = utils::id::new();

@@ -176,7 +176,7 @@ fn install_autofs_sudoers(user: &str) -> Result<()> {
     }
 
     crate::console::say!(
-        "{} sudoers: {user} may run '{binary} admin storage-apply' + 'admin plugin-apply' + 'admin plugin-trust-signed' + 'admin unit-migrate'{}{}",
+        "{} sudoers: {user} may run '{binary} admin storage-apply' + 'admin plugin-apply' + 'admin plugin-trust-signed' + 'admin unit-migrate' + 'admin mesh-firewall-apply'{}{}",
         "✓".green(),
         if cron { " + 'admin cron-apply'" } else { "" },
         if is_proxmox {
@@ -638,7 +638,9 @@ fn sudoers_contents(user: &str, binary: &str, extras: &[ExtraGrant]) -> String {
          # The name arrives on stdin: sudo `*` would also match `--unsigned`.\n\
          {user} ALL=(root) NOPASSWD: {binary} admin plugin-trust-signed\n\
          # Move orca's own legacy orca.service onto orca-daemon.service.\n\
-         {user} ALL=(root) NOPASSWD: {binary} admin unit-migrate\n"
+         {user} ALL=(root) NOPASSWD: {binary} admin unit-migrate\n\
+         # Mesh-port firewall: the admitted-peer intent arrives on stdin.\n\
+         {user} ALL=(root) NOPASSWD: {binary} admin mesh-firewall-apply\n"
     );
     if cron {
         _ = write!(

@@ -148,13 +148,6 @@ const LEGACY: &[Legacy] = &[
     ),
     legacy(
         "system.join",
-        Some("offer"),
-        "systems.offer.create",
-        Args::Pass,
-        Reply::Applied,
-    ),
-    legacy(
-        "system.join",
         Some("accept"),
         "systems.accept.create",
         Args::Pass,

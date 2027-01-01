@@ -17,6 +17,7 @@ pub mod install_status;
 pub mod lxc_dev;
 pub mod lxc_exec;
 pub mod maintenance;
+pub mod mesh_firewall;
 pub mod package;
 pub mod plugin_pin;
 pub mod privilege_tools;

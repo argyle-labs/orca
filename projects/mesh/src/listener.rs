@@ -11,11 +11,11 @@ use serde::Serialize;
 use serde_json::Value;
 use tokio_rustls::server::TlsStream;
 use tracing::warn;
-use wire::framing::read_frame;
 use wire::jsonrpc::{ErrorObject, Message, Request, RpcResponse};
+use wire::mesh_frame::Codec;
 use zeroize::Zeroizing;
 
-use super::mesh_listener::{close_tls, respond_and_close};
+use super::mesh_listener::{close_tls, negotiated_codec, respond_and_close};
 use super::{
     AddressChannel, HostAddressingSnapshot, MESH_DEV_DISABLE_METHOD, MESH_DEV_ENABLE_METHOD,
     MESH_DEV_SYNC_METHOD, MESH_EXEC_METHOD, MESH_PING_METHOD, MESH_REPLICATE_EXPORT_METHOD,
@@ -184,10 +184,10 @@ struct CaPushFrame<P> {
     params: Option<P>,
 }
 
-type CaPushHandler = fn(&str, &[u8]) -> Result<()>;
+type CaPushHandler = fn(&str, Codec, &[u8]) -> Result<()>;
 
-fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<RpcResponse> {
-    let head: FrameHead = serde_json::from_slice(frame).ok()?;
+fn ca_push_response(codec: Codec, frame: &[u8], peer_cn: &str) -> Option<RpcResponse> {
+    let head: FrameHead = crate::typed_frame::decode_request(codec, frame).ok()?;
     let (Some(id), Some(method)) = (head.id, head.method) else {
         return None;
     };
@@ -198,7 +198,7 @@ fn ca_push_response(frame: &[u8], peer_cn: &str) -> Option<RpcResponse> {
     };
     Some(match refuse_inbound(&method, None, peer_cn) {
         Some(refusal) => RpcResponse::err(id, refusal),
-        None => respond(id, &method, handle(peer_cn, frame)),
+        None => respond(id, &method, handle(peer_cn, codec, frame)),
     })
 }
 
@@ -206,13 +206,16 @@ pub async fn handle_mesh_connection(
     mut tls: TlsStream<tokio::net::TcpStream>,
     peer_cn: String,
 ) -> Result<()> {
-    let frame_bytes = Zeroizing::new(read_frame(&mut tls).await.context("read mesh frame")?);
-    if let Some(response) = ca_push_response(&frame_bytes, &peer_cn) {
+    let codec = negotiated_codec(&tls);
+    let frame_bytes = crate::typed_frame::read_body(&mut tls)
+        .await
+        .context("read mesh frame")?;
+    if let Some(response) = ca_push_response(codec, &frame_bytes, &peer_cn) {
         drop(frame_bytes);
-        return respond_and_close(&mut tls, &response, &peer_cn).await;
+        return respond_and_close(&mut tls, codec, response, &peer_cn).await;
     }
-    let msg: Message =
-        serde_json::from_slice(&frame_bytes).context("parse mesh frame as JSON-RPC")?;
+    let msg = wire::mesh_frame::decode(codec, &frame_bytes).context("parse mesh frame")?;
+    drop(frame_bytes);
     let request = match msg {
         Message::Request(r) => r,
         Message::Response(_) | Message::Notification(_) => {
@@ -224,11 +227,17 @@ pub async fn handle_mesh_connection(
 
     if request.method == crate::subscribe_wire::METHOD {
         let own_peer_id = system::host_identity::machine_id().to_owned();
-        return crate::subscribe_wire::serve_session_with_request(tls, request, &own_peer_id).await;
+        return crate::subscribe_wire::serve_session_with_request(
+            tls,
+            codec,
+            request,
+            &own_peer_id,
+        )
+        .await;
     }
 
     let response = dispatch(request, &peer_cn).await;
-    respond_and_close(&mut tls, &response, &peer_cn).await
+    respond_and_close(&mut tls, codec, response, &peer_cn).await
 }
 
 fn refuse_departed(peer_cn: &str) -> Option<ErrorObject> {
@@ -350,9 +359,9 @@ async fn dispatch(request: Request, peer_cn: &str) -> RpcResponse {
     }
 }
 
-fn handle_push_ca_key(peer_cn: &str, frame: &[u8]) -> Result<()> {
-    let parsed: CaPushFrame<PushCaKeyParams> =
-        serde_json::from_slice(frame).context("parse mesh/push-ca-key params")?;
+fn handle_push_ca_key(peer_cn: &str, codec: Codec, frame: &[u8]) -> Result<()> {
+    let parsed: CaPushFrame<PushCaKeyParams> = crate::typed_frame::decode_request(codec, frame)
+        .context("parse mesh/push-ca-key params")?;
     let Some(params) = parsed.params else {
         refuse!("mesh/push-ca-key requires params");
     };
@@ -962,9 +971,9 @@ fn handle_replicate_push(peer_cn: &str, request: Request) -> Result<ReplicatePus
     Ok(ReplicatePushResult { merged })
 }
 
-fn handle_push_ca_state(peer_cn: &str, frame: &[u8]) -> Result<()> {
-    let parsed: CaPushFrame<PushCaStateParams> =
-        serde_json::from_slice(frame).context("parse mesh/push-ca-state params")?;
+fn handle_push_ca_state(peer_cn: &str, codec: Codec, frame: &[u8]) -> Result<()> {
+    let parsed: CaPushFrame<PushCaStateParams> = crate::typed_frame::decode_request(codec, frame)
+        .context("parse mesh/push-ca-state params")?;
     let Some(params) = parsed.params else {
         refuse!("mesh/push-ca-state requires params");
     };
@@ -1522,8 +1531,12 @@ mod tests {
 
     #[test]
     fn push_ca_key_without_params_errors() {
-        let err = handle_push_ca_key("peer-a", &frame(&req_no_params(MESH_PUSH_CA_KEY_METHOD)))
-            .unwrap_err();
+        let err = handle_push_ca_key(
+            "peer-a",
+            Codec::Json,
+            &frame(&req_no_params(MESH_PUSH_CA_KEY_METHOD)),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("requires params"), "got: {err}");
     }
 
@@ -1548,8 +1561,12 @@ mod tests {
 
     #[test]
     fn push_ca_state_without_params_errors() {
-        let err = handle_push_ca_state("peer-a", &frame(&req_no_params(MESH_PUSH_CA_STATE_METHOD)))
-            .unwrap_err();
+        let err = handle_push_ca_state(
+            "peer-a",
+            Codec::Json,
+            &frame(&req_no_params(MESH_PUSH_CA_STATE_METHOD)),
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("requires params"), "got: {err}");
     }
 
@@ -1564,6 +1581,7 @@ mod tests {
     fn push_ca_key_with_malformed_params_errors() {
         let err = handle_push_ca_key(
             "peer-a",
+            Codec::Json,
             &frame(&req_with_params(
                 MESH_PUSH_CA_KEY_METHOD,
                 serde_json::json!({ "cert_pem": "x" }),
@@ -1580,6 +1598,7 @@ mod tests {
     fn push_ca_state_with_malformed_params_errors() {
         let err = handle_push_ca_state(
             "peer-a",
+            Codec::Json,
             &frame(&req_with_params(
                 MESH_PUSH_CA_STATE_METHOD,
                 serde_json::json!({}),
@@ -3152,6 +3171,7 @@ mod tests {
             pki::remove_mesh_ca_keys(&pki).unwrap();
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
@@ -3267,6 +3287,7 @@ mod tests {
             let params = serde_json::to_value(key_payload(&f.new_cert, &f.new_key)).unwrap();
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
@@ -3307,6 +3328,7 @@ mod tests {
             let tampered = key_payload(&flip_one_byte(&f.new_cert), &f.new_key);
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(
                     MESH_PUSH_CA_KEY_METHOD,
                     with_auth(&tampered, &auth),
@@ -3354,12 +3376,14 @@ mod tests {
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params.clone())),
             )
             .unwrap();
             pki::remove_mesh_ca_keys(&pki).unwrap();
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
@@ -3404,6 +3428,7 @@ mod tests {
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
@@ -3444,6 +3469,7 @@ mod tests {
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
@@ -3808,6 +3834,7 @@ mod tests {
             .unwrap();
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(
                     MESH_PUSH_CA_KEY_METHOD,
                     with_auth(&p, &auth),
@@ -3872,6 +3899,7 @@ mod tests {
             let auth = key_auth_until(&cn, &p, &f.new_key, utils::time::now().unix_seconds() + 60);
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(
                     MESH_PUSH_CA_KEY_METHOD,
                     with_auth(&p, &auth),
@@ -3900,6 +3928,7 @@ mod tests {
             );
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(
                     MESH_PUSH_CA_KEY_METHOD,
                     with_auth(&p, &auth),
@@ -3925,6 +3954,7 @@ mod tests {
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
@@ -3957,6 +3987,7 @@ mod tests {
             let params = signed_key_push(&utils::id::new(), &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
@@ -4035,6 +4066,7 @@ mod tests {
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap();
@@ -4042,6 +4074,7 @@ mod tests {
             let params = signed_key_push(&cn, &f.new_cert, &f.new_key);
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
@@ -4064,6 +4097,7 @@ mod tests {
             let params = signed_key_push(&cn, &cert, &key);
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();
@@ -4283,6 +4317,7 @@ mod tests {
             let params = signed_key_push(&cn, &f.old_cert, &f.old_key);
             let err = handle_push_ca_key(
                 &cn,
+                Codec::Json,
                 &frame(&req_with_params(MESH_PUSH_CA_KEY_METHOD, params)),
             )
             .unwrap_err();

@@ -224,9 +224,8 @@ orca mesh pending                  # (on the joiner) shows an incoming offer + i
 orca systems accept create --id <this-id> --code <6-char-code>     # (on the joiner) completes pairing
 ```
 
-If mDNS is blocked or the joiner is on a different subnet, push an offer to a
-specific address from a secure member with `orca systems offer create --id <candidate-id>`, or dial the
-inviter from the joiner with `orca systems create --addr <addr> --token <token>`. A fresh
+If mDNS is blocked or the joiner is on a different subnet, issue a join token on a
+secure member and dial it from the joiner with `orca systems create --addr <addr> --token <token>`. A fresh
 joiner is **insecure** (holds only its own plugins' secrets) until a secure member promotes it with `orca systems patch --id <joiner-id> --tier secure`.
 
 ---

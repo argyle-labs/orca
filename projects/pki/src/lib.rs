@@ -1,3 +1,4 @@
+pub mod federation_tls;
 pub mod mesh_compat;
 pub mod mesh_tls;
 

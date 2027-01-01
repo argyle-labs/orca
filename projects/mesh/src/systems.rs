@@ -66,6 +66,18 @@ pub struct SystemChanges {
         description = "This system's power policy: idle sleep and wake-on-LAN. It layers over the mesh-wide policy."
     )]
     pub power: Option<crate::power::policy::PowerConfig>,
+    #[arg(long)]
+    #[orca(
+        optional,
+        description = "Whether this system advertises a mesh id and fingerprint over mDNS. Off unless set; applies on restart."
+    )]
+    pub mdns: Option<bool>,
+    #[arg(long, value_delimiter = ',')]
+    #[orca(
+        optional,
+        description = "The ids of the routes the mesh port binds, from `transport.dialable_routes`, e.g. `tailscale_v4:100.64.0.9`."
+    )]
+    pub mesh_routes: Option<Vec<String>>,
 }
 
 #[orca::object(
@@ -80,18 +92,6 @@ pub struct SystemJoin {
     #[arg(long)]
     #[orca(description = "A single-use token from the inviter's `systems/{id}/join_token`.")]
     pub token: String,
-    #[arg(long)]
-    #[orca(optional)]
-    pub port: Option<u16>,
-}
-
-#[orca::object(
-    args,
-    copy,
-    default,
-    description = "Push a membership offer to a discovered system."
-)]
-pub struct OfferBody {
     #[arg(long)]
     #[orca(optional)]
     pub port: Option<u16>,
@@ -307,6 +307,32 @@ impl Resource for MeshInstance {
                 })
                 .await;
             }
+            if changes.mdns.is_some() || changes.mesh_routes.is_some() {
+                let transport = SystemChanges {
+                    mdns: changes.mdns,
+                    mesh_routes: changes.mesh_routes,
+                    ..SystemChanges::default()
+                };
+                if !is_local(&key.id) {
+                    let args = serde_json::to_value(&transport)?;
+                    return forward(&key.id, Self::TOOLS.patch.name, args, ctx).await;
+                }
+                let summary = format!("system `{}` would change its mesh transport", key.id);
+                return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
+                    db::pool::with_pooled_or_open(|conn| {
+                        if let Some(on) = transport.mdns {
+                            crate::mdns::set_enabled(conn, on)?;
+                        }
+                        if let Some(ids) = &transport.mesh_routes {
+                            crate::mesh_listener::set_marked_mesh_routes(conn, ids)?;
+                        }
+                        Ok(())
+                    })?;
+                    crate::mesh_listener::routes_changed();
+                    system(key.id.as_str(), ctx).await
+                })
+                .await;
+            }
             if let Some(power) = changes.power {
                 let summary = format!("system `{}` would follow a new power policy", key.id);
                 return applied(Self::TOOLS.patch.name, &key.id, summary, ctx, async {
@@ -469,41 +495,6 @@ impl SubList for RosterEntry {
                 .collect();
             entries.sort_by(|a, b| a.peer.peer_id.cmp(&b.peer.peer_id));
             Ok(Page::from_slice(entries, &page))
-        })
-    }
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct Offer;
-
-impl SubResource for Offer {
-    type Of = MeshInstance;
-    type Body = OfferBody;
-    type Output = MeshCreateOutput;
-
-    fn post(
-        key: SystemKey,
-        body: OfferBody,
-        ctx: &ToolCtx,
-    ) -> BoxFuture<'_, Result<Mutation<MeshCreateOutput>>> {
-        Box::pin(async move {
-            let summary = format!("an offer would be pushed to `{}`", key.id);
-            applied(
-                Self::TOOL.name,
-                &key.id,
-                summary,
-                ctx,
-                Box::pin(crate::mesh_create(
-                    MeshCreateArgs {
-                        action: MeshCreateAction::Offer,
-                        id: Some(key.id.clone()),
-                        port: body.port,
-                        ..MeshCreateArgs::default()
-                    },
-                    ctx,
-                )),
-            )
-            .await
         })
     }
 }

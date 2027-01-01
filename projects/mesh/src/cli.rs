@@ -14,6 +14,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use wire::framing::{read_frame, write_frame};
 use wire::jsonrpc::{Message, Request};
+use wire::mesh_frame::{Codec, read_message};
 
 use crate::pki_dir;
 use db::mesh as pdb;
@@ -264,8 +265,12 @@ pub async fn mesh_join_core(
     let pki_d = pki_dir();
     let signing = pki::load_or_init_bootstrap_key(&pki_d)?;
 
-    let attest_env = pki::sign_envelope(&signing, &serde_json::json!({}))?;
-    let inviter_fp = attested_inviter_fp(&host, port, attest_env, ca_pin).await?;
+    let (inviter_fp, port) = via_join_port(port, |p| {
+        let host = host.clone();
+        let attest_env = pki::sign_envelope(&signing, &serde_json::json!({}));
+        async move { attested_inviter_fp(&host, p, attest_env?, ca_pin).await }
+    })
+    .await?;
     if let Some(expected) = expected_fp
         && inviter_fp != expected
     {
@@ -322,180 +327,6 @@ pub async fn mesh_join_core(
         "inviter did not embed a pairing code{hint}; run `orca mesh accept <code>` within {ttl}s \
          using the code shown on the inviter's CLI"
     );
-}
-
-#[derive(Debug)]
-pub enum OfferTargetResolution {
-    Match(Box<pdb::DiscoveryRow>),
-    NoMatch,
-    Ambiguous(Vec<pdb::DiscoveryRow>),
-}
-
-#[must_use]
-pub fn resolve_offer_target(
-    rows: &[pdb::DiscoveryRow],
-    host: &str,
-    port: u16,
-    default_port_used: bool,
-) -> OfferTargetResolution {
-    let host_matches = |r: &pdb::DiscoveryRow| r.addr == host || r.hostname == host;
-    let port_matches = |r: &pdb::DiscoveryRow| default_port_used || r.port == port;
-    let mut hits: Vec<pdb::DiscoveryRow> = rows
-        .iter()
-        .filter(|r| host_matches(r) && port_matches(r))
-        .cloned()
-        .collect();
-    if hits.len() > 1 {
-        return OfferTargetResolution::Ambiguous(hits);
-    }
-    hits.pop().map_or(OfferTargetResolution::NoMatch, |hit| {
-        OfferTargetResolution::Match(Box::new(hit))
-    })
-}
-
-pub async fn push_pairing_offer(addr: &str) -> Result<(pdb::DiscoveryRow, String)> {
-    let default_port_used = !addr.contains(':');
-    let (host, port) = pki::parse_peer_addr(addr, mesh_port())?;
-
-    let conn = db::open_default()?;
-    if pki::load_mesh_client(&pki_dir()).is_err() {
-        bail!(
-            "this host is not a mesh member yet — run `orca mesh init` (or accept an offer) before inviting peers"
-        );
-    }
-    let discovery = pdb::list_discovery(&conn)?;
-    let target = match resolve_offer_target(&discovery, &host, port, default_port_used) {
-        OfferTargetResolution::Match(t) => *t,
-        OfferTargetResolution::NoMatch => bail!(
-            "no orca discovered at {host}{} — wait for `orca mesh discover` to see it on mDNS, \
-             then retry (cross-subnet pairing is on the roadmap)",
-            if default_port_used {
-                String::new()
-            } else {
-                format!(":{port}")
-            }
-        ),
-        OfferTargetResolution::Ambiguous(hits) => {
-            let lines: Vec<String> = hits
-                .iter()
-                .map(|h| format!("  • {}:{} (fp {})", h.addr, h.port, h.pubkey_fp))
-                .collect();
-            bail!(
-                "multiple discovered orcas match {host}; specify a port:\n{}",
-                lines.join("\n")
-            );
-        }
-    };
-
-    let mesh_id = crate::discovery::mesh_id_for_invite(&conn, &pki_dir())?;
-    if pdb::has_open_outbound_offer(&conn, &target.pubkey_fp)? {
-        bail!(
-            "an outbound offer to {} is already pending — wait for it to expire (~10 min) or \
-             have the joiner accept it first",
-            target.hostname
-        );
-    }
-
-    let code = crate::scheduler::mint_pairing_code();
-    let code_hash = pdb::hash_code(&code);
-    let offer_id = utils::id::new();
-    pdb::insert_pending_offer(
-        &conn,
-        pdb::NewPendingOffer {
-            offer_id: &offer_id,
-            direction: "out",
-            peer_pubkey_fp: &target.pubkey_fp,
-            peer_hostname: &target.hostname,
-            peer_addr: &target.addr,
-            peer_port: target.port,
-            code_hash: &code_hash,
-            mesh_ca_cert_pem: None,
-            inviter_peer_id: None,
-            mesh_id: None,
-            ttl_secs: crate::scheduler::OFFER_TTL_SECS,
-            code_plain: None,
-            candidate_addrs: &[],
-        },
-    )?;
-    drop(conn);
-
-    crate::scheduler::push_offer(
-        &target.addr,
-        target.port,
-        &target.pubkey_fp,
-        &code,
-        &mesh_id,
-    )
-    .await
-    .context("push offer to joiner failed")?;
-
-    Ok((target, code))
-}
-
-fn say_offered(target: &pdb::DiscoveryRow, code: &str) -> std::io::Result<()> {
-    let mut out = std::io::stdout().lock();
-    writeln!(
-        out,
-        "✓ offered mesh membership to {} ({}:{})",
-        target.hostname, target.addr, target.port
-    )?;
-    writeln!(out, "  pairing code: {code}")
-}
-
-pub async fn cmd_mesh_offer(addr: &str) -> Result<()> {
-    let (target, code) = push_pairing_offer(addr).await?;
-    say_offered(&target, &code)?;
-    writeln!(
-        std::io::stdout().lock(),
-        "  the joiner has {}s to run `orca mesh accept {code}`",
-        crate::scheduler::OFFER_TTL_SECS
-    )?;
-    Ok(())
-}
-
-pub async fn cmd_mesh_pair(addr: &str) -> Result<()> {
-    let (target, code) = push_pairing_offer(addr).await?;
-    say_offered(&target, &code)?;
-    writeln!(
-        std::io::stdout().lock(),
-        "  waiting up to {}s for the joiner to accept (`orca mesh accept {code}` on the other host, \
-         or paste the code into the Orca UI)…",
-        crate::scheduler::OFFER_TTL_SECS
-    )?;
-
-    let deadline = std::time::Instant::now()
-        + Duration::from_secs(crate::scheduler::OFFER_TTL_SECS.unsigned_abs());
-    loop {
-        if std::time::Instant::now() >= deadline {
-            bail!(
-                "timed out after {}s waiting for {} to accept; the code is still valid until expiry — \
-                 retry `orca mesh pair {}` once the joiner is ready, or run `orca mesh accept {}` \
-                 directly on the joiner.",
-                crate::scheduler::OFFER_TTL_SECS,
-                target.hostname,
-                addr,
-                code,
-            );
-        }
-        tokio::time::sleep(Duration::from_secs(2)).await;
-        let conn = db::open_default()?;
-        let peers = pdb::list_peers(&conn)?;
-        drop(conn);
-        if let Some(p) = peers
-            .iter()
-            .find(|p| p.pubkey_fp.as_deref() == Some(target.pubkey_fp.as_str()))
-        {
-            writeln!(
-                std::io::stdout().lock(),
-                "✓ paired with {} ({}, {}:{})",
-                p.peer_hostname,
-                p.peer_id,
-                p.peer_addr,
-                p.peer_port
-            )?;
-            return Ok(());
-        }
-    }
 }
 
 pub fn cmd_mesh_list() -> Result<()> {
@@ -938,18 +769,21 @@ async fn call_mesh_method(
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value> {
-    let request = serde_json::to_vec(&Request::new(1, method, Some(params)))?;
-    call_mesh_frame(host, port, &request).await
+    call_mesh_frame(host, port, &Request::new(1, method, Some(params))).await
 }
 
-async fn call_mesh_frame(host: &str, port: u16, request: &[u8]) -> Result<serde_json::Value> {
+async fn call_mesh_frame<R: serde::Serialize + Sync>(
+    host: &str,
+    port: u16,
+    request: &R,
+) -> Result<serde_json::Value> {
     let pki_d = pki_dir();
     let bundle = pki::load_mesh_client(&pki_d)
         .context("load mesh client bundle (this host is not a mesh member)")?;
     dial_mesh_mtls(
         host,
         port,
-        pki::mesh_tls::mesh_client_config(&bundle)?,
+        pki::mesh_tls::mesh_client_config(&bundle, &wire::mesh_frame::ALPN_PROTOCOLS)?,
         request,
     )
     .await
@@ -968,12 +802,12 @@ async fn push_ca_frame<P: serde::Serialize + Sync>(
     method: &str,
     params: &P,
 ) -> Result<serde_json::Value> {
-    let request = utils::secret::to_zeroizing_json(&CaPushRequest {
+    let request = CaPushRequest {
         jsonrpc: "2.0",
         id: 1,
         method,
         params,
-    })?;
+    };
     crate::DIAL_PEER
         .scope(
             peer.peer_id.clone(),
@@ -982,11 +816,11 @@ async fn push_ca_frame<P: serde::Serialize + Sync>(
         .await
 }
 
-async fn dial_mesh_mtls(
+async fn dial_mesh_mtls<R: serde::Serialize + Sync>(
     host: &str,
     port: u16,
     client_config: ClientConfig,
-    request: &[u8],
+    request: &R,
 ) -> Result<serde_json::Value> {
     let connector = TlsConnector::from(Arc::new(client_config));
     let target = format!("{host}:{port}");
@@ -997,11 +831,16 @@ async fn dial_mesh_mtls(
         let sni = ServerName::try_from(pki::MESH_SERVER_SAN)?.to_owned();
         let mut tls = connector.connect(sni, tcp).await.context("TLS handshake")?;
         crate::verify_dialled_peer(host, &tls).await?;
-        write_frame(&mut tls, request).await?;
-        let raw = tokio::time::timeout(Duration::from_secs(15), read_frame(&mut tls))
+        let codec = Codec::negotiated(tls.get_ref().1.alpn_protocol());
+        write_frame(
+            &mut tls,
+            &crate::typed_frame::encode_request(codec, request)?,
+        )
+        .await?;
+        let reply = tokio::time::timeout(Duration::from_secs(15), read_message(&mut tls, codec))
             .await
             .context("response timed out")??;
-        parse_resp(&raw)
+        parse_resp(&serde_json::to_vec(&reply)?)
     };
     tokio::time::timeout(DIAL_EXCHANGE_TIMEOUT, exchange)
         .await
@@ -1090,6 +929,30 @@ async fn attested_inviter_fp(
         .context("TLS verifier did not capture a server cert fp")?;
     pki::verify_bootstrap_attestation(&attest.mesh_ca_cert_pem, &fp, &attest.attestation_b64)?;
     Ok(fp)
+}
+
+pub(crate) async fn via_join_port<T, F, Fut>(mesh_port: u16, dial: F) -> Result<(T, u16)>
+where
+    F: Fn(u16) -> Fut,
+    Fut: std::future::Future<Output = Result<T>>,
+{
+    let join = crate::join_listener::join_port(mesh_port);
+    match dial(join).await {
+        Ok(v) => Ok((v, join)),
+        Err(e) if refused(&e) => {
+            tracing::debug!("[mesh] no join listener on {join}; trying the mesh port {mesh_port}");
+            Ok((dial(mesh_port).await?, mesh_port))
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn refused(e: &anyhow::Error) -> bool {
+    e.chain().any(|cause| {
+        cause
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::ConnectionRefused)
+    })
 }
 
 async fn dial_bootstrap(
@@ -1185,40 +1048,6 @@ mod tests {
             first_seen_at: 0,
             last_seen_at: 0,
         }
-    }
-
-    #[test]
-    fn resolve_no_match_when_unknown_host() {
-        let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
-        let got = resolve_offer_target(&rows, "host-h", 12002, true);
-        assert!(matches!(got, OfferTargetResolution::NoMatch));
-    }
-
-    #[test]
-    fn resolve_matches_by_addr() {
-        let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
-        let got = resolve_offer_target(&rows, "10.0.0.5", 12002, true);
-        assert!(matches!(got, OfferTargetResolution::Match(r) if r.pubkey_fp == "fp1"));
-    }
-
-    #[test]
-    fn resolve_matches_by_hostname() {
-        let rows = vec![mk_disc("10.0.0.5", "host-g", 12002, "fp1")];
-        let got = resolve_offer_target(&rows, "host-g", 12002, true);
-        assert!(matches!(got, OfferTargetResolution::Match(_)));
-    }
-
-    #[test]
-    fn resolve_ambiguous_when_multihomed_default_port() {
-        let rows = vec![
-            mk_disc("10.0.0.5", "host-g", 12002, "fp1"),
-            mk_disc("10.0.0.5", "host-g", 12003, "fp2"),
-        ];
-        let resolved = resolve_offer_target(&rows, "host-g", 12002, true);
-        let OfferTargetResolution::Ambiguous(hits) = &resolved else {
-            panic!("expected Ambiguous, got {resolved:?}");
-        };
-        assert_eq!(hits.len(), 2);
     }
 
     #[test]
@@ -1818,38 +1647,6 @@ mod tests {
 
     #[serial_test::serial(env)]
     #[tokio::test]
-    async fn push_pairing_offer_bails_when_not_a_member() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let err = push_pairing_offer("10.0.0.9:12002").await.unwrap_err();
-            assert!(
-                format!("{err:#}").contains("not a mesh member yet"),
-                "got: {err:#}"
-            );
-        })
-        .await;
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
-    async fn cmd_mesh_offer_bails_when_not_a_member() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let err = cmd_mesh_offer("host-z:12002").await.unwrap_err();
-            assert!(
-                format!("{err:#}").contains("not a mesh member yet"),
-                "got: {err:#}"
-            );
-        })
-        .await;
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
     async fn cmd_mesh_leave_wipe_secrets_only_clears_secrets_keeps_plugin_data() {
         let home = tempfile::tempdir().unwrap();
         let _home = set_home(home.path());
@@ -1956,7 +1753,7 @@ mod tests {
     async fn serve_fake_inviter(
         pki: std::path::PathBuf,
     ) -> (u16, Arc<std::sync::Mutex<Vec<(String, serde_json::Value)>>>) {
-        let acceptor = crate::mesh_listener::build_acceptor(&pki).unwrap();
+        let acceptor = crate::mesh_listener::build_join_acceptor(&pki).unwrap();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let frames = Arc::new(std::sync::Mutex::new(Vec::new()));
@@ -2368,21 +2165,5 @@ mod tests {
             format!("{err:#}").contains("connect 127.0.0.1:1"),
             "got: {err:#}"
         );
-    }
-
-    #[serial_test::serial(env)]
-    #[tokio::test]
-    async fn cmd_mesh_pair_bails_when_not_a_member() {
-        let home = tempfile::tempdir().unwrap();
-        let _home = set_home(home.path());
-        let tmp = tmp_db();
-        db::with_db_path(tmp.path().to_path_buf(), async move {
-            let err = cmd_mesh_pair("host-z:12002").await.unwrap_err();
-            assert!(
-                format!("{err:#}").contains("not a mesh member yet"),
-                "got: {err:#}"
-            );
-        })
-        .await;
     }
 }

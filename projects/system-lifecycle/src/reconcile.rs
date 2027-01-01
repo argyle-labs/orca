@@ -123,6 +123,7 @@ async fn apply(problem: Problem, s: &MeshInstance, ctx: &ToolCtx) -> Result<()> 
 }
 
 pub(crate) async fn tick() -> Result<()> {
+    crate::mesh_firewall::reconcile().await;
     let ctx = contract::diagnostics::system_ctx()?;
     let policy: RemediationPolicy =
         db::pool::with_read_pooled_or_open(system::remediation::policy)?;

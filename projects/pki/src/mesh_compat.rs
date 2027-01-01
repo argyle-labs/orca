@@ -1,3 +1,5 @@
+pub const ACCEPT_CERTLESS_ROSTER_PEERS: bool = true;
+
 const LEGACY_SERVER_SNI: &str = "pod.orca.local";
 
 const LEGACY_BOOTSTRAP_SNI: &str = "pod-bootstrap.orca.local";

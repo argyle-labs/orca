@@ -1117,6 +1117,7 @@ mod tests {
             wake_macs: Vec::new(),
             remediation: None,
             last_roll: None,
+            transport: None,
         }
     }
 

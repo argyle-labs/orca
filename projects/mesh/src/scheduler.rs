@@ -1,14 +1,7 @@
-use anyhow::{Context, Result};
-use db::ports::mesh_port;
+use anyhow::Result;
 use rand::Rng;
-use rustls::pki_types::ServerName;
-use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpStream;
-use tokio_rustls::TlsConnector;
-use wire::jsonrpc::Request;
 
-use super::pki_dir;
 use db::mesh as pdb;
 use system::periodic;
 
@@ -89,77 +82,12 @@ pub(crate) fn self_advertised_addrs() -> Vec<String> {
         .collect()
 }
 
-#[orca::object(serialize_only, no_schema, verbatim, no_clone, no_debug)]
-struct OfferBody<'a> {
-    inviter_peer_id: &'a str,
-    inviter_hostname: &'a str,
-    inviter_addr: &'a str,
-    inviter_port: u16,
-    mesh_ca_cert_pem: &'a str,
-    mesh_id: &'a str,
-    code_hash: String,
-    expires_at: i64,
-    inviter_display_name: &'a str,
-    inviter_addrs: Vec<String>,
-}
-
-pub async fn push_offer(
-    joiner_addr: &str,
-    joiner_port: u16,
-    joiner_pubkey_fp: &str,
-    code: &str,
-    mesh_id: &str,
-) -> Result<()> {
-    let pki_d = pki_dir();
-    let signing = pki::load_or_init_bootstrap_key(&pki_d)?;
-    let mesh_ca_cert_pem =
-        std::fs::read_to_string(pki::mesh_ca_cert_path(&pki_d)).context("read mesh CA cert")?;
-
-    let inviter_hostname = system::host_identity::hostname().to_owned();
-    let inviter_peer_id = system::host_identity::machine_id().to_owned();
-
-    let body = OfferBody {
-        inviter_peer_id: &inviter_peer_id,
-        inviter_hostname: &inviter_hostname,
-        inviter_addr: "",
-        inviter_port: mesh_port(),
-        mesh_ca_cert_pem: &mesh_ca_cert_pem,
-        mesh_id,
-        code_hash: pdb::hash_code(code),
-        expires_at: now_secs() + OFFER_TTL_SECS,
-        inviter_display_name: &inviter_hostname,
-        inviter_addrs: self_advertised_addrs(),
-    };
-    let env = pki::sign_envelope(&signing, &body)?;
-
-    let verifier = pki::pinned_bootstrap_verifier(joiner_pubkey_fp.to_owned());
-    let connector = TlsConnector::from(Arc::new(crate::bootstrap_client_tls(verifier)?));
-
-    let target = format!("{joiner_addr}:{joiner_port}");
-    let tcp = TcpStream::connect(&target)
-        .await
-        .with_context(|| format!("dial {target}"))?;
-    let sni = ServerName::try_from(pki::MESH_BOOTSTRAP_SAN)
-        .context("bootstrap SNI")?
-        .to_owned();
-    let mut tls = connector
-        .connect(sni, tcp)
-        .await
-        .context("bootstrap TLS handshake")?;
-
-    let req = Request::new(1, "mesh/offer", Some(serde_json::to_value(&env)?));
-    let resp = crate::exchange(&mut tls, req, Duration::from_secs(10)).await?;
-    if let Some(err) = resp.error {
-        anyhow::bail!("joiner rejected offer: {}", err.message);
-    }
-    Ok(())
-}
-
 use utils::time::now_secs_since_epoch as now_secs;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::pki_dir;
 
     #[tokio::test(start_paused = true)]
     async fn the_warm_up_retries_with_backoff_until_it_succeeds() {

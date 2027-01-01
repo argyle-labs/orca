@@ -1,7 +1,7 @@
 use crate::{
     MeshAcceptOutput, MeshCertStatusOutput, MeshDiscoveryRowDto, MeshExecDispatch,
-    MeshJoinTokenOutput, MeshLeaveOutput, MeshOfferOutput, MeshPeerDto, MeshPendingOfferDto,
-    MeshPingOutput, Route, Routes,
+    MeshJoinTokenOutput, MeshLeaveOutput, MeshPeerDto, MeshPendingOfferDto, MeshPingOutput, Route,
+    Routes,
 };
 use anyhow::{Context, Result};
 use db::ports::mesh_port;
@@ -11,7 +11,7 @@ use utils::sync::{LockExt, RwLockExt};
 
 use crate::cli::dial_bootstrap_pub;
 use crate::pki_dir;
-use crate::scheduler::{OFFER_TTL_SECS, mint_pairing_code, push_offer};
+use crate::scheduler::OFFER_TTL_SECS;
 use db::mesh as pdb;
 
 pub async fn list_enriched() -> Result<Vec<MeshPeerDto>> {
@@ -120,16 +120,18 @@ pub(crate) async fn confirm_join(
     };
     let mut last_err: Option<anyhow::Error> = None;
     for addr in &candidates {
-        match dial_bootstrap_pub(
-            addr,
-            offer.peer_port,
-            &offer.peer_pubkey_fp,
-            "mesh/join-confirm",
-            params.clone(),
-        )
-        .await
-        {
-            Ok(v) => return Ok((serde_json::from_value(v)?, addr.clone())),
+        let dialed = crate::cli::via_join_port(offer.peer_port, |port| {
+            dial_bootstrap_pub(
+                addr,
+                port,
+                &offer.peer_pubkey_fp,
+                "mesh/join-confirm",
+                params.clone(),
+            )
+        })
+        .await;
+        match dialed {
+            Ok((v, _)) => return Ok((serde_json::from_value(v)?, addr.clone())),
             Err(e) => last_err = Some(e),
         }
     }
@@ -325,78 +327,6 @@ pub fn pending() -> Result<Vec<MeshPendingOfferDto>> {
         .collect())
 }
 
-pub async fn offer(
-    addr: &str,
-    port: Option<u16>,
-    pubkey_fp: Option<&str>,
-) -> Result<MeshOfferOutput> {
-    let port = port.unwrap_or_else(mesh_port);
-
-    let (d, mesh_id, code, offer_id, now) = db::pool::with_pooled_or_open(|conn| {
-        let discovery = pdb::list_discovery(conn)?;
-        let mut matches: Vec<_> = discovery
-            .into_iter()
-            .filter(|r| {
-                pubkey_fp.map_or_else(
-                    || r.addr == addr || format!("{}:{}", r.addr, r.port) == addr,
-                    |fp| r.pubkey_fp == fp,
-                )
-            })
-            .collect();
-        if matches.len() > 1 {
-            anyhow::bail!(
-                "{addr} matches {} discovered candidates; pass --id to pick one",
-                matches.len()
-            );
-        }
-        let d = matches.pop().with_context(|| {
-            format!("{addr} not found in mesh_discovery — is the joiner visible via mDNS?")
-        })?;
-
-        let replaced = pdb::delete_outbound_offers_by_fp(conn, &d.pubkey_fp)?;
-        if replaced > 0 {
-            tracing::info!(addr = %d.addr, replaced, "replaced stale outbound offer(s)");
-        }
-
-        let mesh_id = crate::discovery::mesh_id_for_invite(conn, &pki_dir())?;
-        let code = mint_pairing_code();
-        let code_hash = pdb::hash_code(&code);
-        let offer_id = utils::id::new();
-        let now = utils::time::now_secs_since_epoch();
-        pdb::insert_pending_offer(
-            conn,
-            pdb::NewPendingOffer {
-                offer_id: &offer_id,
-                direction: "out",
-                peer_pubkey_fp: &d.pubkey_fp,
-                peer_hostname: &d.hostname,
-                peer_addr: &d.addr,
-                peer_port: port,
-                code_hash: &code_hash,
-                mesh_ca_cert_pem: None,
-                inviter_peer_id: None,
-                mesh_id: None,
-                ttl_secs: OFFER_TTL_SECS,
-                code_plain: None,
-                candidate_addrs: &[],
-            },
-        )?;
-        Ok((d, mesh_id, code, offer_id, now))
-    })?;
-
-    push_offer(&d.addr, port, &d.pubkey_fp, &code, &mesh_id).await?;
-
-    Ok(MeshOfferOutput {
-        code,
-        joiner_hostname: d.hostname,
-        joiner_addr: d.addr,
-        joiner_port: port,
-        joiner_pubkey_fp: d.pubkey_fp,
-        offer_id,
-        expires_at: now + OFFER_TTL_SECS,
-    })
-}
-
 pub fn cancel_offer(addr: &str, pubkey_fp: Option<&str>) -> Result<u32> {
     db::pool::with_pooled_or_open(|conn| {
         if let Some(fp) = pubkey_fp {
@@ -440,6 +370,7 @@ pub fn issue_join_token() -> Result<MeshJoinTokenOutput> {
     let expires_at = db::pool::with_pooled_or_open(|conn| {
         pdb::insert_join_token(conn, &secret, OFFER_TTL_SECS)
     })?;
+    crate::join_listener::wake();
     Ok(MeshJoinTokenOutput {
         token: format!("{secret}.{ca_pin}"),
         expires_at,
@@ -1776,24 +1707,6 @@ mod tests {
         assert!(s.contains(r#""ttl_secs":42"#), "{s}");
         assert!(!s.contains("inviter_peer_id"), "None omitted: {s}");
         assert!(!s.contains("mesh_id"), "None omitted: {s}");
-    }
-
-    #[test]
-    fn offer_output_round_trips() {
-        let out = MeshOfferOutput {
-            code: "ABCD-1234".into(),
-            joiner_hostname: "host-e".into(),
-            joiner_addr: "10.0.0.1".into(),
-            joiner_port: 12002,
-            joiner_pubkey_fp: "fp1".into(),
-            offer_id: "o1".into(),
-            expires_at: 999,
-        };
-        let s = serde_json::to_string(&out).unwrap();
-        let back: MeshOfferOutput = serde_json::from_str(&s).unwrap();
-        assert_eq!(back.code, "ABCD-1234");
-        assert_eq!(back.joiner_port, 12002);
-        assert_eq!(back.expires_at, 999);
     }
 
     #[test]

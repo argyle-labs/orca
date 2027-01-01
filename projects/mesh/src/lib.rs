@@ -691,7 +691,6 @@ pub enum SystemState {
     verbs(list, get, create, patch, delete, watch),
     sublist(roster = systems::RosterEntry, power = power::actions::PowerReport),
     sub(
-        offer = systems::Offer,
         accept = systems::Accept,
         join_token = systems::JoinToken,
         rejoin = systems::Rejoin,
@@ -812,6 +811,11 @@ pub struct MeshInstance {
         description = "The last fleet roll this system ran; set on the answering system's own row."
     )]
     pub last_roll: Option<system::fleet::RollStatus>,
+    #[orca(
+        optional,
+        description = "This system's mesh port; set on the answering system's own row."
+    )]
+    pub transport: Option<mesh_listener::MeshPortStatus>,
 }
 
 #[orca::object(aliases = camel, verbatim)]
@@ -919,6 +923,7 @@ fn build_instance(p: &MeshPeerDto, is_local: bool, now_secs: i64) -> MeshInstanc
         } else {
             None
         },
+        transport: is_local.then(mesh_listener::status),
     }
 }
 
@@ -1038,26 +1043,25 @@ pub enum MeshCreateAction {
         description = "Dial the inviter directly with an admin-issued join token (needs `addr` + `token`)."
     )]
     Join,
-    #[orca(description = "Push an offer to an mDNS-discovered joiner (needs `addr`).")]
-    Offer,
     #[orca(description = "Complete an out-of-band offer by its printed code (needs `code`).")]
     Accept,
 }
 
 #[orca::object(
     args,
-    description = "Union of args across the three pairing paths. Required fields are validated per `action` at dispatch (`join`/`offer` need `addr`; `accept` needs `code`)."
+    no_clone,
+    description = "Union of args across the two pairing paths. Required fields are validated per `action` at dispatch (`join` needs `addr`; `accept` needs `code`)."
 )]
 #[orca(default)]
 pub struct MeshCreateArgs {
     #[arg(long, default_value = "join")]
-    #[orca(description = "`join` (default), `offer`, or `accept`.")]
+    #[orca(description = "`join` (default) or `accept`.")]
     pub action: MeshCreateAction,
     #[arg(long)]
-    #[orca(description = "(join/offer) Address to dial: host or `host:port`.")]
+    #[orca(description = "(join) Address to dial: host or `host:port`.")]
     pub addr: Option<String>,
     #[arg(long)]
-    #[orca(description = "(join/offer) Override the mesh port. Defaults to `APP_PLUGIN_PORT`.")]
+    #[orca(description = "(join) Override the mesh port. Defaults to `APP_PLUGIN_PORT`.")]
     pub port: Option<u16>,
     #[arg(long)]
     #[orca(description = "(accept) 6-char pairing code printed on the inviter's CLI.")]
@@ -1069,19 +1073,19 @@ pub struct MeshCreateArgs {
     pub token: Option<String>,
     #[arg(long)]
     #[orca(
-        description = "(join/offer) Candidate id from `system.list --snapshot`. With `addr`, the two must name the same candidate."
+        description = "(join) Candidate id from `system.list --snapshot`. With `addr`, the two must name the same candidate."
     )]
     pub id: Option<system::system_id::SystemId>,
 }
 
 #[orca::object(
     verbatim,
-    description = "Tagged result of `system.join`: `join`/`accept` return the membership accept payload; `offer` returns the minted pairing code."
+    no_clone,
+    description = "Result of `system.join`: the membership accept payload."
 )]
 #[orca(untagged)]
 pub enum MeshCreateOutput {
     Accept(MeshAcceptOutput),
-    Offer(MeshOfferOutput),
 }
 
 #[orca::object(aliases = snake)]
@@ -1158,34 +1162,6 @@ pub struct MeshPendingOfferDto {
 #[orca::object(verbatim)]
 #[orca(transparent)]
 pub struct MeshPendingListOutput(pub Vec<MeshPendingOfferDto>);
-
-#[orca::object(aliases = snake, no_debug)]
-pub struct MeshOfferOutput {
-    #[orca(
-        description = "Pairing code minted for this offer; show to the operator so they can run `system.join --action accept` on the joiner side."
-    )]
-    pub code: String,
-    pub joiner_hostname: String,
-    pub joiner_addr: String,
-    pub joiner_port: u16,
-    pub joiner_pubkey_fp: String,
-    pub offer_id: String,
-    pub expires_at: i64,
-}
-
-impl std::fmt::Debug for MeshOfferOutput {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("MeshOfferOutput")
-            .field("code", &"<redacted>")
-            .field("joiner_hostname", &self.joiner_hostname)
-            .field("joiner_addr", &self.joiner_addr)
-            .field("joiner_port", &self.joiner_port)
-            .field("joiner_pubkey_fp", &self.joiner_pubkey_fp)
-            .field("offer_id", &self.offer_id)
-            .field("expires_at", &self.expires_at)
-            .finish()
-    }
-}
 
 #[orca::object(aliases = snake, no_debug)]
 pub struct MeshJoinTokenOutput {
@@ -1894,12 +1870,6 @@ pub(crate) async fn mesh_create(
                 exec::join(&t.addr, t.port, t.pubkey_fp.as_deref(), &token).await?,
             ))
         }
-        MeshCreateAction::Offer => {
-            let t = candidate_target("offer", args.addr, args.id, args.port)?;
-            Ok(MeshCreateOutput::Offer(
-                exec::offer(&t.addr, t.port, t.pubkey_fp.as_deref()).await?,
-            ))
-        }
         MeshCreateAction::Accept => {
             let code = args
                 .code
@@ -2349,6 +2319,7 @@ mod tests {
     }
 }
 
+pub mod admission;
 mod bootstrap;
 pub mod caller_token;
 pub mod cert_rotation;
@@ -2356,11 +2327,14 @@ pub(crate) mod clock_skew;
 pub mod dialer;
 pub mod discovery;
 pub mod dispatcher;
+pub mod federation_transport;
 #[cfg(test)]
 mod fresh_home;
+pub mod join_listener;
 mod legacy_wire;
 pub(crate) mod listener;
 pub mod mdns;
+pub mod mesh_firewall;
 pub mod mesh_listener;
 pub mod peer_info;
 pub mod power_state;
@@ -2375,9 +2349,10 @@ pub mod subscribe_wire;
 pub mod systems;
 pub mod transport;
 pub(crate) mod trust_registry;
+mod typed_frame;
 pub mod wire_compat;
 
-pub use bootstrap::handle_mesh_bootstrap_connection;
+pub(crate) use bootstrap::handle_mesh_bootstrap_connection;
 pub use listener::handle_mesh_connection;
 
 use ::db::ports::mesh_port;
@@ -2907,7 +2882,10 @@ pub(crate) async fn connect_mesh_tls(
     let pki = pki_dir();
     let bundle =
         pki::load_mesh_client(&pki).context("load mesh client bundle (run `orca mesh init`)")?;
-    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(&bundle)?));
+    let connector = TlsConnector::from(Arc::new(pki::mesh_tls::mesh_client_config(
+        &bundle,
+        &wire::mesh_frame::ALPN_PROTOCOLS,
+    )?));
     let addr = format!("{host}:{}", mesh_port());
 
     let dial = |name: &'static str| {
@@ -4183,10 +4161,6 @@ mod added_coverage {
             "\"join\""
         );
         assert_eq!(
-            serde_json::to_string(&MeshCreateAction::Offer).unwrap(),
-            "\"offer\""
-        );
-        assert_eq!(
             serde_json::to_string(&MeshCreateAction::Accept).unwrap(),
             "\"accept\""
         );
@@ -4707,25 +4681,6 @@ mod added_coverage {
     }
 
     #[test]
-    fn mesh_create_output_untagged_offer_and_accept() {
-        let offer = MeshCreateOutput::Offer(MeshOfferOutput {
-            code: "ABC123".into(),
-            joiner_hostname: "h".into(),
-            joiner_addr: "1.2.3.4".into(),
-            joiner_port: 1,
-            joiner_pubkey_fp: "fp".into(),
-            offer_id: "o".into(),
-            expires_at: 99,
-        });
-        let s = serde_json::to_string(&offer).unwrap();
-        assert!(s.contains("\"code\":\"ABC123\""), "got: {s}");
-        assert!(
-            !s.contains("Offer"),
-            "untagged must not emit variant name: {s}"
-        );
-    }
-
-    #[test]
     fn mesh_update_output_untagged_settings() {
         let out = MeshUpdateOutput::Settings(MeshSettingsOutput { secure: true });
         assert_eq!(serde_json::to_string(&out).unwrap(), r#"{"secure":true}"#);
@@ -5193,25 +5148,6 @@ mod handler_dispatch_tests {
         assert_eq!(
             format!("{err:#}"),
             "system.join action=join requires `addr` or `id`"
-        );
-    }
-
-    #[tokio::test]
-    async fn mesh_create_offer_requires_addr_or_id() {
-        let ctx = empty_ctx();
-        let err = expect_err(
-            mesh_create(
-                MeshCreateArgs {
-                    action: MeshCreateAction::Offer,
-                    ..Default::default()
-                },
-                &ctx,
-            )
-            .await,
-        );
-        assert_eq!(
-            format!("{err:#}"),
-            "system.join action=offer requires `addr` or `id`"
         );
     }
 
