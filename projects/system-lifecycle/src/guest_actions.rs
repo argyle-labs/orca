@@ -140,23 +140,10 @@ async fn container_exec(runtime: RuntimeKind, id: &str, req: ExecRequest) -> Res
                 runtime.as_str()
             ))
         })?;
-    let timeout_ms = req.timeout_ms();
-    let command = killed_at_deadline(req.command, timeout_ms);
-    let timeout = std::time::Duration::from_millis(timeout_ms + IN_GUEST_KILL_GRACE_MS);
-    match tokio::time::timeout(timeout, adapter.exec(id, &command, None)).await {
+    let timeout = std::time::Duration::from_millis(req.timeout_ms());
+    match tokio::time::timeout(timeout, adapter.exec(id, &req.command, None)).await {
         Ok(out) => {
             let out = out?;
-            if out
-                .exit_code
-                .is_some_and(|c| KILLED_BY_TIMEOUT.contains(&c))
-            {
-                return Ok(ExecOutput {
-                    timed_out: true,
-                    stdout: out.stdout,
-                    stderr: out.stderr,
-                    ..Default::default()
-                });
-            }
             Ok(ExecOutput {
                 exit_code: out.exit_code,
                 stdout: out.stdout,
@@ -171,13 +158,38 @@ async fn container_exec(runtime: RuntimeKind, id: &str, req: ExecRequest) -> Res
     }
 }
 
-async fn run(target: &ExecTarget, scope: Option<String>, req: ExecRequest) -> Result<ExecOutput> {
-    match backend_of(target.kind)? {
-        Backend::Container(runtime) => container_exec(runtime, &target.native_id, req).await,
-        Backend::Guest(provider) => {
-            contract::guest_exec::exec(provider, guest_ref(target, scope), req).await
-        }
+fn in_guest_deadline(req: ExecRequest) -> ExecRequest {
+    let timeout_ms = req.timeout_ms();
+    ExecRequest {
+        command: killed_at_deadline(req.command, timeout_ms),
+        timeout_ms: Some(timeout_ms + IN_GUEST_KILL_GRACE_MS),
+        ..req
     }
+}
+
+fn killed_in_guest(out: ExecOutput) -> ExecOutput {
+    if out
+        .exit_code
+        .is_some_and(|c| KILLED_BY_TIMEOUT.contains(&c))
+    {
+        return ExecOutput {
+            timed_out: true,
+            exit_code: None,
+            ..out
+        };
+    }
+    out
+}
+
+async fn run(target: &ExecTarget, scope: Option<String>, req: ExecRequest) -> Result<ExecOutput> {
+    let req = in_guest_deadline(req);
+    let out = match backend_of(target.kind)? {
+        Backend::Container(runtime) => container_exec(runtime, &target.native_id, req).await?,
+        Backend::Guest(provider) => {
+            contract::guest_exec::exec(provider, guest_ref(target, scope), req).await?
+        }
+    };
+    Ok(killed_in_guest(out))
 }
 
 async fn on_node<S>(
@@ -647,6 +659,33 @@ mod tests {
             ["timeout", "-s", "KILL", "2", "sleep", "99"]
         );
         assert_eq!(killed_at_deadline(vec!["true".into()], 0)[3], "1");
+    }
+
+    #[test]
+    fn every_backend_runs_under_an_in_guest_deadline_with_grace() {
+        let req = in_guest_deadline(ExecRequest {
+            command: vec!["ls".into()],
+            timeout_ms: Some(10_000),
+            ..Default::default()
+        });
+        assert_eq!(req.command, ["timeout", "-s", "KILL", "10", "ls"]);
+        assert_eq!(req.timeout_ms, Some(10_000 + IN_GUEST_KILL_GRACE_MS));
+    }
+
+    #[test]
+    fn a_deadline_kill_reads_as_a_timeout() {
+        for code in KILLED_BY_TIMEOUT {
+            let out = killed_in_guest(ExecOutput {
+                exit_code: Some(code),
+                ..Default::default()
+            });
+            assert!(out.timed_out && out.exit_code.is_none());
+        }
+        let ok = killed_in_guest(ExecOutput {
+            exit_code: Some(0),
+            ..Default::default()
+        });
+        assert!(!ok.timed_out);
     }
 
     #[test]

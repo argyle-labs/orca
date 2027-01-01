@@ -163,10 +163,62 @@ fn new_code() -> String {
     )
 }
 
-static CSRF_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+const CSRF_KEY_FILE: &str = "login-approval-csrf.key";
+
+fn hex_decode(hex: &str) -> Option<Vec<u8>> {
+    (0..hex.len())
+        .step_by(2)
+        .map(|i| {
+            hex.get(i..i + 2)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
+        })
+        .collect()
+}
+
+fn random_key() -> [u8; 32] {
     let mut key = [0u8; 32];
     rand::rng().fill_bytes(&mut key);
     key
+}
+
+fn read_key(path: &std::path::Path) -> Result<[u8; 32]> {
+    let raw = std::fs::read_to_string(path)?;
+    hex_decode(raw.trim())
+        .and_then(|k| <[u8; 32]>::try_from(k).ok())
+        .ok_or_else(|| anyhow::anyhow!("{} is not a 32-byte hex key", path.display()))
+}
+
+fn csrf_key_under(orca_home: &std::path::Path) -> Result<[u8; 32]> {
+    let dir = orca_home.join("secrets");
+    let path = dir.join(CSRF_KEY_FILE);
+    if path.exists() {
+        return read_key(&path);
+    }
+    std::fs::create_dir_all(&dir)?;
+    utils::path::chmod_dir_owner_only(&dir)?;
+    let key = random_key();
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    match open.open(&path) {
+        Ok(mut file) => {
+            std::io::Write::write_all(&mut file, utils::hash::hex_encode(&key).as_bytes())?;
+            Ok(key)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => read_key(&path),
+        Err(e) => Err(e.into()),
+    }
+}
+
+static CSRF_KEY: std::sync::LazyLock<[u8; 32]> = std::sync::LazyLock::new(|| {
+    files::ops::orca_home()
+        .ok_or_else(|| anyhow::anyhow!("no ORCA_HOME or HOME set"))
+        .and_then(|home| csrf_key_under(&home))
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "approval CSRF key is not persisted; open approval pages end with this process");
+            random_key()
+        })
 });
 
 fn csrf_message(session_id: &str, code: &str) -> String {
@@ -225,14 +277,7 @@ fn sealed(code: &str, session_id: &str) -> String {
 }
 
 fn unsealed(code: &str, sealed: &str) -> Option<String> {
-    let raw: Vec<u8> = (0..sealed.len())
-        .step_by(2)
-        .map(|i| {
-            sealed
-                .get(i..i + 2)
-                .and_then(|h| u8::from_str_radix(h, 16).ok())
-        })
-        .collect::<Option<_>>()?;
+    let raw = hex_decode(sealed)?;
     let plain: Vec<u8> = raw
         .iter()
         .zip(keystream(code, raw.len()))
@@ -728,5 +773,24 @@ mod tests {
             token,
             utils::hash::sha256_hex(csrf_message("s1", "ABCD-EFGH").as_bytes())
         );
+    }
+
+    #[test]
+    fn the_csrf_key_is_created_once_owner_only_and_reread() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = csrf_key_under(dir.path()).unwrap();
+        let second = csrf_key_under(dir.path()).unwrap();
+        assert_eq!(first, second);
+        let other = tempfile::tempdir().unwrap();
+        assert_ne!(csrf_key_under(other.path()).unwrap(), first);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.path().join("secrets").join(CSRF_KEY_FILE))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 }

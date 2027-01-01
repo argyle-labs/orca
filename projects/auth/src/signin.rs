@@ -1065,6 +1065,7 @@ impl Resource for OrcaSession {
 struct FactorFreshness {
     step_up: Option<Instant>,
     second_factor: Option<Instant>,
+    second_factor_kind: Option<contract::step_up::Factor>,
     step_up_needs_second_factor: bool,
     marked: Option<Instant>,
 }
@@ -1078,7 +1079,7 @@ impl FactorFreshness {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Proven {
     Password { needs_second_factor: bool },
-    SecondFactor,
+    SecondFactor(contract::step_up::Factor),
 }
 
 fn live(at: Option<Instant>, now: Instant) -> bool {
@@ -1121,7 +1122,10 @@ impl FreshSessions {
                 entry.step_up = until;
                 entry.step_up_needs_second_factor = needs_second_factor;
             }
-            Proven::SecondFactor => entry.second_factor = until,
+            Proven::SecondFactor(factor) => {
+                entry.second_factor = until;
+                entry.second_factor_kind = Some(factor);
+            }
         }
         drop(sessions);
     }
@@ -1132,10 +1136,19 @@ impl FreshSessions {
             .get(session_id)
             .map_or_else(FreshFactors::default, |f| {
                 let second_factor = live(f.second_factor, now);
+                let step_up =
+                    live(f.step_up, now) && (second_factor || !f.step_up_needs_second_factor);
+                let factor = if second_factor {
+                    f.second_factor_kind
+                } else if step_up {
+                    Some(contract::step_up::Factor::Password)
+                } else {
+                    None
+                };
                 FreshFactors {
-                    step_up: live(f.step_up, now)
-                        && (second_factor || !f.step_up_needs_second_factor),
+                    step_up,
                     second_factor,
+                    factor,
                 }
             })
     }
@@ -1252,10 +1265,19 @@ fn code_accepted(user_id: &str, body: &SecondFactorProof) -> anyhow::Result<bool
     }
 }
 
+const fn factor_of(method: SecondFactorMethod) -> contract::step_up::Factor {
+    match method {
+        SecondFactorMethod::Totp => contract::step_up::Factor::Totp,
+        SecondFactorMethod::RecoveryCode => contract::step_up::Factor::Recovery,
+        SecondFactorMethod::Passkey => contract::step_up::Factor::Webauthn,
+    }
+}
+
 fn second_factor_proven(
     throttle: &InviteThrottle,
     user_id: &str,
     ctx: &ToolCtx,
+    method: SecondFactorMethod,
     accepted: impl FnOnce() -> anyhow::Result<bool>,
 ) -> anyhow::Result<Proven> {
     if let CheckOutcome::Throttled { retry_after_secs } = throttle.refusal(user_id) {
@@ -1266,7 +1288,7 @@ fn second_factor_proven(
         ));
     }
     if accepted()? {
-        return Ok(Proven::SecondFactor);
+        return Ok(Proven::SecondFactor(factor_of(method)));
     }
     failure_counted(throttle, user_id, ctx)?;
     Err(OrcaError::forbidden("second factor proof rejected").into())
@@ -1289,9 +1311,13 @@ impl SubResource for SessionSecondFactor {
                 return passkey_second_factor(&sid, &caller, &body, ctx);
             }
             let method = body.method;
-            match second_factor_proven(&SECOND_FACTOR_FAILURES, &caller.user_id, ctx, || {
-                code_accepted(&caller.user_id, &body)
-            }) {
+            match second_factor_proven(
+                &SECOND_FACTOR_FAILURES,
+                &caller.user_id,
+                ctx,
+                method,
+                || code_accepted(&caller.user_id, &body),
+            ) {
                 Ok(proven) => {
                     let fresh_until = mark_fresh(&sid, proven);
                     tracing::info!(target: "audit", user_id = %caller.user_id, method = ?method, "session second factor verified");
@@ -1345,7 +1371,10 @@ fn passkey_second_factor(
                     needs_second_factor: false,
                 },
             );
-            let fresh_until = mark_fresh(sid, Proven::SecondFactor);
+            let fresh_until = mark_fresh(
+                sid,
+                Proven::SecondFactor(contract::step_up::Factor::Webauthn),
+            );
             tracing::info!(target: "audit", user_id = %caller.user_id, "session passkey verified");
             SessionSecondFactor {
                 fresh_until: Some(fresh_until),
@@ -1456,7 +1485,10 @@ mod tests {
             },
         );
         assert!(!fresh_factors("s-policy").step_up);
-        mark_fresh("s-policy", Proven::SecondFactor);
+        mark_fresh(
+            "s-policy",
+            Proven::SecondFactor(contract::step_up::Factor::Totp),
+        );
         let fresh = fresh_factors("s-policy");
         assert!(fresh.step_up && fresh.second_factor);
     }
@@ -1467,25 +1499,61 @@ mod tests {
         let ctx = ToolCtx::new(std::sync::Arc::new(contract::config::Config::sandboxed()));
         let mut checked = 0;
         for _ in 0..2 {
-            let wrong = second_factor_proven(&throttle, "u-throttle", &ctx, || {
-                checked += 1;
-                Ok(false)
-            });
+            let wrong = second_factor_proven(
+                &throttle,
+                "u-throttle",
+                &ctx,
+                SecondFactorMethod::Totp,
+                || {
+                    checked += 1;
+                    Ok(false)
+                },
+            );
             assert!(wrong.is_err());
         }
-        let right = second_factor_proven(&throttle, "u-throttle", &ctx, || {
-            checked += 1;
-            Ok(true)
-        });
+        let right = second_factor_proven(
+            &throttle,
+            "u-throttle",
+            &ctx,
+            SecondFactorMethod::Totp,
+            || {
+                checked += 1;
+                Ok(true)
+            },
+        );
         assert!(right.is_err());
         assert_eq!(checked, 2);
     }
 
     #[test]
     fn a_second_factor_alone_is_no_step_up() {
-        mark_fresh("s-totp", Proven::SecondFactor);
+        mark_fresh(
+            "s-totp",
+            Proven::SecondFactor(contract::step_up::Factor::Totp),
+        );
         let fresh = fresh_factors("s-totp");
         assert!(!fresh.step_up && fresh.second_factor);
+    }
+
+    #[test]
+    fn the_fresh_factor_names_what_proved_the_step_up() {
+        use contract::step_up::Factor;
+        let fresh = FreshSessions::new(4);
+        let now = Instant::now();
+        let password = Proven::Password {
+            needs_second_factor: false,
+        };
+        fresh.mark("pw", password, now);
+        assert_eq!(fresh.factors("pw", now).factor, Some(Factor::Password));
+        fresh.mark("key", password, now);
+        fresh.mark("key", Proven::SecondFactor(Factor::Webauthn), now);
+        assert_eq!(fresh.factors("key", now).factor, Some(Factor::Webauthn));
+        assert_eq!(fresh.factors("none", now).factor, None);
+        assert_eq!(
+            factor_of(SecondFactorMethod::RecoveryCode),
+            Factor::Recovery
+        );
+        assert_eq!(factor_of(SecondFactorMethod::Totp), Factor::Totp);
     }
 
     #[test]
@@ -1506,7 +1574,11 @@ mod tests {
             },
             now + Duration::from_secs(1),
         );
-        fresh.mark("a", Proven::SecondFactor, now + Duration::from_secs(2));
+        fresh.mark(
+            "a",
+            Proven::SecondFactor(contract::step_up::Factor::Totp),
+            now + Duration::from_secs(2),
+        );
         fresh.mark(
             "c",
             Proven::Password {

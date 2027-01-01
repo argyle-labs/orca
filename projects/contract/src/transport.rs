@@ -42,6 +42,7 @@ impl ReplyHeaders {
 pub struct FreshFactors {
     pub step_up: bool,
     pub second_factor: bool,
+    pub factor: Option<crate::step_up::Factor>,
 }
 
 #[cfg(feature = "in-process")]

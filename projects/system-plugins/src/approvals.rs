@@ -4,6 +4,7 @@ use contract::approval::{ApprovalDecision, ApprovalRequest, ApprovalState, Appro
 use contract::paging::Page;
 use contract::resource::{NoStore, Query, Resource, ResourceDecl};
 use contract::step_up::Factor;
+use contract::transport::FreshFactors;
 use contract::{OrcaError, ToolCtx};
 use utils::BoxFuture;
 
@@ -107,6 +108,16 @@ pub struct ApprovalChanges {
     pub decision: Option<Decision>,
 }
 
+fn fresh_factor(ctx: &ToolCtx) -> Factor {
+    if !ctx.step_up() {
+        return Factor::None;
+    }
+    ctx.service::<FreshFactors>()
+        .ok()
+        .and_then(|fresh| fresh.factor)
+        .unwrap_or(Factor::None)
+}
+
 fn decision_of(key: &ApprovalKey, decision: Decision, ctx: &ToolCtx) -> Result<ApprovalDecision> {
     let Some(caller) = ctx.verified_caller() else {
         return Err(
@@ -117,11 +128,7 @@ fn decision_of(key: &ApprovalKey, decision: Decision, ctx: &ToolCtx) -> Result<A
         request_id: key.id.clone(),
         verdict: decision.into(),
         decided_by: caller.user_id.clone(),
-        factor: if ctx.step_up() {
-            Factor::Totp
-        } else {
-            Factor::None
-        },
+        factor: fresh_factor(ctx),
     })
 }
 
@@ -201,6 +208,11 @@ mod tests {
             can_mutate: true,
         }));
         ctx.set_step_up(step_up);
+        ctx.register_service(FreshFactors {
+            step_up,
+            second_factor: step_up,
+            factor: step_up.then_some(Factor::Webauthn),
+        });
         ctx
     }
 
@@ -253,6 +265,11 @@ mod tests {
                     };
                     assert_eq!(value.state, State::Approved);
                     assert_eq!(value.decided_by.as_deref(), Some("other"));
+                    let stored = db::pool::Db::process()
+                        .read(|conn| db::approvals::get(conn, &id))
+                        .unwrap()
+                        .unwrap();
+                    assert_eq!(stored.decided_factor, Some(Factor::Webauthn));
                 });
         });
     }

@@ -165,6 +165,7 @@ fn request_ctx(
         let fresh = contract::transport::fresh_factors(session_id);
         ctx.set_step_up(fresh.step_up);
         ctx.set_second_factor(fresh.second_factor);
+        ctx.register_service(fresh);
     }
     if let Some(Extension(axum::extract::ConnectInfo(peer))) = request.peer {
         ctx.register_service(CallerTransport {

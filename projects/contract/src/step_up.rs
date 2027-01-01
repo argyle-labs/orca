@@ -11,7 +11,9 @@ use crate::risk::Risk;
 )]
 pub enum Factor {
     None,
+    Password,
     Totp,
+    Recovery,
     Webauthn,
     Oidc,
 }
@@ -145,8 +147,8 @@ pub fn verify(
         return Ok(Factor::None);
     }
     match provider.check(user_id, proof)? {
-        Factor::None => Err(StepUpRefusal::FactorUnavailable),
-        factor @ (Factor::Totp | Factor::Webauthn | Factor::Oidc) => Ok(factor),
+        Factor::None | Factor::Password => Err(StepUpRefusal::FactorUnavailable),
+        factor @ (Factor::Totp | Factor::Recovery | Factor::Webauthn | Factor::Oidc) => Ok(factor),
     }
 }
 
