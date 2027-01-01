@@ -1,8 +1,10 @@
 # ItemProvider.rule
 
+Lists the items of one kind a provider holds and applies writes to them where the provider decides.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `ItemProvider` | `rule` | 1 | — |
+| `ItemProvider` | `rule` | 1 | `rules` |
 
 ## Ops
 

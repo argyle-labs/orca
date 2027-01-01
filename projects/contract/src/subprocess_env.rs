@@ -15,6 +15,7 @@ pub struct EnvVar {
 }
 
 #[orca_macros::seam(
+    description = "Adds environment variables to the subprocesses orca runs.",
     domain = "subprocess_env",
     register = register_provider,
     deregister = deregister_provider,

@@ -1,5 +1,7 @@
 # UpsProvider
 
+Reads UPS state and sets when the host shuts down on battery.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `UpsProvider` | `ups` | 1 | — |

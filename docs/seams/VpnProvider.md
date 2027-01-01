@@ -1,5 +1,7 @@
 # VpnProvider
 
+Opens VPN sessions and port forwards.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `VpnProvider` | `vpn` | 1 | — |

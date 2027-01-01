@@ -11,6 +11,7 @@ use super::store::BackupStore;
 pub use contract::backup::TargetLocation;
 
 #[orca::seam(
+    description = "Stores backup payloads in one place and prunes them by retention.",
     path = contract::seam,
     domain = DOMAIN_TARGET,
     feeds = "backups",

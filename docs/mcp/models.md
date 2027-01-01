@@ -4,6 +4,8 @@
 
 Plan a PATCH of every models a filter matches, then apply the plan by `planId`.
 
+REST: `PATCH /v1/models` (`models_bulk_patch`)
+
 ### Input
 
 | Field | Type | Required | Description |
@@ -14,9 +16,19 @@ Plan a PATCH of every models a filter matches, then apply the plan by `planId`.
 | `maxConcurrent` | `integer or null` | no | The most rows patched at once; 8 when omitted, and never more than 8. |
 | `planId` | `string or null` | no | Apply this plan; the filter and changes are taken from it. |
 
+### Output (`Mutation_for_BulkResult_for_OrcaModel`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `BulkResult_for_OrcaModel` | no | The result of applying a bulk PATCH plan: every frozen row, in the order it ran. |
+
 ## `models_create`
 
 Create models; `dryRun` returns the plan.
+
+REST: `POST /v1/models` (`models_create`)
 
 ### Input
 
@@ -30,9 +42,19 @@ Create models; `dryRun` returns the plan.
 | `name` | `string` | yes |  |
 | `provider` | `ModelProvider` | yes | Where a model runs. One of: `backend`, `lmstudio`, `ollama`, `agent-host`, `unknown`. |
 
+### Output (`Mutation_for_OrcaModel`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `OrcaModel` | no | A model orca can talk to: where it runs, the provider's model name, and whether it is the default. |
+
 ## `models_delete`
 
 Delete models; `dryRun` returns the plan.
+
+REST: `DELETE /v1/models/{id}` (`models_delete`)
 
 ### Input
 
@@ -41,9 +63,19 @@ Delete models; `dryRun` returns the plan.
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string (uuid)` | yes |  |
 
+### Output (`Mutation_for_OrcaModel`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `OrcaModel` | no | A model orca can talk to: where it runs, the provider's model name, and whether it is the default. |
+
 ## `models_get`
 
 Read models.
+
+REST: `GET /v1/models/{id}` (`models_get`)
 
 ### Input
 
@@ -51,9 +83,26 @@ Read models.
 |---|---|---|---|
 | `id` | `string (uuid)` | yes |  |
 
+### Output (`OrcaModel`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `apiKeyMasked` | `string or null` | no | The stored API key, masked; absent when none is stored. |
+| `createdAt` | `string` | yes |  |
+| `enabled` | `boolean` | yes |  |
+| `endpoint` | `string or null` | no | The server a local provider is reached at: a URL, or `member://<system-id>:<port>[/<path>]` for a mesh member. For `backend`, the name of the plugin backend that serves the model. |
+| `health` | `Health` | yes | The health carried by every resource: its state and its findings. |
+| `id` | `string (uuid)` | yes |  |
+| `isDefault` | `boolean` | yes | This is the model agents use unless pinned. |
+| `modelName` | `string` | yes | The provider's name for the model, e.g. `llama3:70b`; empty for `agent-host`. |
+| `name` | `string` | yes | The model's unique name; agents are pinned to it by this name. |
+| `provider` | `ModelProvider` | yes | Where a model runs. One of: `backend`, `lmstudio`, `ollama`, `agent-host`, `unknown`. |
+
 ## `models_list`
 
 List models: paged, searchable, filterable and sortable.
+
+REST: `GET /v1/models` (`models_list`)
 
 ### Input
 
@@ -65,9 +114,20 @@ List models: paged, searchable, filterable and sortable.
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_ModelSortKey or null` | no |  |
 
+### Output (`Page18`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
+| `items` | `OrcaModel[]` | yes | Rows for this page (already limited to the effective page size). |
+| `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
+| `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
+
 ## `models_patch`
 
 Set fields of models; `dryRun` returns the plan.
+
+REST: `PATCH /v1/models/{id}` (`models_patch`)
 
 ### Input
 
@@ -81,3 +141,11 @@ Set fields of models; `dryRun` returns the plan.
 | `isDefault` | `boolean or null` | no | Make this the default; the previous default is cleared. |
 | `modelName` | `string or null` | no |  |
 | `provider` | `ModelProvider or null` | no | One of: `backend`, `lmstudio`, `ollama`, `agent-host`, `unknown`. |
+
+### Output (`Mutation_for_OrcaModel`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `OrcaModel` | no | A model orca can talk to: where it runs, the provider's model name, and whether it is the default. |

@@ -45,7 +45,12 @@ pub struct ChangeRequest {
     pub status: ChangeStatus,
 }
 
-#[orca_macros::seam(domain = "change_host", register = register_host, deregister = deregister_host)]
+#[orca_macros::seam(
+    description = "Opens a change, such as a pull request, from a pushed branch on a forge.",
+    domain = "change_host",
+    register = register_host,
+    deregister = deregister_host,
+)]
 pub trait ChangeHost: Send + Sync {
     fn name(&self) -> &str;
 

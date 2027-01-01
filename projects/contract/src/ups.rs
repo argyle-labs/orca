@@ -134,7 +134,12 @@ pub struct UpsConfigSetArgs {
     pub config: UpsConfig,
 }
 
-#[orca_macros::seam(domain = "ups", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    description = "Reads UPS state and sets when the host shuts down on battery.",
+    domain = "ups",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait UpsProvider: Send + Sync {
     fn name(&self) -> &str;
 

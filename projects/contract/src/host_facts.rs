@@ -27,6 +27,8 @@ impl HostFacts {
 }
 
 #[orca_macros::seam(
+    description = "Reports facts about this host, such as the cluster it belongs to.",
+    feeds = "systems",
     domain = "host_facts",
     register = register_provider,
     deregister = deregister_provider,

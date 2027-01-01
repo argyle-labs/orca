@@ -1,5 +1,7 @@
 # ReleaseHost
 
+Lists a repository's releases and marks one a prerelease or not.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `ReleaseHost` | `release_host` | 1 | — |

@@ -1,5 +1,7 @@
 # AgentHost
 
+An agent host on this system, such as Claude Code: where it keeps its config and memory, and whether orca's agents are installed in it.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `AgentHost` | `agent_host` | 1 | — |

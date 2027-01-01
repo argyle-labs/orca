@@ -1,5 +1,7 @@
 # SecretsBackend
 
+Stores, resolves and restores secret values for the schemes it serves.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `SecretsBackend` | `secrets_backend` | 1 | `secrets` |

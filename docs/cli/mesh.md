@@ -54,8 +54,8 @@ Leave the mesh. Notifies peers, wipes mesh PKI + mesh tables. Use `--wipe-secret
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--wipe-secrets` | `flag` | no |  |  |
-| `--wipe-all` | `flag` | no |  |  |
+| `--wipe-secrets` | `flag` | no | `false` |  |
+| `--wipe-all` | `flag` | no | `false` |  |
 
 ## `orca mesh list`
 

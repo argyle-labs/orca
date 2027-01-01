@@ -8,12 +8,12 @@ Plan a PATCH of every areas a filter matches, then apply the plan by `planId`.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | no |  |  |
 | `--kind` | `home \| floor \| room \| unknown` | no |  |  |
 | `--parent-id` | `PARENT_ID` | no |  | Only the areas directly inside this one. |
 | `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
-| `--all` | `flag` | no |  | Match every row; required when no filter field is set. |
+| `--all` | `flag` | no | `false` | Match every row; required when no filter field is set. |
 | `--changes` | `CHANGES` | no |  | The fields to set on every matched row; needed to plan. |
 | `--plan-id` | `PLAN_ID` | no |  | Apply this plan; the filter and changes are taken from it. |
 | `--max-concurrent` | `MAX_CONCURRENT` | no |  | The most rows patched at once; 8 when omitted, and never more than 8. |
@@ -24,7 +24,7 @@ Create areas; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | yes |  | The area's unique name. |
 | `--kind` | `home \| floor \| room \| unknown` | no |  |  |
 | `--parent` | `PARENT` | no |  | The parent's name; an empty value removes it. |
@@ -35,7 +35,7 @@ Delete areas; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 
 ## `orca areas get`
@@ -68,7 +68,7 @@ Set fields of areas; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--name` | `NAME` | no |  | A new name; areas inside it follow it. |
 | `--kind` | `home \| floor \| room \| unknown` | no |  |  |

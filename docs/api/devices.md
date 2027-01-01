@@ -1,0 +1,231 @@
+# devices
+
+A physical or network device, merged across every provider that reports it by its stable identities.
+
+## Operations
+
+### `devices_list`
+
+List devices: paged, searchable, filterable and sortable.
+
+| Method | Path | Operation |
+|---|---|---|
+| `GET` | `/v1/devices` | `devices_list` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
+| `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+| `q` | query | `string or null` | no | Server-side search text. |
+| `filter` | query | `object` | no | Which devices a list returns. |
+| `sort` | query | `Sort_for_DeviceSortKey or null` | no |  |
+
+#### Response 200 (`Page20`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
+| `items` | `OrcaDevice[]` | yes | Rows for this page (already limited to the effective page size). |
+| `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
+| `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
+### `devices_bulk_patch`
+
+Plan a PATCH of every devices a filter matches, then apply the plan by `planId`.
+
+| Method | Path | Operation |
+|---|---|---|
+| `PATCH` | `/v1/devices` | `devices_bulk_patch` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`BulkPatchArgs_for_DeviceFilter_and_DeviceChanges_changes`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `changes` | `DeviceChanges or null` | no | The fields to set on every matched row; needed to plan. |
+| `filter` | `BulkFilter_for_DeviceFilter` | no | Which rows a bulk PATCH matches: the resource's typed filter, or every row with `all`. |
+| `maxConcurrent` | `integer or null` | no | The most rows patched at once; 8 when omitted, and never more than 8. |
+| `planId` | `string or null` | no | Apply this plan; the filter and changes are taken from it. |
+
+#### Response 200 (`Mutation_for_BulkResult_for_OrcaDevice`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `BulkResult_for_OrcaDevice` | no | The result of applying a bulk PATCH plan: every frozen row, in the order it ran. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
+### `devices_get`
+
+Read devices.
+
+| Method | Path | Operation |
+|---|---|---|
+| `GET` | `/v1/devices/{id}` | `devices_get` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `id` | query | `string (uuid)` | yes |  |
+
+#### Response 200 (`OrcaDevice`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `area` | `string or null` | no | The provider's name for the device's area. |
+| `claimedBy` | `string or null` | no | The id of the user who claimed the device. |
+| `id` | `string (uuid)` | yes |  |
+| `identities` | `string[]` | yes |  |
+| `ip` | `string or null` | no |  |
+| `kind` | `DeviceClass` | yes | What sort of thing a device is. One of: `network`, `client`, `compute`, `storage`, `sensor`, `light`, `switch`, `media`, `peripheral`, `unknown`. |
+| `mac` | `string or null` | no |  |
+| `manufacturer` | `string or null` | no |  |
+| `model` | `string or null` | no |  |
+| `name` | `string` | yes |  |
+| `provenance` | `DeviceProvenance[]` | no | The provider that supplied each field. |
+| `sources` | `string[]` | no | Every provider that reports the device. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
+### `devices_patch`
+
+Set fields of devices; `dryRun` returns the plan.
+
+| Method | Path | Operation |
+|---|---|---|
+| `PATCH` | `/v1/devices/{id}` | `devices_patch` |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PatchArgs_for_DeviceKey_and_DeviceChanges_changes`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `claimedBy` | `string or null` | no | The id of the user who owns the device; an empty value releases it. |
+
+#### Response 200 (`Mutation_for_OrcaDevice`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `OrcaDevice` | no | A physical or network device, merged across every provider that reports it by its stable identities. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
+## Types
+
+### `BulkFilter_for_DeviceFilter`
+
+Which rows a bulk PATCH matches: the resource's typed filter, or every row with `all`.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `all` | `boolean` | no | Match every row; required when no filter field is set. |
+| `area` | `string or null` | no |  |
+| `claimedBy` | `string or null` | no |  |
+| `ip` | `string or null` | no |  |
+| `kind` | `DeviceClass or null` | no | One of: `network`, `client`, `compute`, `storage`, `sensor`, `light`, `switch`, `media`, `peripheral`, `unknown`. |
+| `mac` | `string or null` | no |  |
+| `name` | `string or null` | no |  |
+
+### `BulkResult_for_OrcaDevice`
+
+The result of applying a bulk PATCH plan: every frozen row, in the order it ran.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `items` | `BulkItem_for_OrcaDevice[]` | yes |  |
+
+### `DeviceChanges`
+
+The device fields to set; every omitted field is left as it is.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `claimedBy` | `string or null` | no | The id of the user who owns the device; an empty value releases it. |
+
+### `DeviceProvenance`
+
+Which provider supplied a field's value.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `field` | `DeviceField` | yes | A device field whose value a provider supplied. One of: `name`, `kind`, `manufacturer`, `model`, `mac`, `ip`, `area`, `unknown`. |
+| `provider` | `string` | yes |  |
+
+### `ExecutionPlan`
+
+What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `changes` | `PlannedChange[]` | no | The changes this verb would make. **Empty means "this verb has not implemented plan detail yet"**, NOT "nothing would change" — those are very different claims and a UI must not present the first as the second. `detailed` disambiguates them. |
+| `confirmation` | `Confirmation` | no | What the operator must do before `activities.patch` runs the plan. |
+| `detailed` | `boolean` | yes | Whether `changes` is a real enumeration. False = the generic gate response; the verb refused nothing, it simply cannot yet describe itself. |
+| `dryRun` | `boolean` | yes | Always `true`. Nothing was changed. |
+| `expiresAtMs` | `integer or null` | no | Unix milliseconds after which `activities.patch` answers `plan_expired`. |
+| `howToExecute` | `string` | yes | How to actually apply it. |
+| `inputs` | `JsonAny` | yes | The arguments as received, echoed so an operator can confirm the inputs before opting in, with every secret-shaped field redacted (the key is kept, the value replaced — see [`ExecutionPlan::generic`]). Free-form by nature — it is whatever this verb's Args are — which is what `JsonAny` is for. |
+| `planId` | `string or null` | no | Pass to `activities.patch` to run exactly this plan. Absent when the plan was not recorded, e.g. on a nested call. |
+| `reaches` | `string[]` | no | The api-surface ops applying the plan may call. |
+| `refusals` | `PlanRefusal[]` | no |  |
+| `replay` | `JsonAny or null` | no | The exact args `activities.patch` replays, for a verb that pins what it planned instead of deciding again. Absent means the call's own args. |
+| `risk` | `Risk` | no | Ordered `Low < Medium < High`. Only `High` is ever declared explicitly; derivation never produces it. One of: `low`, `medium`, `high`. |
+| `summary` | `string` | yes | One-line human summary of the intent. |
+| `tool` | `string` | yes | Canonical `<domain>.<verb>` name of the tool that was planned. |
+
+### `Finding`
+
+Something about a resource that needs attention, with its cause and the actions that resolve it.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `cause` | `string` | yes |  |
+| `dismissed` | `boolean` | no | Dismissed by an operator; dismissing is a PATCH on the resource. |
+| `id` | `string` | yes |  |
+| `remediation` | `Remediation[]` | no |  |
+
+## Example
+
+```sh
+curl -H "Authorization: Bearer $ORCA_TOKEN" "$ORCA_URL/v1/devices"
+```

@@ -12,7 +12,7 @@ Stop the isolated dev daemon. State is preserved unless `--purge`.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--purge` | `flag` | no |  | Also remove the isolated dev home (fresh state on next enable) |
+| `--purge` | `flag` | no | `false` | Also remove the isolated dev home (fresh state on next enable) |
 
 ## `orca dev enable`
 

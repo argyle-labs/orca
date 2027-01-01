@@ -65,6 +65,8 @@ pub struct ScanRequest {
 }
 
 #[orca_macros::seam(
+    description = "Scans a unit for security findings; open findings become alerts.",
+    feeds = "alerts",
     domain = "security",
     register = register_scanner,
     deregister = deregister_scanner,

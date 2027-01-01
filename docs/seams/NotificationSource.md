@@ -1,8 +1,10 @@
 # NotificationSource
 
+Dismisses a notification at the service that raised it.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `NotificationSource` | `notification_source` | 1 | — |
+| `NotificationSource` | `notification_source` | 1 | `alerts` |
 
 ## Ops
 

@@ -188,6 +188,7 @@ fn normalize_path_key(path: &str) -> String {
 }
 
 #[orca_macros::seam(
+    description = "Reports the claims this system makes about what it runs and how it connects.",
     domain = "topology",
     register = register_collector,
     deregister = deregister_collector,

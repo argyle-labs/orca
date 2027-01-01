@@ -83,6 +83,8 @@ impl From<crate::seam::SeamCallError> for RouteError {
 }
 
 #[orca_macros::seam(
+    description = "Registers and withdraws a route's names with the service that serves its kind.",
+    feeds = "routes",
     domain = DOMAIN,
     register = register_realizer,
     deregister = deregister_realizer,

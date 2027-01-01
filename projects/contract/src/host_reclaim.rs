@@ -208,6 +208,7 @@ pub struct BuildCachePruneResult {
 }
 
 #[orca_macros::seam(
+    description = "Inventories the disk a provider can reclaim on this host and frees it down to a budget.",
     domain = "host_reclaim",
     register = register_provider,
     deregister = deregister_provider,

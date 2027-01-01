@@ -51,6 +51,7 @@ struct Binding {
     domain: Expr,
     register: Expr,
     deregister: Expr,
+    feeds: Option<Expr>,
     types: Vec<(Ident, Type)>,
 }
 
@@ -63,7 +64,7 @@ impl Parse for BindArg {
     fn parse(input: ParseStream<'_>) -> syn::Result<Self> {
         let key: Ident = input.parse()?;
         input.parse::<syn::Token![=]>()?;
-        if key == "domain" || key == "register" || key == "deregister" {
+        if key == "domain" || key == "register" || key == "deregister" || key == "feeds" {
             Ok(Self::Expr(key, input.parse()?))
         } else {
             Ok(Self::Type(key, input.parse()?))
@@ -72,12 +73,13 @@ impl Parse for BindArg {
 }
 
 fn parse_binding(list: &syn::MetaList) -> syn::Result<Binding> {
-    let (mut domain, mut register, mut deregister) = (None, None, None);
+    let (mut domain, mut register, mut deregister, mut feeds) = (None, None, None, None);
     let mut types = Vec::new();
     for arg in list.parse_args_with(Punctuated::<BindArg, Comma>::parse_terminated)? {
         match arg {
             BindArg::Expr(key, value) if key == "domain" => domain = Some(value),
             BindArg::Expr(key, value) if key == "register" => register = Some(value),
+            BindArg::Expr(key, value) if key == "feeds" => feeds = Some(value),
             BindArg::Expr(_, value) => deregister = Some(value),
             BindArg::Type(key, ty) => types.push((key, ty)),
         }
@@ -86,6 +88,7 @@ fn parse_binding(list: &syn::MetaList) -> syn::Result<Binding> {
         domain: required(domain, "domain")?,
         register: required(register, "register")?,
         deregister: required(deregister, "deregister")?,
+        feeds,
         types,
     })
 }
@@ -273,6 +276,7 @@ impl SeamAttr {
             register,
             deregister,
             types,
+            ..
         } = binding;
         let bound_types = parts
             .assoc
@@ -357,23 +361,27 @@ impl SeamAttr {
             .version
             .as_ref()
             .map_or_else(|| quote!(#path::DEFAULT_SEAM_VERSION), |v| quote!(#v));
-        let feeds = self
-            .doc
-            .feeds
-            .as_ref()
-            .map_or_else(|| quote!(""), |f| quote!(#f));
-        let targets: Vec<(&Expr, Binds<'_>)> = match &self.entries {
-            Entries::Single(binding) => vec![(&binding.domain, &[])],
-            Entries::Built(domain) | Entries::Extends(domain, _) => vec![(domain, &[])],
+        let feeds_of = |feeds: Option<&Expr>| {
+            feeds
+                .or(self.doc.feeds.as_ref())
+                .map_or_else(|| quote!(""), |f| quote!(#f))
+        };
+        let targets: Vec<(&Expr, Binds<'_>, TokenStream2)> = match &self.entries {
+            Entries::Single(binding) => {
+                vec![(&binding.domain, &[], feeds_of(binding.feeds.as_ref()))]
+            }
+            Entries::Built(domain) | Entries::Extends(domain, _) => {
+                vec![(domain, &[], feeds_of(None))]
+            }
             Entries::Bound(bindings) => bindings
                 .iter()
-                .map(|b| (&b.domain, b.types.as_slice()))
+                .map(|b| (&b.domain, b.types.as_slice(), feeds_of(b.feeds.as_ref())))
                 .collect(),
         };
         let bound = self.is_bound();
         targets
             .into_iter()
-            .map(|(domain, types)| {
+            .map(|(domain, types, feeds)| {
                 let op_entries = docs.iter().map(|doc| op_doc_tokens(path, ops, doc, types));
                 let ops_fn = if docs.is_empty() {
                     quote!(|_| Vec::new())
@@ -791,6 +799,7 @@ fn single_entries(
             domain,
             register,
             deregister,
+            feeds: None,
             types: Vec::new(),
         }))),
         (None, None, None) => Ok(Entries::Built(domain)),

@@ -1,8 +1,10 @@
 # SecurityScanner
 
+Scans a unit for security findings; open findings become alerts.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `SecurityScanner` | `security` | 1 | — |
+| `SecurityScanner` | `security` | 1 | `alerts` |
 
 ## Ops
 

@@ -1,5 +1,7 @@
 # TemplateKindProvider
 
+Renders one kind of config template for an instance and applies it.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `TemplateKindProvider` | `template_kind` | 1 | — |

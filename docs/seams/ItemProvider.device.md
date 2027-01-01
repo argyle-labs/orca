@@ -1,8 +1,10 @@
 # ItemProvider.device
 
+Lists the items of one kind a provider holds and applies writes to them where the provider decides.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `ItemProvider` | `device` | 1 | — |
+| `ItemProvider` | `device` | 1 | `devices` |
 
 ## Ops
 

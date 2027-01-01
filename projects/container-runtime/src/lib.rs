@@ -313,6 +313,7 @@ pub type ExecOutput = ContainerExecOutput;
 pub const DOMAIN: &str = "container_runtime";
 
 #[orca::seam(
+    description = "Runs and inspects containers on one container engine.",
     boxed,
     path = contract::seam,
     feature = "in-process",
@@ -439,6 +440,7 @@ pub enum Liveness {
 }
 
 #[orca::seam(
+    description = "Recovers a container engine that has stopped answering.",
     boxed,
     path = contract::seam,
     feature = "in-process",

@@ -1,5 +1,7 @@
 # WebProvider
 
+Answers HTTP requests for the paths it serves.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `WebProvider` | `web` | 1 | — |

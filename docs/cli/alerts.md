@@ -8,7 +8,7 @@ Plan a PATCH of every alerts a filter matches, then apply the plan by `planId`.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--key` | `KEY` | no |  |  |
 | `--source` | `SOURCE` | no |  |  |
 | `--severity` | `info \| warn \| error \| critical` | no |  |  |
@@ -16,7 +16,7 @@ Plan a PATCH of every alerts a filter matches, then apply the plan by `planId`.
 | `--audience` | `user \| system` | no |  |  |
 | `--state` | `active \| dismissed \| suppressed` | no |  |  |
 | `--user-id` | `USER_ID` | no |  |  |
-| `--all` | `flag` | no |  | Match every row; required when no filter field is set. |
+| `--all` | `flag` | no | `false` | Match every row; required when no filter field is set. |
 | `--changes` | `CHANGES` | no |  | The fields to set on every matched row; needed to plan. |
 | `--plan-id` | `PLAN_ID` | no |  | Apply this plan; the filter and changes are taken from it. |
 | `--max-concurrent` | `MAX_CONCURRENT` | no |  | The most rows patched at once; 8 when omitted, and never more than 8. |
@@ -27,12 +27,12 @@ Create alerts; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--key` | `KEY` | yes |  |  |
 | `--source` | `SOURCE` | yes |  |  |
 | `--source-ref` | `SOURCE_REF` | no |  |  |
 | `--severity` | `info \| warn \| error \| critical` | yes |  |  |
-| `--actionable` | `flag` | no |  |  |
+| `--actionable` | `flag` | no | `false` |  |
 | `--fix` | `FIX` | no |  |  |
 | `--title` | `TITLE` | yes |  |  |
 | `--body` | `BODY` | no |  |  |
@@ -71,7 +71,7 @@ Set fields of alerts; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--state` | `active \| dismissed \| suppressed` | no |  | `dismissed` acknowledges it and dismisses it at its source when the source can; `suppressed` ignores it for good. |
 

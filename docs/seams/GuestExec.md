@@ -1,8 +1,10 @@
 # GuestExec
 
+Runs a command inside a guest and writes files into it.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `GuestExec` | `guest_exec` | 1 | — |
+| `GuestExec` | `guest_exec` | 1 | `workloads` |
 
 ## Ops
 

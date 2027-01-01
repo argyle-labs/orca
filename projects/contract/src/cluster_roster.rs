@@ -23,6 +23,7 @@ pub struct ClusterNode {
 }
 
 #[orca_macros::seam(
+    description = "Lists the clusters a provider knows and their members.",
     domain = "cluster_roster",
     register = register_backend,
     deregister = deregister_backend,

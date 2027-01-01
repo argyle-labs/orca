@@ -50,6 +50,7 @@ pub struct ServiceRegistration {
 }
 
 #[orca_macros::seam(
+    description = "Lists the services a provider has registered and the identities they run as.",
     domain = "service_identity",
     register = register_backend,
     deregister = deregister_backend,

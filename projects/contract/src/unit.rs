@@ -642,6 +642,7 @@ pub struct UnitDescriptor {
 }
 
 #[orca_macros::seam(
+    description = "Serves the canonical verbs for the unit kinds it declares.",
     domain = "unit",
     register = register_provider,
     deregister = deregister_provider,

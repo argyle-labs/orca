@@ -1,5 +1,7 @@
 # HostReclaimProvider
 
+Inventories the disk a provider can reclaim on this host and frees it down to a budget.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `HostReclaimProvider` | `host_reclaim` | 1 | — |

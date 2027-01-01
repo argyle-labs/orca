@@ -133,6 +133,8 @@ pub struct RepairArgs {
 }
 
 #[orca_macros::seam(
+    description = "Audits a domain for problems and runs the repairs it offers; open findings become alerts.",
+    feeds = "alerts",
     domain = "diagnostics",
     register = register_provider,
     deregister = deregister_provider,

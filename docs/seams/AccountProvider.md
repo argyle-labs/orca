@@ -1,8 +1,10 @@
 # AccountProvider
 
+Creates, rotates and removes a login on a unit that an orca account holds.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `AccountProvider` | `account` | 1 | — |
+| `AccountProvider` | `account` | 1 | `accounts` |
 
 ## Ops
 

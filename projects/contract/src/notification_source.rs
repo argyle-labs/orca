@@ -67,6 +67,8 @@ pub struct Ingested {
 }
 
 #[orca_macros::seam(
+    description = "Dismisses a notification at the service that raised it.",
+    feeds = "alerts",
     domain = "notification_source",
     register = register_source,
     deregister = deregister_source,

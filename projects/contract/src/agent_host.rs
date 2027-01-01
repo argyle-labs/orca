@@ -252,7 +252,12 @@ pub struct AgentHostStatus {
     pub mcp_registered: bool,
 }
 
-#[orca_macros::seam(domain = "agent_host", register = register_host, deregister = deregister_host)]
+#[orca_macros::seam(
+    description = "An agent host on this system, such as Claude Code: where it keeps its config and memory, and whether orca's agents are installed in it.",
+    domain = "agent_host",
+    register = register_host,
+    deregister = deregister_host,
+)]
 pub trait AgentHost: Send + Sync {
     fn name(&self) -> &str;
 

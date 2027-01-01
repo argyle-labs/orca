@@ -1,5 +1,7 @@
 # TunnelProvider
 
+Brings a tunnel to a peer up and down.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `TunnelProvider` | `tunnel` | 1 | — |

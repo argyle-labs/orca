@@ -82,6 +82,7 @@ pub struct ChatReply {
 }
 
 #[orca_macros::seam(
+    description = "Runs prompts against a model server.",
     domain = "model_backend",
     feeds = "models",
     register = register_backend,

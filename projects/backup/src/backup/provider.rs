@@ -9,6 +9,7 @@ use contract::{BoxFuture, ToolCtx};
 pub use contract::backup::BackupOutcome;
 
 #[orca::seam(
+    description = "Captures one kind of service's data as a backup payload and restores it.",
     path = contract::seam,
     domain = DOMAIN_KIND,
     feeds = "backups",

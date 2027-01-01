@@ -35,38 +35,38 @@ or reply bumps it; adding an op does not.
 
 | Seam | Domain | Version | Feeds | Description |
 |---|---|---|---|---|
-| [`AccountProvider`](AccountProvider.md) | `account` | 1 | — |  |
-| [`AgentHost`](AgentHost.md) | `agent_host` | 1 | — |  |
-| [`AppLogProvider`](AppLogProvider.md) | `app_logs` | 1 | — |  |
-| [`BackupProvider`](BackupProvider.md) | `backup_kind` | 1 | `backups` |  |
-| [`BackupTargetProvider`](BackupTargetProvider.md) | `backup_target` | 1 | `backups` |  |
-| [`ChangeHost`](ChangeHost.md) | `change_host` | 1 | — |  |
-| [`ClusterRoster`](ClusterRoster.md) | `cluster_roster` | 1 | — |  |
-| [`DiagnosticsProvider`](DiagnosticsProvider.md) | `diagnostics` | 1 | — |  |
-| [`EnvProvider`](EnvProvider.md) | `subprocess_env` | 1 | — |  |
-| [`GuestExec`](GuestExec.md) | `guest_exec` | 1 | — |  |
-| [`HostFactsProvider`](HostFactsProvider.md) | `host_facts` | 1 | — |  |
-| [`HostReclaimProvider`](HostReclaimProvider.md) | `host_reclaim` | 1 | — |  |
-| [`ItemProvider.area`](ItemProvider.area.md) | `area` | 1 | — |  |
-| [`ItemProvider.automation`](ItemProvider.automation.md) | `automation` | 1 | — |  |
-| [`ItemProvider.device`](ItemProvider.device.md) | `device` | 1 | — |  |
-| [`ItemProvider.network`](ItemProvider.network.md) | `network` | 1 | — |  |
-| [`ItemProvider.rule`](ItemProvider.rule.md) | `rule` | 1 | — |  |
-| [`ModelBackendProvider`](ModelBackendProvider.md) | `model_backend` | 1 | `models` |  |
-| [`NotificationSource`](NotificationSource.md) | `notification_source` | 1 | — |  |
-| [`PermissionsProvider`](PermissionsProvider.md) | `permissions` | 1 | — |  |
-| [`ReleaseHost`](ReleaseHost.md) | `release_host` | 1 | — |  |
-| [`RouteRealizer`](RouteRealizer.md) | `route` | 1 | — |  |
-| [`RunnerHost`](RunnerHost.md) | `runner_host` | 1 | — |  |
-| [`RuntimeAdapter`](RuntimeAdapter.md) | `container_runtime` | 1 | `workloads` |  |
-| [`SecretsBackend`](SecretsBackend.md) | `secrets_backend` | 1 | `secrets` |  |
-| [`SecurityScanner`](SecurityScanner.md) | `security` | 1 | — |  |
-| [`ServiceIdentityProvider`](ServiceIdentityProvider.md) | `service_identity` | 1 | — |  |
-| [`TemplateKindProvider`](TemplateKindProvider.md) | `template_kind` | 1 | — |  |
-| [`TopologyCollector`](TopologyCollector.md) | `topology` | 1 | — |  |
-| [`TunnelProvider`](TunnelProvider.md) | `tunnel` | 1 | — |  |
-| [`UnitProvider`](UnitProvider.md) | `unit` | 1 | — |  |
-| [`UpsProvider`](UpsProvider.md) | `ups` | 1 | — |  |
-| [`VpnProvider`](VpnProvider.md) | `vpn` | 1 | — |  |
-| [`WebProvider`](WebProvider.md) | `web` | 1 | — |  |
-| [`WedgeRecoverer`](WedgeRecoverer.md) | `container_runtime` | 1 | `workloads` |  |
+| [`AccountProvider`](AccountProvider.md) | `account` | 1 | `accounts` | Creates, rotates and removes a login on a unit that an orca account holds. |
+| [`AgentHost`](AgentHost.md) | `agent_host` | 1 | — | An agent host on this system, such as Claude Code: where it keeps its config and memory, and whether orca's agents are installed in it. |
+| [`AppLogProvider`](AppLogProvider.md) | `app_logs` | 1 | — | Reads an app's own log lines at a level. |
+| [`BackupProvider`](BackupProvider.md) | `backup_kind` | 1 | `backups` | Captures one kind of service's data as a backup payload and restores it. |
+| [`BackupTargetProvider`](BackupTargetProvider.md) | `backup_target` | 1 | `backups` | Stores backup payloads in one place and prunes them by retention. |
+| [`ChangeHost`](ChangeHost.md) | `change_host` | 1 | — | Opens a change, such as a pull request, from a pushed branch on a forge. |
+| [`ClusterRoster`](ClusterRoster.md) | `cluster_roster` | 1 | — | Lists the clusters a provider knows and their members. |
+| [`DiagnosticsProvider`](DiagnosticsProvider.md) | `diagnostics` | 1 | `alerts` | Audits a domain for problems and runs the repairs it offers; open findings become alerts. |
+| [`EnvProvider`](EnvProvider.md) | `subprocess_env` | 1 | — | Adds environment variables to the subprocesses orca runs. |
+| [`GuestExec`](GuestExec.md) | `guest_exec` | 1 | `workloads` | Runs a command inside a guest and writes files into it. |
+| [`HostFactsProvider`](HostFactsProvider.md) | `host_facts` | 1 | `systems` | Reports facts about this host, such as the cluster it belongs to. |
+| [`HostReclaimProvider`](HostReclaimProvider.md) | `host_reclaim` | 1 | — | Inventories the disk a provider can reclaim on this host and frees it down to a budget. |
+| [`ItemProvider.area`](ItemProvider.area.md) | `area` | 1 | `areas` | Lists the items of one kind a provider holds and applies writes to them where the provider decides. |
+| [`ItemProvider.automation`](ItemProvider.automation.md) | `automation` | 1 | `automations` | Lists the items of one kind a provider holds and applies writes to them where the provider decides. |
+| [`ItemProvider.device`](ItemProvider.device.md) | `device` | 1 | `devices` | Lists the items of one kind a provider holds and applies writes to them where the provider decides. |
+| [`ItemProvider.network`](ItemProvider.network.md) | `network` | 1 | `networks` | Lists the items of one kind a provider holds and applies writes to them where the provider decides. |
+| [`ItemProvider.rule`](ItemProvider.rule.md) | `rule` | 1 | `rules` | Lists the items of one kind a provider holds and applies writes to them where the provider decides. |
+| [`ModelBackendProvider`](ModelBackendProvider.md) | `model_backend` | 1 | `models` | Runs prompts against a model server. |
+| [`NotificationSource`](NotificationSource.md) | `notification_source` | 1 | `alerts` | Dismisses a notification at the service that raised it. |
+| [`PermissionsProvider`](PermissionsProvider.md) | `permissions` | 1 | — | Reads and sets a path's owner, group and mode. |
+| [`ReleaseHost`](ReleaseHost.md) | `release_host` | 1 | — | Lists a repository's releases and marks one a prerelease or not. |
+| [`RouteRealizer`](RouteRealizer.md) | `route` | 1 | `routes` | Registers and withdraws a route's names with the service that serves its kind. |
+| [`RunnerHost`](RunnerHost.md) | `runner_host` | 1 | — | Reports what a forge says a CI runner is doing. |
+| [`RuntimeAdapter`](RuntimeAdapter.md) | `container_runtime` | 1 | `workloads` | Runs and inspects containers on one container engine. |
+| [`SecretsBackend`](SecretsBackend.md) | `secrets_backend` | 1 | `secrets` | Stores, resolves and restores secret values for the schemes it serves. |
+| [`SecurityScanner`](SecurityScanner.md) | `security` | 1 | `alerts` | Scans a unit for security findings; open findings become alerts. |
+| [`ServiceIdentityProvider`](ServiceIdentityProvider.md) | `service_identity` | 1 | — | Lists the services a provider has registered and the identities they run as. |
+| [`TemplateKindProvider`](TemplateKindProvider.md) | `template_kind` | 1 | — | Renders one kind of config template for an instance and applies it. |
+| [`TopologyCollector`](TopologyCollector.md) | `topology` | 1 | — | Reports the claims this system makes about what it runs and how it connects. |
+| [`TunnelProvider`](TunnelProvider.md) | `tunnel` | 1 | — | Brings a tunnel to a peer up and down. |
+| [`UnitProvider`](UnitProvider.md) | `unit` | 1 | — | Serves the canonical verbs for the unit kinds it declares. |
+| [`UpsProvider`](UpsProvider.md) | `ups` | 1 | — | Reads UPS state and sets when the host shuts down on battery. |
+| [`VpnProvider`](VpnProvider.md) | `vpn` | 1 | — | Opens VPN sessions and port forwards. |
+| [`WebProvider`](WebProvider.md) | `web` | 1 | — | Answers HTTP requests for the paths it serves. |
+| [`WedgeRecoverer`](WedgeRecoverer.md) | `container_runtime` | 1 | `workloads` | Recovers a container engine that has stopped answering. |

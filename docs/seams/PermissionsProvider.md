@@ -1,5 +1,7 @@
 # PermissionsProvider
 
+Reads and sets a path's owner, group and mode.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `PermissionsProvider` | `permissions` | 1 | — |

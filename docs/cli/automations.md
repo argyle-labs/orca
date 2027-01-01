@@ -8,11 +8,11 @@ Plan a PATCH of every automations a filter matches, then apply the plan by `plan
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | no |  |  |
 | `--enabled` | `true \| false` | no |  | Only automations that are on, or off. |
 | `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
-| `--all` | `flag` | no |  | Match every row; required when no filter field is set. |
+| `--all` | `flag` | no | `false` | Match every row; required when no filter field is set. |
 | `--changes` | `CHANGES` | no |  | The fields to set on every matched row; needed to plan. |
 | `--plan-id` | `PLAN_ID` | no |  | Apply this plan; the filter and changes are taken from it. |
 | `--max-concurrent` | `MAX_CONCURRENT` | no |  | The most rows patched at once; 8 when omitted, and never more than 8. |
@@ -23,7 +23,7 @@ Create automations; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | yes |  | The automation's unique name. |
 | `--description` | `DESCRIPTION` | no |  | The description; an empty value removes it. |
 | `--enabled` | `true \| false` | no |  |  |
@@ -36,7 +36,7 @@ Delete automations; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 
 ## `orca automations get`
@@ -68,7 +68,7 @@ Set fields of automations; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--name` | `NAME` | no |  | A new name. |
 | `--description` | `DESCRIPTION` | no |  | The description; an empty value removes it. |

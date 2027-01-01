@@ -1,5 +1,7 @@
 # ChangeHost
 
+Opens a change, such as a pull request, from a pushed branch on a forge.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `ChangeHost` | `change_host` | 1 | — |

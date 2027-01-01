@@ -183,6 +183,8 @@ impl std::fmt::Debug for WriteFileRequest {
 }
 
 #[orca_macros::seam(
+    description = "Runs a command inside a guest and writes files into it.",
+    feeds = "workloads",
     domain = "guest_exec",
     register = register_provider,
     deregister = deregister_provider,

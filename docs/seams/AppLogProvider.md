@@ -1,5 +1,7 @@
 # AppLogProvider
 
+Reads an app's own log lines at a level.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `AppLogProvider` | `app_logs` | 1 | — |

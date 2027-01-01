@@ -36,6 +36,7 @@ pub struct ReleaseState {
 }
 
 #[orca_macros::seam(
+    description = "Lists a repository's releases and marks one a prerelease or not.",
     domain = "release_host",
     register = register_host,
     deregister = deregister_host,

@@ -43,6 +43,7 @@ pub struct RunnerStatus {
 }
 
 #[orca_macros::seam(
+    description = "Reports what a forge says a CI runner is doing.",
     domain = "runner_host",
     register = register_runner_host,
     deregister = deregister_runner_host,

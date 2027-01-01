@@ -1,5 +1,7 @@
 # WedgeRecoverer
 
+Recovers a container engine that has stopped answering.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `WedgeRecoverer` | `container_runtime` | 1 | `workloads` |

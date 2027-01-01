@@ -1,5 +1,7 @@
 # BackupProvider
 
+Captures one kind of service's data as a backup payload and restores it.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `BackupProvider` | `backup_kind` | 1 | `backups` |

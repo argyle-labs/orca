@@ -1,8 +1,10 @@
 # HostFactsProvider
 
+Reports facts about this host, such as the cluster it belongs to.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `HostFactsProvider` | `host_facts` | 1 | — |
+| `HostFactsProvider` | `host_facts` | 1 | `systems` |
 
 ## Ops
 

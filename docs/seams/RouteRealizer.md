@@ -1,8 +1,10 @@
 # RouteRealizer
 
+Registers and withdraws a route's names with the service that serves its kind.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `RouteRealizer` | `route` | 1 | — |
+| `RouteRealizer` | `route` | 1 | `routes` |
 
 ## Ops
 

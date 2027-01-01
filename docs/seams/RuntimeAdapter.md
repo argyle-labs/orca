@@ -1,5 +1,7 @@
 # RuntimeAdapter
 
+Runs and inspects containers on one container engine.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `RuntimeAdapter` | `container_runtime` | 1 | `workloads` |

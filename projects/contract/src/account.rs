@@ -436,6 +436,8 @@ pub struct VerifyOutcome {
 }
 
 #[orca_macros::seam(
+    description = "Creates, rotates and removes a login on a unit that an orca account holds.",
+    feeds = "accounts",
     domain = "account",
     register = register_provider,
     deregister = deregister_provider,

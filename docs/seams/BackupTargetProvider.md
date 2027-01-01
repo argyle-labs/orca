@@ -1,5 +1,7 @@
 # BackupTargetProvider
 
+Stores backup payloads in one place and prunes them by retention.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `BackupTargetProvider` | `backup_target` | 1 | `backups` |

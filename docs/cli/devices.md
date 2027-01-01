@@ -8,14 +8,14 @@ Plan a PATCH of every devices a filter matches, then apply the plan by `planId`.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | no |  |  |
 | `--kind` | `network \| client \| compute \| storage \| sensor \| light \| switch \| media \| peripheral \| unknown` | no |  |  |
 | `--mac` | `MAC` | no |  |  |
 | `--ip` | `IP` | no |  |  |
 | `--area` | `AREA` | no |  |  |
 | `--claimed-by` | `CLAIMED_BY` | no |  |  |
-| `--all` | `flag` | no |  | Match every row; required when no filter field is set. |
+| `--all` | `flag` | no | `false` | Match every row; required when no filter field is set. |
 | `--changes` | `CHANGES` | no |  | The fields to set on every matched row; needed to plan. |
 | `--plan-id` | `PLAN_ID` | no |  | Apply this plan; the filter and changes are taken from it. |
 | `--max-concurrent` | `MAX_CONCURRENT` | no |  | The most rows patched at once; 8 when omitted, and never more than 8. |
@@ -52,7 +52,7 @@ Set fields of devices; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--claimed-by` | `CLAIMED_BY` | no |  | The id of the user who owns the device; an empty value releases it. |
 

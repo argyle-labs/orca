@@ -8,13 +8,13 @@ Plan a PATCH of every models a filter matches, then apply the plan by `planId`.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | no |  |  |
 | `--provider` | `backend \| lmstudio \| ollama \| agent-host \| unknown` | no |  |  |
 | `--is-default` | `true \| false` | no |  |  |
 | `--enabled` | `true \| false` | no |  |  |
 | `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
-| `--all` | `flag` | no |  | Match every row; required when no filter field is set. |
+| `--all` | `flag` | no | `false` | Match every row; required when no filter field is set. |
 | `--changes` | `CHANGES` | no |  | The fields to set on every matched row; needed to plan. |
 | `--plan-id` | `PLAN_ID` | no |  | Apply this plan; the filter and changes are taken from it. |
 | `--max-concurrent` | `MAX_CONCURRENT` | no |  | The most rows patched at once; 8 when omitted, and never more than 8. |
@@ -25,12 +25,12 @@ Create models; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | yes |  |  |
 | `--provider` | `backend \| lmstudio \| ollama \| agent-host \| unknown` | yes |  |  |
 | `--endpoint` | `ENDPOINT` | no |  | Required for `lmstudio`, `ollama` and `backend`, refused for `agent-host`. |
 | `--model-name` | `MODEL_NAME` | no | `` |  |
-| `--is-default` | `flag` | no |  | Make this the default; the previous default is cleared. |
+| `--is-default` | `flag` | no | `false` | Make this the default; the previous default is cleared. |
 | `--api-key` | `API_KEY` | no |  | The API key. Write-only: it is never returned. |
 
 ## `orca models delete`
@@ -39,7 +39,7 @@ Delete models; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 
 ## `orca models get`
@@ -73,7 +73,7 @@ Set fields of models; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--provider` | `backend \| lmstudio \| ollama \| agent-host \| unknown` | no |  |  |
 | `--endpoint` | `ENDPOINT` | no |  | The endpoint; an empty value removes it. |

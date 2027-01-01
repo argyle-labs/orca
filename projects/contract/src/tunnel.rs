@@ -138,6 +138,7 @@ pub struct TunnelList {
 }
 
 #[orca_macros::seam(
+    description = "Brings a tunnel to a peer up and down.",
     domain = "tunnel",
     register = register_provider,
     deregister = deregister_provider,

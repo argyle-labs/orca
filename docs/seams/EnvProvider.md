@@ -1,5 +1,7 @@
 # EnvProvider
 
+Adds environment variables to the subprocesses orca runs.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `EnvProvider` | `subprocess_env` | 1 | — |

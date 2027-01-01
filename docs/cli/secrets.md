@@ -8,10 +8,10 @@ Plan a PATCH of every secrets a filter matches, then apply the plan by `planId`.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | no |  |  |
 | `--source` | `SOURCE` | no |  | Only secrets held by this source. |
-| `--all` | `flag` | no |  | Match every row; required when no filter field is set. |
+| `--all` | `flag` | no | `false` | Match every row; required when no filter field is set. |
 | `--changes` | `CHANGES` | no |  | The fields to set on every matched row; needed to plan. |
 | `--plan-id` | `PLAN_ID` | no |  | Apply this plan; the filter and changes are taken from it. |
 | `--max-concurrent` | `MAX_CONCURRENT` | no |  | The most rows patched at once; 8 when omitted, and never more than 8. |
@@ -22,14 +22,14 @@ Create secrets; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | yes |  |  |
 | `--source` | `SOURCE` | no | `inline` | The source holding the value; `inline` when omitted. |
 | `--path` | `PATH` | no |  | The value's path in its source; required for every source but `inline`. |
 | `--value` | `VALUE` | no |  | The value of an `inline` secret. Write-only: it is never returned. |
 | `--description` | `DESCRIPTION` | no |  |  |
 | `--grant` | `GRANTS...` | no |  | Who may read the value. |
-| `--value-stdin` | `flag` | no |  | Read this value from stdin, keeping it out of argv; preferred. |
+| `--value-stdin` | `flag` | no | `false` | Read this value from stdin, keeping it out of argv; preferred. |
 
 ## `orca secrets delete`
 
@@ -37,7 +37,7 @@ Delete secrets; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 
 ## `orca secrets get`
@@ -77,14 +77,14 @@ Set fields of secrets; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--source` | `SOURCE` | no |  |  |
 | `--path` | `PATH` | no |  |  |
 | `--value` | `VALUE` | no |  | A new value, written through the source; set only by a PATCH of one secret, never a bulk patch. Write-only: it is never returned. |
 | `--description` | `DESCRIPTION` | no |  |  |
 | `--grant` | `GRANTS...` | no |  | Every grant the secret should have; replaces the current grants. |
-| `--value-stdin` | `flag` | no |  | Read this value from stdin, keeping it out of argv; preferred. |
+| `--value-stdin` | `flag` | no | `false` | Read this value from stdin, keeping it out of argv; preferred. |
 
 ## `orca secrets reveals`
 
@@ -96,7 +96,7 @@ Record one of the reveals of secrets by `id`.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--reason` | `REASON` | yes |  |  |
 
@@ -107,7 +107,7 @@ Resolve each `{{ secret "name" }}` in an env file through a reveal on the local 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
 | `--env-file` | `ENV-FILE` | yes |  | Lines of NAME=<scheme>://... or NAME={{ secret "name" }}. |
-| `<COMMAND>` | `COMMAND` | yes |  | Command to run, after `--`. |
+| `<COMMAND>` | `COMMAND...` | yes |  | Command to run, after `--`. |
 
 ## Example
 

@@ -52,6 +52,7 @@ pub struct AppLogLevelOutcome {
 }
 
 #[orca_macros::seam(
+    description = "Reads an app's own log lines at a level.",
     domain = "app_logs",
     register = register_provider,
     deregister = deregister_provider,

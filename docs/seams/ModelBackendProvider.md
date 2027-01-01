@@ -1,5 +1,7 @@
 # ModelBackendProvider
 
+Runs prompts against a model server.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `ModelBackendProvider` | `model_backend` | 1 | `models` |

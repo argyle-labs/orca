@@ -117,6 +117,7 @@ pub struct DestroyRequest {
 }
 
 #[orca_macros::seam(
+    description = "Renders one kind of config template for an instance and applies it.",
     domain = "template_kind",
     register = register_provider,
     deregister = deregister_provider,

@@ -8,12 +8,12 @@ Plan a PATCH of every activities a filter matches, then apply the plan by `planI
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--kind` | `action \| plan` | no |  |  |
 | `--state` | `pending \| running \| completed \| dismissed` | no |  |  |
 | `--tool` | `TOOL` | no |  |  |
 | `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
-| `--all` | `flag` | no |  | Match every row; required when no filter field is set. |
+| `--all` | `flag` | no | `false` | Match every row; required when no filter field is set. |
 | `--changes` | `CHANGES` | no |  | The fields to set on every matched row; needed to plan. |
 | `--plan-id` | `PLAN_ID` | no |  | Apply this plan; the filter and changes are taken from it. |
 | `--max-concurrent` | `MAX_CONCURRENT` | no |  | The most rows patched at once; 8 when omitted, and never more than 8. |
@@ -48,7 +48,7 @@ Set fields of activities; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--state` | `completed \| dismissed` | no |  |  |
 | `--value` | `VALUES...` | no |  | Completing an action: the plain values it asks for, as `name=value`. |

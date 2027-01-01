@@ -8,11 +8,11 @@ Plan a PATCH of every titles a filter matches, then apply the plan by `planId`.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--media-type` | `movies \| tv \| music \| podcasts \| audiobooks \| ebooks \| comics` | no |  |  |
 | `--wanted` | `wanted \| searching \| snatched \| downloading \| imported \| failed \| skipped \| unmonitored \| unknown` | no |  |  |
 | `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
-| `--all` | `flag` | no |  | Match every row; required when no filter field is set. |
+| `--all` | `flag` | no | `false` | Match every row; required when no filter field is set. |
 | `--changes` | `CHANGES` | no |  | The fields to set on every matched row; needed to plan. |
 | `--plan-id` | `PLAN_ID` | no |  | Apply this plan; the filter and changes are taken from it. |
 | `--max-concurrent` | `MAX_CONCURRENT` | no |  | The most rows patched at once; 8 when omitted, and never more than 8. |
@@ -23,13 +23,13 @@ Create titles; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--media-type` | `movies \| tv \| music \| podcasts \| audiobooks \| ebooks \| comics` | yes |  |  |
 | `--external-id` | `EXTERNAL_IDS...` | no |  | Repeatable: `--external-id <source>:<id>`, e.g. `tvdb:121361`. |
 | `--title` | `TITLE` | no |  |  |
 | `--prefer` | `PREFER...` | no |  | Preferred quality or format, best first. |
 | `--reject` | `REJECT...` | no |  | A quality or format never to grab. |
-| `--search-now` | `flag` | no |  | Search now instead of only monitoring. |
+| `--search-now` | `flag` | no | `false` | Search now instead of only monitoring. |
 
 ## `orca titles delete`
 
@@ -37,7 +37,7 @@ Delete titles; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 
 ## `orca titles get`
@@ -69,7 +69,7 @@ Set fields of titles; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--wanted` | `true \| false` | no |  | `true` asks every acquirer to want the title, `false` stops wanting it; held copies are kept. |
 | `--prefer` | `PREFER...` | no |  | With `wanted: true`: preferred quality or format. |

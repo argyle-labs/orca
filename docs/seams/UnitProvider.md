@@ -1,5 +1,7 @@
 # UnitProvider
 
+Serves the canonical verbs for the unit kinds it declares.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `UnitProvider` | `unit` | 1 | — |

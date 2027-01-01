@@ -1,5 +1,7 @@
 # RunnerHost
 
+Reports what a forge says a CI runner is doing.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
 | `RunnerHost` | `runner_host` | 1 | — |

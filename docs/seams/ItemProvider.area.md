@@ -1,8 +1,10 @@
 # ItemProvider.area
 
+Lists the items of one kind a provider holds and applies writes to them where the provider decides.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `ItemProvider` | `area` | 1 | — |
+| `ItemProvider` | `area` | 1 | `areas` |
 
 ## Ops
 

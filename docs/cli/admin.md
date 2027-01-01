@@ -33,7 +33,7 @@ Record the invoking user's installed `<name>` plugin binary as trusted for `plug
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
 | `<NAME>` | `NAME` | yes |  | Installed plugin name (the file under `~/.orca/plugins`) |
-| `--unsigned` | `flag` | no |  | Development only: record the binary without a signature check |
+| `--unsigned` | `flag` | no | `false` | Development only: record the binary without a signature check |
 
 ## `orca admin plugin-trust-signed`
 

@@ -85,7 +85,12 @@ pub struct PortForwardArgs {
     pub port_forward: PortForwardReq,
 }
 
-#[orca_macros::seam(domain = "vpn", register = register_provider, deregister = deregister_provider)]
+#[orca_macros::seam(
+    description = "Opens VPN sessions and port forwards.",
+    domain = "vpn",
+    register = register_provider,
+    deregister = deregister_provider,
+)]
 pub trait VpnProvider: Send + Sync {
     fn name(&self) -> &str;
 

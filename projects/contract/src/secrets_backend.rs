@@ -7,6 +7,7 @@ use utils::sync::RwLockExt;
 use anyhow::Result;
 
 #[orca_macros::seam(
+    description = "Stores, resolves and restores secret values for the schemes it serves.",
     domain = "secrets_backend",
     feeds = "secrets",
     register = register_provider,

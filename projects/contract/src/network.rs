@@ -211,9 +211,11 @@ pub trait ProviderWire: Serialize + DeserializeOwned + Clone + Send + Sync + 'st
 impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send + Sync + 'static {}
 
 #[orca_macros::seam(
+    description = "Lists the items of one kind a provider holds and applies writes to them where the provider decides.",
     software,
     bind(
         domain = NETWORK_DOMAIN,
+        feeds = "networks",
         register = register_network,
         deregister = deregister_network,
         Item = NetworkSegment,
@@ -221,6 +223,7 @@ impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send 
     ),
     bind(
         domain = RULE_DOMAIN,
+        feeds = "rules",
         register = register_rule,
         deregister = deregister_rule,
         Item = TrafficRule,
@@ -228,6 +231,7 @@ impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send 
     ),
     bind(
         domain = crate::device::DEVICE_DOMAIN,
+        feeds = "devices",
         register = crate::device::register_device,
         deregister = crate::device::deregister_device,
         Item = crate::device::DeviceReport,
@@ -235,6 +239,7 @@ impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send 
     ),
     bind(
         domain = crate::automation::AUTOMATION_DOMAIN,
+        feeds = "automations",
         register = crate::automation::register_automation,
         deregister = crate::automation::deregister_automation,
         Item = crate::automation::Automation,
@@ -242,6 +247,7 @@ impl<T> ProviderWire for T where T: Serialize + DeserializeOwned + Clone + Send 
     ),
     bind(
         domain = crate::area::AREA_DOMAIN,
+        feeds = "areas",
         register = crate::area::register_area,
         deregister = crate::area::deregister_area,
         Item = crate::area::Area,

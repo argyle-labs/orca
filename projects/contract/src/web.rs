@@ -208,6 +208,7 @@ impl WebResponse {
 }
 
 #[orca_macros::seam(
+    description = "Answers HTTP requests for the paths it serves.",
     domain = "web",
     register = register_provider,
     deregister = deregister_provider,

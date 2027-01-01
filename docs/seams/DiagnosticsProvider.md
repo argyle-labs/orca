@@ -1,8 +1,10 @@
 # DiagnosticsProvider
 
+Audits a domain for problems and runs the repairs it offers; open findings become alerts.
+
 | Trait | Domain | Version | Feeds |
 |---|---|---|---|
-| `DiagnosticsProvider` | `diagnostics` | 1 | — |
+| `DiagnosticsProvider` | `diagnostics` | 1 | `alerts` |
 
 ## Ops
 

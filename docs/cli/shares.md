@@ -8,7 +8,7 @@ Plan a PATCH of every shares a filter matches, then apply the plan by `planId`.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | no |  |  |
 | `--backend` | `BACKEND` | no |  |  |
 | `--fstype` | `FSTYPE` | no |  |  |
@@ -16,7 +16,7 @@ Plan a PATCH of every shares a filter matches, then apply the plan by `planId`.
 | `--exported` | `true \| false` | no |  |  |
 | `--enabled` | `true \| false` | no |  |  |
 | `--health` | `ok \| degraded \| down \| unknown` | no |  |  |
-| `--all` | `flag` | no |  | Match every row; required when no filter field is set. |
+| `--all` | `flag` | no | `false` | Match every row; required when no filter field is set. |
 | `--changes` | `CHANGES` | no |  | The fields to set on every matched row; needed to plan. |
 | `--plan-id` | `PLAN_ID` | no |  | Apply this plan; the filter and changes are taken from it. |
 | `--max-concurrent` | `MAX_CONCURRENT` | no |  | The most rows patched at once; 8 when omitted, and never more than 8. |
@@ -27,7 +27,7 @@ Create shares; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--name` | `NAME` | yes |  |  |
 | `--backend` | `BACKEND` | yes |  |  |
 | `--fstype` | `FSTYPE` | yes |  |  |
@@ -35,7 +35,7 @@ Create shares; `dryRun` returns the plan.
 | `--credential` | `CREDENTIAL` | no |  | Write-only: it is never returned. |
 | `--replication` | `REPLICATION` | no |  |  |
 | `--sync-target` | `SYNC_TARGETS...` | no |  |  |
-| `--exported` | `flag` | no |  |  |
+| `--exported` | `flag` | no | `false` |  |
 | `--route` | `ROUTES...` | no |  | Repeatable: `--route kind=url` or a JSON object. |
 
 ## `orca shares delete`
@@ -44,7 +44,7 @@ Delete shares; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 
 ## `orca shares get`
@@ -80,7 +80,7 @@ Set fields of shares; `dryRun` returns the plan.
 
 | Arg | Type | Required | Default | Help |
 |---|---|---|---|---|
-| `--dry-run` | `flag` | no |  | Report what WOULD change and change nothing. Omitted, the change is applied. |
+| `--dry-run` | `flag` | no | `false` | Report what WOULD change and change nothing. Omitted, the change is applied. |
 | `--id` | `ID` | yes |  |  |
 | `--backend` | `BACKEND` | no |  |  |
 | `--fstype` | `FSTYPE` | no |  |  |

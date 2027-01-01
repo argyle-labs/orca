@@ -30,6 +30,7 @@ pub struct PermCandidate {
 }
 
 #[orca_macros::seam(
+    description = "Reads and sets a path's owner, group and mode.",
     domain = "permissions",
     register = register_provider,
     deregister = deregister_provider,
