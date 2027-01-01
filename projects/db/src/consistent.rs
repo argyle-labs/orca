@@ -975,18 +975,18 @@ pub fn leads() -> bool {
 pub fn prune_expired(before: i64) -> Result<Vec<WriteOutcome>> {
     prune_each(
         |table| table.expires.is_some(),
-        RowOp::PruneExpired { before },
+        &RowOp::PruneExpired { before },
     )
 }
 
 pub fn prune_tombstones(before: i64) -> Result<Vec<WriteOutcome>> {
     prune_each(
         |table| table.delete == DeletePolicy::SealedTombstone,
-        RowOp::PruneTombstones { before },
+        &RowOp::PruneTombstones { before },
     )
 }
 
-fn prune_each(keeps: fn(&ConsistentTable) -> bool, op: RowOp) -> Result<Vec<WriteOutcome>> {
+fn prune_each(keeps: fn(&ConsistentTable) -> bool, op: &RowOp) -> Result<Vec<WriteOutcome>> {
     let ops: Vec<TableOp> = ::inventory::iter::<ConsistentTable>()
         .filter(|table| keeps(table))
         .map(|table| TableOp {

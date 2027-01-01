@@ -1310,14 +1310,9 @@ def handshake(msg, mid, method):
     #[cfg(unix)]
     #[tokio::test]
     async fn stdio_request_times_out_when_server_silent() {
-        let silent = McpServerConfig {
-            command: "sh".to_owned(),
-            args: vec!["-c".to_owned(), "cat > /dev/null".to_owned()],
-            env: HashMap::new(),
-            token: None,
-            fallback_urls: vec![],
-        };
-        let client = McpClient::spawn_stdio(&silent, &Launch::default()).expect("spawn");
+        let script =
+            write_script(&(HANDSHAKE_PREAMBLE.to_owned() + "\nfor line in sys.stdin:\n    pass\n"));
+        let client = McpClient::spawn_stdio(&cfg_for(&script), &Launch::default()).expect("spawn");
         let err = client
             .request_timeout("tools/call", json!({ "name": "x", "arguments": {} }), 1)
             .await
@@ -1327,6 +1322,7 @@ def handshake(msg, mid, method):
             "unexpected error: {err}"
         );
         drop(client);
+        drop(std::fs::remove_file(&script));
     }
 
     #[cfg(unix)]
