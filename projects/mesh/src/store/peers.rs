@@ -122,13 +122,21 @@ fn newest_first(peers: &mut [PeerRecord]) {
     peers.sort_by_key(|p| std::cmp::Reverse(p.last_seen_at));
 }
 
-pub fn peer_addresses(peer_id: &str) -> Result<Routes> {
-    let mut rows = PeerAddresses::matching(&by_peer(peer_id))?;
+fn routes_of(addresses: &[PeerAddressRecord], peer_id: &str) -> Routes {
+    let mut rows: Vec<&PeerAddressRecord> =
+        addresses.iter().filter(|a| a.peer_id == peer_id).collect();
     rows.sort_by(|a, b| a.kind.cmp(&b.kind).then_with(|| a.value.cmp(&b.value)));
-    Ok(Routes::from(
+    Routes::from(
         rows.into_iter()
-            .map(|r| Route::learned(r.kind, r.value, r.source, r.last_seen_at))
+            .map(|r| Route::learned(&r.kind, &r.value, &r.source, r.last_seen_at))
             .collect::<Vec<_>>(),
+    )
+}
+
+pub fn peer_addresses(peer_id: &str) -> Result<Routes> {
+    Ok(routes_of(
+        &PeerAddresses::matching(&by_peer(peer_id))?,
+        peer_id,
     ))
 }
 
@@ -179,13 +187,18 @@ pub fn list_peers() -> Result<Vec<PeerRow>> {
 }
 
 pub fn list_peer_summaries() -> Result<Vec<PeerSummary>> {
-    let mut peers = Peers::all()?;
+    let (mut peers, addresses) = db::table::reading(|tx| {
+        Ok((
+            tx.matching::<PeerRecord>(&[])?,
+            tx.matching::<PeerAddressRecord>(&[])?,
+        ))
+    })?;
     newest_first(&mut peers);
-    peers
+    Ok(peers
         .into_iter()
         .map(|p| {
-            let routes = peer_addresses(&p.peer_id)?;
-            Ok(PeerSummary {
+            let routes = routes_of(&addresses, &p.peer_id);
+            PeerSummary {
                 addr: routes
                     .primary()
                     .map(|r| r.value.clone())
@@ -202,9 +215,9 @@ pub fn list_peer_summaries() -> Result<Vec<PeerSummary>> {
                 routes,
                 pubkey_fp: p.pubkey_fp,
                 peer_id: p.peer_id,
-            })
+            }
         })
-        .collect()
+        .collect())
 }
 
 pub fn roster_addresses() -> Result<Vec<String>> {

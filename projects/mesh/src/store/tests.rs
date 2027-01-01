@@ -363,19 +363,20 @@ fn expired_nonces_are_pruned_after_the_skew_margin() {
     });
 }
 
+fn grant(nonce: &str, issued_at: i64) -> NewPromotionGrant<'_> {
+    NewPromotionGrant {
+        issuer: A,
+        nonce,
+        issued_at,
+        expires_at: issued_at + 600,
+    }
+}
+
 #[test]
 fn promotion_is_refused_within_a_grant_lifetime_of_demotion() {
     in_db(|| {
         set_secure(false).unwrap();
         let now = utils::time::now_secs_since_epoch();
-        fn grant(nonce: &str, issued_at: i64) -> NewPromotionGrant<'_> {
-            NewPromotionGrant {
-                issuer: A,
-                nonce,
-                issued_at,
-                expires_at: issued_at + 600,
-            }
-        }
         assert!(consume_promotion_grant(grant(&utils::id::new(), now - 10), now).is_err());
         assert!(!get_secure().unwrap());
         let later = now + 700;
