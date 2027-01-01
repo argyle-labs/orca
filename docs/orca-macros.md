@@ -64,7 +64,7 @@ pub struct ModelRow {
 Source: `ModelRow` in [`projects/model/src/rows.rs`](../projects/model/src/rows.rs). The API type is declared separately with `resource = "models"`. [`projects/scenes`](../projects/scenes/src) is the smallest whole example: `SceneRow`, its generated migration, and the `scenes` resource on REST, CLI and MCP.
 
 - The row struct owns the table's schema. It has no REST, CLI or MCP surface.
-- Column keys: `key`, `unique`, `index`, `optional`, `clear`, `references = Row`, `default = <literal or now>`, `was = "old"`, `drop`. Table keys: `index(name, columns, unique, filter)` and `trigger(name, sql)`.
+- Column keys: `key`, `unique`, `index`, `optional`, `clear`, `references = Row`, `cascade` (`ON DELETE CASCADE`), `default = <literal or now>`, `was = "old"`, `drop`. Table keys: `index(name, columns, unique, filter)` and `trigger(name, sql)`.
 - `db::table::Table<Row>` is its store: `get`, `matching`, `page`, `held`, `insert`, `update(key, changes)`, `upsert`, `delete`, and `db::table::in_transaction` across tables.
 - A column in `schema.lock` with no field, `drop` or `was` fails to compile.
 - `orca db migrate --name <change>` (run from the repo root) diffs every declared table against `schema.lock`. It writes `projects/db/migrations/<timestamp>__<change>.up.sql` and `.down.sql` and updates the lock. `--check` fails on drift. See [`cli/db.md`](cli/db.md).
@@ -90,14 +90,13 @@ Source: `MeshInstance` in [`projects/mesh/src/lib.rs`](../projects/mesh/src/lib.
 
 ```rust
 #[orca::object(
-    no_schema,
-    eq,
-    verbatim,
+    table = "user_passkeys",
     replicate(crate = ::orca, table = "user_passkeys", lww = "updated_at", signed = "true",
         immutable_fields = "user_id,user_handle,rp_id,public_key,aaguid,created_at",
         sealed_fields = "suspect", max = "sign_count",
-        peer_writable = "name,sign_count,backup_eligible,backed_up,last_used_at",
-        verify = owner_is_a_local_user)
+        peer_writable = "name,sign_count,backup,last_used_at",
+        verify = owner_is_a_local_user),
+    index(name = "user_passkeys_user", columns = ["user_id"])
 )]
 pub struct StoredPasskey { /* ... */ }
 ```
@@ -106,6 +105,7 @@ Source: `StoredPasskey` in [`projects/auth/src/passkeys/store.rs`](../projects/a
 
 - This generates peer-to-peer row sync for the table. `lww` resolves conflicts: the last write wins. `signed` seals rows: it requires `sealed_by`, `sealed_at` and `seal` fields plus `immutable_fields`, and rejects rows whose seal does not verify. `ca_signed` requires `signature`, `signer_id` and `ca_fp` fields and a `ca_signature_holds(&self, conn) -> bool` method; merge rejects rows whose mesh CA signature fails, and readers verify it again. `immutable_fields` (or `immutable = "true"` for the whole row) rejects changes to those columns. `peer_writable` limits what a peer may change. `max` keeps the larger value. `verify` runs a custom check.
 - Other keys: `pk`, `unique`, `peer_delete`.
+- On a `table = "..."` row it syncs that table's rows, and the row derives its serde itself.
 - It has no API surface. See [`replication.md`](replication.md).
 
 ## An action

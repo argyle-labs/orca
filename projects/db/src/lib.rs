@@ -777,7 +777,8 @@ fn back_up_before(conn: &Connection, m: &Migration) -> Result<()> {
         return Ok(());
     };
     let backup = format!("{db}.before-{}-{}", m.version, m.slug);
-    conn.execute("VACUUM INTO ?1", [&backup])?;
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+    std::fs::copy(db, &backup)?;
     tracing::info!(
         "backed up {db} to {backup} before irreversible migration {}",
         m.version

@@ -652,8 +652,7 @@ mod tests {
         identities::users::set_role(&conn, "u_admin", "user", "t2").unwrap();
         assert_eq!(list(&conn).unwrap()[0].status(now()), InviteStatus::Pending);
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
-        conn.execute("DELETE FROM users WHERE id = 'u_admin'", [])
-            .unwrap();
+        assert!(identities::users::delete_by_id(&conn, "u_admin").unwrap());
         assert!(redeemable_inviter(&conn, &token, now()).unwrap().is_none());
     }
 

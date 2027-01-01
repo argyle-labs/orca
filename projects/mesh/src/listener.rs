@@ -1990,8 +1990,7 @@ mod tests {
     fn a_refused_caller_token_does_not_spend_its_nonce() {
         with_role_gate_fixture("admin", |conn, mint, _| {
             let env = mint("test.gate.probe");
-            conn.execute("DELETE FROM users WHERE id = 'u-admin'", [])
-                .unwrap();
+            assert!(identities::users::delete_by_id(conn, "u-admin").unwrap());
             let err = authorize_as_peer(conn, "test.gate.probe", "admin", &env, None).unwrap_err();
             assert!(err.to_string().contains(DENIED), "{err}");
             identities::users::insert(
@@ -2047,8 +2046,7 @@ mod tests {
             let env = mint(tool);
             let role = authorize_as_peer(conn, tool, "super-admin", &env, Some(&proof_for(&env)))
                 .unwrap_err();
-            conn.execute("DELETE FROM users WHERE id = 'u-admin'", [])
-                .unwrap();
+            assert!(identities::users::delete_by_id(conn, "u-admin").unwrap());
             let env = mint(tool);
             let unknown_user =
                 authorize_as_peer(conn, tool, "admin", &env, Some(&proof_for(&env))).unwrap_err();

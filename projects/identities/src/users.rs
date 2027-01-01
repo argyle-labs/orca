@@ -1,5 +1,6 @@
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use db::table::{Tx, value};
+use rusqlite::Connection;
 
 #[orca::object(no_schema, eq, verbatim)]
 pub struct User {
@@ -23,25 +24,138 @@ pub struct UserAuth {
 }
 
 #[orca::object(
-    no_schema,
-    eq,
-    verbatim,
+    table = "users",
     replicate(crate = ::orca, table = "users", lww = "updated_at", unique = "username_lower", peer_writable = "email", peer_delete = peer_may_delete, verify = peer_row_username_is_valid),
+    index(name = "users_user_handle", columns = ["user_handle"], unique),
+    trigger(name = "users_user_handle_autofill", sql = "CREATE TRIGGER users_user_handle_autofill
+AFTER INSERT ON users
+WHEN NEW.user_handle IS NULL
+BEGIN
+    UPDATE users SET user_handle = randomblob(32) WHERE id = NEW.id;
+END"),
+    trigger(name = "users_cascade_credentials", sql = "CREATE TRIGGER users_cascade_credentials
+AFTER DELETE ON users
+BEGIN
+    DELETE FROM user_passkeys WHERE user_id = OLD.id;
+    DELETE FROM user_two_factor WHERE user_id = OLD.id;
+    DELETE FROM settings WHERE key IN (
+        'secrets.auth.totp.' || OLD.id,
+        'secrets.auth.totp.' || OLD.id || '#previous',
+        'secrets.auth.totp.' || OLD.id || '#restore',
+        'secrets.auth.totp_pending.' || OLD.id,
+        'secrets.auth.totp_pending.' || OLD.id || '#previous',
+        'secrets.auth.totp_pending.' || OLD.id || '#restore',
+        'auth.totp_last_step.' || OLD.id
+    );
+END"),
+    trigger(name = "users_delete_revokes_credentials", sql = "CREATE TRIGGER users_delete_revokes_credentials
+    BEFORE DELETE ON users BEGIN
+        DELETE FROM api_tokens WHERE user_id = old.id;
+        UPDATE sessions
+           SET revoked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE user_id = old.id AND revoked_at IS NULL;
+    END"),
+    trigger(name = "users_demotion_revokes_credentials", sql = "CREATE TRIGGER users_demotion_revokes_credentials
+    AFTER UPDATE OF role ON users
+    WHEN (CASE new.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+       < (CASE old.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+    BEGIN
+        DELETE FROM api_tokens
+         WHERE user_id = new.id
+           AND ((role = 'admin' AND new.role NOT IN ('super-admin', 'admin'))
+             OR (role = 'super-admin' AND new.role <> 'super-admin'));
+        UPDATE sessions
+           SET revoked_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+         WHERE user_id = new.id AND revoked_at IS NULL;
+    END"),
+    trigger(name = "users_delete_revokes_invites", sql = "CREATE TRIGGER users_delete_revokes_invites
+    AFTER DELETE ON users BEGIN
+        UPDATE invites
+           SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+         WHERE created_by = old.id AND revoked_at IS NULL;
+    END"),
+    trigger(name = "users_demotion_revokes_invites", sql = "CREATE TRIGGER users_demotion_revokes_invites
+    AFTER UPDATE OF role ON users
+    WHEN (CASE new.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+       < (CASE old.role WHEN 'super-admin' THEN 4 WHEN 'admin' THEN 3
+                        WHEN 'user' THEN 2 WHEN 'member' THEN 2
+                        WHEN 'read-only' THEN 1 WHEN 'read' THEN 1 ELSE 0 END)
+    BEGIN
+        UPDATE invites
+           SET revoked_at = CAST(strftime('%s', 'now') AS INTEGER) * 1000
+         WHERE created_by = old.id AND revoked_at IS NULL;
+    END"),
+    trigger(name = "credential_generation_user_update", sql = "CREATE TRIGGER credential_generation_user_update
+    AFTER UPDATE OF role, password_hash, username ON users BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END"),
+    trigger(name = "credential_generation_user_delete", sql = "CREATE TRIGGER credential_generation_user_delete
+    AFTER DELETE ON users BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END")
 )]
-pub struct ReplicaUser {
+#[derive(Clone, PartialEq, Eq)]
+pub struct UserRow {
+    #[orca(key)]
     pub id: String,
     pub username: String,
+    #[orca(unique)]
     pub username_lower: String,
     pub password_hash: String,
     pub role: String,
     pub created_at: String,
     pub password_updated_at: String,
+    #[orca(default = "1970-01-01T00:00:00Z")]
     pub updated_at: String,
+    #[orca(clear)]
     pub email: Option<String>,
-    #[orca(default)]
+    #[orca(default = false)]
+    #[serde(default)]
     pub disabled: bool,
-    #[orca(default)]
     pub user_handle: Option<Vec<u8>>,
+}
+
+impl std::fmt::Debug for UserRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UserRow")
+            .field("id", &self.id)
+            .field("username", &self.username)
+            .field("role", &self.role)
+            .field("password_hash", &"<redacted>")
+            .finish_non_exhaustive()
+    }
+}
+
+impl From<UserRow> for User {
+    fn from(row: UserRow) -> Self {
+        Self {
+            id: row.id,
+            username: row.username,
+            role: row.role,
+            created_at: row.created_at,
+            password_updated_at: row.password_updated_at,
+            email: row.email,
+            disabled: row.disabled,
+        }
+    }
+}
+
+impl From<UserRow> for UserAuth {
+    fn from(row: UserRow) -> Self {
+        Self {
+            id: row.id,
+            username: row.username,
+            role: row.role,
+            password_hash: row.password_hash,
+            disabled: row.disabled,
+        }
+    }
 }
 
 pub const NO_LOCAL_PASSWORD: &str = "!";
@@ -67,6 +181,26 @@ impl std::fmt::Debug for NewUser<'_> {
     }
 }
 
+const ADMIN_ROLES: [&str; 2] = ["admin", "super-admin"];
+
+fn rows(conn: &Connection) -> Result<Vec<UserRow>> {
+    let mut all: Vec<UserRow> = Tx::from(conn).all()?;
+    all.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+    Ok(all)
+}
+
+fn row(conn: &Connection, id: &str) -> Result<Option<UserRow>> {
+    Tx::from(conn).get(&id)
+}
+
+fn changed(conn: &Connection, id: &str, changes: &UserRowChanges) -> Result<bool> {
+    let updated = Tx::from(conn).update::<UserRow, _>(&id, changes)?;
+    if updated {
+        db::replicate::notify_write("users");
+    }
+    Ok(updated)
+}
+
 pub fn insert(conn: &Connection, user: &NewUser<'_>) -> Result<User> {
     let NewUser {
         id,
@@ -79,75 +213,52 @@ pub fn insert(conn: &Connection, user: &NewUser<'_>) -> Result<User> {
         is_valid_username(username),
         "username may use only letters, digits, '.', '_' and '-'"
     );
-    let username_lower = username.to_lowercase();
-    conn.execute(
-        "INSERT INTO users
-            (id, username, username_lower, password_hash, role,
-             created_at, password_updated_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?6)",
-        params![id, username, username_lower, password_hash, role, now],
-    )?;
+    let row = UserRow {
+        id: id.to_owned(),
+        username: username.to_owned(),
+        username_lower: username.to_lowercase(),
+        password_hash: password_hash.to_owned(),
+        role: role.to_owned(),
+        created_at: now.to_owned(),
+        password_updated_at: now.to_owned(),
+        updated_at: now.to_owned(),
+        email: None,
+        disabled: false,
+        user_handle: None,
+    };
+    Tx::from(conn).insert(&row)?;
     db::replication_ops::note_write(
         conn,
         "users",
         "username_lower",
-        &username_lower,
+        &row.username_lower,
         utils::time::now_millis_since_epoch(),
     )?;
     db::replicate::notify_write("users");
-    Ok(User {
-        id: id.to_owned(),
-        username: username.to_owned(),
-        role: role.to_owned(),
-        created_at: now.to_owned(),
-        password_updated_at: now.to_owned(),
-        email: None,
-        disabled: false,
-    })
+    Ok(row.into())
 }
 
 pub fn find_by_id(conn: &Connection, id: &str) -> Result<Option<User>> {
-    let r = conn
-        .query_row(
-            "SELECT id, username, role, created_at, password_updated_at, email, disabled
-             FROM users WHERE id = ?1",
-            params![id],
-            row_user,
-        )
-        .optional()?;
-    Ok(r)
+    Ok(row(conn, id)?.map(User::from))
 }
 
 pub fn find_auth_by_username(conn: &Connection, username: &str) -> Result<Option<UserAuth>> {
-    let key = username.to_lowercase();
-    let r = conn
-        .query_row(
-            "SELECT id, username, role, password_hash, disabled
-             FROM users WHERE username_lower = ?1",
-            params![key],
-            |r| {
-                Ok(UserAuth {
-                    id: r.get(0)?,
-                    username: r.get(1)?,
-                    role: r.get(2)?,
-                    password_hash: r.get(3)?,
-                    disabled: r.get(4)?,
-                })
-            },
-        )
-        .optional()?;
-    Ok(r)
+    let matched: Vec<UserRow> =
+        Tx::from(conn).matching(&[("username_lower", value(&username.to_lowercase())?)])?;
+    Ok(matched.into_iter().next().map(UserAuth::from))
 }
 
 pub fn set_password_hash(conn: &Connection, id: &str, new_hash: &str, now: &str) -> Result<bool> {
-    let n = conn.execute(
-        "UPDATE users SET password_hash = ?2, password_updated_at = ?3, updated_at = ?3 WHERE id = ?1",
-        params![id, new_hash, now],
-    )?;
-    if n > 0 {
-        db::replicate::notify_write("users");
-    }
-    Ok(n > 0)
+    changed(
+        conn,
+        id,
+        &UserRowChanges {
+            password_hash: Some(new_hash.to_owned()),
+            password_updated_at: Some(now.to_owned()),
+            updated_at: Some(now.to_owned()),
+            ..UserRowChanges::default()
+        },
+    )
 }
 
 #[must_use]
@@ -172,17 +283,22 @@ pub fn set_email(conn: &Connection, id: &str, email: Option<&str>, now: &str) ->
     {
         anyhow::bail!("not a plausible email address");
     }
-    let n = conn.execute(
-        "UPDATE users SET email = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, email, now],
-    )?;
-    if n > 0 {
-        db::replicate::notify_write("users");
-    }
-    Ok(n > 0)
+    changed(
+        conn,
+        id,
+        &UserRowChanges {
+            email: Some(email.map(str::to_owned)),
+            updated_at: Some(now.to_owned()),
+            ..UserRowChanges::default()
+        },
+    )
 }
 
 pub const ASSIGNABLE_ROLES: &[&str] = &["read-only", "user", "admin", "super-admin"];
+
+fn is_active_super_admin(row: &UserRow) -> bool {
+    row.role == "super-admin" && !row.disabled
+}
 
 pub fn set_role(conn: &Connection, id: &str, role: &str, now: &str) -> Result<bool> {
     anyhow::ensure!(
@@ -191,169 +307,119 @@ pub fn set_role(conn: &Connection, id: &str, role: &str, now: &str) -> Result<bo
         ASSIGNABLE_ROLES.join(", ")
     );
     if role != "super-admin" {
-        let demoting_a_super_admin = conn
-            .query_row(
-                "SELECT role = 'super-admin' FROM users WHERE id = ?1",
-                params![id],
-                |r| r.get::<_, bool>(0),
-            )
-            .optional()?
-            .unwrap_or(false);
+        let demoting_a_super_admin = row(conn, id)?.is_some_and(|u| u.role == "super-admin");
         anyhow::ensure!(
             !demoting_a_super_admin || count_super_admins(conn)? > 1,
             "refusing to demote the last super-admin on this system"
         );
     }
-    let n = conn.execute(
-        "UPDATE users SET role = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, role, now],
-    )?;
-    if n > 0 {
-        db::replicate::notify_write("users");
-    }
-    Ok(n > 0)
+    changed(
+        conn,
+        id,
+        &UserRowChanges {
+            role: Some(role.to_owned()),
+            updated_at: Some(now.to_owned()),
+            ..UserRowChanges::default()
+        },
+    )
 }
 
 pub fn set_disabled(conn: &Connection, id: &str, disabled: bool, now: &str) -> Result<bool> {
     if disabled {
-        let disabling_a_super_admin = conn
-            .query_row(
-                "SELECT role = 'super-admin' AND disabled = 0 FROM users WHERE id = ?1",
-                params![id],
-                |r| r.get::<_, bool>(0),
-            )
-            .optional()?
-            .unwrap_or(false);
+        let disabling_a_super_admin = row(conn, id)?.is_some_and(|u| is_active_super_admin(&u));
         anyhow::ensure!(
             !disabling_a_super_admin || count_super_admins(conn)? > 1,
             "refusing to disable the last super-admin on this system"
         );
     }
-    let n = conn.execute(
-        "UPDATE users SET disabled = ?2, updated_at = ?3 WHERE id = ?1",
-        params![id, disabled, now],
-    )?;
-    if n > 0 {
-        db::replicate::notify_write("users");
-    }
-    Ok(n > 0)
+    changed(
+        conn,
+        id,
+        &UserRowChanges {
+            disabled: Some(disabled),
+            updated_at: Some(now.to_owned()),
+            ..UserRowChanges::default()
+        },
+    )
+}
+
+fn counted(conn: &Connection, keep: impl Fn(&UserRow) -> bool) -> Result<i64> {
+    Ok(i64::try_from(
+        rows(conn)?.iter().filter(|u| keep(u)).count(),
+    )?)
 }
 
 pub fn count(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))?;
-    Ok(n)
+    counted(conn, |_| true)
 }
 
 pub fn count_admins(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE role IN ('admin','super-admin')",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(n)
+    counted(conn, |u| ADMIN_ROLES.contains(&u.role.as_str()))
 }
 
 pub fn count_super_admins(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM users WHERE role = 'super-admin' AND disabled = 0",
-        [],
-        |r| r.get(0),
-    )?;
-    Ok(n)
+    counted(conn, is_active_super_admin)
 }
 
-fn peer_row_username_is_valid(_conn: &Connection, row: &ReplicaUser) -> bool {
+fn peer_row_username_is_valid(_conn: &Connection, row: &UserRow) -> bool {
     is_valid_username(&row.username) && row.username_lower == row.username.to_lowercase()
 }
 
 fn peer_may_delete(conn: &Connection, username_lower: &str) -> bool {
-    conn.query_row(
-        "SELECT (role IN ('admin','super-admin')
-                 AND (SELECT COUNT(*) FROM users WHERE role IN ('admin','super-admin')) <= 1)
-             OR (role = 'super-admin'
-                 AND (SELECT COUNT(*) FROM users WHERE role = 'super-admin') <= 1)
-         FROM users WHERE username_lower = ?1",
-        params![username_lower],
-        |r| r.get::<_, bool>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .is_some_and(|last_of_a_tier| !last_of_a_tier)
+    let Ok(all) = rows(conn) else {
+        return false;
+    };
+    let Some(target) = all.iter().find(|u| u.username_lower == username_lower) else {
+        return false;
+    };
+    let admins = all
+        .iter()
+        .filter(|u| ADMIN_ROLES.contains(&u.role.as_str()))
+        .count();
+    let super_admins = all.iter().filter(|u| u.role == "super-admin").count();
+    let last_admin = ADMIN_ROLES.contains(&target.role.as_str()) && admins <= 1;
+    let last_super_admin = target.role == "super-admin" && super_admins <= 1;
+    !(last_admin || last_super_admin)
 }
 
 pub fn delete_by_id(conn: &Connection, id: &str) -> Result<bool> {
-    let username_lower: Option<String> = conn
-        .query_row(
-            "SELECT username_lower FROM users WHERE id = ?1",
-            params![id],
-            |r| r.get(0),
-        )
-        .optional()?;
-    let n = conn.execute("DELETE FROM users WHERE id = ?1", params![id])?;
-    if n > 0 {
-        if let Some(key) = username_lower {
-            db::replication_ops::note_delete(
-                conn,
-                "users",
-                "username_lower",
-                &key,
-                utils::time::now_millis_since_epoch(),
-            )?;
-        }
-        db::replicate::notify_write("users");
+    let Some(target) = row(conn, id)? else {
+        return Ok(false);
+    };
+    if !Tx::from(conn).delete::<UserRow, _>(&id)? {
+        return Ok(false);
     }
-    Ok(n > 0)
+    db::replication_ops::note_delete(
+        conn,
+        "users",
+        "username_lower",
+        &target.username_lower,
+        utils::time::now_millis_since_epoch(),
+    )?;
+    db::replicate::notify_write("users");
+    Ok(true)
 }
 
-pub type UserRow = (String, String, String, String);
-
 pub fn list_full(conn: &Connection) -> Result<Vec<UserRow>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, username, role, updated_at
-         FROM users ORDER BY created_at ASC",
-    )?;
-    let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    rows(conn)
 }
 
 pub fn first_admin(conn: &Connection) -> Result<Option<User>> {
-    let r = conn
-        .query_row(
-            "SELECT id, username, role, created_at, password_updated_at, email, disabled
-             FROM users WHERE role IN ('admin','super-admin') ORDER BY created_at ASC LIMIT 1",
-            [],
-            row_user,
-        )
-        .optional()?;
-    Ok(r)
+    Ok(rows(conn)?
+        .into_iter()
+        .find(|u| ADMIN_ROLES.contains(&u.role.as_str()))
+        .map(User::from))
 }
 
 pub fn list(conn: &Connection) -> Result<Vec<User>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, username, role, created_at, password_updated_at, email, disabled
-         FROM users ORDER BY created_at ASC",
-    )?;
-    let rows = stmt.query_map([], row_user)?;
-    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
-}
-
-fn row_user(r: &rusqlite::Row<'_>) -> rusqlite::Result<User> {
-    Ok(User {
-        id: r.get(0)?,
-        username: r.get(1)?,
-        role: r.get(2)?,
-        created_at: r.get(3)?,
-        password_updated_at: r.get(4)?,
-        email: r.get(5)?,
-        disabled: r.get(6)?,
-    })
+    Ok(rows(conn)?.into_iter().map(User::from).collect())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use db::testing::test_conn;
+    use rusqlite::params;
 
     #[test]
     fn usernames_are_ascii_letters_digits_and_dot_dash_underscore() {
@@ -492,12 +558,7 @@ mod tests {
     #[test]
     fn each_user_has_a_random_handle_a_peer_cannot_rewrite() {
         let (src, dst) = two_hosts();
-        let handle = |c: &Connection| {
-            c.query_row("SELECT user_handle FROM users WHERE id = 'u1'", [], |r| {
-                r.get::<_, Vec<u8>>(0)
-            })
-            .unwrap()
-        };
+        let handle = |c: &Connection| row(c, "u1").unwrap().unwrap().user_handle.unwrap();
         let before = handle(&dst);
         assert_eq!(before.len(), 32);
         assert_ne!(before, handle(&src));
@@ -1150,5 +1211,10 @@ mod tests {
             db::replicate::merge_bundle(&dst, db::replicate::export_all(&src).unwrap()).unwrap()
         });
         assert!(find_auth_by_username(&dst, "root").unwrap().is_some());
+    }
+
+    #[test]
+    fn schema_lock_matches_the_declared_tables() {
+        db::schema::check_drift(include_str!("../../../schema.lock")).unwrap();
     }
 }

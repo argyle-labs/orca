@@ -19,6 +19,7 @@ const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 pub struct RecoveryCodeRow {
     #[orca(key)]
     pub id: String,
+    #[orca(references = identities::users::UserRow, cascade)]
     pub user_id: String,
     pub code_hash: String,
     pub created_at: String,

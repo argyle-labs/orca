@@ -460,7 +460,7 @@ fn resolve_session_with(
         expires_at,
         session: SessionTraits {
             client_bound: row.client.is_some(),
-            insecure: row.flags.insecure,
+            insecure: row.flags.has(auth::sessions::SessionFlag::Insecure),
         },
     };
     (!resolved.expired(now)).then_some(resolved)

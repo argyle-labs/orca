@@ -131,10 +131,15 @@ mod tests {
     use db::testing::test_conn;
 
     fn insert_user(conn: &Connection, id: &str) {
-        conn.execute(
-            "INSERT INTO users (id, username, username_lower, password_hash, role, created_at, password_updated_at, updated_at)
-             VALUES (?1, ?1, ?1, 'h', 'admin', 't', 't', 't')",
-            params![id],
+        identities::users::insert(
+            conn,
+            &identities::users::NewUser {
+                id,
+                username: id,
+                password_hash: "h",
+                role: "admin",
+                now: "t",
+            },
         )
         .unwrap();
     }
@@ -264,8 +269,7 @@ mod tests {
         )
         .unwrap();
         assert!(find_by_hash(&conn, "h1").unwrap().is_some());
-        conn.execute("DELETE FROM users WHERE id = 'u_bob'", [])
-            .unwrap();
+        assert!(identities::users::delete_by_id(&conn, "u_bob").unwrap());
         assert!(find_by_hash(&conn, "h1").unwrap().is_none());
         assert!(find_by_hash(&conn, "h2").unwrap().is_some());
     }

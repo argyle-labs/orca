@@ -1,16 +1,37 @@
 use anyhow::Result;
-use rusqlite::{Connection, OptionalExtension, params};
+use db::table::{SqlValue, Tx, value};
+use identities::users::UserRow;
+use rusqlite::Connection;
 
-#[orca::object(no_schema, eq, verbatim)]
+#[orca::object(
+    table = "sessions",
+    index(name = "idx_sessions_user_active", columns = ["user_id", "expires_at"], filter = "revoked_at IS NULL"),
+    trigger(name = "credential_generation_session_revoke", sql = "CREATE TRIGGER credential_generation_session_revoke
+    AFTER UPDATE OF revoked_at, user_id, flags ON sessions BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END"),
+    trigger(name = "credential_generation_session_shorten", sql = "CREATE TRIGGER credential_generation_session_shorten
+    AFTER UPDATE OF expires_at ON sessions WHEN NEW.expires_at < OLD.expires_at BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END"),
+    trigger(name = "credential_generation_session_delete", sql = "CREATE TRIGGER credential_generation_session_delete
+    AFTER DELETE ON sessions BEGIN
+        UPDATE credential_generation SET generation = generation + 1 WHERE id = 1;
+    END")
+)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Session {
+    #[orca(key)]
     pub id: String,
+    #[orca(references = UserRow, cascade)]
     pub user_id: String,
     pub created_at: String,
     pub last_used_at: String,
     pub expires_at: String,
+    pub revoked_at: Option<String>,
+    #[orca(default = 0)]
+    pub flags: SessionFlags,
     pub client: Option<String>,
-    pub client_verified: bool,
-    pub insecure: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,10 +46,56 @@ pub struct SessionWithUser {
     pub flags: SessionFlags,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionFlag {
+    CanMutate,
+    ClientVerified,
+    Insecure,
+}
+
+impl SessionFlag {
+    const fn bit(self) -> i64 {
+        match self {
+            Self::CanMutate => 1,
+            Self::ClientVerified => 1 << 1,
+            Self::Insecure => 1 << 2,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct SessionFlags {
-    pub client_verified: bool,
-    pub insecure: bool,
+pub struct SessionFlags(i64);
+
+impl SessionFlags {
+    #[must_use]
+    pub const fn has(self, flag: SessionFlag) -> bool {
+        self.0 & flag.bit() != 0
+    }
+
+    #[must_use]
+    pub const fn with(self, flag: SessionFlag, on: bool) -> Self {
+        if on {
+            Self(self.0 | flag.bit())
+        } else {
+            Self(self.0 & !flag.bit())
+        }
+    }
+}
+
+impl db::schema::Column for SessionFlags {
+    const KIND: db::schema::ColumnKind = db::schema::ColumnKind::Integer;
+}
+
+impl rusqlite::ToSql for SessionFlags {
+    fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
+        Ok(self.0.into())
+    }
+}
+
+impl rusqlite::types::FromSql for SessionFlags {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        value.as_i64().map(Self)
+    }
 }
 
 pub fn insert(
@@ -64,93 +131,77 @@ pub struct NewSession<'a> {
 }
 
 pub fn insert_for_client(conn: &Connection, s: &NewSession<'_>) -> Result<Session> {
-    conn.execute(
-        "INSERT INTO sessions
-             (id, user_id, client, client_verified, insecure, created_at, last_used_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6, ?7)",
-        params![
-            s.id,
-            s.user_id,
-            s.client,
-            s.client_verified,
-            s.insecure,
-            s.now,
-            s.expires_at
-        ],
-    )?;
-    Ok(Session {
+    let session = Session {
         id: s.id.to_owned(),
         user_id: s.user_id.to_owned(),
         created_at: s.now.to_owned(),
         last_used_at: s.now.to_owned(),
         expires_at: s.expires_at.to_owned(),
+        revoked_at: None,
+        flags: SessionFlags::default()
+            .with(SessionFlag::ClientVerified, s.client_verified)
+            .with(SessionFlag::Insecure, s.insecure),
         client: s.client.map(str::to_owned),
-        client_verified: s.client_verified,
-        insecure: s.insecure,
-    })
+    };
+    Tx::from(conn).insert(&session)?;
+    Ok(session)
 }
 
 pub fn find_active(conn: &Connection, id: &str) -> Result<Option<SessionWithUser>> {
-    let r = conn
-        .query_row(
-            "SELECT s.id, s.user_id, u.username, u.role, s.expires_at, s.can_mutate, s.client,
-                    s.client_verified, s.insecure
-             FROM sessions s
-             JOIN users u ON u.id = s.user_id
-             WHERE s.id = ?1 AND s.revoked_at IS NULL AND u.disabled = 0",
-            params![id],
-            |r| {
-                Ok(SessionWithUser {
-                    session_id: r.get(0)?,
-                    user_id: r.get(1)?,
-                    username: r.get(2)?,
-                    role: r.get(3)?,
-                    expires_at: r.get(4)?,
-                    can_mutate: r.get(5)?,
-                    client: r.get(6)?,
-                    flags: SessionFlags {
-                        client_verified: r.get(7)?,
-                        insecure: r.get(8)?,
-                    },
-                })
-            },
-        )
-        .optional()?;
-    Ok(r)
+    let tx = Tx::from(conn);
+    let Some(session) = tx
+        .get::<Session, _>(&id)?
+        .filter(|s| s.revoked_at.is_none())
+    else {
+        return Ok(None);
+    };
+    let Some(user) = tx
+        .get::<UserRow, _>(&session.user_id)?
+        .filter(|u| !u.disabled)
+    else {
+        return Ok(None);
+    };
+    Ok(Some(SessionWithUser {
+        session_id: session.id,
+        user_id: session.user_id,
+        username: user.username,
+        role: user.role,
+        expires_at: session.expires_at,
+        can_mutate: session.flags.has(SessionFlag::CanMutate),
+        client: session.client,
+        flags: session.flags,
+    }))
+}
+
+fn active(column: &'static str, key: &str) -> Result<[(&'static str, SqlValue); 2]> {
+    Ok([(column, value(key)?), ("revoked_at", SqlValue::Null)])
 }
 
 pub fn touch(conn: &Connection, id: &str, now: &str, new_expires_at: &str) -> Result<()> {
-    conn.execute(
-        "UPDATE sessions SET last_used_at = ?2, expires_at = ?3
-         WHERE id = ?1 AND revoked_at IS NULL",
-        params![id, now, new_expires_at],
+    Tx::from(conn).update_matching::<Session>(
+        &active("id", id)?,
+        &SessionChanges {
+            last_used_at: Some(now.to_owned()),
+            expires_at: Some(new_expires_at.to_owned()),
+            ..SessionChanges::default()
+        },
     )?;
     Ok(())
 }
 
+fn revoked(now: &str) -> SessionChanges {
+    SessionChanges {
+        revoked_at: Some(now.to_owned()),
+        ..SessionChanges::default()
+    }
+}
+
 pub fn revoke(conn: &Connection, id: &str, now: &str) -> Result<bool> {
-    let n = conn.execute(
-        "UPDATE sessions SET revoked_at = ?2 WHERE id = ?1 AND revoked_at IS NULL",
-        params![id, now],
-    )?;
-    Ok(n > 0)
+    Ok(Tx::from(conn).update_matching::<Session>(&active("id", id)?, &revoked(now))? > 0)
 }
 
 pub fn revoke_all_for_user(conn: &Connection, user_id: &str, now: &str) -> Result<usize> {
-    let n = conn.execute(
-        "UPDATE sessions SET revoked_at = ?2
-         WHERE user_id = ?1 AND revoked_at IS NULL",
-        params![user_id, now],
-    )?;
-    Ok(n)
-}
-
-pub fn prune(conn: &Connection, cutoff: &str) -> Result<usize> {
-    let n = conn.execute(
-        "DELETE FROM sessions WHERE expires_at < ?1 OR revoked_at IS NOT NULL",
-        params![cutoff],
-    )?;
-    Ok(n)
+    Tx::from(conn).update_matching::<Session>(&active("user_id", user_id)?, &revoked(now))
 }
 
 #[cfg(test)]
@@ -211,7 +262,7 @@ mod tests {
         .unwrap();
         let app = find_active(&conn, "app").unwrap().unwrap();
         assert_eq!(app.client.as_deref(), Some("Keelhaven"));
-        assert!(app.flags.client_verified && app.flags.insecure);
+        assert!(app.flags.has(SessionFlag::ClientVerified) && app.flags.has(SessionFlag::Insecure));
         assert!(revoke(&conn, "app", "t1").unwrap());
         assert!(find_active(&conn, "app").unwrap().is_none());
         let cli = find_active(&conn, "cli").unwrap().unwrap();

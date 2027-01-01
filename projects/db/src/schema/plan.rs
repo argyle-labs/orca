@@ -30,14 +30,15 @@ impl MigrationPlan {
     }
 }
 
-fn reference(target: &TableSchema) -> String {
+fn reference(target: &TableSchema, cascade: bool) -> String {
     let keys: Vec<&str> = target
         .columns
         .iter()
         .filter(|c| c.constraint == Some(Constraint::Key))
         .map(|c| c.name)
         .collect();
-    format!("{}({})", target.name, keys.join(", "))
+    let on_delete = if cascade { " ON DELETE CASCADE" } else { "" };
+    format!("{}({}){on_delete}", target.name, keys.join(", "))
 }
 
 fn locked(column: &ColumnSchema) -> LockedColumn {
@@ -46,7 +47,9 @@ fn locked(column: &ColumnSchema) -> LockedColumn {
         kind: column.kind,
         nullable: column.nullable,
         constraint: column.constraint,
-        references: column.references.map(reference),
+        references: column
+            .references
+            .map(|target| reference(target, column.cascade)),
         default: column.default.map(str::to_owned),
     }
 }

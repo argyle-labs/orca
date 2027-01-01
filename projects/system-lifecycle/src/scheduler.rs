@@ -313,8 +313,7 @@ mod tests {
                     .contains("no local owner")
             );
 
-            conn.execute("DELETE FROM users WHERE id = 'u-ann'", [])
-                .unwrap();
+            assert!(identities::users::delete_by_id(&conn, "u-ann").unwrap());
             assert!(job_caller(&saved(&conn, json, "admin")).is_err());
         });
     }

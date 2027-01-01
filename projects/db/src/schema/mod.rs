@@ -15,6 +15,7 @@ pub enum ColumnKind {
     Text,
     Integer,
     Real,
+    Blob,
 }
 
 #[orca::object(no_schema, copy, eq, no_default, rename_all = "kebab-case")]
@@ -31,6 +32,7 @@ impl ColumnKind {
             Self::Text => "TEXT",
             Self::Integer => "INTEGER",
             Self::Real => "REAL",
+            Self::Blob => "BLOB",
         }
     }
 }
@@ -56,6 +58,7 @@ macro_rules! columns {
 columns!(Text: String, utils::time::Timestamp);
 columns!(Integer: bool, i8, i16, i32, i64, u8, u16, u32, u64);
 columns!(Real: f64);
+columns!(Blob: Vec<u8>);
 
 impl<R> Column for utils::id::Id<R> {
     const KIND: ColumnKind = ColumnKind::Text;
@@ -68,6 +71,7 @@ pub struct ColumnSchema {
     pub nullable: bool,
     pub constraint: Option<Constraint>,
     pub references: Option<&'static TableSchema>,
+    pub cascade: bool,
     pub default: Option<&'static str>,
     pub was: Option<&'static str>,
 }

@@ -27,6 +27,7 @@ struct ColumnKeys {
     nulls: Nulls,
     drop: bool,
     references: Option<syn::Path>,
+    cascade: bool,
     default: Option<ColumnDefault>,
     was: Option<LitStr>,
 }
@@ -36,7 +37,7 @@ enum ColumnDefault {
     Sql(String),
 }
 
-const KEYS: &str = "one of key, unique or index, optional, clear, drop, references = Type, default = <literal or now>, was = \"old\"";
+const KEYS: &str = "one of key, unique or index, optional, clear, drop, references = Type, cascade, default = <literal or now>, was = \"old\"";
 
 impl ColumnKeys {
     fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
@@ -61,6 +62,7 @@ impl ColumnKeys {
             }
             Meta::Path(p) if p.is_ident("clear") => self.nulls = Nulls::Clear,
             Meta::Path(p) if p.is_ident("drop") => self.drop = true,
+            Meta::Path(p) if p.is_ident("cascade") => self.cascade = true,
             Meta::NameValue(nv) if nv.path.is_ident("references") => {
                 self.references = Some(crate::parse_path(&nv.value)?);
             }
@@ -255,6 +257,13 @@ impl TableParts {
             quote!(#db::schema::Constraint::#variant)
         }));
         let optional = keys.nulls == Nulls::Optional;
+        if keys.cascade && keys.references.is_none() {
+            return Err(syn::Error::new_spanned(
+                &ident,
+                "`cascade` needs `references = Row`",
+            ));
+        }
+        let cascade = keys.cascade;
         let references = optional_tokens(
             keys.references
                 .map(|target| quote!(&<#target as #db::schema::DeclaredTable>::SCHEMA)),
@@ -275,6 +284,7 @@ impl TableParts {
                 nullable: #optional || <#ty as #db::schema::Column>::NULLABLE,
                 constraint: #constraint,
                 references: #references,
+                cascade: #cascade,
                 default: #default,
                 was: #was,
             }

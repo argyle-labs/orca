@@ -1092,8 +1092,11 @@ const fn root_deadline(action: &AdminAction) -> Option<(&'static str, std::time:
 fn cmd_admin_list_users() -> Result<()> {
     let conn = db::open_default().context("open orca.db")?;
     let users = identities::users::list_full(&conn).context("list users")?;
-    for (id, username, role, updated_at) in &users {
-        say(format_args!("{id}\t{username}\t{role}\t{updated_at}"))?;
+    for user in &users {
+        say(format_args!(
+            "{}\t{}\t{}\t{}",
+            user.id, user.username, user.role, user.updated_at
+        ))?;
     }
     say(format_args!("{} user(s)", users.len()))?;
     Ok(())

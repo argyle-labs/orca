@@ -258,7 +258,11 @@ fn expand_inner(attr: TokenStream2, item: TokenStream2) -> syn::Result<TokenStre
             crate::endpoint_resource_attr::expand(table, &item)?
         }
         ObjectKind::Row(table) => {
-            crate::table_schema::expand(table, &attr.table_extras, input.clone())?
+            let mut row = input.clone();
+            if let Some(list) = &attr.replicate {
+                row.attrs.extend(crate::replicated::serde_attrs(list)?);
+            }
+            crate::table_schema::expand(table, &attr.table_extras, row)?
         }
         ObjectKind::Plain => input.to_token_stream(),
         ObjectKind::Shape => {
