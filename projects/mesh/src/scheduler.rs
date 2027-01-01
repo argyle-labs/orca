@@ -6,8 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
-use wire::framing::{read_frame, write_frame};
-use wire::jsonrpc::{Message, Request};
+use wire::jsonrpc::Request;
 
 use super::pki_dir;
 use db::mesh as pdb;
@@ -149,15 +148,7 @@ pub async fn push_offer(
         .context("bootstrap TLS handshake")?;
 
     let req = Request::new(1, "mesh/offer", Some(serde_json::to_value(&env)?));
-    write_frame(&mut tls, &serde_json::to_vec(&req)?).await?;
-
-    let raw = tokio::time::timeout(Duration::from_secs(10), read_frame(&mut tls))
-        .await
-        .context("mesh/offer response timed out")??;
-    let msg: Message = serde_json::from_slice(&raw)?;
-    let Message::Response(resp) = msg else {
-        anyhow::bail!("non-response frame");
-    };
+    let resp = crate::exchange(&mut tls, req, Duration::from_secs(10)).await?;
     if let Some(err) = resp.error {
         anyhow::bail!("joiner rejected offer: {}", err.message);
     }

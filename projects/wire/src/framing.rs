@@ -1,7 +1,7 @@
 use anyhow::{Result, ensure};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-const MAX_FRAME: u32 = 16 * 1024 * 1024;
+pub const MAX_FRAME: u32 = 16 * 1024 * 1024;
 
 pub async fn write_frame<W: AsyncWrite + Unpin>(w: &mut W, body: &[u8]) -> Result<()> {
     let len = u32::try_from(body.len())
@@ -26,10 +26,19 @@ pub async fn write_flush_locked<W: AsyncWrite + Unpin>(
 }
 
 pub async fn read_frame<R: AsyncRead + Unpin>(r: &mut R) -> Result<Vec<u8>> {
+    let len = read_frame_len(r).await?;
+    read_exact_vec(r, len).await
+}
+
+pub(crate) async fn read_frame_len<R: AsyncRead + Unpin>(r: &mut R) -> Result<u32> {
     let mut hdr = [0u8; 4];
     r.read_exact(&mut hdr).await?;
     let len = u32::from_be_bytes(hdr);
     ensure!(len <= MAX_FRAME, "frame too large: {len} bytes");
+    Ok(len)
+}
+
+pub(crate) async fn read_exact_vec<R: AsyncRead + Unpin>(r: &mut R, len: u32) -> Result<Vec<u8>> {
     let mut buf = vec![0u8; usize::try_from(len)?];
     r.read_exact(&mut buf).await?;
     Ok(buf)
