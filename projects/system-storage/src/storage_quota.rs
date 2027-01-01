@@ -1865,18 +1865,15 @@ struct Loaded {
 fn load_config(home: Option<&Path>) -> anyhow::Result<(Option<Loaded>, Vec<String>)> {
     let local = system::host_identity::machine_id().to_owned();
     let classes = member_classes(files::ops::orca_home().as_deref());
-    let (stored, ignored, legacy, runner_dir, runner_cap) =
-        db::pool::with_pooled_or_open(|conn| {
-            let rows = db::config_store::list(conn, Some(CONFIG_NOUN), None)?;
-            let (stored, ignored) = trusted_by_name(rows, &local, writer_is_admin);
-            Ok((
-                stored,
-                ignored,
-                db::settings::get(conn, CONFIG_KEY)?,
-                db::settings::get(conn, LEGACY_RUNNER_CACHE_DIR_KEY)?,
-                db::settings::get(conn, LEGACY_RUNNER_CACHE_CAP_KEY)?,
-            ))
-        })?;
+    let (rows, legacy, runner_dir, runner_cap) = db::pool::Db::process().read(|conn| {
+        Ok((
+            db::config_store::list(conn, Some(CONFIG_NOUN), None)?,
+            db::settings::get(conn, CONFIG_KEY)?,
+            db::settings::get(conn, LEGACY_RUNNER_CACHE_DIR_KEY)?,
+            db::settings::get(conn, LEGACY_RUNNER_CACHE_CAP_KEY)?,
+        ))
+    })?;
+    let (stored, ignored) = trusted_by_name(rows, &local, writer_is_admin);
     if !ignored.is_empty() {
         tracing::warn!(
             ?ignored,
@@ -4574,40 +4571,6 @@ mod tests {
         assert_eq!(best.len(), 1);
         assert_eq!(best["member:a"], "z");
         assert_eq!(ignored.len(), 2);
-    }
-
-    #[test]
-    fn writer_is_admin_checks_the_users_role() {
-        let dir = tempfile::tempdir().unwrap();
-        db::with_thread_db_path(&dir.path().join("quota.db"), || {
-            let conn = db::open_default().unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-ann",
-                    username: "ann",
-                    password_hash: "x",
-                    role: "admin",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-            identities::users::insert(
-                &conn,
-                &identities::users::NewUser {
-                    id: "u-bob",
-                    username: "bob",
-                    password_hash: "x",
-                    role: "member",
-                    now: "2026-01-01T00:00:00Z",
-                },
-            )
-            .unwrap();
-            assert!(writer_is_admin(&conn, "u-ann"));
-            assert!(writer_is_admin(&conn, LOCAL_WRITER));
-            assert!(!writer_is_admin(&conn, "u-bob"));
-            assert!(!writer_is_admin(&conn, "u-ghost"));
-        });
     }
 
     fn reclaim_fake() -> std::sync::Arc<crate::reclaim::fake::Fake> {

@@ -2250,13 +2250,10 @@ fn persist_mount_state(this_host: &str, seen: &MountObservations<'_>) {
 }
 
 fn remediation_policy() -> RemediationPolicy {
-    match db::open_default() {
-        Ok(_) => remediation::policy().unwrap_or_default(),
-        Err(e) => {
-            warn!("[converge] could not read remediation policy ({e}); defaulting to notify");
-            RemediationPolicy::default()
-        }
-    }
+    remediation::policy().unwrap_or_else(|e| {
+        warn!("[converge] could not read remediation policy ({e}); defaulting to notify");
+        RemediationPolicy::default()
+    })
 }
 
 fn raise_notification(
@@ -4084,9 +4081,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         db::consistent::testing::solo();
         db::set_thread_db_path(Some(&dir.path().join("guest_remove.db").to_string_lossy()));
-        let conn = db::open_default().expect("open temp db");
-        db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
-        drop(conn);
+        db::pool::Db::process()
+            .write(db::schema_fragments::apply_fragments)
+            .expect("apply fragments");
         insert_share("sh-1", ShareSeed::Live);
         insert_guest_mount("m-guest", "sh-1", "h1", "/mnt/backups", "110");
         let ledger = dir.path().join("managed_guest_mounts.json");
@@ -4337,9 +4334,9 @@ mod tests {
         db::consistent::testing::solo();
         db::set_thread_db_path(Some(&path.to_string_lossy()));
         {
-            let conn = db::open_default().expect("open temp db");
-            db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
-            drop(conn);
+            db::pool::Db::process()
+                .write(db::schema_fragments::apply_fragments)
+                .expect("apply fragments");
             insert_share("sh-1", ShareSeed::Live);
             insert_guest_mount("m-guest", "sh-1", "h1", "/mnt/backups", "110");
             insert_mount("m-host", "sh-1", "h1", "/mnt/data", true);
@@ -4944,9 +4941,9 @@ mod tests {
     #[test]
     fn remediation_policy_reads_stored_auto_fix_value() {
         with_db("remediation_stored.db", || {
-            let conn = db::open_default().unwrap();
-            db::settings::set(&conn, remediation::POLICY_KEY, "auto_fix").unwrap();
-            drop(conn);
+            db::pool::Db::process()
+                .write(|c| db::settings::set(c, remediation::POLICY_KEY, "auto_fix"))
+                .unwrap();
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
         });
     }
@@ -5145,9 +5142,9 @@ mod tests {
         let home = Some(dir.path());
         host_identity::init(dir.path()).ok();
         with_db("tick_autofix.db", || {
-            let conn = db::open_default().unwrap();
-            db::settings::set(&conn, remediation::POLICY_KEY, "auto_fix").unwrap();
-            drop(conn);
+            db::pool::Db::process()
+                .write(|c| db::settings::set(c, remediation::POLICY_KEY, "auto_fix"))
+                .unwrap();
             assert_eq!(remediation_policy(), RemediationPolicy::AutoFix);
 
             let counters = Mutex::new(HashMap::new());

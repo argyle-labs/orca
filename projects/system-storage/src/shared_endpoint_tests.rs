@@ -38,9 +38,6 @@ fn shared_mode_crud_is_provider_scoped_and_id_keyed() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("shared.db");
     db::with_thread_db_path(&path, || {
-        let conn = db::open_default().expect("open temp db");
-        drop(conn);
-
         testprov::endpoint_db::insert(&mk("dunmo", "https://10.0.0.7:8006", "root@pam!orca", true))
             .expect("insert");
 
@@ -148,7 +145,6 @@ mod secretprov {
             let dir = tempfile::tempdir().expect("tempdir");
             let path = dir.path().join("secretprov.db");
             db::with_thread_db_path(&path, || {
-                drop(db::open_default().expect("open temp db"));
                 let ctx = ctx();
                 let rt = rt();
                 create_keeps_the_password_out_of_config(&rt, &ctx);
@@ -178,10 +174,11 @@ mod secretprov {
             assert_eq!(row.username, "admin");
             assert_eq!(row.port, Some(8080));
             assert_eq!(row.password, None);
-            let cfg: String = db::open_default()
-                .expect("open")
-                .query_row("SELECT config FROM endpoints WHERE name = 'qb1'", [], |r| {
-                    r.get(0)
+            let cfg: String = db::pool::Db::process()
+                .read(|c| {
+                    Ok(c.query_row("SELECT config FROM endpoints WHERE name = 'qb1'", [], |r| {
+                        r.get(0)
+                    })?)
                 })
                 .expect("config");
             assert!(!cfg.contains("s3cret-one"));

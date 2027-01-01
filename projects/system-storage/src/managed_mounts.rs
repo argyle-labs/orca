@@ -66,9 +66,9 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let path = dir.path().join("mounts.db");
         db::with_thread_db_path(&path, || {
-            let conn = db::open_default().expect("open temp db");
-            db::schema_fragments::apply_fragments(&conn).expect("apply fragments");
-            drop(conn);
+            db::pool::Db::process()
+                .write(db::schema_fragments::apply_fragments)
+                .expect("apply fragments");
 
             let rows = super::endpoint_db::list().expect("endpoint_db::list in-core");
             assert!(rows.is_empty(), "a fresh db has no managed mounts");
