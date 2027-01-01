@@ -139,7 +139,6 @@ explicit list built from `OrcaEnv` fields:
 | `PBS_FINGERPRINT` | `pbs_fingerprint` | `Option<String>` | UTF-8 text | unset | - |  |
 | `CARGO` | `cargo` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `CARGO_HOME` | `cargo_home` | `Option<PathBuf>` | a filesystem path | unset | - |  |
-| `CARGO_BUILD_TARGET` | `cargo_build_target` | `Option<String>` | UTF-8 text | unset | - |  |
 | `CARGO_MANIFEST_DIR` | `cargo_manifest_dir` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `CARGO_TARGET_TMPDIR` | `cargo_target_tmpdir` | `Option<PathBuf>` | a filesystem path | unset | - |  |
 | `CARGO_ENCODED_RUSTFLAGS` | `cargo_encoded_rustflags` | `Option<String>` | UTF-8 text | unset | - |  |

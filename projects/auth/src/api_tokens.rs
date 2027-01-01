@@ -107,11 +107,6 @@ pub fn revoke(conn: &Connection, id: &str) -> Result<bool> {
     Ok(n > 0)
 }
 
-pub fn count(conn: &Connection) -> Result<i64> {
-    let n: i64 = conn.query_row("SELECT COUNT(*) FROM api_tokens", [], |r| r.get(0))?;
-    Ok(n)
-}
-
 fn row_from(r: &rusqlite::Row<'_>) -> rusqlite::Result<ApiToken> {
     Ok(ApiToken {
         id: r.get(0)?,

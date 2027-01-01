@@ -179,7 +179,6 @@ declare! {
     pbs_fingerprint: Text = "PBS_FINGERPRINT";
     cargo: Path = "CARGO";
     cargo_home: Path = "CARGO_HOME";
-    cargo_build_target: Text = "CARGO_BUILD_TARGET";
     cargo_manifest_dir: Path = "CARGO_MANIFEST_DIR";
     cargo_target_tmpdir: Path = "CARGO_TARGET_TMPDIR";
     cargo_encoded_rustflags: Text = "CARGO_ENCODED_RUSTFLAGS";

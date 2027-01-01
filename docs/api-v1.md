@@ -314,8 +314,9 @@ deleted.
 
 A token create mints an API token for an active user
 and returns its secret once. Its role is `super-admin`, `admin` or `read` and
-never above the user's or the caller's. On a host with no tokens yet, a
-loopback caller may mint the first one.
+never above the user's or the caller's, and needs a `reason` and a
+signed-in caller. A new host gets its first user through the bootstrap
+token and sign-up, then that user mints tokens.
 
 ## Session
 

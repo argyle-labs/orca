@@ -570,17 +570,6 @@ fn caller_of(ctx: &ToolCtx) -> anyhow::Result<CallerIdentity> {
         .ok_or_else(|| OrcaError::forbidden("a user write needs a signed-in caller").into())
 }
 
-fn token_minter(ctx: &ToolCtx) -> anyhow::Result<Option<CallerIdentity>> {
-    match caller_of(ctx) {
-        Ok(caller) => Ok(Some(caller)),
-        Err(refused) => {
-            let first_run = ctx.local_transport()
-                && db::pool::Db::process().read(crate::api_tokens::count)? == 0;
-            if first_run { Ok(None) } else { Err(refused) }
-        }
-    }
-}
-
 fn within(tool: &str, role: RoleName, ceiling: &str) -> anyhow::Result<()> {
     if role_rank(role.as_str()) > role_rank(ceiling) {
         return Err(contract::refusal::denied(
@@ -1303,22 +1292,20 @@ impl SubResource for UserTokenSecret {
                     "a token is `super-admin`, `admin` or `read`",
                 ));
             }
-            let caller = token_minter(ctx)?;
+            let caller = caller_of(ctx)?;
             let user = load(&key.id)?;
             if user.state != UserState::Active {
                 return Err(OrcaError::invalid("only an active user gets a token").into());
             }
-            if let Some(caller) = &caller {
-                let outranks = role_rank(&caller.role) > role_rank(user.role.as_str());
-                if caller.user_id != key.id.as_str() && !outranks {
-                    return Err(contract::refusal::denied(
-                        Self::TOOL.name,
-                        "a token is minted for yourself or for a user you outrank",
-                    )
-                    .into());
-                }
-                within(Self::TOOL.name, body.role, &caller.role)?;
+            let outranks = role_rank(&caller.role) > role_rank(user.role.as_str());
+            if caller.user_id != key.id.as_str() && !outranks {
+                return Err(contract::refusal::denied(
+                    Self::TOOL.name,
+                    "a token is minted for yourself or for a user you outrank",
+                )
+                .into());
             }
+            within(Self::TOOL.name, body.role, &caller.role)?;
             within(Self::TOOL.name, body.role, user.role.as_str())?;
             if ctx.dry_run() {
                 return Ok(plan(
@@ -1341,8 +1328,7 @@ impl SubResource for UserTokenSecret {
                 body.can_mutate,
                 key.id.as_str(),
             )?;
-            let minter = caller.map_or_else(|| "bootstrap".to_owned(), |c| c.username);
-            tracing::info!(target: "audit", caller = %minter, user_id = %key.id.as_str(), token_id = %id, "token minted");
+            tracing::info!(target: "audit", caller = %caller.username, user_id = %key.id.as_str(), token_id = %id, "token minted");
             Ok(Mutation::Applied {
                 value: Self {
                     id: StoredId::stored(id),
@@ -1931,7 +1917,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn the_first_token_is_minted_without_a_caller_only_over_the_local_socket() {
+    async fn a_token_is_never_minted_without_a_caller() {
         with_db(|| async {
             let (root, _) = root().await;
             let mut anonymous = ToolCtx::new(std::sync::Arc::new(contract::config::Config::under(
@@ -1945,9 +1931,8 @@ mod tests {
             );
             assert!(err.contains("signed-in caller"), "{err}");
             anonymous.set_local_transport(true);
-            applied(UserTokenSecret::post(key(), token("t5", RoleName::Read), &anonymous).await);
             let err = refused(
-                UserTokenSecret::post(key(), token("t6", RoleName::Read), &anonymous).await,
+                UserTokenSecret::post(key(), token("t5", RoleName::Read), &anonymous).await,
             );
             assert!(err.contains("signed-in caller"), "{err}");
         })
