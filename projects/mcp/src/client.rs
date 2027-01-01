@@ -663,7 +663,10 @@ impl McpRegistry for DbRegistry {
                             env: mcp.env,
                             token_env: mcp.token_env,
                         };
-                        let creds = db::settings::scoped_secrets(&conn, &p.id).unwrap_or_default();
+                        let creds = utils::reactor::off_async_worker(|| {
+                            utils::reactor::block_on(contract::secret_resolver::scoped(&p.id))
+                        })
+                        .unwrap_or_default();
                         McpServerConfig::from_plugin_manifest(manifest, creds)
                     });
                 PluginMcp {

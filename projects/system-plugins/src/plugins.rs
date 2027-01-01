@@ -186,11 +186,18 @@ fn manifest_rows() -> Result<Vec<db::plugins::PluginRow>> {
     db::pool::Db::process().read(db::plugins::list)
 }
 
+fn update_action(id: &Id) -> contract::Remediation {
+    contract::Remediation::Automatic {
+        tool: crate::plugin_manager::UPDATE_TOOL.to_owned(),
+        args: contract::JsonAny(serde_json::json!({ "id": id })),
+    }
+}
+
 impl Plugin {
     #[must_use]
     pub fn of(detail: &PluginDetailOutput, id: Id, enabled: bool, pin: Option<String>) -> Self {
         Self {
-            id,
+            id: id.clone(),
             name: detail.name.clone(),
             status: detail.status,
             installed_version: detail.installed_version.clone(),
@@ -199,7 +206,12 @@ impl Plugin {
             enabled,
             pin,
             load_error: detail.load_error.clone(),
-            remedy: detail.remedy.clone(),
+            remedy: detail.remedy.clone().map(|mut remedy| {
+                if !detail.sideloaded {
+                    remedy.actions.insert(0, update_action(&id));
+                }
+                remedy
+            }),
         }
     }
 

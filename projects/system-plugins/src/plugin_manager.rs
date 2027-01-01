@@ -855,7 +855,7 @@ pub fn load_failures_snapshot() -> LoadFailures {
 
 const LOAD_FAILED_CODE: &str = "plugin.load_failed";
 
-const UPDATE_TOOL: &str = "plugins.updates.create";
+pub(crate) const UPDATE_TOOL: &str = "plugins.updates.create";
 
 fn load_failure_steps(software: &str) -> contract::ManualSteps {
     contract::ManualSteps::new(format!(
@@ -880,11 +880,7 @@ fn load_failure_steps(software: &str) -> contract::ManualSteps {
     .unblocks(format!("{software}'s tools on this system"))
 }
 
-fn load_remedy(
-    software: &str,
-    sideloaded: bool,
-    error: Option<&PluginLoadError>,
-) -> contract::Remedy {
+fn load_remedy(software: &str, error: Option<&PluginLoadError>) -> contract::Remedy {
     let cause = error.map_or_else(
         || "installed on disk but not loaded since orca started".to_owned(),
         |e| format!("installed, failed to load: {e}"),
@@ -894,16 +890,6 @@ fn load_remedy(
         format!("{software} is installed but not loaded"),
     )
     .cause(cause);
-    let id = db::stable_ids::identified(crate::plugins::KIND, [software])
-        .ok()
-        .and_then(|ids| ids.get(software).cloned());
-    let remedy = match id.filter(|_| !sideloaded) {
-        Some(id) => remedy.action(contract::Remediation::Automatic {
-            tool: UPDATE_TOOL.to_owned(),
-            args: contract::JsonAny(serde_json::json!({ "id": id })),
-        }),
-        None => remedy,
-    };
     remedy.action(load_failure_steps(software))
 }
 
@@ -1045,14 +1031,13 @@ fn local_plugin_rows(catalog: &[CatalogEntry], ctx: &ToolCtx) -> Vec<PluginDetai
 fn not_loaded_detail(
     software: &str,
     status: PluginLoadStatus,
-    sideloaded: bool,
     failures: &LoadFailures,
 ) -> (Option<PluginLoadError>, Option<contract::Remedy>) {
     if status != PluginLoadStatus::InstalledNotLoaded {
         return (None, None);
     }
     let error = failures.get(software).cloned();
-    let remedy = load_remedy(software, sideloaded, error.as_ref());
+    let remedy = load_remedy(software, error.as_ref());
     (error, Some(remedy))
 }
 
@@ -1079,8 +1064,7 @@ fn build_plugin_list_rows(
             (false, true) => PluginLoadStatus::InstalledNotLoaded,
             (false, false) => PluginLoadStatus::NotInstalled,
         };
-        let (load_error, remedy) =
-            not_loaded_detail(&entry.target_software, status, false, failures);
+        let (load_error, remedy) = not_loaded_detail(&entry.target_software, status, failures);
         rows.push(PluginDetailOutput {
             name: entry.name.clone(),
             catalog: Some(entry.clone()),
@@ -1111,7 +1095,7 @@ fn build_plugin_list_rows(
         } else {
             PluginLoadStatus::InstalledNotLoaded
         };
-        let (load_error, remedy) = not_loaded_detail(&software, status, true, failures);
+        let (load_error, remedy) = not_loaded_detail(&software, status, failures);
         rows.push(PluginDetailOutput {
             name: software.clone(),
             catalog: None,
@@ -2583,10 +2567,13 @@ mod tests {
             &failures,
             &InstalledVersions::default(),
         );
-        let remedy = rows[0].remedy.as_ref().expect("remedy");
+        let id = utils::id::Id::mint();
+        let plugin = crate::plugins::Plugin::of(&rows[0], id.clone(), true, None);
+        let remedy = plugin.remedy.as_ref().expect("remedy");
         assert!(matches!(
             remedy.actions.first(),
-            Some(contract::Remediation::Automatic { tool, .. }) if tool == UPDATE_TOOL
+            Some(contract::Remediation::Automatic { tool, args })
+                if tool == UPDATE_TOOL && args.0["id"] == serde_json::json!(id)
         ));
         let loaded_rows = build_plugin_list_rows(
             &[entry("plex", "available")],

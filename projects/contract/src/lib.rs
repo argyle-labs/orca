@@ -231,6 +231,8 @@ mod backend_thunk;
 pub mod notification_source;
 #[cfg(feature = "in-process")]
 pub mod seam;
+#[cfg(feature = "in-process")]
+pub mod secret_resolver;
 
 pub mod permissions;
 pub use permissions::{PermCandidate, PermInfo, PermissionsProvider};

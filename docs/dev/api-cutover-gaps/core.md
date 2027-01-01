@@ -240,7 +240,7 @@ listed are false; none had a second factor.
 - output: `applied`: array<string>, `id`: string, `changes`: array<object>, `confirmation`: json, `detailed`: boolean, `dryRun`: boolean, `expiresAtMs`: integer|null, `howToExecute`: string, `inputs`: json, `planId`: string|null, `reaches`: array<string>, `refusals`: array<object>, `replay`: json or null, `risk`: json, `summary`: string, `tool`: string
 - does: Toggles `enabled`, stores a credential (`cred_key`+`cred_value`), syncs credentials into the plugin runtime (`db::plugin_creds::sync`), or sets a `plugin_data` JSON entry. Returns the list of applied changes.
 - callers: CLI; MCP; tests in the same file
-- status: replaced-by `plugins.patch` (enabled), `plugins.data.create` (data); credentials are secrets named `<plugin>.<key>` (`secrets` resource), read by the MCP client with `db::settings::scoped_secrets`
+- status: replaced-by `plugins.patch` (enabled), `plugins.data.create` (data); credentials are secrets named `<plugin>.<key>` (`secrets` resource), resolved through `contract::secret_resolver` (every backend); migration `20261231000000__plugin_credentials_to_secrets` copies the old rows
 
 ## `plugin.data.delete`
 
@@ -523,3 +523,10 @@ tool fails with `no web search backend configured`. SearXNG must have `json` in
 - `/docs.json` duplicates `/v1/openapi.json`; point `/docs` at `/v1/openapi.json` and delete it.
 - Workspace deps `grep-matcher`, `grep-regex`, `grep-searcher` and `ignore` in the root `Cargo.toml` may now be unused.
 - Tests that call the removed surfaces live outside this slice: `inventory-tests` (`inventory.rs`, `peer_forward_execute.rs`, `db_latency_budget.rs`), `mesh/src/listener.rs`, `mesh/src/wire_compat.rs`.
+
+## Follow-up: `plugin_credentials` (expand, then contract)
+
+- release N (this one): credentials are secrets named `<plugin>.<key>`; the migration `20261231000000__plugin_credentials_to_secrets` copies every row (its down deletes only the copies). The table, its read-only plugin policy (`plugin_db_policy.rs`), `plugin_toolkit::core_tables::plugin_creds` and the `orca mesh leave --wipe-all` wipe stay so the external mcp plugin keeps working.
+- N+1: switch the external mcp plugin to `plugin_toolkit::secrets` with grants on `<plugin>.*`, then delete `core_tables::plugin_creds` and the `plugin_credentials` policy rule.
+- N+2: drop the `plugin_credentials` table in a migration and remove it from the leave-wipe.
+- status: open

@@ -75,7 +75,7 @@ Status values: `renamed-to <command>`, `replaced-by <resource.verb>`, `gap -> <w
 - ids: `plugin.data.list|detail|create|update|delete` (see [core.md](core.md))
 - new: `orca plugins data list --id <plugin>`, `orca plugins data create --id <plugin> --key K [--value JSON]` (no `--value` removes the entry), `orca plugins patch --id <plugin> --enabled`
 - callers: none left
-- status: replaced-by `plugins.data.list`, `plugins.data.create`, `plugins.patch`, `plugins.create --source manifest`; credentials are secrets named `<plugin>.<key>`
+- status: replaced-by `plugins.data.list`, `plugins.data.create`, `plugins.patch`, `plugins.create --source manifest`; credentials are secrets named `<plugin>.<key>` (see the `plugin_credentials` follow-up in [core.md](core.md))
 
 ## Every other `#[orca::tool]` CLI command
 
