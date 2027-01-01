@@ -2,8 +2,8 @@ use std::collections::HashSet;
 
 use anyhow::{Result, bail};
 use db::plugin_tables::{physical_table_name, validate_ident};
+use db::table::Tx;
 use plugin_abi::SchemaDecl;
-use rusqlite::Connection;
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct SecretColumnMigration {
@@ -18,7 +18,7 @@ fn valid_instance(pk: &str) -> bool {
 }
 
 pub fn migrate_secret_columns(
-    conn: &Connection,
+    tx: Tx<'_>,
     principal: &str,
     decl: &SchemaDecl,
     dry_run: bool,
@@ -37,9 +37,8 @@ pub fn migrate_secret_columns(
             decl.namespace
         );
     }
-    let tx = conn.unchecked_transaction()?;
     let mut migration = ColumnMigration {
-        tx: &tx,
+        tx,
         namespace: &decl.namespace,
         dry_run,
         seen: HashSet::new(),
@@ -48,13 +47,11 @@ pub fn migrate_secret_columns(
     for table in &decl.tables {
         migration.migrate_table(table)?;
     }
-    let report = migration.report;
-    tx.commit()?;
-    Ok(report)
+    Ok(migration.report)
 }
 
 struct ColumnMigration<'a> {
-    tx: &'a rusqlite::Transaction<'a>,
+    tx: Tx<'a>,
     namespace: &'a str,
     dry_run: bool,
     seen: HashSet<String>,
@@ -88,21 +85,8 @@ impl ColumnMigration<'_> {
         col: &plugin_abi::ColumnDef,
     ) -> Result<()> {
         validate_ident("column", &col.name)?;
-        let rows: Vec<(String, String)> = {
-            let mut stmt = self.tx.prepare(&format!(
-                "SELECT CAST(\"{pk}\" AS TEXT), CAST(\"{c}\" AS TEXT) FROM \"{physical}\" \
-                 WHERE \"{pk}\" IS NOT NULL AND \"{c}\" IS NOT NULL AND \"{c}\" != ''",
-                pk = pk.name,
-                c = col.name
-            ))?;
-            stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<_>>()?
-        };
-        let cleared = if col.constraints.not_null {
-            "''"
-        } else {
-            "NULL"
-        };
+        let rows =
+            db::plugin_tables::nonempty_column_values(self.tx, physical, &pk.name, &col.name)?;
         for (instance, value) in rows {
             if !valid_instance(&instance) {
                 self.report.skipped += 1;
@@ -122,15 +106,7 @@ impl ColumnMigration<'_> {
             }
             if !self.dry_run {
                 self.move_value(&name, &value, stored)?;
-                self.tx.execute(
-                    &format!(
-                        "UPDATE \"{physical}\" SET \"{c}\" = {cleared} \
-                         WHERE CAST(\"{pk}\" AS TEXT) = ?1",
-                        c = col.name,
-                        pk = pk.name
-                    ),
-                    [&instance],
-                )?;
+                db::plugin_tables::clear_column_value(self.tx, physical, &pk.name, col, &instance)?;
             }
             self.report.names.push(name);
         }
@@ -149,7 +125,11 @@ impl ColumnMigration<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use db::testing::test_conn;
+    use rusqlite::Connection;
+
+    fn tx<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
+        db::table::in_transaction(f)
+    }
     use plugin_abi::{ColumnConstraints, ColumnDef, TableDef};
 
     fn col(name: &str) -> ColumnDef {
@@ -183,15 +163,17 @@ mod tests {
         }
     }
 
-    fn seeded() -> Connection {
-        let conn = test_conn().unwrap();
+    fn seeded() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        db::set_thread_db_path(Some(&dir.path().join("orca.db").to_string_lossy()));
+        let conn = db::open_default().unwrap();
         db::plugin_tables::apply_decl(&conn, "acme", &decl()).unwrap();
         conn.execute_batch(
             "INSERT INTO plug__acme__endpoints (name, token) VALUES \
              ('a', 'tok-a'), ('b', ''), ('c', NULL)",
         )
         .unwrap();
-        conn
+        (dir, conn)
     }
 
     fn column(conn: &Connection, name: &str) -> Option<String> {
@@ -205,12 +187,12 @@ mod tests {
 
     #[test]
     fn moves_value_into_store_and_nulls_column() {
-        let conn = seeded();
-        let r = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
+        let (_dir, conn) = seeded();
+        let r = tx(|t| migrate_secret_columns(t, "acme", &decl(), false)).unwrap();
         assert_eq!(r.moved, 1);
         assert_eq!(r.names, vec!["acme.a.token".to_owned()]);
         assert_eq!(
-            crate::read_inline_value(&conn, "acme.a.token")
+            tx(|t| crate::read_inline_value(t, "acme.a.token"))
                 .unwrap()
                 .as_deref(),
             Some("tok-a")
@@ -220,21 +202,21 @@ mod tests {
 
     #[test]
     fn is_idempotent() {
-        let conn = seeded();
-        migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
-        let again = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
+        let _db = seeded();
+        tx(|t| migrate_secret_columns(t, "acme", &decl(), false)).unwrap();
+        let again = tx(|t| migrate_secret_columns(t, "acme", &decl(), false)).unwrap();
         assert_eq!(again, SecretColumnMigration::default());
     }
 
     #[test]
     fn store_value_wins_over_column() {
-        let conn = seeded();
-        crate::upsert(&conn, "acme.a.token", "inline", "", None).unwrap();
-        crate::write_inline_value(&conn, "acme.a.token", "kept").unwrap();
-        let r = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
+        let (_dir, conn) = seeded();
+        tx(|t| crate::upsert(t, "acme.a.token", "inline", "", None)).unwrap();
+        tx(|t| crate::write_inline_value(t, "acme.a.token", "kept")).unwrap();
+        let r = tx(|t| migrate_secret_columns(t, "acme", &decl(), false)).unwrap();
         assert_eq!((r.moved, r.already_stored), (0, 1));
         assert_eq!(
-            crate::read_inline_value(&conn, "acme.a.token")
+            tx(|t| crate::read_inline_value(t, "acme.a.token"))
                 .unwrap()
                 .as_deref(),
             Some("kept")
@@ -244,29 +226,29 @@ mod tests {
 
     #[test]
     fn refuses_namespace_other_than_principal() {
-        let conn = seeded();
-        assert!(migrate_secret_columns(&conn, "evil", &decl(), false).is_err());
-        assert!(crate::get(&conn, "acme.a.token").unwrap().is_none());
+        let (_dir, conn) = seeded();
+        assert!(tx(|t| migrate_secret_columns(t, "evil", &decl(), false)).is_err());
+        assert!(tx(|t| crate::get(t, "acme.a.token")).unwrap().is_none());
         assert_eq!(column(&conn, "a").as_deref(), Some("tok-a"));
     }
 
     #[test]
     fn skips_primary_keys_that_would_reshape_the_name() {
-        let conn = seeded();
+        let (_dir, conn) = seeded();
         conn.execute_batch(
             "INSERT INTO plug__acme__endpoints (name, token) VALUES \
              ('x.y', 'tok-dot'), ('', 'tok-empty'), ('..', 'tok-dots')",
         )
         .unwrap();
-        let r = migrate_secret_columns(&conn, "acme", &decl(), false).unwrap();
+        let r = tx(|t| migrate_secret_columns(t, "acme", &decl(), false)).unwrap();
         assert_eq!((r.moved, r.skipped), (1, 3));
         assert_eq!(column(&conn, "x.y").as_deref(), Some("tok-dot"));
-        assert!(crate::get(&conn, "acme.x.y.token").unwrap().is_none());
+        assert!(tx(|t| crate::get(t, "acme.x.y.token")).unwrap().is_none());
     }
 
     #[test]
     fn colliding_tables_roll_back() {
-        let conn = seeded();
+        let (_dir, conn) = seeded();
         let mut d = decl();
         let mut other = d.tables[0].clone();
         other.table = "mirrors".into();
@@ -274,18 +256,18 @@ mod tests {
         db::plugin_tables::apply_decl(&conn, &d.namespace, &d).unwrap();
         conn.execute_batch("INSERT INTO plug__acme__mirrors (name, token) VALUES ('a', 'tok-m')")
             .unwrap();
-        assert!(migrate_secret_columns(&conn, "acme", &d, false).is_err());
-        assert!(crate::get(&conn, "acme.a.token").unwrap().is_none());
+        assert!(tx(|t| migrate_secret_columns(t, "acme", &d, false)).is_err());
+        assert!(tx(|t| crate::get(t, "acme.a.token")).unwrap().is_none());
         assert_eq!(column(&conn, "a").as_deref(), Some("tok-a"));
     }
 
     #[test]
     fn dry_run_reports_without_writing() {
-        let conn = seeded();
-        let r = migrate_secret_columns(&conn, "acme", &decl(), true).unwrap();
+        let (_dir, conn) = seeded();
+        let r = tx(|t| migrate_secret_columns(t, "acme", &decl(), true)).unwrap();
         assert_eq!(r.moved, 1);
         assert_eq!(r.names, vec!["acme.a.token".to_owned()]);
-        assert!(crate::get(&conn, "acme.a.token").unwrap().is_none());
+        assert!(tx(|t| crate::get(t, "acme.a.token")).unwrap().is_none());
         assert_eq!(column(&conn, "a").as_deref(), Some("tok-a"));
     }
 }

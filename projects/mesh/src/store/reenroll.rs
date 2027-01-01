@@ -13,7 +13,7 @@ pub struct ReenrollChallengeRecord {
 #[orca::object(table = "mesh_reenrollments")]
 #[derive(Debug, Clone)]
 pub struct ReenrollmentRecord {
-    #[orca(key, assigned)]
+    #[orca(auto)]
     pub id: i64,
     pub system_id: String,
     pub key_fp: String,

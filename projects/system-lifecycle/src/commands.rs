@@ -1147,7 +1147,7 @@ fn apply_plugin_signatures(raw: &str, log: &mut UpdateLog) {
         return;
     };
     let written = db::pool::Db::process()
-        .write(|c| db::settings::set(c, SIGNATURE_POLICY_KEY, policy.as_str()))
+        .write(|c| ::settings::set_in(db::table::Tx::on(c), SIGNATURE_POLICY_KEY, policy.as_str()))
         .map(|()| format!("plugin signature policy set to {}", policy.as_str()));
     log.record(written, "write plugin signature policy");
 }
@@ -1158,7 +1158,9 @@ async fn apply_host_identity(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Id
         applied.hostname = apply_hostname(name, log).await;
     }
     if let Some(v) = non_blank(args.fqdn.as_deref()) {
-        match db::open_default().and_then(|c| db::settings::set(&c, "host.fqdn", v)) {
+        match db::open_default()
+            .and_then(|c| ::settings::set_in(db::table::Tx::on(&c), "host.fqdn", v))
+        {
             Ok(()) => {
                 applied.fqdn = Some(v.to_owned());
                 log.notes.push(format!("fqdn set to {v}"));
@@ -1168,7 +1170,13 @@ async fn apply_host_identity(args: &SystemUpdateArgs, log: &mut UpdateLog) -> Id
     }
     if let Some(enabled) = args.local_login {
         let written = db::open_default()
-            .and_then(|c| db::settings::set(&c, "auth.local_login_enabled", &enabled.to_string()))
+            .and_then(|c| {
+                ::settings::set_in(
+                    db::table::Tx::on(&c),
+                    "auth.local_login_enabled",
+                    &enabled.to_string(),
+                )
+            })
             .map(|()| {
                 format!(
                     "local login {}",
@@ -1204,7 +1212,7 @@ async fn apply_hostname(name: &str, log: &mut UpdateLog) -> Option<String> {
         return None;
     }
     if let Ok(conn) = db::open_default()
-        && let Err(e) = db::settings::set(&conn, "host.display_name", name)
+        && let Err(e) = ::settings::set_in(db::table::Tx::on(&conn), "host.display_name", name)
     {
         log.errors
             .push(format!("write host.display_name setting: {e}"));
@@ -1512,7 +1520,11 @@ async fn list_version_page(
 fn current_hostname() -> Option<String> {
     db::open_default()
         .ok()
-        .and_then(|c| db::settings::get(&c, "host.display_name").ok().flatten())
+        .and_then(|c| {
+            ::settings::get_in(db::table::Tx::on(&c), "host.display_name")
+                .ok()
+                .flatten()
+        })
         .filter(|v| !v.trim().is_empty())
         .or_else(|| Some(system::host::os_hostname()))
 }
@@ -1520,7 +1532,11 @@ fn current_hostname() -> Option<String> {
 fn current_fqdn() -> Option<String> {
     db::open_default()
         .ok()
-        .and_then(|c| db::settings::get(&c, "host.fqdn").ok().flatten())
+        .and_then(|c| {
+            ::settings::get_in(db::table::Tx::on(&c), "host.fqdn")
+                .ok()
+                .flatten()
+        })
         .filter(|v| !v.trim().is_empty())
 }
 
@@ -3072,7 +3088,7 @@ mod tests {
 
     fn seed_local_id(id: &str) {
         db::pool::Db::process()
-            .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, id))
+            .write(|c| ::settings::set_in(db::table::Tx::on(c), ::settings::LOCAL_SYSTEM_ID, id))
             .expect("seed local id");
     }
 

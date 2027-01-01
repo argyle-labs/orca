@@ -1368,7 +1368,9 @@ mod tests {
         let tmp = tempfile::tempdir().expect("tempdir");
         let (rolling, out) = db::with_db_path(tmp.path().join("orca.db"), async {
             db::pool::Db::process()
-                .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, PINNED))
+                .write(|c| {
+                    ::settings::set_in(db::table::Tx::on(c), ::settings::LOCAL_SYSTEM_ID, PINNED)
+                })
                 .expect("seed local id");
             crate::update_pin::set_pin("1.2.3", Some(&PINNED.parse().expect("system id")))
                 .expect("pin set");

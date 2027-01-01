@@ -211,16 +211,27 @@ fn make_row(kind: &str, value: String, source: &str) -> HostAddressingRow {
     }
 }
 
+fn replication_origin() -> Option<String> {
+    db::pool::with_pooled_or_open(|conn| {
+        ::settings::get_in(db::table::Tx::on(conn), "host.display_name")
+    })
+    .ok()
+    .flatten()
+}
+
+inventory::submit! { db::replication_ops::OriginName(replication_origin) }
+
 pub fn detect_all(conn: &Connection) -> Vec<HostAddressingRow> {
     let mut out = Vec::new();
 
-    let (display_value, display_source) = match db::settings::get(conn, "host.display_name") {
-        Ok(Some(v)) if !v.trim().is_empty() => (v, SOURCE_MANUAL),
-        _ => (hostname().to_owned(), SOURCE_AUTODETECT),
-    };
+    let (display_value, display_source) =
+        match ::settings::get_in(db::table::Tx::on(conn), "host.display_name") {
+            Ok(Some(v)) if !v.trim().is_empty() => (v, SOURCE_MANUAL),
+            _ => (hostname().to_owned(), SOURCE_AUTODETECT),
+        };
     out.push(make_row(KEY_DISPLAY_NAME, display_value, display_source));
 
-    if let Ok(Some(v)) = db::settings::get(conn, "host.fqdn") {
+    if let Ok(Some(v)) = ::settings::get_in(db::table::Tx::on(conn), "host.fqdn") {
         let v = v.trim().to_owned();
         if !v.is_empty() {
             out.push(make_row(KEY_FQDN, v, SOURCE_MANUAL));
@@ -622,8 +633,8 @@ mod tests {
     #[test]
     fn detect_all_uses_manual_display_name_and_fqdn() {
         let conn = db::testing::test_conn().unwrap();
-        db::settings::set(&conn, "host.display_name", "my-host").unwrap();
-        db::settings::set(&conn, "host.fqdn", "my-host.example.com").unwrap();
+        ::settings::set_in(db::table::Tx::on(&conn), "host.display_name", "my-host").unwrap();
+        ::settings::set_in(db::table::Tx::on(&conn), "host.fqdn", "my-host.example.com").unwrap();
 
         let rows = detect_all(&conn);
         let disp = rows
@@ -646,7 +657,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         init(tmp.path()).unwrap();
         let conn = db::testing::test_conn().unwrap();
-        db::settings::set(&conn, "host.display_name", "   ").unwrap();
+        ::settings::set_in(db::table::Tx::on(&conn), "host.display_name", "   ").unwrap();
 
         let rows = detect_all(&conn);
         let disp = rows
@@ -655,7 +666,7 @@ mod tests {
             .expect("display_name row present");
         assert_eq!(disp.source, SOURCE_AUTODETECT);
         assert_eq!(disp.value, hostname());
-        db::settings::set(&conn, "host.fqdn", "  ").unwrap();
+        ::settings::set_in(db::table::Tx::on(&conn), "host.fqdn", "  ").unwrap();
         let rows = detect_all(&conn);
         assert!(rows.iter().all(|r| r.kind != KEY_FQDN));
     }
@@ -665,7 +676,12 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         init(tmp.path()).unwrap();
         let conn = db::testing::test_conn().unwrap();
-        db::settings::set(&conn, "host.display_name", "persisted-host").unwrap();
+        ::settings::set_in(
+            db::table::Tx::on(&conn),
+            "host.display_name",
+            "persisted-host",
+        )
+        .unwrap();
 
         refresh_and_persist(&conn).unwrap();
         let stored = host_addressing::list_host_addressing(&conn).unwrap();

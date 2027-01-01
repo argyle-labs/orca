@@ -13,6 +13,8 @@ pub mod release_source;
 pub mod remediation;
 pub mod root_owned;
 pub mod schedule;
+pub mod scheduler_runs;
+pub mod session_events;
 pub mod supervisor;
 pub mod sync_findings;
 pub mod system_detail_view;

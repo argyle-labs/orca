@@ -22,14 +22,12 @@ pub fn pin_member_tier(tier: Option<MemberTier>) {
     }
 }
 
-pub(crate) fn member_tier(conn: &rusqlite::Connection) -> Result<MemberTier> {
+pub(crate) fn member_tier(tx: db::table::Tx<'_>) -> Result<MemberTier> {
     #[cfg(any(test, feature = "test-util"))]
     if let Some(tier) = PINNED.read().ok().and_then(|pinned| *pinned) {
         return Ok(tier);
     }
     inventory::iter::<MemberTierSource>()
         .next()
-        .map_or(Ok(MemberTier::Unjoined), |source| {
-            db::table::on_connection(conn, source.0)
-        })
+        .map_or(Ok(MemberTier::Unjoined), |source| (source.0)(tx))
 }

@@ -528,7 +528,7 @@ pub(crate) fn issue(
             expires_at_ms: expires.unix_millis(),
         },
     )?;
-    let base = db::settings::get(&conn, PUBLIC_URL_SETTING)?;
+    let base = ::settings::get_in(db::table::Tx::on(&conn), PUBLIC_URL_SETTING)?;
     tracing::info!(target: "audit", caller = %caller.username, invite_id = %id, grants = ?draft.grants, max_uses, expires_at = %expires.to_rfc3339(), send_to = send_to.is_some(), device_access = device_access.is_some(), "invite create");
     Ok((id, signup_link(base.as_deref(), &token)))
 }

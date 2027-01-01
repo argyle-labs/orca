@@ -21,7 +21,6 @@ Inner: orca-net orca-plugin-toolkit
 InvokeThunk: orca-contract orca-deploy-target orca-media orca-notifications orca-service orca-storage
 LxcExecResult: orca-plugin-toolkit orca-system-lifecycle
 LxcPushResult: orca-plugin-toolkit orca-system-lifecycle
-MappingRow: orca-db orca-plugin-toolkit
 Message: orca-model orca-wire
 MountKind: orca-deploy-target orca-storage
 Notification: orca-notifications orca-wire

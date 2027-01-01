@@ -155,7 +155,7 @@ fn require_system_for_loopback(conn: &Connection, url: &str, instance: &Instance
 }
 
 pub fn create(conn: &Connection, new: NewEndpoint<'_>) -> Result<Endpoint> {
-    let origin_system_id = db::config_store::local_system_id(conn);
+    let origin_system_id = db::local_system_id(conn);
     if origin_system_id.is_empty() {
         bail!("this system has no id yet; start the orca daemon before adding endpoints");
     }
@@ -199,7 +199,7 @@ enum Owner {
 }
 
 fn owner_of(conn: &Connection, origin_system_id: &str) -> Owner {
-    if origin_system_id == db::config_store::local_system_id(conn) {
+    if origin_system_id == db::local_system_id(conn) {
         Owner::Here
     } else {
         Owner::Origin(origin_system_id.to_owned())
@@ -595,7 +595,7 @@ mod tests {
     }
 
     fn stamp_local_system(conn: &Connection) {
-        db::settings::set(conn, db::config_store::LOCAL_SYSTEM_ID_SETTING, HERE).unwrap();
+        ::settings::set_in(db::table::Tx::on(conn), ::settings::LOCAL_SYSTEM_ID, HERE).unwrap();
     }
 
     fn with_db(f: impl FnOnce(&Connection)) {

@@ -315,7 +315,25 @@ impl<R: TableRow> Table<R> {
     }
 
     pub fn delete_below(column: &str, bound: Value) -> Result<usize> {
-        announced::<R, _>(in_transaction(|tx| tx.delete_below::<R>(column, bound)))
+        Self::delete_below_matching(&[], column, bound)
+    }
+
+    pub fn delete_below_matching(
+        columns: &[(&str, Value)],
+        column: &str,
+        bound: Value,
+    ) -> Result<usize> {
+        announced::<R, _>(in_transaction(|tx| {
+            tx.delete_below_matching::<R>(columns, column, bound)
+        }))
+    }
+
+    pub fn latest(columns: &[(&str, Value)], by: &str, limit: usize) -> Result<Vec<R>> {
+        reading(|tx| tx.latest(columns, by, limit))
+    }
+
+    pub fn latest_per(group_by: &str, order_by: &str) -> Result<Vec<R>> {
+        reading(|tx| tx.latest_per(group_by, order_by))
     }
 
     pub fn count_above(column: &str, bound: Value) -> Result<usize> {
@@ -345,17 +363,10 @@ fn announced<R: TableRow, T>(written: Result<T>) -> Result<T> {
 }
 
 #[derive(Debug, Clone, Copy)]
-pub struct Tx<'a>(&'a rusqlite::Connection);
+pub struct Tx<'a>(pub(crate) &'a rusqlite::Connection);
 
 pub fn in_transaction<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().tx(|tx| f(Tx(tx)))
-}
-
-pub fn on_connection<T>(
-    conn: &rusqlite::Connection,
-    f: impl FnOnce(Tx<'_>) -> Result<T>,
-) -> Result<T> {
-    f(Tx(conn))
 }
 
 pub fn writing_tables<T>(
@@ -373,6 +384,30 @@ pub fn reading<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
     Db::process().read(|conn| f(Tx(conn)))
 }
 
+pub async fn reading_async<T: Send + 'static>(
+    f: impl FnOnce(Tx<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    Db::process().read_async(|conn| f(Tx(conn))).await
+}
+
+pub async fn in_transaction_async<T: Send + 'static>(
+    f: impl FnOnce(Tx<'_>) -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let path = crate::db_path_override_snapshot();
+    utils::task::blocking(
+        || "db transaction".to_owned(),
+        move || crate::pool::run_with_path_override(path, || in_transaction(f)),
+    )
+    .await?
+}
+
+impl<'a> Tx<'a> {
+    #[must_use]
+    pub const fn on(conn: &'a rusqlite::Connection) -> Self {
+        Self(conn)
+    }
+}
+
 impl Tx<'_> {
     pub fn matching<R: TableRow>(&self, columns: &[(&str, Value)]) -> Result<Vec<R>> {
         let sql = format!("{}{}", select::<R>(), where_clause::<R>(columns)?);
@@ -380,6 +415,54 @@ impl Tx<'_> {
         let mut stmt = self.0.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values), |r| R::read(r))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn latest<R: TableRow>(
+        &self,
+        columns: &[(&str, Value)],
+        by: &str,
+        limit: usize,
+    ) -> Result<Vec<R>> {
+        let sql = format!(
+            "{}{} ORDER BY {} DESC LIMIT {limit}",
+            select::<R>(),
+            where_clause::<R>(columns)?,
+            checked::<R>(by)?
+        );
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(values_of(columns)), |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn latest_per<R: TableRow>(&self, group_by: &str, order_by: &str) -> Result<Vec<R>> {
+        let (group, order) = (checked::<R>(group_by)?, checked::<R>(order_by)?);
+        let sql = format!(
+            "{} AS outer_row WHERE {order} = (SELECT MAX({order}) FROM {table} WHERE {group} = outer_row.{group}) ORDER BY {group}",
+            select::<R>(),
+            table = R::TABLE
+        );
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn delete_below_matching<R: TableRow>(
+        &self,
+        columns: &[(&str, Value)],
+        column: &str,
+        bound: Value,
+    ) -> Result<usize> {
+        let filter = where_clause::<R>(columns)?;
+        let joiner = if filter.is_empty() { " WHERE" } else { " AND" };
+        let sql = format!(
+            "DELETE FROM {}{filter}{joiner} {} <= ?{}",
+            R::TABLE,
+            checked::<R>(column)?,
+            columns.len() + 1
+        );
+        let mut values = values_of(columns);
+        values.push(bound);
+        Ok(self.0.execute(&sql, params_from_iter(values))?)
     }
 
     pub fn get<R: TableRow, K: TableKey + ?Sized>(&self, key: &K) -> Result<Option<R>> {
@@ -567,12 +650,7 @@ impl Tx<'_> {
     }
 
     pub fn delete_below<R: TableRow>(&self, column: &str, bound: Value) -> Result<usize> {
-        let sql = format!(
-            "DELETE FROM {} WHERE {} <= ?1",
-            R::TABLE,
-            checked::<R>(column)?
-        );
-        Ok(self.0.execute(&sql, [bound])?)
+        self.delete_below_matching::<R>(&[], column, bound)
     }
 
     pub fn tombstone<R: TableRow>(&self, key: &str, stamp_ms: i64) -> Result<()> {
@@ -591,18 +669,6 @@ impl Tx<'_> {
             now_ms,
             crate::replication_ops::DEFAULT_TTL_MS,
         )
-    }
-
-    pub fn secret_get(&self, name: &str) -> Result<Option<String>> {
-        crate::settings::secret_get(self.0, name)
-    }
-
-    pub fn secret_set(&self, name: &str, secret: &str) -> Result<()> {
-        crate::settings::secret_set(self.0, name, secret)
-    }
-
-    pub fn secret_delete(&self, name: &str) -> Result<()> {
-        crate::settings::secret_delete(self.0, name).map(drop)
     }
 }
 

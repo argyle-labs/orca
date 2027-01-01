@@ -75,7 +75,9 @@ fn unreadable_reason(nics: &[NicWol]) -> Option<String> {
 const ARMED_MACS_KEY: &str = "power.wol.armed_macs";
 
 pub(crate) fn armed_macs() -> Result<Option<Vec<String>>> {
-    let raw = db::pool::with_pooled_or_open(|conn| db::settings::get(conn, ARMED_MACS_KEY))?;
+    let raw = db::pool::with_pooled_or_open(|conn| {
+        ::settings::get_in(db::table::Tx::on(conn), ARMED_MACS_KEY)
+    })?;
     raw.map(|s| serde_json::from_str(&s).map_err(Into::into))
         .transpose()
 }
@@ -87,7 +89,9 @@ fn record_armed_macs(reports: &[ArmReport]) -> Result<()> {
         .map(|r| r.mac.as_str())
         .collect();
     let json = serde_json::to_string(&macs)?;
-    db::pool::with_pooled_or_open(|conn| db::settings::set(conn, ARMED_MACS_KEY, &json))
+    db::pool::with_pooled_or_open(|conn| {
+        ::settings::set_in(db::table::Tx::on(conn), ARMED_MACS_KEY, &json)
+    })
 }
 
 pub async fn announce_asleep(provider: &dyn PowerProvider) -> Vec<AnnounceResult> {

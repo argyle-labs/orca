@@ -330,7 +330,7 @@ fn judged(
 pub fn check(conn: &Connection, d: WebhookDelivery<'_>) -> Result<WebhookVerdict> {
     judged(
         repo::load(conn)?.as_ref(),
-        &|op| secrets::exec_secret_op(conn, &secrets::Principal::Core, op),
+        &|op| secrets::exec_secret_op(db::table::Tx::on(conn), &secrets::Principal::Core, op),
         d,
     )
 }

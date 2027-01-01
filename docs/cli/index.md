@@ -50,6 +50,7 @@ Errors go to stderr with a non-zero exit code.
 | [`orca profiles`](profiles.md) | Manage profiles |
 | [`orca routes`](routes.md) | Manage routes |
 | [`orca rules`](rules.md) | Manage rules |
+| [`orca scenes`](scenes.md) | Manage scenes |
 | [`orca secrets`](secrets.md) | Manage secrets |
 | [`orca serve`](serve.md) | Start the orca web server (docs + services UI) |
 | [`orca sessions`](sessions.md) | Manage sessions |

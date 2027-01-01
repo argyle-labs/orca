@@ -168,8 +168,8 @@ struct PasskeyRequest {
 fn request(ctx: &ToolCtx) -> anyhow::Result<PasskeyRequest> {
     let (rp_id, origins, trusted) = db::pool::Db::process().read(|c| {
         Ok((
-            db::settings::get(c, RP_ID_SETTING)?,
-            db::settings::get(c, ORIGIN_SETTING)?,
+            ::settings::get_in(db::table::Tx::on(c), RP_ID_SETTING)?,
+            ::settings::get_in(db::table::Tx::on(c), ORIGIN_SETTING)?,
             crate::client_addr::TrustedProxies::load(c),
         ))
     })?;
@@ -540,8 +540,11 @@ fn set_enrolled(user_id: &str) -> anyhow::Result<()> {
     let enrolled = !store::of_user(user_id)?.is_empty();
     let user_id = user_id.to_owned();
     db::pool::Db::process().write(move |c| {
-        let totp =
-            db::settings::secret_get(c, &crate::second_factor::active_key(&user_id))?.is_some();
+        let totp = ::settings::get_in(
+            db::table::Tx::on(c),
+            &::secrets::inline_key(&crate::second_factor::active_key(&user_id)),
+        )?
+        .is_some();
         let mut setting = db::user_two_factor::get(c, &user_id)?;
         setting.enrolled = enrolled || totp;
         db::user_two_factor::put(c, &user_id, &setting)

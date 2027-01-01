@@ -21,7 +21,7 @@ disallowed-methods = [
     { path = "secrets::list_provider_instances", reason = "unscoped: plugin-facing code must go through secrets::exec_secret_op_pooled with a Principal" },
     { path = "secrets::grant", reason = "grants are core/operator only" },
     { path = "secrets::revoke", reason = "grants are core/operator only" },
-    { path = "db::settings::secret_get", reason = "unscoped: plugin-facing code must go through secrets::exec_secret_op_pooled with a Principal" },
+    { path = "secrets::read_inline_value", reason = "unscoped: plugin-facing code must go through secrets::exec_secret_op_pooled with a Principal" },
     { path = "rustls::ClientConfig::builder", reason = "build TLS configs through tls::client_config so the orca crypto provider (post-quantum first) is always used" },
     { path = "rustls::ClientConfig::builder_with_protocol_versions", reason = "build TLS configs through tls::client_config so the orca crypto provider (post-quantum first) is always used" },
     { path = "rustls::ServerConfig::builder", reason = "build TLS configs through tls::server_config so the orca crypto provider (post-quantum first) is always used" },

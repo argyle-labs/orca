@@ -18,7 +18,7 @@ pub const WATCHER: &str = "config.source";
 static SERIAL: LazyLock<Mutex<()>> = LazyLock::new(|| Mutex::new(()));
 
 pub fn local_system(conn: &Connection) -> Result<String> {
-    let id = db::config_store::local_system_id(conn);
+    let id = db::local_system_id(conn);
     anyhow::ensure!(
         !id.is_empty(),
         "this system has no id yet; start the daemon once"
@@ -36,7 +36,7 @@ pub fn credential(conn: &Connection, repo: &ConfigRepo) -> Result<Option<RepoCre
         return Ok(None);
     };
     let reply = secrets::exec_secret_op(
-        conn,
+        db::table::Tx::on(conn),
         &secrets::Principal::Core,
         &plugin_abi::SecretOp::Get {
             name: name.as_str().to_owned(),

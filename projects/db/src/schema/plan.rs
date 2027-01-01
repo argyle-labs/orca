@@ -34,7 +34,7 @@ fn reference(target: &TableSchema) -> String {
     let keys: Vec<&str> = target
         .columns
         .iter()
-        .filter(|c| c.constraint == Some(Constraint::Key))
+        .filter(|c| matches!(c.constraint, Some(Constraint::Key | Constraint::Auto)))
         .map(|c| c.name)
         .collect();
     format!("{}({})", target.name, keys.join(", "))
@@ -298,6 +298,9 @@ fn column_def(column: &LockedColumn, inline_key: bool) -> String {
     let mut sql = format!("{} {}", column.name, column.kind.sql());
     if inline_key {
         sql.push_str(" PRIMARY KEY");
+        if column.constraint == Some(Constraint::Auto) {
+            sql.push_str(" AUTOINCREMENT");
+        }
     }
     if !column.nullable && !column.is_key() {
         sql.push_str(" NOT NULL");

@@ -691,7 +691,7 @@ fn apply(conn: &Connection, user: &OrcaUser, changes: &UserChanges) -> anyhow::R
 }
 
 fn public_signup_enabled() -> bool {
-    settings::feature_flags::enabled(settings::feature_flags::Flag::PublicSignup)
+    settings::feature_flags::enabled(settings::feature_flags::FeatureFlag::PublicSignup)
 }
 
 fn signup_username(draft: &UserDraft) -> anyhow::Result<String> {

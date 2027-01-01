@@ -172,7 +172,7 @@ async fn only_a_super_admin_token_reveals_a_secret() -> anyhow::Result<()> {
          VALUES (?1, 's', 'inline', '', '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z')",
         [SECRET_ID],
     )?;
-    db::settings::secret_set(&conn, "s", "v")?;
+    ::settings::set_in(db::table::Tx::on(&conn), &::secrets::inline_key("s"), "v")?;
     drop(conn);
     for (token, expected) in [
         (mint_admin_token(&env)?, StatusCode::FORBIDDEN),

@@ -74,6 +74,7 @@ ships as `/v2`.
 | [`profiles`](profiles.md) | A profile you own or were given access to: its name and your access. The active one is set with `PATCH /v1/sessions/current`. |
 | [`routes`](routes.md) | The names a workload is published under and the LAN address they point at. Writing one publishes its DNS records, proxy entries and port forwards through every registered realizer. |
 | [`rules`](rules.md) | A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides. |
+| [`scenes`](scenes.md) | A saved lighting scene for one area. |
 | [`secrets`](secrets.md) | A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal. |
 | [`sessions`](sessions.md) | The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan. |
 | [`settings`](settings.md) | The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record. |

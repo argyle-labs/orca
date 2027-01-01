@@ -167,15 +167,6 @@ pub fn count(conn: &Connection) -> Result<usize> {
     Ok(usize::try_from(n).unwrap_or(0))
 }
 
-pub const LOCAL_SYSTEM_ID_SETTING: &str = "host.system_id";
-
-pub fn local_system_id(conn: &Connection) -> String {
-    crate::settings::get(conn, LOCAL_SYSTEM_ID_SETTING)
-        .ok()
-        .flatten()
-        .unwrap_or_default()
-}
-
 pub fn reconcile_ownership(conn: &Connection, local_id: &str) -> Result<usize> {
     let mut changed = 0usize;
 
@@ -521,7 +512,7 @@ impl ConfigStore {
     }
 
     pub fn merge(&self, conn: &Connection, rows: ReplicaJson) -> Result<usize> {
-        let local = local_system_id(conn);
+        let local = crate::local_system_id(conn);
         let arr: Vec<ReplicaJson> = serde_json::from_value(rows).unwrap_or_default();
         let mut merged = 0usize;
         for row in arr {
@@ -862,7 +853,7 @@ pub fn set_local<T: serde::Serialize>(
     name: &str,
     value: &T,
 ) -> Result<()> {
-    let owner = local_system_id(conn);
+    let owner = crate::local_system_id(conn);
     set(
         conn,
         &owner,
@@ -1566,7 +1557,7 @@ mod tests {
     #[test]
     fn peer_rows_must_be_owned_by_the_sender() {
         let conn = test_conn().unwrap();
-        crate::settings::set(&conn, LOCAL_SYSTEM_ID_SETTING, LOCAL).unwrap();
+        crate::testing::set_local_system_id(LOCAL);
         let bundle = serde_json::json!([
             {"host_owner": LOCAL, "noun": "display", "name": "target", "json": "{\"restored\":true}", "updated_at": "2026-07-05T10:00:00Z", "updated_by": "peer"},
             {"host_owner": "host-c", "noun": "display", "name": "other", "json": "{}", "updated_at": "2026-07-05T10:00:00Z", "updated_by": "peer"},

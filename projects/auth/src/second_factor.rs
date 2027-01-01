@@ -42,7 +42,7 @@ impl SecondFactorPolicy {
 
     #[must_use]
     pub fn load(conn: &db::Conn) -> Self {
-        db::settings::get(conn, POLICY_SETTING)
+        ::settings::get_in(db::table::Tx::on(conn), POLICY_SETTING)
             .ok()
             .flatten()
             .and_then(|raw| serde_json::from_str(&raw).ok())
@@ -86,22 +86,33 @@ fn accept(conn: &db::Conn, user_id: &str, secret: &str, code: &str) -> anyhow::R
     let Some(step) = matching_step(secret, code, now_secs()) else {
         return Ok(false);
     };
-    let last =
-        db::settings::get(conn, &last_step_key(user_id))?.and_then(|s| s.parse::<u64>().ok());
+    let last = ::settings::get_in(db::table::Tx::on(conn), &last_step_key(user_id))?
+        .and_then(|s| s.parse::<u64>().ok());
     if last.is_some_and(|last| step <= last) {
         return Ok(false);
     }
-    db::settings::set(conn, &last_step_key(user_id), &step.to_string())?;
+    ::settings::set_in(
+        db::table::Tx::on(conn),
+        &last_step_key(user_id),
+        &step.to_string(),
+    )?;
     Ok(true)
 }
 
 pub(crate) fn totp_accepted(conn: &db::Conn, user_id: &str, code: &str) -> anyhow::Result<bool> {
-    db::settings::secret_get(conn, &active_key(user_id))?
-        .map_or_else(|| Ok(false), |secret| accept(conn, user_id, &secret, code))
+    ::settings::get_in(
+        db::table::Tx::on(conn),
+        &::secrets::inline_key(&active_key(user_id)),
+    )?
+    .map_or_else(|| Ok(false), |secret| accept(conn, user_id, &secret, code))
 }
 
 fn totp_enrolled(conn: &db::Conn, user_id: &str) -> anyhow::Result<bool> {
-    Ok(db::settings::secret_get(conn, &active_key(user_id))?.is_some())
+    Ok(::settings::get_in(
+        db::table::Tx::on(conn),
+        &::secrets::inline_key(&active_key(user_id)),
+    )?
+    .is_some())
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -115,9 +126,12 @@ impl StepUp for TotpProvider {
     fn check(&self, user_id: &str, proof: Option<&str>) -> Result<Factor, StepUpRefusal> {
         let proof = proof.ok_or(StepUpRefusal::ProofRejected)?;
         let conn = db::open_default().map_err(|_| StepUpRefusal::FactorUnavailable)?;
-        let secret = db::settings::secret_get(&conn, &active_key(user_id))
-            .map_err(|_| StepUpRefusal::FactorUnavailable)?
-            .ok_or(StepUpRefusal::FactorUnavailable)?;
+        let secret = ::settings::get_in(
+            db::table::Tx::on(&conn),
+            &::secrets::inline_key(&active_key(user_id)),
+        )
+        .map_err(|_| StepUpRefusal::FactorUnavailable)?
+        .ok_or(StepUpRefusal::FactorUnavailable)?;
         match accept(&conn, user_id, &secret, proof) {
             Ok(true) => Ok(Factor::Totp),
             Ok(false) => Err(StepUpRefusal::ProofRejected),
@@ -268,7 +282,11 @@ fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<
             let mut raw = [0u8; SECRET_BYTES];
             rand::rng().fill_bytes(&mut raw);
             let secret = Secret::from(raw.to_vec()).to_base32();
-            db::settings::secret_set(&conn, &pending_key(user_id), &secret)?;
+            ::settings::set_in(
+                db::table::Tx::on(&conn),
+                &::secrets::inline_key(&pending_key(user_id)),
+                &secret,
+            )?;
             Ok(UserSecondFactor {
                 enrolled: totp_enrolled(&conn, user_id)?,
                 otpauth_uri: Some(otpauth_uri(&caller.username, &secret)),
@@ -277,13 +295,23 @@ fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<
         }
         SecondFactorAction::Confirm => {
             let code = needs_code(body)?;
-            let pending = db::settings::secret_get(&conn, &pending_key(user_id))?
-                .ok_or_else(|| OrcaError::invalid("start with `enroll`"))?;
+            let pending = ::settings::get_in(
+                db::table::Tx::on(&conn),
+                &::secrets::inline_key(&pending_key(user_id)),
+            )?
+            .ok_or_else(|| OrcaError::invalid("start with `enroll`"))?;
             if !accept(&conn, user_id, &pending, code)? {
                 return Err(OrcaError::forbidden("that code does not match").into());
             }
-            db::settings::secret_set(&conn, &active_key(user_id), &pending)?;
-            db::settings::secret_delete(&conn, &pending_key(user_id))?;
+            ::settings::set_in(
+                db::table::Tx::on(&conn),
+                &::secrets::inline_key(&active_key(user_id)),
+                &pending,
+            )?;
+            ::settings::delete_in(
+                db::table::Tx::on(&conn),
+                &::secrets::inline_key(&pending_key(user_id)),
+            )?;
             Ok(UserSecondFactor {
                 enrolled: true,
                 otpauth_uri: None,
@@ -292,12 +320,18 @@ fn act(key: &UserKey, body: &SecondFactorBody, ctx: &ToolCtx) -> anyhow::Result<
         }
         SecondFactorAction::Delete => {
             let code = needs_code(body)?;
-            let active = db::settings::secret_get(&conn, &active_key(user_id))?
-                .ok_or_else(|| OrcaError::not_found("no TOTP factor is enrolled"))?;
+            let active = ::settings::get_in(
+                db::table::Tx::on(&conn),
+                &::secrets::inline_key(&active_key(user_id)),
+            )?
+            .ok_or_else(|| OrcaError::not_found("no TOTP factor is enrolled"))?;
             if !accept(&conn, user_id, &active, code)? {
                 return Err(OrcaError::forbidden("that code does not match").into());
             }
-            db::settings::secret_delete(&conn, &active_key(user_id))?;
+            ::settings::delete_in(
+                db::table::Tx::on(&conn),
+                &::secrets::inline_key(&active_key(user_id)),
+            )?;
             factor_removed(&conn, user_id)?;
             Ok(UserSecondFactor {
                 enrolled: false,

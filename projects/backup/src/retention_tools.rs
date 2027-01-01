@@ -28,10 +28,8 @@ pub(crate) fn build_view(conn: &rusqlite::Connection, peer_id: Option<String>) -
     let policy = hosts::host_status::retention_for(conn);
     let (scheduler_runs_per_job, session_events_days) = if peer_id.is_none() {
         (
-            Some(db::scheduler_runs::retain_per_job(conn)),
-            Some(i64::from(db::maintenance::session_events_retention_days(
-                conn,
-            ))),
+            Some(system::scheduler_runs::retain_per_job()),
+            Some(i64::from(system::session_events::retention_days())),
         )
     } else {
         (None, None)
@@ -125,8 +123,14 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
             hosts::host_status::set_retention_max_mb(conn, &local_host, None)?;
             hosts::host_status::set_retention_max_rows(conn, &local_host, None)?;
             if args.peer.is_none() {
-                db::settings::delete(conn, db::scheduler_runs::RETAIN_SETTING)?;
-                db::settings::delete(conn, db::maintenance::SESSION_EVENTS_RETENTION_SETTING)?;
+                ::settings::delete_in(
+                    db::table::Tx::on(conn),
+                    system::scheduler_runs::RETAIN_SETTING,
+                )?;
+                ::settings::delete_in(
+                    db::table::Tx::on(conn),
+                    system::session_events::RETENTION_SETTING,
+                )?;
             }
         } else {
             if let Some(d) = args.days {
@@ -139,12 +143,16 @@ pub fn apply_retention_set(args: &RetentionSetArgs) -> anyhow::Result<RetentionS
                 hosts::host_status::set_retention_max_rows(conn, &local_host, Some(r))?;
             }
             if let Some(n) = args.scheduler_runs_per_job {
-                db::settings::set(conn, db::scheduler_runs::RETAIN_SETTING, &n.to_string())?;
+                ::settings::set_in(
+                    db::table::Tx::on(conn),
+                    system::scheduler_runs::RETAIN_SETTING,
+                    &n.to_string(),
+                )?;
             }
             if let Some(d) = args.session_events_days {
-                db::settings::set(
-                    conn,
-                    db::maintenance::SESSION_EVENTS_RETENTION_SETTING,
+                ::settings::set_in(
+                    db::table::Tx::on(conn),
+                    system::session_events::RETENTION_SETTING,
                     &d.to_string(),
                 )?;
             }

@@ -83,12 +83,10 @@ fn require_known_system(id: Option<&SystemId>) -> Result<()> {
     let wanted = id.to_string();
     let peers = mesh::store::list_peers()?;
     let known = db::pool::Db::process().read(|c| {
-        Ok(
-            db::config_store::local_system_id(c).eq_ignore_ascii_case(&wanted)
-                || peers
-                    .iter()
-                    .any(|p| p.departed_at.is_none() && p.peer_id.eq_ignore_ascii_case(&wanted)),
-        )
+        Ok(db::local_system_id(c).eq_ignore_ascii_case(&wanted)
+            || peers
+                .iter()
+                .any(|p| p.departed_at.is_none() && p.peer_id.eq_ignore_ascii_case(&wanted)))
     })?;
     if known {
         Ok(())
@@ -218,7 +216,9 @@ mod tests {
         )));
         db::with_db_path(tmp.path().join("orca.db"), async {
             db::pool::Db::process()
-                .write(|c| db::settings::set(c, db::config_store::LOCAL_SYSTEM_ID_SETTING, SYSTEM))
+                .write(|c| {
+                    ::settings::set_in(db::table::Tx::on(c), ::settings::LOCAL_SYSTEM_ID, SYSTEM)
+                })
                 .expect("seed local id");
             run(&ctx).await
         })

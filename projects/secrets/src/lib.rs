@@ -1,71 +1,92 @@
 pub mod allowed_refs;
 mod member_tier;
-#[cfg(any(test, feature = "test-util"))]
-pub use member_tier::pin_member_tier;
-pub use member_tier::{MemberTier, MemberTierSource};
 pub mod plugin_columns;
 pub mod reveals;
 
 use anyhow::Result;
-use db::settings;
-use rusqlite::Connection;
+use db::table::{SqlValue, Tx};
+#[cfg(any(test, feature = "test-util"))]
+pub use member_tier::pin_member_tier;
+pub use member_tier::{MemberTier, MemberTierSource};
+use utils::time::Timestamp;
 
+#[orca::object(
+    table = "secrets",
+    index(name = "idx_secrets_uuidv7", columns = ["uuidv7"], unique),
+    index(name = "secrets_id", columns = ["id"], unique),
+    trigger(
+        name = "secrets_uuidv7_autofill",
+        sql = "CREATE TRIGGER secrets_uuidv7_autofill AFTER INSERT ON secrets WHEN NEW.uuidv7 IS NULL BEGIN UPDATE secrets SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+    )
+)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SecretRecord {
+    #[orca(key)]
     pub name: String,
     pub backend: String,
+    #[orca(default = "")]
     pub ref_path: String,
     pub description: Option<String>,
-    pub created_at: String,
-    pub updated_at: utils::time::Timestamp,
+    #[orca(default = now)]
+    pub created_at: Timestamp,
+    #[orca(default = now)]
+    pub updated_at: Timestamp,
+    pub uuidv7: Option<String>,
+    pub id: Option<String>,
 }
 
-pub fn list(conn: &Connection) -> Result<Vec<SecretRecord>> {
-    let mut stmt = conn.prepare(
-        "SELECT name, backend, ref_path, description, created_at, updated_at
-         FROM secrets ORDER BY name",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(SecretRecord {
-            name: row.get(0)?,
-            backend: row.get(1)?,
-            ref_path: row.get(2)?,
-            description: row.get(3)?,
-            created_at: row.get(4)?,
-            updated_at: row.get(5)?,
-        })
-    })?;
-    utils::rows::collect_readable(rows).map_err(Into::into)
+#[orca::object(table = "secret_grants", key = ["holder", "secret_name"])]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretGrant {
+    pub holder: String,
+    pub secret_name: String,
+    pub granted_by: String,
+    #[orca(default = now)]
+    pub created_at: Timestamp,
 }
 
-pub fn get(conn: &Connection, name: &str) -> Result<Option<SecretRecord>> {
-    let result = conn.query_row(
-        "SELECT name, backend, ref_path, description, created_at, updated_at
-         FROM secrets WHERE name = ?1",
-        rusqlite::params![name],
-        |row| {
-            Ok(SecretRecord {
-                name: row.get(0)?,
-                backend: row.get(1)?,
-                ref_path: row.get(2)?,
-                description: row.get(3)?,
-                created_at: row.get(4)?,
-                updated_at: row.get(5)?,
-            })
-        },
-    );
-    match result {
-        Ok(r) => Ok(Some(r)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+#[orca::object(table = "secret_user_grants", key = ["user_id", "secret_name"])]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecretUserGrant {
+    pub user_id: String,
+    pub secret_name: String,
+    pub granted_by: String,
+    #[orca(default = now)]
+    pub created_at: Timestamp,
 }
 
-pub fn ensure_write_allowed(conn: &Connection, name: &str) -> Result<()> {
-    match member_tier::member_tier(conn)? {
+fn text(value: &str) -> SqlValue {
+    SqlValue::Text(value.to_owned())
+}
+
+#[must_use]
+pub fn inline_key(name: &str) -> String {
+    format!("secrets.{name}")
+}
+
+fn previous_key(name: &str) -> String {
+    format!("secrets.{name}#previous")
+}
+
+fn restore_key(name: &str) -> String {
+    format!("secrets.{name}#restore")
+}
+
+pub fn list(tx: Tx<'_>) -> Result<Vec<SecretRecord>> {
+    let mut records: Vec<SecretRecord> = tx.matching(&[])?;
+    records.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(records)
+}
+
+pub fn get(tx: Tx<'_>, name: &str) -> Result<Option<SecretRecord>> {
+    tx.get::<SecretRecord, _>(&name)
+}
+
+pub fn ensure_write_allowed(tx: Tx<'_>, name: &str) -> Result<()> {
+    match member_tier::member_tier(tx)? {
         MemberTier::Unjoined | MemberTier::Secure => Ok(()),
         MemberTier::Insecure
-            if owned_by_this_member(conn, name, installed_plugins_dir().as_deref())? =>
+            if owned_by_this_member(tx, name, installed_plugins_dir().as_deref())? =>
         {
             Ok(())
         }
@@ -78,7 +99,6 @@ pub fn ensure_write_allowed(conn: &Connection, name: &str) -> Result<()> {
         .into()),
     }
 }
-
 pub fn ensure_valid_name(name: &str) -> Result<()> {
     if name.is_empty()
         || !name
@@ -95,7 +115,7 @@ fn installed_plugins_dir() -> Option<std::path::PathBuf> {
 }
 
 fn owned_by_this_member(
-    conn: &Connection,
+    tx: Tx<'_>,
     name: &str,
     installed_plugins_dir: Option<&std::path::Path>,
 ) -> Result<bool> {
@@ -110,7 +130,7 @@ fn owned_by_this_member(
     }
     Ok(
         installed_plugins_dir.is_some_and(|dir| signed_install(dir, plugin))
-            || manifest_plugin_enabled(conn, plugin)?,
+            || db::plugins::enabled_in(tx, plugin)?,
     )
 }
 
@@ -121,180 +141,149 @@ fn signed_install(installed_plugins_dir: &std::path::Path, plugin: &str) -> bool
             .is_file()
 }
 
-fn manifest_plugin_enabled(conn: &Connection, plugin: &str) -> Result<bool> {
-    use rusqlite::OptionalExtension;
-    Ok(conn
-        .query_row(
-            "SELECT 1 FROM plugins WHERE id = ?1 AND enabled = 1",
-            rusqlite::params![plugin],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
-}
-
 pub fn upsert(
-    conn: &Connection,
+    tx: Tx<'_>,
     name: &str,
     backend: &str,
     ref_path: &str,
     description: Option<&str>,
 ) -> Result<bool> {
-    ensure_write_allowed(conn, name)?;
+    ensure_write_allowed(tx, name)?;
     ensure_valid_name(name)?;
-    let existed = conn
-        .query_row(
-            "SELECT 1 FROM secrets WHERE name = ?1",
-            rusqlite::params![name],
-            |_| Ok(()),
-        )
-        .is_ok();
-    conn.execute(
-        "INSERT INTO secrets (id, name, backend, ref_path, description, created_at, updated_at)
-         VALUES (?5, ?1, ?2, ?3, ?4,
-                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now'),
-                 strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
-         ON CONFLICT(name) DO UPDATE SET
-             id          = COALESCE(secrets.id, excluded.id),
-             backend     = excluded.backend,
-             ref_path    = excluded.ref_path,
-             description = excluded.description,
-             updated_at  = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')",
-        rusqlite::params![name, backend, ref_path, description, utils::id::new()],
-    )?;
-    clear_restore_state(conn, name)?;
-    if backend != BACKEND_INLINE {
-        settings::secret_delete(conn, name)?;
+    let now = utils::time::now();
+    let existing = get(tx, name)?;
+    let created = existing.is_none();
+    match existing {
+        Some(record) => {
+            tx.overwrite(&SecretRecord {
+                backend: backend.to_owned(),
+                ref_path: ref_path.to_owned(),
+                description: description.map(str::to_owned),
+                updated_at: now,
+                id: record.id.clone().or_else(|| Some(utils::id::new())),
+                ..record
+            })?;
+        }
+        None => tx.insert(&SecretRecord {
+            name: name.to_owned(),
+            backend: backend.to_owned(),
+            ref_path: ref_path.to_owned(),
+            description: description.map(str::to_owned),
+            created_at: now,
+            updated_at: now,
+            uuidv7: None,
+            id: Some(utils::id::new()),
+        })?,
     }
-    Ok(!existed)
+    clear_restore_state(tx, name)?;
+    if backend != BACKEND_INLINE {
+        settings::delete_in(tx, &inline_key(name))?;
+    }
+    Ok(created)
 }
 
-pub fn ids(conn: &Connection) -> Result<std::collections::HashMap<String, utils::id::Id>> {
-    let mut stmt = conn.prepare("SELECT name, id FROM secrets WHERE id IS NOT NULL")?;
-    let rows = stmt
-        .query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    rows.into_iter()
+pub fn ids(tx: Tx<'_>) -> Result<std::collections::HashMap<String, utils::id::Id>> {
+    list(tx)?
+        .into_iter()
+        .filter_map(|record| record.id.map(|id| (record.name, id)))
         .map(|(name, id)| Ok((name, id.parse()?)))
         .collect()
 }
 
-pub fn assign_missing_ids(conn: &Connection) -> Result<usize> {
-    let names = conn
-        .prepare("SELECT name FROM secrets WHERE id IS NULL")?
-        .query_map([], |row| row.get::<_, String>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for name in &names {
-        conn.execute(
-            "UPDATE secrets SET id = ?2 WHERE name = ?1 AND id IS NULL",
-            rusqlite::params![name, utils::id::new()],
-        )?;
+pub fn assign_missing_ids(tx: Tx<'_>) -> Result<usize> {
+    let missing: Vec<SecretRecord> = list(tx)?
+        .into_iter()
+        .filter(|record| record.id.is_none())
+        .collect();
+    for record in &missing {
+        tx.overwrite(&SecretRecord {
+            id: Some(utils::id::new()),
+            ..record.clone()
+        })?;
     }
-    Ok(names.len())
+    Ok(missing.len())
 }
 
-pub fn name_of(conn: &Connection, id: &str) -> Result<Option<String>> {
-    match conn.query_row(
-        "SELECT name FROM secrets WHERE id = ?1",
-        rusqlite::params![id],
-        |row| row.get(0),
-    ) {
-        Ok(name) => Ok(Some(name)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+pub fn name_of(tx: Tx<'_>, id: &str) -> Result<Option<String>> {
+    Ok(tx
+        .matching::<SecretRecord>(&[("id", text(id))])?
+        .into_iter()
+        .next()
+        .map(|record| record.name))
 }
 
-pub fn id_of(conn: &Connection, name: &str) -> Result<Option<utils::id::Id>> {
-    match conn.query_row(
-        "SELECT id FROM secrets WHERE name = ?1 AND id IS NOT NULL",
-        rusqlite::params![name],
-        |row| row.get::<_, String>(0),
-    ) {
-        Ok(id) => Ok(Some(id.parse()?)),
-        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-        Err(e) => Err(e.into()),
-    }
+pub fn id_of(tx: Tx<'_>, name: &str) -> Result<Option<utils::id::Id>> {
+    get(tx, name)?
+        .and_then(|record| record.id)
+        .map(|id| Ok(id.parse()?))
+        .transpose()
 }
 
-pub fn delete(conn: &Connection, name: &str) -> Result<bool> {
-    ensure_write_allowed(conn, name)?;
-    let record = get(conn, name)?;
-    let mut removed = false;
-    if let Some(r) = &record {
-        let n = conn.execute(
-            "DELETE FROM secrets WHERE name = ?1",
-            rusqlite::params![name],
-        )?;
-        removed = n > 0;
-        conn.execute(
-            "DELETE FROM secret_grants WHERE secret_name = ?1",
-            rusqlite::params![name],
-        )?;
-        conn.execute(
-            "DELETE FROM secret_user_grants WHERE secret_name = ?1",
-            rusqlite::params![name],
-        )?;
-        if r.backend == "inline" {
-            let _ = settings::secret_delete(conn, name)?;
-        }
-        clear_restore_state(conn, name)?;
+pub fn delete(tx: Tx<'_>, name: &str) -> Result<bool> {
+    ensure_write_allowed(tx, name)?;
+    let Some(record) = get(tx, name)? else {
+        return Ok(false);
+    };
+    let removed = tx.delete::<SecretRecord, _>(&name)?;
+    tx.delete_matching::<SecretGrant>(&[("secret_name", text(name))])?;
+    tx.delete_matching::<SecretUserGrant>(&[("secret_name", text(name))])?;
+    if record.backend == BACKEND_INLINE {
+        settings::delete_in(tx, &inline_key(name))?;
     }
+    clear_restore_state(tx, name)?;
     Ok(removed)
 }
 
-pub fn read_inline_value(conn: &Connection, name: &str) -> Result<Option<String>> {
-    settings::secret_get(conn, name)
+pub fn read_inline_value(tx: Tx<'_>, name: &str) -> Result<Option<String>> {
+    settings::get_in(tx, &inline_key(name))
 }
 
-pub fn write_inline_value(conn: &Connection, name: &str, value: &str) -> Result<()> {
-    ensure_write_allowed(conn, name)?;
-    settings::secret_set(conn, name, value)
+pub fn write_inline_value(tx: Tx<'_>, name: &str, value: &str) -> Result<()> {
+    ensure_write_allowed(tx, name)?;
+    settings::set_in(tx, &inline_key(name), value)
 }
 
-fn clear_restore_state(conn: &Connection, name: &str) -> Result<()> {
-    settings::secret_previous_delete(conn, name)?;
-    settings::secret_restore_marker_delete(conn, name)?;
+fn clear_restore_state(tx: Tx<'_>, name: &str) -> Result<()> {
+    settings::delete_in(tx, &previous_key(name))?;
+    settings::delete_in(tx, &restore_key(name))?;
     Ok(())
 }
 
-pub fn put_inline_value(conn: &Connection, name: &str, value: &str) -> Result<()> {
-    ensure_write_allowed(conn, name)?;
-    match read_inline_value(conn, name)? {
-        Some(old) => settings::secret_previous_set(conn, name, &old)?,
+pub fn put_inline_value(tx: Tx<'_>, name: &str, value: &str) -> Result<()> {
+    ensure_write_allowed(tx, name)?;
+    match read_inline_value(tx, name)? {
+        Some(old) => settings::set_in(tx, &previous_key(name), &old)?,
         None => {
-            settings::secret_previous_delete(conn, name)?;
+            settings::delete_in(tx, &previous_key(name))?;
         }
     }
-    settings::secret_set(conn, name, value)
+    settings::set_in(tx, &inline_key(name), value)
 }
 
-pub fn restore_inline_value(conn: &Connection, name: &str) -> Result<()> {
-    ensure_write_allowed(conn, name)?;
-    let previous = settings::secret_previous_get(conn, name)?
+pub fn restore_inline_value(tx: Tx<'_>, name: &str) -> Result<()> {
+    ensure_write_allowed(tx, name)?;
+    let previous = settings::get_in(tx, &previous_key(name))?
         .ok_or_else(|| anyhow::anyhow!("inline secret '{name}' has no previous value"))?;
-    settings::secret_previous_delete(conn, name)?;
-    settings::secret_set(conn, name, &previous)
+    settings::delete_in(tx, &previous_key(name))?;
+    settings::set_in(tx, &inline_key(name), &previous)
 }
 
 fn restore_marker(record: &SecretRecord, epoch: &str) -> String {
     format!("{}\n{}\n{epoch}", record.backend, record.ref_path)
 }
 
-pub fn arm_external_restore(conn: &Connection, record: &SecretRecord, epoch: &str) -> Result<()> {
-    ensure_write_allowed(conn, &record.name)?;
-    settings::secret_restore_marker_set(conn, &record.name, &restore_marker(record, epoch))
+pub fn arm_external_restore(tx: Tx<'_>, record: &SecretRecord, epoch: &str) -> Result<()> {
+    ensure_write_allowed(tx, &record.name)?;
+    settings::set_in(
+        tx,
+        &restore_key(&record.name),
+        &restore_marker(record, epoch),
+    )
 }
 
-pub fn ensure_external_restore_armed(
-    conn: &Connection,
-    record: &SecretRecord,
-    epoch: &str,
-) -> Result<()> {
-    ensure_write_allowed(conn, &record.name)?;
-    if settings::secret_restore_marker_get(conn, &record.name)?.as_deref()
+pub fn ensure_external_restore_armed(tx: Tx<'_>, record: &SecretRecord, epoch: &str) -> Result<()> {
+    ensure_write_allowed(tx, &record.name)?;
+    if settings::get_in(tx, &restore_key(&record.name))?.as_deref()
         != Some(restore_marker(record, epoch).as_str())
     {
         anyhow::bail!(
@@ -306,39 +295,33 @@ pub fn ensure_external_restore_armed(
     Ok(())
 }
 
-pub fn disarm_external_restore(conn: &Connection, name: &str) -> Result<()> {
-    settings::secret_restore_marker_delete(conn, name)?;
+pub fn disarm_external_restore(tx: Tx<'_>, name: &str) -> Result<()> {
+    settings::delete_in(tx, &restore_key(name))?;
     Ok(())
 }
 
 pub type ProviderInstance = (String, std::collections::BTreeMap<String, String>);
 
-pub fn list_provider_instances(conn: &Connection, provider: &str) -> Result<Vec<ProviderInstance>> {
+pub fn list_provider_instances(tx: Tx<'_>, provider: &str) -> Result<Vec<ProviderInstance>> {
     use std::collections::BTreeMap;
     let prefix = format!("{provider}.");
-    let mut stmt =
-        conn.prepare("SELECT name, backend FROM secrets WHERE name LIKE ?1 || '%' ORDER BY name")?;
-    let rows = stmt.query_map(rusqlite::params![&prefix], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })?;
     let mut out: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
-    for row in rows {
-        let (name, backend) = row?;
-        let Some(rest) = name.strip_prefix(&prefix) else {
+    for record in list(tx)? {
+        let Some(rest) = record.name.strip_prefix(&prefix) else {
             continue;
         };
         let (instance, field) = match rest.split_once('.') {
             Some((i, f)) if !i.is_empty() && !f.is_empty() => (i, f),
             _ => continue,
         };
-        if backend != "inline" {
+        if record.backend != BACKEND_INLINE {
             tracing::warn!(
-                secret = %name, backend = %backend,
+                secret = %record.name, backend = %record.backend,
                 "list_provider_instances skipping non-inline backend"
             );
             continue;
         }
-        let Some(value) = settings::secret_get(conn, &name)? else {
+        let Some(value) = read_inline_value(tx, &record.name)? else {
             continue;
         };
         out.entry(instance.to_owned())
@@ -377,14 +360,6 @@ impl std::fmt::Display for SecretAccessDenied {
 
 impl std::error::Error for SecretAccessDenied {}
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SecretGrant {
-    pub holder: String,
-    pub secret_name: String,
-    pub granted_by: String,
-    pub created_at: String,
-}
-
 fn valid_principal(plugin: &str) -> bool {
     db::plugin_tables::validate_principal(plugin).is_ok()
 }
@@ -396,19 +371,11 @@ fn in_namespace(name: &str, plugin: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('.'))
 }
 
-fn has_grant(conn: &Connection, holder: &str, name: &str) -> Result<bool> {
-    use rusqlite::OptionalExtension;
-    Ok(conn
-        .query_row(
-            "SELECT 1 FROM secret_grants WHERE holder = ?1 AND secret_name = ?2",
-            rusqlite::params![holder, name],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some())
+fn has_grant(tx: Tx<'_>, holder: &str, name: &str) -> Result<bool> {
+    Ok(tx.get::<SecretGrant, _>(&(holder, name))?.is_some())
 }
 
-fn authorize(conn: &Connection, principal: &Principal, op: &plugin_abi::SecretOp) -> Result<()> {
+fn authorize(tx: Tx<'_>, principal: &Principal, op: &plugin_abi::SecretOp) -> Result<()> {
     use plugin_abi::SecretOp;
     let Principal::Plugin(plugin) = principal else {
         return Ok(());
@@ -427,7 +394,7 @@ fn authorize(conn: &Connection, principal: &Principal, op: &plugin_abi::SecretOp
         return Ok(());
     }
     let readonly = matches!(op, SecretOp::Get { .. } | SecretOp::Exists { .. });
-    if readonly && has_grant(conn, plugin, name)? {
+    if readonly && has_grant(tx, plugin, name)? {
         return Ok(());
     }
     tracing::warn!(plugin = %plugin, secret = %name, op = op.kind(), "secret access denied");
@@ -439,17 +406,17 @@ fn authorize(conn: &Connection, principal: &Principal, op: &plugin_abi::SecretOp
     .into())
 }
 
-pub fn grant(conn: &Connection, holder: &str, secret_name: &str, granted_by: &str) -> Result<bool> {
-    let n = conn.execute(
-        "INSERT INTO secret_grants (holder, secret_name, granted_by) VALUES (?1, ?2, ?3)
-         ON CONFLICT(holder, secret_name) DO NOTHING",
-        rusqlite::params![holder, secret_name, granted_by],
-    )?;
-    Ok(n > 0)
+pub fn grant(tx: Tx<'_>, holder: &str, secret_name: &str, granted_by: &str) -> Result<bool> {
+    tx.insert_new(&SecretGrant {
+        holder: holder.to_owned(),
+        secret_name: secret_name.to_owned(),
+        granted_by: granted_by.to_owned(),
+        created_at: utils::time::now(),
+    })
 }
 
 pub fn grant_checked(
-    conn: &Connection,
+    tx: Tx<'_>,
     holder: &str,
     secret_name: &str,
     granted_by: &str,
@@ -467,84 +434,65 @@ pub fn grant_checked(
     if in_namespace(secret_name, holder) {
         anyhow::bail!("'{holder}' already owns '{secret_name}'; a grant would be redundant");
     }
-    if get(conn, secret_name)?.is_none() {
+    if get(tx, secret_name)?.is_none() {
         anyhow::bail!("secret '{secret_name}' does not exist");
     }
-    grant(conn, holder, secret_name, granted_by)
+    grant(tx, holder, secret_name, granted_by)
 }
 
-pub fn revoke_holder(conn: &Connection, holder: &str) -> Result<Vec<String>> {
-    let mut stmt =
-        conn.prepare("DELETE FROM secret_grants WHERE holder = ?1 RETURNING secret_name")?;
-    let rows = stmt.query_map([holder], |row| row.get(0))?;
-    let mut names = rows.collect::<rusqlite::Result<Vec<String>>>()?;
+pub fn revoke_holder(tx: Tx<'_>, holder: &str) -> Result<Vec<String>> {
+    let mut names: Vec<String> = tx
+        .matching::<SecretGrant>(&[("holder", text(holder))])?
+        .into_iter()
+        .map(|grant| grant.secret_name)
+        .collect();
+    tx.delete_matching::<SecretGrant>(&[("holder", text(holder))])?;
     names.sort();
     Ok(names)
 }
 
-pub fn revoke(conn: &Connection, holder: &str, secret_name: &str) -> Result<bool> {
-    let n = conn.execute(
-        "DELETE FROM secret_grants WHERE holder = ?1 AND secret_name = ?2",
-        rusqlite::params![holder, secret_name],
-    )?;
-    Ok(n > 0)
+pub fn revoke(tx: Tx<'_>, holder: &str, secret_name: &str) -> Result<bool> {
+    tx.delete::<SecretGrant, _>(&(holder, secret_name))
 }
 
-pub fn grant_user(
-    conn: &Connection,
-    user_id: &str,
-    secret_name: &str,
-    granted_by: &str,
-) -> Result<bool> {
-    if get(conn, secret_name)?.is_none() {
+pub fn grant_user(tx: Tx<'_>, user_id: &str, secret_name: &str, granted_by: &str) -> Result<bool> {
+    if get(tx, secret_name)?.is_none() {
         anyhow::bail!("secret '{secret_name}' does not exist");
     }
-    let n = conn.execute(
-        "INSERT INTO secret_user_grants (user_id, secret_name, granted_by) VALUES (?1, ?2, ?3)
-         ON CONFLICT(user_id, secret_name) DO NOTHING",
-        rusqlite::params![user_id, secret_name, granted_by],
-    )?;
-    Ok(n > 0)
+    tx.insert_new(&SecretUserGrant {
+        user_id: user_id.to_owned(),
+        secret_name: secret_name.to_owned(),
+        granted_by: granted_by.to_owned(),
+        created_at: utils::time::now(),
+    })
 }
 
-pub fn revoke_user(conn: &Connection, user_id: &str, secret_name: &str) -> Result<bool> {
-    let n = conn.execute(
-        "DELETE FROM secret_user_grants WHERE user_id = ?1 AND secret_name = ?2",
-        rusqlite::params![user_id, secret_name],
-    )?;
-    Ok(n > 0)
+pub fn revoke_user(tx: Tx<'_>, user_id: &str, secret_name: &str) -> Result<bool> {
+    tx.delete::<SecretUserGrant, _>(&(user_id, secret_name))
 }
 
-pub fn list_user_grants(conn: &Connection) -> Result<Vec<(String, String)>> {
-    let mut stmt = conn.prepare(
-        "SELECT user_id, secret_name FROM secret_user_grants ORDER BY user_id, secret_name",
-    )?;
-    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    utils::rows::collect_readable(rows).map_err(Into::into)
+pub fn list_user_grants(tx: Tx<'_>) -> Result<Vec<(String, String)>> {
+    let mut grants: Vec<(String, String)> = tx
+        .matching::<SecretUserGrant>(&[])?
+        .into_iter()
+        .map(|grant| (grant.user_id, grant.secret_name))
+        .collect();
+    grants.sort();
+    Ok(grants)
 }
 
-pub fn list_grants(conn: &Connection) -> Result<Vec<SecretGrant>> {
-    let mut stmt = conn.prepare(
-        "SELECT holder, secret_name, granted_by, created_at FROM secret_grants
-         ORDER BY holder, secret_name",
-    )?;
-    let rows = stmt.query_map([], |row| {
-        Ok(SecretGrant {
-            holder: row.get(0)?,
-            secret_name: row.get(1)?,
-            granted_by: row.get(2)?,
-            created_at: row.get(3)?,
-        })
-    })?;
-    utils::rows::collect_readable(rows).map_err(Into::into)
+pub fn list_grants(tx: Tx<'_>) -> Result<Vec<SecretGrant>> {
+    let mut grants: Vec<SecretGrant> = tx.matching(&[])?;
+    grants.sort_by(|a, b| (&a.holder, &a.secret_name).cmp(&(&b.holder, &b.secret_name)));
+    Ok(grants)
 }
 
 pub fn exec_secret_op(
-    conn: &Connection,
+    tx: Tx<'_>,
     principal: &Principal,
     op: &plugin_abi::SecretOp,
 ) -> Result<plugin_abi::SecretReply> {
-    exec_secret_op_via(principal, op, |f| f(conn))
+    exec_secret_op_via(principal, op, |f| f(tx))
 }
 
 enum Prepared {
@@ -555,11 +503,11 @@ enum Prepared {
 fn exec_secret_op_via(
     principal: &Principal,
     op: &plugin_abi::SecretOp,
-    with_conn: impl FnOnce(&dyn Fn(&Connection) -> Result<Prepared>) -> Result<Prepared>,
+    with_tx: impl FnOnce(&dyn Fn(Tx<'_>) -> Result<Prepared>) -> Result<Prepared>,
 ) -> Result<plugin_abi::SecretReply> {
-    let prepared = with_conn(&|conn| {
-        authorize(conn, principal, op)?;
-        prepare_secret_op(conn, op)
+    let prepared = with_tx(&|tx| {
+        authorize(tx, principal, op)?;
+        prepare_secret_op(tx, op)
     })?;
     match prepared {
         Prepared::Reply(reply) => Ok(reply),
@@ -581,17 +529,17 @@ fn exec_secret_op_via(
     }
 }
 
-fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Prepared> {
+fn prepare_secret_op(tx: Tx<'_>, op: &plugin_abi::SecretOp) -> Result<Prepared> {
     use plugin_abi::{SecretOp, SecretReply};
     let reply = match op {
         SecretOp::Get { name } => {
-            let Some(row) = get(conn, name)? else {
+            let Some(row) = get(tx, name)? else {
                 return Ok(Prepared::Reply(SecretReply::default()));
             };
             if row.backend != BACKEND_INLINE {
                 return Ok(Prepared::External(row));
             }
-            let value = read_inline_value(conn, &row.name)?.ok_or_else(|| {
+            let value = read_inline_value(tx, &row.name)?.ok_or_else(|| {
                 anyhow::anyhow!("inline secret '{}' has no stored value", row.name)
             })?;
             SecretReply {
@@ -604,17 +552,17 @@ fn prepare_secret_op(conn: &Connection, op: &plugin_abi::SecretOp) -> Result<Pre
             value,
             description,
         } => {
-            upsert(conn, name, BACKEND_INLINE, "", description.as_deref())?;
-            write_inline_value(conn, name, value)?;
+            upsert(tx, name, BACKEND_INLINE, "", description.as_deref())?;
+            write_inline_value(tx, name, value)?;
             SecretReply::default()
         }
         SecretOp::Exists { name } => SecretReply {
             value: None,
-            found: get(conn, name)?.is_some(),
+            found: get(tx, name)?.is_some(),
         },
         SecretOp::Delete { name } => SecretReply {
             value: None,
-            found: delete(conn, name)?,
+            found: delete(tx, name)?,
         },
     };
     Ok(Prepared::Reply(reply))
@@ -671,19 +619,19 @@ pub fn exec_secret_op_pooled(
     principal: &Principal,
     op: &plugin_abi::SecretOp,
 ) -> Result<plugin_abi::SecretReply> {
-    exec_secret_op_via(principal, op, |f| db::pool::with_pooled_or_open(f))
+    exec_secret_op_via(principal, op, |f| db::table::in_transaction(f))
 }
 
 struct ScopedSecrets;
 
 async fn scoped_value(record: &SecretRecord) -> Result<Option<String>> {
     if record.backend == BACKEND_INLINE {
-        return db::pool::Db::process().read(|c| read_inline_value(c, &record.name));
+        return db::table::reading(|tx| read_inline_value(tx, &record.name));
     }
     match contract::secrets_backend::resolve(&record.backend, &record.ref_path).await {
         Ok(value) => Ok(Some(value)),
         Err(e) => {
-            let stored = db::pool::Db::process().read(|c| read_inline_value(c, &record.name))?;
+            let stored = db::table::reading(|tx| read_inline_value(tx, &record.name))?;
             if stored.is_none() {
                 return Err(e.context(format!(
                     "secret '{}' (backend '{}')",
@@ -702,7 +650,7 @@ impl contract::secret_resolver::SecretResolver for ScopedSecrets {
     ) -> contract::BoxFuture<'a, Result<Vec<(String, String)>>> {
         Box::pin(async move {
             let prefix = format!("{scope}.");
-            let records = db::pool::Db::process().read(list)?;
+            let records = db::table::reading(list)?;
             let mut values = Vec::new();
             for record in records {
                 let Some(key) = record.name.strip_prefix(&prefix) else {
@@ -724,7 +672,71 @@ inventory::submit! {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use db::testing::test_conn;
+    use rusqlite::Connection;
+
+    fn test_db() -> (tempfile::TempDir, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        db::set_thread_db_path(Some(&dir.path().join("orca.db").to_string_lossy()));
+        let conn = db::open_default().unwrap();
+        (dir, conn)
+    }
+
+    fn tx<T>(f: impl FnOnce(Tx<'_>) -> Result<T>) -> Result<T> {
+        db::table::in_transaction(f)
+    }
+
+    const COPY_DOWN: &str =
+        include_str!("../../db/migrations/20261231000000__plugin_credentials_to_secrets.down.sql");
+    const COPY_UP: &str =
+        include_str!("../../db/migrations/20261231000000__plugin_credentials_to_secrets.up.sql");
+
+    fn copied(conn: &Connection) -> Vec<(String, String)> {
+        let mut stmt = conn
+            .prepare(
+                "SELECT s.name, v.value FROM secrets s JOIN settings v ON v.key = 'secrets.' || s.name \
+                 WHERE s.backend = 'inline' ORDER BY s.name",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    }
+
+    #[test]
+    fn plugin_credentials_are_copied_into_secrets_and_the_down_removes_only_the_copies() {
+        let (_dir, conn) = test_db();
+        conn.execute_batch(COPY_DOWN).unwrap();
+        conn.execute_batch(
+            "INSERT INTO plugin_credentials (plugin_id, key, value) VALUES
+               ('ha', 'TOKEN', 't1'), ('ha', 'URL', 'u1'), ('mcp', 'TOKEN', 't2');
+             INSERT INTO secrets (name, backend, description, id) VALUES ('mcp.TOKEN', 'inline', 'mine', uuidv7());
+             INSERT INTO settings (key, value) VALUES ('secrets.mcp.TOKEN', 'kept');",
+        )
+        .unwrap();
+        conn.execute_batch(COPY_UP).unwrap();
+        assert_eq!(
+            copied(&conn),
+            [
+                ("ha.TOKEN".to_owned(), "t1".to_owned()),
+                ("ha.URL".to_owned(), "u1".to_owned()),
+                ("mcp.TOKEN".to_owned(), "kept".to_owned()),
+            ]
+        );
+        conn.execute_batch(COPY_UP).unwrap();
+        assert_eq!(copied(&conn).len(), 3);
+        conn.execute_batch(COPY_DOWN).unwrap();
+        assert_eq!(copied(&conn), [("mcp.TOKEN".to_owned(), "kept".to_owned())]);
+        let kept: i64 = conn
+            .query_row("SELECT COUNT(*) FROM plugin_credentials", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(kept, 3);
+    }
+
+    #[test]
+    fn schema_lock_matches_the_declared_tables() {
+        db::schema::check_drift(include_str!("../../../schema.lock")).unwrap();
+    }
 
     fn join_with_tier(secure: bool) {
         pin_member_tier(Some(if secure {
@@ -744,25 +756,27 @@ mod tests {
 
     #[test]
     fn insecure_member_holds_and_resolves_its_own_plugins_secrets() {
-        let conn = test_conn().unwrap();
+        let (_dir, conn) = test_db();
         join_with_tier(false);
         install_plugin(&conn, "opnsense");
-        upsert(&conn, "opnsense.opnsense.api_key", "inline", "", None).unwrap();
-        write_inline_value(&conn, "opnsense.opnsense.api_key", "k").unwrap();
-        let reply = exec_secret_op(
-            &conn,
-            &Principal::Plugin("opnsense".into()),
-            &plugin_abi::SecretOp::Get {
-                name: "opnsense.opnsense.api_key".into(),
-            },
-        )
+        tx(|t| upsert(t, "opnsense.opnsense.api_key", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "opnsense.opnsense.api_key", "k")).unwrap();
+        let reply = tx(|t| {
+            exec_secret_op(
+                t,
+                &Principal::Plugin("opnsense".into()),
+                &plugin_abi::SecretOp::Get {
+                    name: "opnsense.opnsense.api_key".into(),
+                },
+            )
+        })
         .unwrap();
         assert_eq!(reply.value.as_deref(), Some("k"));
     }
 
     #[test]
     fn insecure_member_refuses_secrets_that_are_not_its_own() {
-        let conn = test_conn().unwrap();
+        let (_dir, conn) = test_db();
         join_with_tier(false);
         install_plugin(&conn, "opnsense");
         for name in [
@@ -772,7 +786,7 @@ mod tests {
             "opnsense.",
             "Opnsense.main.key",
         ] {
-            let err = upsert(&conn, name, "inline", "", None).unwrap_err();
+            let err = tx(|t| upsert(t, name, "inline", "", None)).unwrap_err();
             assert_eq!(
                 err.downcast_ref::<contract::OrcaError>().map(|e| e.kind),
                 Some(contract::ErrorKind::Forbidden),
@@ -780,11 +794,11 @@ mod tests {
             );
             let err = err.to_string();
             assert!(err.contains("not owned by this member"), "{name}: {err}");
-            assert!(write_inline_value(&conn, name, "v").is_err(), "{name}");
+            assert!(tx(|t| write_inline_value(t, name, "v")).is_err(), "{name}");
         }
-        assert!(get(&conn, "proxmox.delta.api_token").unwrap().is_none());
+        assert!(tx(|t| get(t, "proxmox.delta.api_token")).unwrap().is_none());
         assert!(
-            read_inline_value(&conn, "proxmox.delta.api_token")
+            tx(|t| read_inline_value(t, "proxmox.delta.api_token"))
                 .unwrap()
                 .is_none()
         );
@@ -792,50 +806,54 @@ mod tests {
 
     #[test]
     fn insecure_member_owns_secrets_of_a_catalog_installed_plugin() {
-        let conn = test_conn().unwrap();
+        let (_dir, _conn) = test_db();
         join_with_tier(false);
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("lidarr"), b"bin").unwrap();
         assert!(
-            !owned_by_this_member(&conn, "lidarr.lidarr.api_key", Some(dir.path())).unwrap(),
+            !tx(|t| owned_by_this_member(t, "lidarr.lidarr.api_key", Some(dir.path()))).unwrap(),
             "an unsigned install owns nothing"
         );
         std::fs::write(dir.path().join("lidarr.minisig"), b"sig").unwrap();
-        assert!(owned_by_this_member(&conn, "lidarr.lidarr.api_key", Some(dir.path())).unwrap());
+        assert!(
+            tx(|t| owned_by_this_member(t, "lidarr.lidarr.api_key", Some(dir.path()))).unwrap()
+        );
         std::fs::write(dir.path().join("sonarr.minisig"), b"sig").unwrap();
-        assert!(!owned_by_this_member(&conn, "sonarr.sonarr.api_key", Some(dir.path())).unwrap());
-        assert!(!owned_by_this_member(&conn, "lidarr.lidarr.api_key", None).unwrap());
+        assert!(
+            !tx(|t| owned_by_this_member(t, "sonarr.sonarr.api_key", Some(dir.path()))).unwrap()
+        );
+        assert!(!tx(|t| owned_by_this_member(t, "lidarr.lidarr.api_key", None)).unwrap());
     }
 
     #[test]
     fn insecure_member_refuses_disabled_and_reserved_plugin_namespaces() {
-        let conn = test_conn().unwrap();
+        let (_dir, conn) = test_db();
         join_with_tier(false);
         install_plugin(&conn, "opnsense");
         conn.execute("UPDATE plugins SET enabled = 0 WHERE id = 'opnsense'", [])
             .unwrap();
-        assert!(upsert(&conn, "opnsense.main.api_key", "inline", "", None).is_err());
+        assert!(tx(|t| upsert(t, "opnsense.main.api_key", "inline", "", None)).is_err());
         install_plugin(&conn, "orca");
-        assert!(upsert(&conn, "orca.github_token", "inline", "", None).is_err());
+        assert!(tx(|t| upsert(t, "orca.github_token", "inline", "", None)).is_err());
     }
 
     #[test]
     fn a_member_that_left_the_mesh_is_not_gated() {
-        let conn = test_conn().unwrap();
+        let (_dir, _conn) = test_db();
         join_with_tier(false);
         pin_member_tier(Some(MemberTier::Unjoined));
-        upsert(&conn, "orca.github_token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "orca.github_token", "t").unwrap();
+        tx(|t| upsert(t, "orca.github_token", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "orca.github_token", "t")).unwrap();
     }
 
     #[test]
     fn secure_member_holds_other_members_secrets() {
-        let conn = test_conn().unwrap();
+        let (_dir, _conn) = test_db();
         join_with_tier(true);
-        upsert(&conn, "proxmox.delta.api_token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "proxmox.delta.api_token", "t").unwrap();
+        tx(|t| upsert(t, "proxmox.delta.api_token", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "proxmox.delta.api_token", "t")).unwrap();
         assert_eq!(
-            read_inline_value(&conn, "proxmox.delta.api_token")
+            tx(|t| read_inline_value(t, "proxmox.delta.api_token"))
                 .unwrap()
                 .as_deref(),
             Some("t")
@@ -844,132 +862,123 @@ mod tests {
 
     #[test]
     fn restore_applies_previous_once_then_fails() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "app.pw", "inline", "", None).unwrap();
-        write_inline_value(&conn, "app.pw", "one").unwrap();
-        put_inline_value(&conn, "app.pw", "two").unwrap();
+        let _db = test_db();
+        tx(|t| upsert(t, "app.pw", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "app.pw", "one")).unwrap();
+        tx(|t| put_inline_value(t, "app.pw", "two")).unwrap();
         assert_eq!(
-            read_inline_value(&conn, "app.pw").unwrap().as_deref(),
+            tx(|t| read_inline_value(t, "app.pw")).unwrap().as_deref(),
             Some("two")
         );
-        restore_inline_value(&conn, "app.pw").unwrap();
+        tx(|t| restore_inline_value(t, "app.pw")).unwrap();
         assert_eq!(
-            read_inline_value(&conn, "app.pw").unwrap().as_deref(),
+            tx(|t| read_inline_value(t, "app.pw")).unwrap().as_deref(),
             Some("one")
         );
-        let err = restore_inline_value(&conn, "app.pw").unwrap_err();
+        let err = tx(|t| restore_inline_value(t, "app.pw")).unwrap_err();
         assert!(err.to_string().contains("no previous value"), "{err}");
         assert_eq!(
-            read_inline_value(&conn, "app.pw").unwrap().as_deref(),
+            tx(|t| read_inline_value(t, "app.pw")).unwrap().as_deref(),
             Some("one")
         );
-        put_inline_value(&conn, "app.pw", "three").unwrap();
-        assert!(delete(&conn, "app.pw").unwrap());
-        assert!(
-            settings::secret_previous_get(&conn, "app.pw")
-                .unwrap()
-                .is_none()
-        );
+        tx(|t| put_inline_value(t, "app.pw", "three")).unwrap();
+        assert!(tx(|t| delete(t, "app.pw")).unwrap());
+        assert!(settings::get("secrets.app.pw#previous").unwrap().is_none());
     }
 
     #[test]
     fn upsert_clears_the_previous_value() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "app.pw", "inline", "", None).unwrap();
-        write_inline_value(&conn, "app.pw", "one").unwrap();
-        put_inline_value(&conn, "app.pw", "two").unwrap();
-        upsert(&conn, "app.pw", "inline", "", None).unwrap();
-        assert!(
-            settings::secret_previous_get(&conn, "app.pw")
-                .unwrap()
-                .is_none()
-        );
-        assert!(restore_inline_value(&conn, "app.pw").is_err());
+        let _db = test_db();
+        tx(|t| upsert(t, "app.pw", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "app.pw", "one")).unwrap();
+        tx(|t| put_inline_value(t, "app.pw", "two")).unwrap();
+        tx(|t| upsert(t, "app.pw", "inline", "", None)).unwrap();
+        assert!(settings::get("secrets.app.pw#previous").unwrap().is_none());
+        assert!(tx(|t| restore_inline_value(t, "app.pw")).is_err());
     }
 
     #[test]
     fn writes_are_refused_on_a_non_secure_mesh_member() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "app.pw", "inline", "", None).unwrap();
-        write_inline_value(&conn, "app.pw", "one").unwrap();
-        put_inline_value(&conn, "app.pw", "two").unwrap();
+        let (_dir, _conn) = test_db();
+        tx(|t| upsert(t, "app.pw", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "app.pw", "one")).unwrap();
+        tx(|t| put_inline_value(t, "app.pw", "two")).unwrap();
         join_with_tier(false);
-        assert!(ensure_write_allowed(&conn, "app.pw").is_err());
-        assert!(put_inline_value(&conn, "app.pw", "x").is_err());
-        assert!(restore_inline_value(&conn, "app.pw").is_err());
-        assert!(upsert(&conn, "app.pw", "inline", "", None).is_err());
-        assert!(delete(&conn, "app.pw").is_err());
-        assert!(get(&conn, "app.pw").unwrap().is_some());
+        assert!(tx(|t| ensure_write_allowed(t, "app.pw")).is_err());
+        assert!(tx(|t| put_inline_value(t, "app.pw", "x")).is_err());
+        assert!(tx(|t| restore_inline_value(t, "app.pw")).is_err());
+        assert!(tx(|t| upsert(t, "app.pw", "inline", "", None)).is_err());
+        assert!(tx(|t| delete(t, "app.pw")).is_err());
+        assert!(tx(|t| get(t, "app.pw")).unwrap().is_some());
         assert_eq!(
-            read_inline_value(&conn, "app.pw").unwrap().as_deref(),
+            tx(|t| read_inline_value(t, "app.pw")).unwrap().as_deref(),
             Some("two")
         );
     }
 
     #[test]
     fn external_restore_is_armed_once_by_put_and_cleared_by_upsert_and_delete() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "ext", "fake-959", "fake://a", None).unwrap();
-        let rec = get(&conn, "ext").unwrap().unwrap();
-        assert!(ensure_external_restore_armed(&conn, &rec, "e1").is_err());
-        arm_external_restore(&conn, &rec, "e1").unwrap();
-        ensure_external_restore_armed(&conn, &rec, "e1").unwrap();
-        assert!(ensure_external_restore_armed(&conn, &rec, "e2").is_err());
-        disarm_external_restore(&conn, "ext").unwrap();
-        assert!(ensure_external_restore_armed(&conn, &rec, "e1").is_err());
+        let _db = test_db();
+        tx(|t| upsert(t, "ext", "fake-959", "fake://a", None)).unwrap();
+        let rec = tx(|t| get(t, "ext")).unwrap().unwrap();
+        assert!(tx(|t| ensure_external_restore_armed(t, &rec, "e1")).is_err());
+        tx(|t| arm_external_restore(t, &rec, "e1")).unwrap();
+        tx(|t| ensure_external_restore_armed(t, &rec, "e1")).unwrap();
+        assert!(tx(|t| ensure_external_restore_armed(t, &rec, "e2")).is_err());
+        tx(|t| disarm_external_restore(t, "ext")).unwrap();
+        assert!(tx(|t| ensure_external_restore_armed(t, &rec, "e1")).is_err());
 
-        arm_external_restore(&conn, &rec, "e1").unwrap();
-        upsert(&conn, "ext", "fake-959", "fake://b", None).unwrap();
-        assert!(ensure_external_restore_armed(&conn, &rec, "e1").is_err());
-        let moved = get(&conn, "ext").unwrap().unwrap();
-        arm_external_restore(&conn, &rec, "e1").unwrap();
-        assert!(ensure_external_restore_armed(&conn, &moved, "e1").is_err());
+        tx(|t| arm_external_restore(t, &rec, "e1")).unwrap();
+        tx(|t| upsert(t, "ext", "fake-959", "fake://b", None)).unwrap();
+        assert!(tx(|t| ensure_external_restore_armed(t, &rec, "e1")).is_err());
+        let moved = tx(|t| get(t, "ext")).unwrap().unwrap();
+        tx(|t| arm_external_restore(t, &rec, "e1")).unwrap();
+        assert!(tx(|t| ensure_external_restore_armed(t, &moved, "e1")).is_err());
 
-        arm_external_restore(&conn, &moved, "e1").unwrap();
-        assert!(delete(&conn, "ext").unwrap());
-        assert!(
-            settings::secret_restore_marker_get(&conn, "ext")
-                .unwrap()
-                .is_none()
-        );
+        tx(|t| arm_external_restore(t, &moved, "e1")).unwrap();
+        assert!(tx(|t| delete(t, "ext")).unwrap());
+        assert!(settings::get("secrets.ext#restore").unwrap().is_none());
     }
 
     #[test]
     fn upsert_rejects_names_outside_the_allowed_charset() {
-        let conn = test_conn().unwrap();
+        let _db = test_db();
         for bad in ["x#restore", "x#previous", "", "a b", "a/b", "a:b"] {
-            assert!(upsert(&conn, bad, "inline", "", None).is_err(), "{bad:?}");
+            assert!(
+                tx(|t| upsert(t, bad, "inline", "", None)).is_err(),
+                "{bad:?}"
+            );
         }
         for good in ["proxmox.delta.api_url", "A-z_0.9"] {
-            upsert(&conn, good, "inline", "", None).unwrap();
+            tx(|t| upsert(t, good, "inline", "", None)).unwrap();
         }
     }
 
     #[test]
     fn restore_without_a_previous_value_errors() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "fresh", "inline", "", None).unwrap();
-        put_inline_value(&conn, "fresh", "first").unwrap();
-        let err = restore_inline_value(&conn, "fresh").unwrap_err();
+        let _db = test_db();
+        tx(|t| upsert(t, "fresh", "inline", "", None)).unwrap();
+        tx(|t| put_inline_value(t, "fresh", "first")).unwrap();
+        let err = tx(|t| restore_inline_value(t, "fresh")).unwrap_err();
         assert!(err.to_string().contains("no previous value"), "{err}");
     }
 
     #[test]
     fn checked_grant_allows_holder_read_until_revoked() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "gitea.api.token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "gitea.api.token", "tok").unwrap();
+        let _db = test_db();
+        tx(|t| upsert(t, "gitea.api.token", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "gitea.api.token", "tok")).unwrap();
         let holder = Principal::Plugin("mylar".into());
         let op = plugin_abi::SecretOp::Get {
             name: "gitea.api.token".into(),
         };
-        assert!(exec_secret_op(&conn, &holder, &op).is_err());
-        assert!(grant_checked(&conn, "mylar", "gitea.api.token", "alice").unwrap());
-        let reply = exec_secret_op(&conn, &holder, &op).unwrap();
+        assert!(tx(|t| exec_secret_op(t, &holder, &op)).is_err());
+        assert!(tx(|t| grant_checked(t, "mylar", "gitea.api.token", "alice")).unwrap());
+        let reply = tx(|t| exec_secret_op(t, &holder, &op)).unwrap();
         assert_eq!(reply.value.as_deref(), Some("tok"));
-        assert_eq!(list_grants(&conn).unwrap()[0].granted_by, "alice");
-        assert!(revoke(&conn, "mylar", "gitea.api.token").unwrap());
-        assert!(exec_secret_op(&conn, &holder, &op).is_err());
+        assert_eq!(tx(list_grants).unwrap()[0].granted_by, "alice");
+        assert!(tx(|t| revoke(t, "mylar", "gitea.api.token")).unwrap());
+        assert!(tx(|t| exec_secret_op(t, &holder, &op)).is_err());
     }
 
     struct FakeBackend;
@@ -991,43 +1000,47 @@ mod tests {
     #[test]
     fn get_resolves_external_backend_for_granted_holder() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
-        let conn = test_conn().unwrap();
-        upsert(
-            &conn,
-            "pve.token",
-            "fake-959",
-            "fake://vault/item/credential",
-            None,
-        )
+        let _db = test_db();
+        tx(|t| {
+            upsert(
+                t,
+                "pve.token",
+                "fake-959",
+                "fake://vault/item/credential",
+                None,
+            )
+        })
         .unwrap();
         let op = plugin_abi::SecretOp::Get {
             name: "pve.token".into(),
         };
         let holder = Principal::Plugin("proxmox".into());
-        assert!(exec_secret_op(&conn, &holder, &op).is_err());
-        assert!(grant_checked(&conn, "proxmox", "pve.token", "a").unwrap());
-        let reply = exec_secret_op(&conn, &holder, &op).unwrap();
+        assert!(tx(|t| exec_secret_op(t, &holder, &op)).is_err());
+        assert!(tx(|t| grant_checked(t, "proxmox", "pve.token", "a")).unwrap());
+        let reply = tx(|t| exec_secret_op(t, &holder, &op)).unwrap();
         assert_eq!(reply.value.as_deref(), Some("resolved"));
         assert!(reply.found);
-        assert_eq!(read_inline_value(&conn, "pve.token").unwrap(), None);
+        assert_eq!(tx(|t| read_inline_value(t, "pve.token")).unwrap(), None);
     }
 
     #[test]
     fn moving_a_secret_off_inline_purges_its_stored_value() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "app.tok", BACKEND_INLINE, "", None).unwrap();
-        put_inline_value(&conn, "app.tok", "one").unwrap();
-        put_inline_value(&conn, "app.tok", "two").unwrap();
-        upsert(
-            &conn,
-            "app.tok",
-            "fake-959",
-            "fake://vault/item/credential",
-            None,
-        )
+        let _db = test_db();
+        tx(|t| upsert(t, "app.tok", BACKEND_INLINE, "", None)).unwrap();
+        tx(|t| put_inline_value(t, "app.tok", "one")).unwrap();
+        tx(|t| put_inline_value(t, "app.tok", "two")).unwrap();
+        tx(|t| {
+            upsert(
+                t,
+                "app.tok",
+                "fake-959",
+                "fake://vault/item/credential",
+                None,
+            )
+        })
         .unwrap();
-        assert_eq!(read_inline_value(&conn, "app.tok").unwrap(), None);
-        assert!(restore_inline_value(&conn, "app.tok").is_err());
+        assert_eq!(tx(|t| read_inline_value(t, "app.tok")).unwrap(), None);
+        assert!(tx(|t| restore_inline_value(t, "app.tok")).is_err());
     }
 
     #[tokio::test]
@@ -1061,12 +1074,12 @@ mod tests {
     #[test]
     fn get_errors_for_unregistered_or_failing_backend() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
-        let conn = test_conn().unwrap();
-        upsert(&conn, "a.tok", "absent-959", "x://y", None).unwrap();
-        upsert(&conn, "b.tok", "fake-959", "fake://other", None).unwrap();
+        let _db = test_db();
+        tx(|t| upsert(t, "a.tok", "absent-959", "x://y", None)).unwrap();
+        tx(|t| upsert(t, "b.tok", "fake-959", "fake://other", None)).unwrap();
         for name in ["a.tok", "b.tok"] {
             let op = plugin_abi::SecretOp::Get { name: name.into() };
-            let err = exec_secret_op(&conn, &Principal::Core, &op).unwrap_err();
+            let err = tx(|t| exec_secret_op(t, &Principal::Core, &op)).unwrap_err();
             assert!(format!("{err:#}").contains(name));
         }
     }
@@ -1074,43 +1087,26 @@ mod tests {
     #[tokio::test]
     async fn get_resolves_from_inside_a_runtime() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
-        let conn = test_conn().unwrap();
-        upsert(
-            &conn,
-            "c.tok",
-            "fake-959",
-            "fake://vault/item/credential",
-            None,
-        )
-        .unwrap();
+        let _db = test_db();
+        tx(|t| upsert(t, "c.tok", "fake-959", "fake://vault/item/credential", None)).unwrap();
         let op = plugin_abi::SecretOp::Get {
             name: "c.tok".into(),
         };
-        let reply = exec_secret_op(&conn, &Principal::Core, &op).unwrap();
+        let reply = tx(|t| exec_secret_op(t, &Principal::Core, &op)).unwrap();
         assert_eq!(reply.value.as_deref(), Some("resolved"));
     }
 
     #[tokio::test(flavor = "multi_thread")]
     async fn get_resolves_from_inside_a_multi_thread_runtime() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(FakeBackend)).ok();
-        let conn = test_conn().unwrap();
-        upsert(
-            &conn,
-            "d.tok",
-            "fake-959",
-            "fake://vault/item/credential",
-            None,
-        )
-        .unwrap();
+        let _db = test_db();
+        tx(|t| upsert(t, "d.tok", "fake-959", "fake://vault/item/credential", None)).unwrap();
         let op = plugin_abi::SecretOp::Get {
             name: "d.tok".into(),
         };
-        let reply = exec_secret_op(&conn, &Principal::Core, &op).unwrap();
+        let reply = tx(|t| exec_secret_op(t, &Principal::Core, &op)).unwrap();
         assert_eq!(reply.value.as_deref(), Some("resolved"));
     }
-
-    static ONE_CONN: std::sync::LazyLock<std::sync::Mutex<Connection>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(test_conn().unwrap()));
 
     struct CallsBackIntoDb;
 
@@ -1121,149 +1117,141 @@ mod tests {
         }
 
         async fn resolve(&self, _ref_path: &str) -> Result<String> {
-            let conn = ONE_CONN.lock().unwrap();
-            Ok(list(&conn)?.len().to_string())
+            Ok(tx(list)?.len().to_string())
         }
     }
 
     #[test]
-    fn external_resolve_runs_after_the_connection_is_released() {
+    fn external_resolve_runs_after_the_transaction_is_released() {
         contract::secrets_backend::register_provider(std::sync::Arc::new(CallsBackIntoDb)).unwrap();
-        upsert(
-            &ONE_CONN.lock().unwrap(),
-            "cb.tok",
-            "callback-db",
-            "x://y",
-            None,
-        )
-        .unwrap();
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (dir, _conn) = test_db();
+        tx(|t| upsert(t, "cb.tok", "callback-db", "x://y", None)).unwrap();
+        let path = dir.path().join("orca.db");
+        let (sent, received) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
+            db::set_thread_db_path(Some(&path.to_string_lossy()));
             let op = plugin_abi::SecretOp::Get {
                 name: "cb.tok".into(),
             };
-            let reply = exec_secret_op_via(&Principal::Core, &op, |f| f(&ONE_CONN.lock().unwrap()));
-            tx.send(reply.map(|r| r.value)).unwrap();
+            sent.send(exec_secret_op_pooled(&Principal::Core, &op).map(|r| r.value))
+                .unwrap();
         });
-        let value = rx
+        let value = received
             .recv_timeout(std::time::Duration::from_secs(10))
-            .expect("resolve deadlocked holding the connection")
+            .expect("resolve deadlocked holding the transaction")
             .unwrap();
         assert_eq!(value.as_deref(), Some("1"));
     }
 
     #[test]
     fn deleting_a_secret_drops_its_grants() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "anthropic_api_key", "inline", "", None).unwrap();
-        assert!(grant_checked(&conn, "mylar", "anthropic_api_key", "a").unwrap());
-        assert!(delete(&conn, "anthropic_api_key").unwrap());
-        upsert(&conn, "anthropic_api_key", "inline", "", None).unwrap();
-        assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
+        let _db = test_db();
+        tx(|t| upsert(t, "anthropic_api_key", "inline", "", None)).unwrap();
+        assert!(tx(|t| grant_checked(t, "mylar", "anthropic_api_key", "a")).unwrap());
+        assert!(tx(|t| delete(t, "anthropic_api_key")).unwrap());
+        tx(|t| upsert(t, "anthropic_api_key", "inline", "", None)).unwrap();
+        assert_eq!(tx(list_grants).unwrap(), Vec::<SecretGrant>::new());
     }
 
     #[test]
     fn checked_grant_refuses_missing_redundant_and_invalid() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "gitea.api.token", "inline", "", None).unwrap();
-        assert!(grant_checked(&conn, "mylar", "nope.token", "a").is_err());
-        assert!(grant_checked(&conn, "gitea", "gitea.api.token", "a").is_err());
-        assert!(grant_checked(&conn, "Bad Id", "gitea.api.token", "a").is_err());
-        assert!(upsert(&conn, "gitea.*", "inline", "", None).is_err());
-        assert!(grant_checked(&conn, "mylar", "gitea.*", "a").is_err());
-        assert!(grant_checked(&conn, "mylar", "gitea.%", "a").is_err());
-        assert!(grant_checked(&conn, "mylar", "", "a").is_err());
-        assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
+        let _db = test_db();
+        tx(|t| upsert(t, "gitea.api.token", "inline", "", None)).unwrap();
+        assert!(tx(|t| grant_checked(t, "mylar", "nope.token", "a")).is_err());
+        assert!(tx(|t| grant_checked(t, "gitea", "gitea.api.token", "a")).is_err());
+        assert!(tx(|t| grant_checked(t, "Bad Id", "gitea.api.token", "a")).is_err());
+        assert!(tx(|t| upsert(t, "gitea.*", "inline", "", None)).is_err());
+        assert!(tx(|t| grant_checked(t, "mylar", "gitea.*", "a")).is_err());
+        assert!(tx(|t| grant_checked(t, "mylar", "gitea.%", "a")).is_err());
+        assert!(tx(|t| grant_checked(t, "mylar", "", "a")).is_err());
+        assert_eq!(tx(list_grants).unwrap(), Vec::<SecretGrant>::new());
     }
 
     #[test]
     fn upsert_and_get_round_trip() {
-        let conn = test_conn().unwrap();
-        assert!(get(&conn, "github_token").unwrap().is_none());
+        let _db = test_db();
+        assert!(tx(|t| get(t, "github_token")).unwrap().is_none());
 
-        let created = upsert(
-            &conn,
-            "github_token",
-            "inline",
-            "",
-            Some("PAT for releases"),
-        )
-        .unwrap();
+        let created =
+            tx(|t| upsert(t, "github_token", "inline", "", Some("PAT for releases"))).unwrap();
         assert!(created, "first insert should report created");
 
-        let r = get(&conn, "github_token").unwrap().unwrap();
+        let r = tx(|t| get(t, "github_token")).unwrap().unwrap();
         assert_eq!(r.name, "github_token");
         assert_eq!(r.backend, "inline");
         assert_eq!(r.description.as_deref(), Some("PAT for releases"));
 
-        let id = id_of(&conn, "github_token").unwrap().unwrap();
+        let id = tx(|t| id_of(t, "github_token")).unwrap().unwrap();
         assert_eq!(
-            name_of(&conn, id.as_str()).unwrap().as_deref(),
+            tx(|t| name_of(t, id.as_str())).unwrap().as_deref(),
             Some("github_token")
         );
-        let created = upsert(&conn, "github_token", "inline", "", Some("rotated")).unwrap();
+        let created = tx(|t| upsert(t, "github_token", "inline", "", Some("rotated"))).unwrap();
         assert!(!created);
-        assert_eq!(id_of(&conn, "github_token").unwrap(), Some(id));
-        let r = get(&conn, "github_token").unwrap().unwrap();
+        assert_eq!(tx(|t| id_of(t, "github_token")).unwrap(), Some(id));
+        let r = tx(|t| get(t, "github_token")).unwrap().unwrap();
         assert_eq!(r.description.as_deref(), Some("rotated"));
     }
 
     #[test]
     fn a_row_without_an_id_gets_one_and_still_resolves_by_name() {
-        let conn = test_conn().unwrap();
+        let (_dir, conn) = test_db();
         conn.execute(
             "INSERT INTO secrets (name, backend) VALUES ('legacy.token', 'inline')",
             [],
         )
         .unwrap();
-        assert!(id_of(&conn, "legacy.token").unwrap().is_none());
-        assert_eq!(assign_missing_ids(&conn).unwrap(), 1);
-        let id = id_of(&conn, "legacy.token").unwrap().unwrap();
-        assert_eq!(assign_missing_ids(&conn).unwrap(), 0);
-        assert_eq!(id_of(&conn, "legacy.token").unwrap(), Some(id));
+        assert!(tx(|t| id_of(t, "legacy.token")).unwrap().is_none());
+        assert_eq!(tx(assign_missing_ids).unwrap(), 1);
+        let id = tx(|t| id_of(t, "legacy.token")).unwrap().unwrap();
+        assert_eq!(tx(assign_missing_ids).unwrap(), 0);
+        assert_eq!(tx(|t| id_of(t, "legacy.token")).unwrap(), Some(id));
         assert_eq!(
-            get(&conn, "legacy.token").unwrap().unwrap().backend,
+            tx(|t| get(t, "legacy.token")).unwrap().unwrap().backend,
             "inline"
         );
-        assert_eq!(ids(&conn).unwrap().len(), 1);
+        assert_eq!(tx(ids).unwrap().len(), 1);
     }
 
     #[test]
     fn list_returns_sorted() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "zeta", "inline", "", None).unwrap();
-        upsert(&conn, "alpha", "inline", "", None).unwrap();
-        upsert(&conn, "mike", "inline", "", None).unwrap();
-        let names: Vec<_> = list(&conn).unwrap().into_iter().map(|r| r.name).collect();
+        let _db = test_db();
+        tx(|t| upsert(t, "zeta", "inline", "", None)).unwrap();
+        tx(|t| upsert(t, "alpha", "inline", "", None)).unwrap();
+        tx(|t| upsert(t, "mike", "inline", "", None)).unwrap();
+        let names: Vec<_> = tx(list).unwrap().into_iter().map(|r| r.name).collect();
         assert_eq!(names, vec!["alpha", "mike", "zeta"]);
     }
 
     #[test]
     fn delete_removes_inline_value_too() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "k", "inline", "", None).unwrap();
-        write_inline_value(&conn, "k", "v").unwrap();
-        assert_eq!(read_inline_value(&conn, "k").unwrap().as_deref(), Some("v"));
+        let _db = test_db();
+        tx(|t| upsert(t, "k", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "k", "v")).unwrap();
+        assert_eq!(
+            tx(|t| read_inline_value(t, "k")).unwrap().as_deref(),
+            Some("v")
+        );
 
-        let removed = delete(&conn, "k").unwrap();
+        let removed = tx(|t| delete(t, "k")).unwrap();
         assert!(removed);
-        assert!(get(&conn, "k").unwrap().is_none());
-        assert!(read_inline_value(&conn, "k").unwrap().is_none());
+        assert!(tx(|t| get(t, "k")).unwrap().is_none());
+        assert!(tx(|t| read_inline_value(t, "k")).unwrap().is_none());
     }
 
     #[test]
     fn list_provider_instances_groups_by_instance() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "proxmox.delta.api_url", "inline", "", None).unwrap();
-        write_inline_value(&conn, "proxmox.delta.api_url", "https://delta:8006").unwrap();
-        upsert(&conn, "proxmox.delta.api_token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "proxmox.delta.api_token", "tok-a").unwrap();
-        upsert(&conn, "proxmox.lab.api_url", "inline", "", None).unwrap();
-        write_inline_value(&conn, "proxmox.lab.api_url", "https://lab:8006").unwrap();
-        upsert(&conn, "unrelated", "inline", "", None).unwrap();
-        write_inline_value(&conn, "unrelated", "x").unwrap();
+        let _db = test_db();
+        tx(|t| upsert(t, "proxmox.delta.api_url", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "proxmox.delta.api_url", "https://delta:8006")).unwrap();
+        tx(|t| upsert(t, "proxmox.delta.api_token", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "proxmox.delta.api_token", "tok-a")).unwrap();
+        tx(|t| upsert(t, "proxmox.lab.api_url", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "proxmox.lab.api_url", "https://lab:8006")).unwrap();
+        tx(|t| upsert(t, "unrelated", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "unrelated", "x")).unwrap();
 
-        let instances = list_provider_instances(&conn, "proxmox").unwrap();
+        let instances = tx(|t| list_provider_instances(t, "proxmox")).unwrap();
         assert_eq!(instances.len(), 2);
         let delta = &instances.iter().find(|(i, _)| i == "delta").unwrap().1;
         assert_eq!(
@@ -1281,32 +1269,35 @@ mod tests {
 
     #[test]
     fn list_provider_instances_skips_flat_legacy_keys() {
-        let conn = test_conn().unwrap();
-        upsert(&conn, "github_token", "inline", "", None).unwrap();
-        write_inline_value(&conn, "github_token", "tok").unwrap();
+        let _db = test_db();
+        tx(|t| upsert(t, "github_token", "inline", "", None)).unwrap();
+        tx(|t| write_inline_value(t, "github_token", "tok")).unwrap();
         assert_eq!(
-            list_provider_instances(&conn, "github").unwrap(),
+            tx(|t| list_provider_instances(t, "github")).unwrap(),
             Vec::<ProviderInstance>::new()
         );
         assert_eq!(
-            list_provider_instances(&conn, "github_token").unwrap(),
+            tx(|t| list_provider_instances(t, "github_token")).unwrap(),
             Vec::<ProviderInstance>::new()
         );
     }
 
     #[test]
     fn delete_missing_returns_false() {
-        let conn = test_conn().unwrap();
-        assert!(!delete(&conn, "nope").unwrap());
+        let _db = test_db();
+        assert!(!tx(|t| delete(t, "nope")).unwrap());
     }
 
     fn plugin(name: &str) -> Principal {
         Principal::Plugin(name.to_owned())
     }
 
-    fn seed(conn: &Connection, name: &str, value: &str) {
-        upsert(conn, name, "inline", "", None).unwrap();
-        write_inline_value(conn, name, value).unwrap();
+    fn seed(name: &str, value: &str) {
+        tx(|t| {
+            upsert(t, name, "inline", "", None)?;
+            write_inline_value(t, name, value)
+        })
+        .unwrap();
     }
 
     fn get_op(name: &str) -> plugin_abi::SecretOp {
@@ -1323,66 +1314,66 @@ mod tests {
 
     #[test]
     fn plugin_reads_own_namespace() {
-        let conn = test_conn().unwrap();
-        seed(&conn, "s3.main.key", "v");
-        let r = exec_secret_op(&conn, &plugin("s3"), &get_op("s3.main.key")).unwrap();
+        let _db = test_db();
+        seed("s3.main.key", "v");
+        let r = tx(|t| exec_secret_op(t, &plugin("s3"), &get_op("s3.main.key"))).unwrap();
         assert_eq!(r.value.as_deref(), Some("v"));
     }
 
     #[test]
     fn plugin_reads_granted_ref() {
-        let conn = test_conn().unwrap();
-        seed(&conn, "gitea.token", "t");
-        assert!(grant(&conn, "zot", "gitea.token", "operator").unwrap());
-        let r = exec_secret_op(&conn, &plugin("zot"), &get_op("gitea.token")).unwrap();
+        let _db = test_db();
+        seed("gitea.token", "t");
+        assert!(tx(|t| grant(t, "zot", "gitea.token", "operator")).unwrap());
+        let r = tx(|t| exec_secret_op(t, &plugin("zot"), &get_op("gitea.token"))).unwrap();
         assert_eq!(r.value.as_deref(), Some("t"));
         let del = plugin_abi::SecretOp::Delete {
             name: "gitea.token".to_owned(),
         };
-        assert!(denied(exec_secret_op(&conn, &plugin("zot"), &del)));
+        assert!(denied(tx(|t| exec_secret_op(t, &plugin("zot"), &del))));
     }
 
     #[test]
     fn plugin_denied_other_plugins_secret() {
-        let conn = test_conn().unwrap();
-        seed(&conn, "gitea.token", "t");
-        assert!(denied(exec_secret_op(
-            &conn,
+        let _db = test_db();
+        seed("gitea.token", "t");
+        assert!(denied(tx(|t| exec_secret_op(
+            t,
             &plugin("zot"),
             &get_op("gitea.token")
-        )));
+        ))));
     }
 
     #[test]
     fn lookalike_prefix_denied() {
-        let conn = test_conn().unwrap();
-        seed(&conn, "s3x.main.key", "v");
-        assert!(denied(exec_secret_op(
-            &conn,
+        let _db = test_db();
+        seed("s3x.main.key", "v");
+        assert!(denied(tx(|t| exec_secret_op(
+            t,
             &plugin("s3"),
             &get_op("s3x.main.key")
-        )));
+        ))));
     }
 
     #[test]
     fn revoke_removes_access() {
-        let conn = test_conn().unwrap();
-        seed(&conn, "gitea.token", "t");
-        grant(&conn, "zot", "gitea.token", "operator").unwrap();
-        assert!(revoke(&conn, "zot", "gitea.token").unwrap());
-        assert_eq!(list_grants(&conn).unwrap(), Vec::<SecretGrant>::new());
-        assert!(denied(exec_secret_op(
-            &conn,
+        let _db = test_db();
+        seed("gitea.token", "t");
+        tx(|t| grant(t, "zot", "gitea.token", "operator")).unwrap();
+        assert!(tx(|t| revoke(t, "zot", "gitea.token")).unwrap());
+        assert_eq!(tx(list_grants).unwrap(), Vec::<SecretGrant>::new());
+        assert!(denied(tx(|t| exec_secret_op(
+            t,
             &plugin("zot"),
             &get_op("gitea.token")
-        )));
+        ))));
     }
 
     #[test]
     fn core_principal_unrestricted() {
-        let conn = test_conn().unwrap();
-        seed(&conn, "gitea.token", "t");
-        let r = exec_secret_op(&conn, &Principal::Core, &get_op("gitea.token")).unwrap();
+        let _db = test_db();
+        seed("gitea.token", "t");
+        let r = tx(|t| exec_secret_op(t, &Principal::Core, &get_op("gitea.token"))).unwrap();
         assert_eq!(r.value.as_deref(), Some("t"));
     }
 
@@ -1395,39 +1386,46 @@ mod tests {
 
     #[test]
     fn invalid_principal_denied() {
-        let conn = test_conn().unwrap();
-        seed(&conn, "gitea.home.token", "t");
-        seed(&conn, ".x", "t");
+        let _db = test_db();
+        seed("gitea.home.token", "t");
+        seed(".x", "t");
         for p in ["", "gitea.home", "Gitea", "gitea.", ".", "g\u{e9}"] {
-            assert!(denied(exec_secret_op(&conn, &plugin(p), &get_op(p))), "{p}");
+            assert!(
+                denied(tx(|t| exec_secret_op(t, &plugin(p), &get_op(p)))),
+                "{p}"
+            );
         }
-        assert!(denied(exec_secret_op(&conn, &plugin(""), &get_op(".x"))));
-        assert!(denied(exec_secret_op(
-            &conn,
+        assert!(denied(tx(|t| exec_secret_op(
+            t,
+            &plugin(""),
+            &get_op(".x")
+        ))));
+        assert!(denied(tx(|t| exec_secret_op(
+            t,
             &plugin("gitea.home"),
             &get_op("gitea.home.token")
-        )));
+        ))));
     }
 
     #[test]
     fn grant_does_not_permit_writes_or_exists_leak_beyond_grant() {
-        let conn = test_conn().unwrap();
-        seed(&conn, "gitea.token", "t");
-        grant(&conn, "zot", "gitea.token", "operator").unwrap();
+        let _db = test_db();
+        seed("gitea.token", "t");
+        tx(|t| grant(t, "zot", "gitea.token", "operator")).unwrap();
         let set = plugin_abi::SecretOp::Set {
             name: "gitea.token".to_owned(),
             value: "x".to_owned(),
             description: None,
         };
-        assert!(denied(exec_secret_op(&conn, &plugin("zot"), &set)));
+        assert!(denied(tx(|t| exec_secret_op(t, &plugin("zot"), &set))));
         let exists = plugin_abi::SecretOp::Exists {
             name: "gitea.other".to_owned(),
         };
-        assert!(denied(exec_secret_op(&conn, &plugin("zot"), &exists)));
-        assert!(denied(exec_secret_op(
-            &conn,
+        assert!(denied(tx(|t| exec_secret_op(t, &plugin("zot"), &exists))));
+        assert!(denied(tx(|t| exec_secret_op(
+            t,
             &plugin("zot"),
             &get_op("gitea.token.")
-        )));
+        ))));
     }
 }

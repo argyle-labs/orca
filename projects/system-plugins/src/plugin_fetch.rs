@@ -47,7 +47,7 @@ impl SignaturePolicy {
     #[must_use]
     pub fn current() -> Self {
         db::pool::Db::process()
-            .read(|conn| db::settings::get(conn, SIGNATURE_POLICY_KEY))
+            .read(|conn| ::settings::get_in(db::table::Tx::on(conn), SIGNATURE_POLICY_KEY))
             .ok()
             .flatten()
             .and_then(|v| Self::parse(v.trim()).ok())
@@ -1232,42 +1232,38 @@ mod tests {
         fn fetch_file_reuses_resolve_github_token_rather_than_duplicating_it() {
             let tmp = tempfile::TempDir::new().expect("tempdir");
             let dbp = tmp.path().join("orca.db");
-            let got =
-                db::with_thread_db_path(&dbp, || {
-                    let conn = db::open_default().expect("open temp canonical db");
-                    secrets::upsert(
-                        &conn,
-                        "orca.github_token",
-                        "inline",
-                        "orca.github_token",
+            let got = db::with_thread_db_path(&dbp, || {
+                drop(db::open_default().expect("open temp canonical db"));
+                db::table::in_transaction(|tx| {
+                    secrets::upsert(tx, "orca.github_token", "inline", "orca.github_token", None)?;
+                    secrets::write_inline_value(tx, "orca.github_token", "reused-tok")
+                })
+                .expect("write inline secret");
+                let token = update::resolve_github_token(&contract::config::OrcaEnv::default());
+                assert_eq!(token, "reused-tok");
+                rt().block_on(async {
+                    let server = MockServer::start().await;
+                    Mock::given(method("GET"))
+                        .and(path("/repos/x/y/contents/compose.yml"))
+                        .and(header("Authorization", "Bearer reused-tok"))
+                        .respond_with(
+                            ResponseTemplate::new(200).set_body_string(
+                                r#"{"content":"b2s=","encoding":"base64","sha":"x"}"#,
+                            ),
+                        )
+                        .mount(&server)
+                        .await;
+                    let client = net::http::Client::new();
+                    fetch_file_from(
+                        &client,
+                        &format!("{}/repos/x/y", server.uri()),
+                        &token,
+                        "compose.yml",
                         None,
                     )
-                    .expect("upsert secret metadata");
-                    secrets::write_inline_value(&conn, "orca.github_token", "reused-tok")
-                        .expect("write inline value");
-                    let token = update::resolve_github_token(&contract::config::OrcaEnv::default());
-                    assert_eq!(token, "reused-tok");
-                    rt().block_on(async {
-                        let server = MockServer::start().await;
-                        Mock::given(method("GET"))
-                            .and(path("/repos/x/y/contents/compose.yml"))
-                            .and(header("Authorization", "Bearer reused-tok"))
-                            .respond_with(ResponseTemplate::new(200).set_body_string(
-                                r#"{"content":"b2s=","encoding":"base64","sha":"x"}"#,
-                            ))
-                            .mount(&server)
-                            .await;
-                        let client = net::http::Client::new();
-                        fetch_file_from(
-                            &client,
-                            &format!("{}/repos/x/y", server.uri()),
-                            &token,
-                            "compose.yml",
-                            None,
-                        )
-                        .await
-                    })
-                });
+                    .await
+                })
+            });
             assert_eq!(
                 got.expect("mock only matches when the reused token is sent")
                     .content,

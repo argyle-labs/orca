@@ -97,12 +97,11 @@ impl FakeProvider {
         self.live.lock().unwrap().attempted.push(value.to_owned());
         let faults = self.faults.lock().unwrap();
         if rollback && faults.contains(&Fault::ReplaceVaultOnRollback) {
-            db::pool::Db::process()
-                .write(|c| {
-                    secrets::upsert(c, &self.secret, "inline", "", None)?;
-                    secrets::write_inline_value(c, &self.secret, "operator-replaced-value")
-                })
-                .unwrap();
+            db::table::in_transaction(|tx| {
+                secrets::upsert(tx, &self.secret, "inline", "", None)?;
+                secrets::write_inline_value(tx, &self.secret, "operator-replaced-value")
+            })
+            .unwrap();
         }
         if rollback && faults.contains(&Fault::RollbackError) {
             anyhow::bail!("unit could not take back {value}");
@@ -285,8 +284,13 @@ fn fixture(tag: &str) -> Fixture {
     let path = dir.path().join("orca.db");
     let conn = db::open_unencrypted(&path).unwrap();
     let secret = format!("acct-secret-{tag}");
-    secrets::upsert(&conn, &secret, "inline", "", None).unwrap();
-    secrets::write_inline_value(&conn, &secret, ORIGINAL).unwrap();
+    db::with_thread_db_path(&path, || {
+        db::table::in_transaction(|tx| {
+            secrets::upsert(tx, &secret, "inline", "", None)?;
+            secrets::write_inline_value(tx, &secret, ORIGINAL)
+        })
+    })
+    .unwrap();
 
     let owner_unit = id();
     let consumer_unit = id();

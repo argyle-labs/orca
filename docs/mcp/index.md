@@ -116,6 +116,12 @@ operation in its row; the MCP input is that operation's request body.
 | [`rules_get`](rules.md) | Read rules. | `GET /v1/rules/{id}` |
 | [`rules_list`](rules.md) | List rules: paged, searchable, filterable and sortable. | `GET /v1/rules` |
 | [`rules_patch`](rules.md) | Set fields of rules; `dryRun` returns the plan. | `PATCH /v1/rules/{id}` |
+| [`scenes_bulk_patch`](scenes.md) | Plan a PATCH of every scenes a filter matches, then apply the plan by `planId`. | `PATCH /v1/scenes` |
+| [`scenes_create`](scenes.md) | Create scenes; `dryRun` returns the plan. | `POST /v1/scenes` |
+| [`scenes_delete`](scenes.md) | Delete scenes; `dryRun` returns the plan. | `DELETE /v1/scenes/{id}` |
+| [`scenes_get`](scenes.md) | Read scenes. | `GET /v1/scenes/{id}` |
+| [`scenes_list`](scenes.md) | List scenes: paged, searchable, filterable and sortable. | `GET /v1/scenes` |
+| [`scenes_patch`](scenes.md) | Set fields of scenes; `dryRun` returns the plan. | `PATCH /v1/scenes/{id}` |
 | [`secrets_bulk_patch`](secrets.md) | Plan a PATCH of every secrets a filter matches, then apply the plan by `planId`. | `PATCH /v1/secrets` |
 | [`secrets_create`](secrets.md) | Create secrets; `dryRun` returns the plan. | `POST /v1/secrets` |
 | [`secrets_delete`](secrets.md) | Delete secrets; `dryRun` returns the plan. | `DELETE /v1/secrets/{id}` |

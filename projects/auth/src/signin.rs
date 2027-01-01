@@ -360,7 +360,7 @@ pub const fn insecure_transport(peer: std::net::SocketAddr, tls: bool) -> bool {
 }
 
 fn insecure_logins_enabled(conn: &db::Conn) -> bool {
-    db::settings::get(conn, INSECURE_LOGIN_SETTING)
+    ::settings::get_in(db::table::Tx::on(conn), INSECURE_LOGIN_SETTING)
         .ok()
         .flatten()
         .is_some_and(|v| v == "true")
@@ -645,7 +645,9 @@ fn start_host_session(
     if LoginTransport::of(ctx.transport().as_ref()) != LoginTransport::Loopback {
         return Err(OrcaError::forbidden("a `host` session is signed in on this host only").into());
     }
-    if db::settings::get(conn, LOCAL_LOGIN_SETTING)?.is_some_and(|v| v == "false") {
+    if ::settings::get_in(db::table::Tx::on(conn), LOCAL_LOGIN_SETTING)?
+        .is_some_and(|v| v == "false")
+    {
         return Err(OrcaError::forbidden("local sign-in is turned off on this host").into());
     }
     let sid = new_session_id();

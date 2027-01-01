@@ -253,8 +253,10 @@ fn save_values(
             continue;
         };
         match target {
-            SaveTarget::Secret { name } => secrets::put_inline_value(&conn, name, v)?,
-            SaveTarget::Setting { key } => db::settings::set(&conn, key, v)?,
+            SaveTarget::Secret { name } => {
+                db::table::in_transaction(|tx| secrets::put_inline_value(tx, name, v))?;
+            }
+            SaveTarget::Setting { key } => ::settings::set_in(db::table::Tx::on(&conn), key, v)?,
         }
     }
     Ok(())

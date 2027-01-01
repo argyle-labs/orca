@@ -283,7 +283,7 @@ fn item(
             .collect(),
         repaired: row.repaired.as_deref().map(str::parse).transpose()?,
         sync_targets: parse_sync_targets(&row.sync_targets),
-        credential_masked: row.credential.as_deref().map(db::settings::mask_key),
+        credential_masked: row.credential.as_deref().map(utils::secret::mask_key),
         name: row.name,
         backend: row.backend,
         fstype: row.fstype,

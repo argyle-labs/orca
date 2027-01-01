@@ -645,7 +645,7 @@ triggers = []
 name = "id"
 type = "integer"
 nullable = false
-constraint = "key"
+constraint = "auto"
 
 [[table.mesh_reenrollments.columns]]
 name = "system_id"
@@ -936,6 +936,283 @@ default = "0"
 name = "created_at"
 type = "text"
 nullable = false
+
+[table.scheduler_runs]
+
+[[table.scheduler_runs.columns]]
+name = "id"
+type = "integer"
+nullable = false
+constraint = "auto"
+
+[[table.scheduler_runs.columns]]
+name = "job_name"
+type = "text"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "started_at"
+type = "text"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "finished_at"
+type = "text"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "ok"
+type = "integer"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "error"
+type = "text"
+nullable = true
+
+[[table.scheduler_runs.columns]]
+name = "duration_ms"
+type = "integer"
+nullable = false
+
+[[table.scheduler_runs.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.scheduler_runs.indexes]]
+name = "idx_scheduler_runs_job_started"
+columns = ["job_name", "started_at DESC"]
+unique = false
+
+[[table.scheduler_runs.indexes]]
+name = "idx_scheduler_runs_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.scheduler_runs.triggers]]
+name = "scheduler_runs_uuidv7_autofill"
+sql = "CREATE TRIGGER scheduler_runs_uuidv7_autofill AFTER INSERT ON scheduler_runs WHEN NEW.uuidv7 IS NULL BEGIN UPDATE scheduler_runs SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
+[table.secret_grants]
+indexes = []
+triggers = []
+
+[[table.secret_grants.columns]]
+name = "holder"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.secret_grants.columns]]
+name = "secret_name"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.secret_grants.columns]]
+name = "granted_by"
+type = "text"
+nullable = false
+
+[[table.secret_grants.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[table.secret_user_grants]
+indexes = []
+triggers = []
+
+[[table.secret_user_grants.columns]]
+name = "user_id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.secret_user_grants.columns]]
+name = "secret_name"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.secret_user_grants.columns]]
+name = "granted_by"
+type = "text"
+nullable = false
+
+[[table.secret_user_grants.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.secrets.columns]]
+name = "name"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.secrets.columns]]
+name = "backend"
+type = "text"
+nullable = false
+
+[[table.secrets.columns]]
+name = "ref_path"
+type = "text"
+nullable = false
+default = "''"
+
+[[table.secrets.columns]]
+name = "description"
+type = "text"
+nullable = true
+
+[[table.secrets.columns]]
+name = "created_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.secrets.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.secrets.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.secrets.columns]]
+name = "id"
+type = "text"
+nullable = true
+
+[[table.secrets.indexes]]
+name = "idx_secrets_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.secrets.indexes]]
+name = "secrets_id"
+columns = ["id"]
+unique = true
+
+[[table.secrets.triggers]]
+name = "secrets_uuidv7_autofill"
+sql = "CREATE TRIGGER secrets_uuidv7_autofill AFTER INSERT ON secrets WHEN NEW.uuidv7 IS NULL BEGIN UPDATE secrets SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
+
+[table.session_events]
+
+[[table.session_events.columns]]
+name = "id"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.session_events.columns]]
+name = "session"
+type = "text"
+nullable = false
+
+[[table.session_events.columns]]
+name = "project"
+type = "text"
+nullable = true
+
+[[table.session_events.columns]]
+name = "timestamp"
+type = "text"
+nullable = false
+
+[[table.session_events.columns]]
+name = "role"
+type = "text"
+nullable = true
+
+[[table.session_events.columns]]
+name = "agent"
+type = "text"
+nullable = true
+
+[[table.session_events.columns]]
+name = "content"
+type = "text"
+nullable = true
+
+[[table.session_events.columns]]
+name = "important"
+type = "integer"
+nullable = false
+default = "0"
+
+[[table.session_events.columns]]
+name = "tags"
+type = "text"
+nullable = true
+
+[[table.session_events.indexes]]
+name = "idx_se_session"
+columns = ["session"]
+unique = false
+
+[[table.session_events.indexes]]
+name = "idx_se_project"
+columns = ["project"]
+unique = false
+
+[[table.session_events.indexes]]
+name = "idx_se_important"
+columns = ["important"]
+unique = false
+
+[[table.session_events.indexes]]
+name = "idx_se_timestamp"
+columns = ["timestamp"]
+unique = false
+
+[[table.session_events.triggers]]
+name = "se_fts_insert"
+sql = "CREATE TRIGGER se_fts_insert AFTER INSERT ON session_events BEGIN INSERT INTO session_events_fts(rowid, id, content) VALUES (new.rowid, new.id, new.content); END"
+
+[[table.session_events.triggers]]
+name = "se_fts_delete"
+sql = "CREATE TRIGGER se_fts_delete AFTER DELETE ON session_events BEGIN INSERT INTO session_events_fts(session_events_fts, rowid, id, content) VALUES ('delete', old.rowid, old.id, old.content); END"
+
+[[table.settings.columns]]
+name = "key"
+type = "text"
+nullable = false
+constraint = "key"
+
+[[table.settings.columns]]
+name = "value"
+type = "text"
+nullable = false
+
+[[table.settings.columns]]
+name = "updated_at"
+type = "text"
+nullable = false
+default = "(strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+
+[[table.settings.columns]]
+name = "uuidv7"
+type = "text"
+nullable = true
+
+[[table.settings.indexes]]
+name = "idx_settings_uuidv7"
+columns = ["uuidv7"]
+unique = true
+
+[[table.settings.triggers]]
+name = "settings_uuidv7_autofill"
+sql = "CREATE TRIGGER settings_uuidv7_autofill AFTER INSERT ON settings WHEN NEW.uuidv7 IS NULL BEGIN UPDATE settings SET uuidv7 = uuidv7() WHERE rowid = NEW.rowid; END"
 
 [table.user_recovery_codes]
 triggers = []

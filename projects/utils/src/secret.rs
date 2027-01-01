@@ -176,6 +176,18 @@ pub fn to_zeroizing_json<T: Serialize + ?Sized>(
     Ok(out)
 }
 
+#[must_use]
+pub fn mask_key(key: &str) -> String {
+    let count = key.chars().count();
+    if count > 12 {
+        let prefix: String = key.chars().take(8).collect();
+        let suffix: String = key.chars().skip(count - 4).collect();
+        format!("{prefix}…{suffix}")
+    } else {
+        "****".to_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,5 +272,21 @@ mod tests {
             assert!(SecretRef::from_stored(bad).is_err(), "{bad}");
         }
         assert!(SecretRef::parse("x://a..b/c").is_ok());
+    }
+
+    #[test]
+    fn mask_key_shows_first_eight_and_last_four_of_a_long_key() {
+        let masked = mask_key("sk-ant-api03-abcdefghijklmnopqrstuvwxyz");
+        assert!(masked.starts_with("sk-ant-a"), "prefix wrong: {masked}");
+        assert!(masked.ends_with("wxyz"), "suffix wrong: {masked}");
+        assert!(masked.contains('…'), "no ellipsis: {masked}");
+        assert_eq!(mask_key("abcdefghijklm"), "abcdefgh…jklm");
+    }
+
+    #[test]
+    fn mask_key_hides_a_key_of_twelve_chars_or_fewer() {
+        assert_eq!(mask_key(""), "****");
+        assert_eq!(mask_key("short"), "****");
+        assert_eq!(mask_key("abcdefghijkl"), "****");
     }
 }

@@ -36,6 +36,19 @@ fn row_to_plugin(row: &rusqlite::Row<'_>) -> rusqlite::Result<PluginRow> {
     })
 }
 
+pub fn enabled_in(tx: crate::table::Tx<'_>, id: &str) -> Result<bool> {
+    use rusqlite::OptionalExtension;
+    Ok(tx
+        .0
+        .query_row(
+            "SELECT 1 FROM plugins WHERE id = ?1 AND enabled = 1",
+            rusqlite::params![id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
+
 pub fn refuse_undotted_secret_collision(conn: &Connection, id: &str) -> Result<()> {
     let collides: bool = conn.query_row(
         "SELECT EXISTS(SELECT 1 FROM secrets WHERE name = ?1 AND instr(name, '.') = 0)",

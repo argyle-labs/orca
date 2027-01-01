@@ -41,7 +41,7 @@ impl RemediationPolicy {
 pub const POLICY_KEY: &str = "remediation.policy";
 
 pub fn policy(conn: &db::Conn) -> anyhow::Result<RemediationPolicy> {
-    Ok(db::settings::get(conn, POLICY_KEY)?
+    Ok(::settings::get_in(db::table::Tx::on(conn), POLICY_KEY)?
         .and_then(|v| v.parse().ok())
         .unwrap_or_default())
 }
@@ -104,7 +104,12 @@ mod tests {
     fn policy_defaults_when_unset_and_roundtrips_through_settings() {
         let conn = db::testing::test_conn().unwrap();
         assert_eq!(policy(&conn).unwrap(), RemediationPolicy::Notify);
-        db::settings::set(&conn, POLICY_KEY, RemediationPolicy::AutoFix.as_str()).unwrap();
+        ::settings::set_in(
+            db::table::Tx::on(&conn),
+            POLICY_KEY,
+            RemediationPolicy::AutoFix.as_str(),
+        )
+        .unwrap();
         assert_eq!(policy(&conn).unwrap(), RemediationPolicy::AutoFix);
     }
 }

@@ -2280,6 +2280,43 @@
         },
         "type": "object"
       },
+      "BulkFilter_for_SceneFilter": {
+        "description": "Which rows a bulk PATCH matches: the resource's typed filter, or every row with `all`.",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "all": {
+            "default": false,
+            "description": "Match every row; required when no filter field is set.",
+            "type": "boolean",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "areaId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
       "BulkFilter_for_SecretFilter": {
         "description": "Which rows a bulk PATCH matches: the resource's typed filter, or every row with `all`.",
         "properties": {
@@ -2822,6 +2859,26 @@
             "$ref": "#/components/schemas/BulkOutcome_for_RuleItem",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
+          }
+        },
+        "required": [
+          "id",
+          "result"
+        ],
+        "type": "object"
+      },
+      "BulkItem_for_Scene": {
+        "description": "One row of a bulk PATCH and what happened to it.",
+        "properties": {
+          "id": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "result": {
+            "$ref": "#/components/schemas/BulkOutcome_for_Scene",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "required": [
@@ -4650,6 +4707,116 @@
         ],
         "type": "object"
       },
+      "BulkOutcome_for_Scene": {
+        "description": "What a bulk PATCH did to one row.",
+        "discriminator": {
+          "mapping": {
+            "applied": "#/components/schemas/BulkOutcome_for_Scene_applied",
+            "failed": "#/components/schemas/BulkOutcome_for_Scene_failed",
+            "skipped": "#/components/schemas/BulkOutcome_for_Scene_skipped",
+            "unknown": "#/components/schemas/BulkOutcome_for_Scene_unknown"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/BulkOutcome_for_Scene_applied"
+          },
+          {
+            "$ref": "#/components/schemas/BulkOutcome_for_Scene_failed"
+          },
+          {
+            "$ref": "#/components/schemas/BulkOutcome_for_Scene_skipped"
+          },
+          {
+            "$ref": "#/components/schemas/BulkOutcome_for_Scene_unknown"
+          }
+        ]
+      },
+      "BulkOutcome_for_Scene_applied": {
+        "description": "The change was made; `value` is the row after it.",
+        "properties": {
+          "kind": {
+            "const": "applied",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "value": {
+            "$ref": "#/components/schemas/Scene",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
+      "BulkOutcome_for_Scene_failed": {
+        "description": "The change failed on this row.",
+        "properties": {
+          "error": {
+            "$ref": "#/components/schemas/Error",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "kind": {
+            "const": "failed",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "error"
+        ],
+        "type": "object"
+      },
+      "BulkOutcome_for_Scene_skipped": {
+        "description": "Not attempted because the row `causedBy` failed first.",
+        "properties": {
+          "caused_by": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "kind": {
+            "const": "skipped",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "reason": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "reason",
+          "caused_by"
+        ],
+        "type": "object"
+      },
+      "BulkOutcome_for_Scene_unknown": {
+        "description": "A kind of result this client does not know.",
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "BulkOutcome_for_ShareItem": {
         "description": "What a bulk PATCH did to one row.",
         "discriminator": {
@@ -6268,6 +6435,98 @@
         },
         "type": "object"
       },
+      "BulkPatchArgs_for_SceneFilter_and_SceneChanges": {
+        "additionalProperties": false,
+        "description": "The arguments of a bulk PATCH: a filter and the changes to plan, or the `planId` of a plan to apply.",
+        "properties": {
+          "changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SceneChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The fields to set on every matched row; needed to plan.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/BulkFilter_for_SceneFilter",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "maxConcurrent": {
+            "description": "The most rows patched at once; 8 when omitted, and never more than 8.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "planId": {
+            "description": "Apply this plan; the filter and changes are taken from it.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
+      "BulkPatchArgs_for_SceneFilter_and_SceneChanges_changes": {
+        "additionalProperties": false,
+        "description": "The arguments of a bulk PATCH: a filter and the changes to plan, or the `planId` of a plan to apply.",
+        "properties": {
+          "changes": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SceneChanges"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "The fields to set on every matched row; needed to plan.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/BulkFilter_for_SceneFilter",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "maxConcurrent": {
+            "description": "The most rows patched at once; 8 when omitted, and never more than 8.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "planId": {
+            "description": "Apply this plan; the filter and changes are taken from it.",
+            "format": "uuid",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
       "BulkPatchArgs_for_SecretFilter_and_SecretChanges": {
         "additionalProperties": false,
         "description": "The arguments of a bulk PATCH: a filter and the changes to plan, or the `planId` of a plan to apply.",
@@ -6993,6 +7252,23 @@
             "type": "array",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
+      "BulkResult_for_Scene": {
+        "description": "The result of applying a bulk PATCH plan: every frozen row, in the order it ran.",
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/BulkItem_for_Scene"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "required": [
@@ -11321,6 +11597,60 @@
             ],
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
+          }
+        },
+        "type": "object"
+      },
+      "ListQuery_for_SceneFilter_and_SceneSortKey": {
+        "additionalProperties": false,
+        "description": "The request of every list: paging, search, the resource's typed filter and its sort.",
+        "properties": {
+          "cursor": {
+            "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "filter": {
+            "$ref": "#/components/schemas/SceneFilter",
+            "description": "The resource's typed filter.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "limit": {
+            "description": "Rows per page, 1 to 200; 50 when omitted.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "q": {
+            "description": "Server-side search text.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Sort_for_SceneSortKey"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "type": "object"
@@ -15662,6 +15992,85 @@
         ],
         "type": "object"
       },
+      "Mutation_for_BulkResult_for_Scene": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "discriminator": {
+          "mapping": {
+            "applied": "#/components/schemas/Mutation_for_BulkResult_for_Scene_applied",
+            "plan": "#/components/schemas/Mutation_for_BulkResult_for_Scene_plan",
+            "unknown": "#/components/schemas/Mutation_for_BulkResult_for_Scene_unknown"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Mutation_for_BulkResult_for_Scene_applied"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_BulkResult_for_Scene_plan"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_BulkResult_for_Scene_unknown"
+          }
+        ]
+      },
+      "Mutation_for_BulkResult_for_Scene_applied": {
+        "description": "The change was made; `value` is the resource after it.",
+        "properties": {
+          "kind": {
+            "const": "applied",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "value": {
+            "$ref": "#/components/schemas/BulkResult_for_Scene",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_BulkResult_for_Scene_plan": {
+        "description": "Nothing was changed; `plan` is what applying would do.",
+        "properties": {
+          "kind": {
+            "const": "plan",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ExecutionPlan",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_BulkResult_for_Scene_unknown": {
+        "description": "A kind of result this client does not know.",
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
       "Mutation_for_BulkResult_for_ShareItem": {
         "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
         "discriminator": {
@@ -18104,6 +18513,85 @@
             "type": "string",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
+          }
+        },
+        "required": [
+          "kind"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_Scene": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "discriminator": {
+          "mapping": {
+            "applied": "#/components/schemas/Mutation_for_Scene_applied",
+            "plan": "#/components/schemas/Mutation_for_Scene_plan",
+            "unknown": "#/components/schemas/Mutation_for_Scene_unknown"
+          },
+          "propertyName": "kind"
+        },
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/Mutation_for_Scene_applied"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_Scene_plan"
+          },
+          {
+            "$ref": "#/components/schemas/Mutation_for_Scene_unknown"
+          }
+        ]
+      },
+      "Mutation_for_Scene_applied": {
+        "description": "The change was made; `value` is the resource after it.",
+        "properties": {
+          "kind": {
+            "const": "applied",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "value": {
+            "$ref": "#/components/schemas/Scene",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "value"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_Scene_plan": {
+        "description": "Nothing was changed; `plan` is what applying would do.",
+        "properties": {
+          "kind": {
+            "const": "plan",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "plan": {
+            "$ref": "#/components/schemas/ExecutionPlan",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "kind",
+          "plan"
+        ],
+        "type": "object"
+      },
+      "Mutation_for_Scene_unknown": {
+        "description": "A kind of result this client does not know.",
+        "properties": {
+          "kind": {
+            "const": "unknown",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "required": [
@@ -21550,6 +22038,53 @@
         ],
         "type": "object"
       },
+      "Page_for_Scene": {
+        "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
+        "properties": {
+          "findings": {
+            "description": "Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item.",
+            "items": {
+              "$ref": "#/components/schemas/Finding"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "items": {
+            "description": "Rows for this page (already limited to the effective page size).",
+            "items": {
+              "$ref": "#/components/schemas/Scene"
+            },
+            "type": "array",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "nextCursor": {
+            "description": "Opaque cursor for the next page, or `None` if this is the last page.",
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "total": {
+            "description": "Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "type": "object"
+      },
       "Page_for_SystemDetailOutput": {
         "description": "One page of a `list` response. `items` holds the thin rows; `next_cursor` is `Some` when more rows remain (pass it back to fetch the next page) and `None` on the last page.",
         "properties": {
@@ -23517,6 +24052,119 @@
             "description": "The destination as JSON, e.g. `{\"kind\":\"internet\"}`.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
+          }
+        },
+        "type": "object"
+      },
+      "PatchArgs_for_SceneKey_and_SceneChanges": {
+        "description": "The arguments of a PATCH: which rows, and the fields to set on them.",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "areaId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "brightness": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "colorTemp": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "PatchArgs_for_SceneKey_and_SceneChanges_changes": {
+        "description": "The arguments of a PATCH: which rows, and the fields to set on them.",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "areaId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "brightness": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "colorTemp": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "type": "object"
@@ -28616,6 +29264,215 @@
         ],
         "type": "object"
       },
+      "Scene": {
+        "description": "A saved lighting scene for one area.",
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "areaId": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "brightness": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "colorTemp": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "createdAt": {
+            "$ref": "#/components/schemas/Timestamp",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "id": {
+            "format": "uuid",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "name": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "areaId",
+          "brightness",
+          "active",
+          "createdAt"
+        ],
+        "type": "object"
+      },
+      "SceneChanges": {
+        "additionalProperties": false,
+        "description": "The scene fields to set; every omitted field is left as it is.",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "areaId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "brightness": {
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "colorTemp": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
+      "SceneDraft": {
+        "additionalProperties": false,
+        "description": "A new scene.",
+        "properties": {
+          "areaId": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "brightness": {
+            "default": 100,
+            "format": "uint8",
+            "maximum": 255,
+            "minimum": 0,
+            "type": "integer",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "colorTemp": {
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "name": {
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "name",
+          "areaId"
+        ],
+        "type": "object"
+      },
+      "SceneFilter": {
+        "additionalProperties": false,
+        "description": "Which scenes a list returns.",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "areaId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "type": "object"
+      },
+      "SceneKey": {
+        "additionalProperties": false,
+        "description": "Address a scene by id.",
+        "properties": {
+          "id": {
+            "format": "uuid",
+            "type": "string",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "type": "object"
+      },
+      "SceneSortKey": {
+        "description": "What a scene list is ordered by.",
+        "enum": [
+          "name",
+          "brightness",
+          "createdAt"
+        ],
+        "type": "string"
+      },
       "ScheduleRun": {
         "description": "What an out-of-band schedule run did.",
         "properties": {
@@ -30116,6 +30973,28 @@
             "description": "The resource's sort key.",
             "x-orca-sensitive": false,
             "x-orca-since": "0.2.25"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "type": "object"
+      },
+      "Sort_for_SceneSortKey": {
+        "additionalProperties": false,
+        "description": "How a list is ordered: one of the resource's sort keys, and a direction.",
+        "properties": {
+          "dir": {
+            "$ref": "#/components/schemas/SortDir",
+            "default": "asc",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
+          },
+          "key": {
+            "$ref": "#/components/schemas/SceneSortKey",
+            "description": "The resource's sort key.",
+            "x-orca-sensitive": false,
+            "x-orca-since": "0.2.28"
           }
         },
         "required": [
@@ -43246,6 +44125,528 @@
         ]
       }
     },
+    "/v1/scenes": {
+      "get": {
+        "description": "A saved lighting scene for one area.",
+        "operationId": "scenes_list",
+        "parameters": [
+          {
+            "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "description": "Cursor from the previous page's `nextCursor`; omit for the first page.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Rows per page, 1 to 200; 50 when omitted.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "description": "Rows per page, 1 to 200; 50 when omitted.",
+              "format": "uint32",
+              "minimum": 0,
+              "type": [
+                "integer",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Server-side search text.",
+            "in": "query",
+            "name": "q",
+            "required": false,
+            "schema": {
+              "description": "Server-side search text.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "description": "Which scenes a list returns.",
+            "in": "query",
+            "name": "filter",
+            "required": false,
+            "schema": {
+              "additionalProperties": false,
+              "description": "Which scenes a list returns.",
+              "properties": {
+                "active": {
+                  "type": [
+                    "boolean",
+                    "null"
+                  ],
+                  "x-orca-sensitive": false,
+                  "x-orca-since": "0.2.28"
+                },
+                "areaId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "x-orca-sensitive": false,
+                  "x-orca-since": "0.2.28"
+                },
+                "name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "x-orca-sensitive": false,
+                  "x-orca-since": "0.2.28"
+                }
+              },
+              "type": "object"
+            }
+          },
+          {
+            "in": "query",
+            "name": "sort",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/Sort_for_SceneSortKey"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "in": "query",
+            "name": "watch",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_for_Scene"
+                }
+              }
+            },
+            "description": "List scenes: paged, searchable, filterable and sortable."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "List scenes: paged, searchable, filterable and sortable.",
+        "tags": [
+          "scenes"
+        ],
+        "x-orca-watch": true
+      },
+      "patch": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "scenes_bulk_patch",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkPatchArgs_for_SceneFilter_and_SceneChanges_changes"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_BulkResult_for_Scene"
+                }
+              }
+            },
+            "description": "Plan a PATCH of every scenes a filter matches, then apply the plan by `planId`."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Plan a PATCH of every scenes a filter matches, then apply the plan by `planId`.",
+        "tags": [
+          "scenes"
+        ]
+      },
+      "post": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "scenes_create",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SceneDraft"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_Scene"
+                }
+              }
+            },
+            "description": "Create scenes; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Create scenes; `dryRun` returns the plan.",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
+    "/v1/scenes/{id}": {
+      "delete": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "scenes_delete",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string",
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_Scene"
+                }
+              }
+            },
+            "description": "Delete scenes; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Delete scenes; `dryRun` returns the plan.",
+        "tags": [
+          "scenes"
+        ]
+      },
+      "get": {
+        "description": "A saved lighting scene for one area.",
+        "operationId": "scenes_get",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "format": "uuid",
+              "type": "string",
+              "x-orca-sensitive": false,
+              "x-orca-since": "0.2.28"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Scene"
+                }
+              }
+            },
+            "description": "Read scenes."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Read scenes.",
+        "tags": [
+          "scenes"
+        ]
+      },
+      "patch": {
+        "description": "The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan.",
+        "operationId": "scenes_patch",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "dryRun",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchArgs_for_SceneKey_and_SceneChanges_changes"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Mutation_for_Scene"
+                }
+              }
+            },
+            "description": "Set fields of scenes; `dryRun` returns the plan."
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            },
+            "description": "OrcaError: a stable code, a message, and the actions that resolve it."
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          },
+          {
+            "sessionCookie": []
+          }
+        ],
+        "summary": "Set fields of scenes; `dryRun` returns the plan.",
+        "tags": [
+          "scenes"
+        ]
+      }
+    },
     "/v1/secrets": {
       "get": {
         "description": "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal.",
@@ -50728,6 +52129,10 @@
     {
       "description": "A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides.",
       "name": "rules"
+    },
+    {
+      "description": "A saved lighting scene for one area.",
+      "name": "scenes"
     },
     {
       "description": "A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal.",

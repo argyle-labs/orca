@@ -20,6 +20,7 @@ pub enum ColumnKind {
 #[orca::object(no_schema, copy, eq, no_default, rename_all = "kebab-case")]
 pub enum Constraint {
     Key,
+    Auto,
     Unique,
     Index,
 }

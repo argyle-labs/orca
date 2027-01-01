@@ -9,6 +9,7 @@ use crate::sql_row::{TableRowParts, table_row};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ColumnRole {
     Key,
+    Auto,
     Unique,
     Index,
 }
@@ -38,7 +39,7 @@ enum ColumnDefault {
     Expression(String),
 }
 
-const KEYS: &str = "one of key, unique or index, optional, clear, drop, assigned, references = Type, default = <literal, now or sql(\"(...)\")>, was = \"old\"";
+const KEYS: &str = "one of key, auto (a key the store assigns), unique or index, optional, clear, drop, assigned, references = Type, default = <literal, now or sql(\"(...)\")>, was = \"old\"";
 
 impl ColumnKeys {
     fn constrain(&mut self, meta: &Meta, constraint: ColumnRole) -> syn::Result<()> {
@@ -54,6 +55,7 @@ impl ColumnKeys {
     fn claim(&mut self, meta: &Meta) -> syn::Result<Option<Meta>> {
         match meta {
             Meta::Path(p) if p.is_ident("key") => self.constrain(meta, ColumnRole::Key)?,
+            Meta::Path(p) if p.is_ident("auto") => self.constrain(meta, ColumnRole::Auto)?,
             Meta::Path(p) if p.is_ident("unique") => self.constrain(meta, ColumnRole::Unique)?,
             Meta::Path(p) if p.is_ident("index") => self.constrain(meta, ColumnRole::Index)?,
             Meta::Path(p) if p.is_ident("optional") => {
@@ -257,7 +259,7 @@ impl TableParts {
             }
             keys.constraint = Some(ColumnRole::Key);
         }
-        let key = keys.constraint == Some(ColumnRole::Key);
+        let key = matches!(keys.constraint, Some(ColumnRole::Key | ColumnRole::Auto));
         if key {
             if !self.table_key.is_empty() && !self.table_key.iter().any(|k| k == name) {
                 return Err(syn::Error::new_spanned(
@@ -285,10 +287,12 @@ impl TableParts {
             return Ok(());
         }
         let key = self.claim_key(&ident, &name, &mut keys)?;
+        let auto = keys.constraint == Some(ColumnRole::Auto);
         let ty = &field.ty;
         let constraint = optional_tokens(keys.constraint.map(|constraint| {
             let variant = match constraint {
                 ColumnRole::Key => quote!(Key),
+                ColumnRole::Auto => quote!(Auto),
                 ColumnRole::Unique => quote!(Unique),
                 ColumnRole::Index => quote!(Index),
             };
@@ -336,7 +340,7 @@ impl TableParts {
             self.changes.push((ident.clone(), changed, name.clone()));
         }
         self.reads.push(quote!(#ident: row.get(#name)?));
-        if !assigned {
+        if !assigned && !auto {
             self.written.push(ident);
         }
         self.columns.push(name);

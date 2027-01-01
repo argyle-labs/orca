@@ -298,7 +298,7 @@ impl TryFrom<ConfigRepoUpsertArgs> for ConfigRepo {
 }
 
 pub fn load(conn: &Connection) -> Result<Option<ConfigRepo>> {
-    db::settings::get(conn, SETTING)?
+    ::settings::get_in(db::table::Tx::on(conn), SETTING)?
         .map(|json| {
             serde_json::from_str(&json)
                 .map_err(|e| anyhow::anyhow!("the stored config repo setting is invalid: {e}"))
@@ -307,7 +307,11 @@ pub fn load(conn: &Connection) -> Result<Option<ConfigRepo>> {
 }
 
 pub fn save(conn: &Connection, repo: &ConfigRepo) -> Result<()> {
-    db::settings::set(conn, SETTING, &serde_json::to_string(repo)?)
+    ::settings::set_in(
+        db::table::Tx::on(conn),
+        SETTING,
+        &serde_json::to_string(repo)?,
+    )
 }
 
 pub fn replace(conn: &Connection, repo: &ConfigRepo, actor: &str) -> Result<()> {

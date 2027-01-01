@@ -37,8 +37,8 @@ pub(crate) fn apply(path: Option<&str>, owner: Option<&str>) -> Result<WebRouteR
             Some(owner) => match contract::web::set_owner(path, owner) {
                 Ok(()) => {
                     db::pool::with_pooled_or_open(|conn| {
-                        db::settings::set(
-                            conn,
+                        ::settings::set_in(
+                            db::table::Tx::on(conn),
                             &format!("{}{path}", contract::web::WEB_OWNER_SETTING_PREFIX),
                             owner,
                         )

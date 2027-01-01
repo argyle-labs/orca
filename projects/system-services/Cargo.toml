@@ -22,6 +22,7 @@ serde_json = { workspace = true }
 utils = { workspace = true, features = ["reactor"] }
 scrub = { workspace = true }
 db = { workspace = true, default-features = true }
+settings = { workspace = true }
 notifications = { workspace = true, default-features = true }
 containers = { workspace = true }
 container-runtime = { workspace = true }

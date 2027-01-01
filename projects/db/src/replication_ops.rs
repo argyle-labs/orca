@@ -98,7 +98,7 @@ fn peer_op_allowed(
         if op != "delete" {
             return Err("peers may not clear peer tombstones");
         }
-        if key_val == crate::config_store::local_system_id(conn) {
+        if key_val == crate::local_system_id(conn) {
             return Err("tombstone targets the local host");
         }
         if ::replicate::replicate_table::current_merge_peer().as_deref() != Some(key_val) {
@@ -109,10 +109,15 @@ fn peer_op_allowed(
     peer_delete_allowed(conn, entity, key_col, key_val)
 }
 
-fn origin(conn: &Connection) -> String {
-    crate::settings::get(conn, "host.display_name")
-        .ok()
-        .flatten()
+#[derive(Debug, Clone, Copy)]
+pub struct OriginName(pub fn() -> Option<String>);
+
+inventory::collect!(OriginName);
+
+fn origin() -> String {
+    inventory::iter::<OriginName>
+        .into_iter()
+        .find_map(|OriginName(name)| name())
         .unwrap_or_default()
 }
 
@@ -241,7 +246,7 @@ fn put(conn: &Connection, key: OpKey<'_>, op: &str, stamp_ms: i64) -> Result<()>
         key_val,
     } = key;
     let op_id = utils::id::new();
-    let origin = origin(conn);
+    let origin = origin();
     let (sealed_by, seal) = SealedOp {
         op_id: &op_id,
         entity,
@@ -810,7 +815,7 @@ mod tests {
     #[test]
     fn mesh_peer_tombstone_only_from_the_retiring_peer() {
         let dst = test_conn().unwrap();
-        crate::settings::set(&dst, crate::config_store::LOCAL_SYSTEM_ID_SETTING, "me").unwrap();
+        crate::testing::set_local_system_id("me");
         let merge = |sender: &str, rows: ReplicaJson| {
             ::replicate::replicate_table::with_merge_peer(sender, || {
                 replicate_merge(&dst, rows).unwrap()

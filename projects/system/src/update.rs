@@ -11,9 +11,9 @@ pub fn resolve_github_token(env: &contract::config::OrcaEnv) -> String {
 }
 
 fn resolve_github_token_from(env_token: Option<String>) -> String {
-    let from_db = db::pool::Db::process().read(|conn| {
-        if secrets::get(conn, "orca.github_token")?.is_some()
-            && let Some(v) = secrets::read_inline_value(conn, "orca.github_token")?
+    let from_db = db::table::reading(|tx| {
+        if secrets::get(tx, "orca.github_token")?.is_some()
+            && let Some(v) = secrets::read_inline_value(tx, "orca.github_token")?
             && !v.is_empty()
         {
             return Ok(Some(v));
@@ -2128,24 +2128,21 @@ mod tests {
         require_checksum_url(&info.version, &info.checksum_url).unwrap();
     }
 
+    fn store_github_token(value: &str) {
+        drop(db::open_default().expect("open temp canonical db"));
+        db::table::in_transaction(|tx| {
+            secrets::upsert(tx, "orca.github_token", "inline", "orca.github_token", None)?;
+            secrets::write_inline_value(tx, "orca.github_token", value)
+        })
+        .expect("write inline secret");
+    }
+
     #[test]
     fn resolve_github_token_prefers_db_secret_over_env() {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
         db::with_thread_db_path(&dbp, || {
-            {
-                let conn = db::open_default().expect("open temp canonical db");
-                secrets::upsert(
-                    &conn,
-                    "orca.github_token",
-                    "inline",
-                    "orca.github_token",
-                    None,
-                )
-                .expect("upsert secret metadata");
-                secrets::write_inline_value(&conn, "orca.github_token", "db-token")
-                    .expect("write inline value");
-            }
+            store_github_token("db-token");
             assert_eq!(
                 resolve_github_token_from(Some("env-token".to_owned())),
                 "db-token",
@@ -2187,19 +2184,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().expect("tempdir");
         let dbp = tmp.path().join("orca.db");
         db::with_thread_db_path(&dbp, || {
-            {
-                let conn = db::open_default().expect("open temp canonical db");
-                secrets::upsert(
-                    &conn,
-                    "orca.github_token",
-                    "inline",
-                    "orca.github_token",
-                    None,
-                )
-                .expect("upsert secret metadata");
-                secrets::write_inline_value(&conn, "orca.github_token", "")
-                    .expect("write empty inline value");
-            }
+            store_github_token("");
             assert_eq!(
                 resolve_github_token_from(Some("fallback-token".to_owned())),
                 "fallback-token",

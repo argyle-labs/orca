@@ -20,6 +20,8 @@ tls = { workspace = true }
 glob = { workspace = true }
 files = { workspace = true }
 db = { workspace = true, default-features = true }
+settings = { workspace = true }
+secrets = { workspace = true }
 
 anyhow = { workspace = true }
 rusqlite = { workspace = true }

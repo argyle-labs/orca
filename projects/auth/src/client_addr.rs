@@ -132,7 +132,7 @@ impl TrustedProxies {
     }
 
     pub fn load(conn: &db::Conn) -> Self {
-        let raw = db::settings::get(conn, TRUSTED_PROXIES_SETTING)
+        let raw = ::settings::get_in(db::table::Tx::on(conn), TRUSTED_PROXIES_SETTING)
             .ok()
             .flatten()
             .unwrap_or_default();
