@@ -2,17 +2,21 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use fleet_config::doc::{DocName, parse_doc};
-use fleet_config::fleet::FleetFile;
-use raft_store::{ConsistentStore, Members, MeshNode, NodeConfig, RaftTls, RaftTransport};
+use fleet_config::fleet::{FleetFile, MeshStore, StoreReads};
+use raft_store::{
+    ConsistentStore, Members, MeshNode, NodeConfig, RaftTls, RaftTransport, ReadPolicy,
+    RemoteStore, Role,
+};
 
 const FLEET_DOCUMENT: &str = "fleet.toml";
 const RECONCILE_EVERY: Duration = Duration::from_secs(30);
+const NOT_RUNNING: &str = "orca is not running on this system; start it with `orca daemon`";
 
 static ENV: OnceLock<contract::config::OrcaEnv> = OnceLock::new();
 
-fn fleet_voters() -> Vec<String> {
+fn mesh_store() -> MeshStore {
     let Some(env) = ENV.get() else {
-        return Vec::new();
+        return MeshStore::default();
     };
     let db = db::pool::Db::process();
     let applied = db.read(config_source::sync::configured).and_then(|repo| {
@@ -30,8 +34,31 @@ fn fleet_voters() -> Vec<String> {
         .ok()
         .and_then(|doc| parse_doc::<FleetFile>(DocName(FLEET_DOCUMENT), &doc.text).ok())
         .and_then(|fleet| fleet.mesh?.store)
-        .map(|store| store.voters)
         .unwrap_or_default()
+}
+
+fn fleet_voters() -> Vec<String> {
+    mesh_store().voters
+}
+
+pub(crate) fn parse_lag(text: &str) -> Option<Duration> {
+    let split = text.find(|c: char| !c.is_ascii_digit())?;
+    let (amount, unit) = text.split_at(split);
+    let amount: u64 = amount.parse().ok()?;
+    match unit {
+        "ms" => Some(Duration::from_millis(amount)),
+        "s" => Some(Duration::from_secs(amount)),
+        "m" => Some(Duration::from_mins(amount)),
+        "h" => Some(Duration::from_hours(amount)),
+        _ => None,
+    }
+}
+
+fn read_policy(store: &MeshStore) -> ReadPolicy {
+    ReadPolicy {
+        linearizable: store.reads == Some(StoreReads::Linearizable),
+        max_lag: store.max_lag.as_deref().and_then(parse_lag),
+    }
 }
 
 fn raft_port() -> u16 {
@@ -44,8 +71,21 @@ fn host_of(addr: &str) -> &str {
         .map_or(addr, |(host, _)| host)
 }
 
-fn members() -> anyhow::Result<Members> {
-    let voters = contract::resource::raft_voters();
+fn named(list: &[String], name: &str, node: &MeshNode) -> bool {
+    list.iter().any(|n| n == name || *n == node.system)
+}
+
+pub(crate) fn role_of(store: &MeshStore, name: &str, node: &MeshNode) -> Role {
+    if named(&store.voters, name, node) {
+        Role::Voter
+    } else if named(&store.excluded, name, node) {
+        Role::Excluded
+    } else {
+        Role::Learner
+    }
+}
+
+fn roster() -> anyhow::Result<Vec<(String, MeshNode)>> {
     let port = raft_port();
     let own = system::host_identity::machine_id();
     let peers = db::pool::Db::process().read(db::mesh::list_peers)?;
@@ -62,20 +102,69 @@ fn members() -> anyhow::Result<Members> {
         hostname.to_owned(),
         MeshNode::new(format!("{hostname}:{port}"), own),
     ));
-    let voting: Vec<String> = roster
+    Ok(roster)
+}
+
+pub(crate) fn members_of(store: &MeshStore, roster: Vec<(String, MeshNode)>) -> Members {
+    let roles: Vec<(String, Role)> = roster
         .iter()
-        .filter(|(name, node)| voters.contains(name) || voters.contains(&node.system))
-        .map(|(_, node)| node.system.clone())
+        .map(|(name, node)| (node.system.clone(), role_of(store, name, node)))
         .collect();
-    Ok(Members::from_roster(
-        roster.into_iter().map(|(_, node)| node),
-        |node| voting.contains(&node.system),
-    ))
+    Members::from_roster(roster.into_iter().map(|(_, node)| node), |node| {
+        roles
+            .iter()
+            .find(|(system, _)| *system == node.system)
+            .map_or(Role::Learner, |(_, role)| *role)
+    })
+}
+
+fn install(consensus: Arc<dyn db::consistent::Consensus>) {
+    db::consistent::install(consensus);
+}
+
+pub fn install_daemon_client(pki_dir: &std::path::Path) {
+    let client = RaftTls::from_mesh_pki(pki_dir).and_then(|tls| {
+        RemoteStore::new(
+            &RaftTransport::Tls(tls),
+            &format!("127.0.0.1:{}", raft_port()),
+            NOT_RUNNING,
+        )
+    });
+    match client {
+        Ok(store) => install(Arc::new(store)),
+        Err(e) => tracing::debug!("[raft] no daemon client: {e:#}"),
+    }
+}
+
+fn excluded_here(store: &MeshStore, roster: &[(String, MeshNode)]) -> Option<MeshNode> {
+    let own = system::host_identity::machine_id();
+    let (name, node) = roster.iter().find(|(_, node)| node.system == own)?;
+    (role_of(store, name, node) == Role::Excluded)
+        .then(|| {
+            roster
+                .iter()
+                .find(|(name, node)| role_of(store, name, node) == Role::Voter)
+                .map(|(_, node)| node.clone())
+        })
+        .flatten()
 }
 
 pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::OrcaEnv) {
     if ENV.set(env.clone()).is_ok() {
         contract::resource::set_raft_voters(fleet_voters);
+    }
+    let policy = mesh_store();
+    if let Some(voter) = roster()
+        .ok()
+        .and_then(|roster| excluded_here(&policy, &roster))
+    {
+        match RaftTls::from_mesh_pki(pki_dir)
+            .and_then(|tls| RemoteStore::new(&RaftTransport::Tls(tls), &voter.addr, NOT_RUNNING))
+        {
+            Ok(store) => install(Arc::new(store)),
+            Err(e) => tracing::warn!("[raft] excluded system has no store client: {e:#}"),
+        }
+        return;
     }
     let started = async {
         let own = system::host_identity::machine_id();
@@ -84,6 +173,7 @@ pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::Orc
             format!("0.0.0.0:{}", raft_port()),
             contract::config::state_dir()?.join("raft"),
         )
+        .with_system(own)
         .with_db(Arc::new(db::open_default))
         .with_tables(db::consistent::ConsistentTables::registered());
         let transport = RaftTransport::Tls(RaftTls::from_mesh_pki(pki_dir)?);
@@ -96,8 +186,8 @@ pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::Orc
             return;
         }
     };
-    let consensus: Arc<dyn db::consistent::Consensus> = Arc::<ConsistentStore>::clone(&store);
-    db::consistent::install(consensus);
+    store.set_reads(read_policy(&policy));
+    install(Arc::<ConsistentStore>::clone(&store));
     drop(system::periodic::spawn(
         system::periodic::PeriodicSpec {
             name: "raft.membership.reconcile",
@@ -107,7 +197,62 @@ pub(super) async fn start(pki_dir: &std::path::Path, env: &contract::config::Orc
         },
         system::periodic::boxed(move || {
             let store = Arc::clone(&store);
-            async move { store.reconcile(members()?).await }
+            async move {
+                let policy = mesh_store();
+                store.set_reads(read_policy(&policy));
+                store.reconcile(members_of(&policy, roster()?)).await
+            }
         }),
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store(voters: &[&str], excluded: &[&str]) -> MeshStore {
+        MeshStore {
+            voters: voters.iter().map(|v| (*v).to_owned()).collect(),
+            excluded: excluded.iter().map(|v| (*v).to_owned()).collect(),
+            ..MeshStore::default()
+        }
+    }
+
+    fn entry(name: &str) -> (String, MeshNode) {
+        (
+            name.to_owned(),
+            MeshNode::new(format!("{name}:1"), format!("id-{name}")),
+        )
+    }
+
+    #[test]
+    fn named_voters_vote_excluded_stay_out_and_the_rest_learn() {
+        let members = members_of(
+            &store(&["thor"], &["bragi"]),
+            ["thor", "bragi", "hemlock"].map(entry).to_vec(),
+        );
+        assert_eq!(members.voters.len(), 1);
+        assert_eq!(
+            members
+                .learners
+                .values()
+                .map(|n| n.system.as_str())
+                .collect::<Vec<_>>(),
+            ["id-hemlock"]
+        );
+    }
+
+    #[test]
+    fn max_lag_parses_units() {
+        assert_eq!(parse_lag("2s"), Some(Duration::from_secs(2)));
+        assert_eq!(parse_lag("250ms"), Some(Duration::from_millis(250)));
+        assert_eq!(parse_lag("soon"), None);
+        let policy = read_policy(&MeshStore {
+            reads: Some(StoreReads::Linearizable),
+            max_lag: Some("1m".to_owned()),
+            ..MeshStore::default()
+        });
+        assert!(policy.linearizable);
+        assert_eq!(policy.max_lag, Some(Duration::from_mins(1)));
+    }
 }

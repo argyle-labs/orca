@@ -10,6 +10,7 @@ pub const PROBE: ConsistentTable = ConsistentTable {
     columns: &["key", "value"],
     mutable: &["value"],
     on_apply: None,
+    verify: None,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]

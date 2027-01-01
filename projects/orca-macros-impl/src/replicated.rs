@@ -168,6 +168,7 @@ struct ConsistentAttr {
     pk: String,
     mutable: Vec<String>,
     on_apply: Option<syn::Path>,
+    verify: Option<syn::Path>,
     crate_path: syn::Path,
 }
 
@@ -193,6 +194,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
     let mut pk = None;
     let mut mutable = Vec::new();
     let mut on_apply = None;
+    let mut verify = None;
     let mut crate_path = None;
     for nv in items {
         let key = nv
@@ -204,6 +206,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
             "tier" => {}
             "crate" => crate_path = Some(parse_path(&nv.value)?),
             "on_apply" => on_apply = Some(parse_path(&nv.value)?),
+            "verify" => verify = Some(parse_path(&nv.value)?),
             "table" => table = Some(replicate_string(&nv.value)?),
             "pk" => pk = Some(replicate_string(&nv.value)?),
             "mutable" => mutable = field_list(&replicate_string(&nv.value)?),
@@ -221,6 +224,7 @@ fn parse_consistent(items: &Punctuated<MetaNameValue, Token![,]>) -> syn::Result
         pk: pk.unwrap_or_else(|| "id".to_owned()),
         mutable,
         on_apply,
+        verify,
         crate_path: crate_path.unwrap_or_else(crate::default_crate_path),
     })
 }
@@ -243,16 +247,38 @@ fn expand_consistent(input: &DeriveInput, cfg: &ConsistentAttr) -> syn::Result<T
         || quote! { ::std::option::Option::None },
         |apply| quote! { ::std::option::Option::Some(#apply) },
     );
+    let (verify_fn, verify) = cfg.verify.as_ref().map_or_else(
+        || (quote! {}, quote! { ::std::option::Option::None }),
+        |check| {
+            (
+                quote! {
+                    fn __consistent_verify(
+                        conn: &#crate_path::rusqlite::Connection,
+                        row: &[#crate_path::rusqlite::types::Value],
+                    ) -> bool {
+                        ::db::consistent::row_of::<#ty>(conn, row)
+                            .is_ok_and(|row| #check(conn, &row))
+                    }
+                },
+                quote! { ::std::option::Option::Some(__consistent_verify) },
+            )
+        },
+    );
     Ok(quote! {
-        #crate_path::inventory::submit! {
-            #crate_path::ConsistentTable {
-                table: #table,
-                key: #pk,
-                columns: &[ #( #field_names ),* ],
-                mutable: &[ #( #mutable ),* ],
-                on_apply: #on_apply,
+        const _: () = {
+            #verify_fn
+
+            #crate_path::inventory::submit! {
+                #crate_path::ConsistentTable {
+                    table: #table,
+                    key: #pk,
+                    columns: &[ #( #field_names ),* ],
+                    mutable: &[ #( #mutable ),* ],
+                    on_apply: #on_apply,
+                    verify: #verify,
+                }
             }
-        }
+        };
     })
 }
 

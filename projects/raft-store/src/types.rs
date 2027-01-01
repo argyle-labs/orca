@@ -97,7 +97,16 @@ pub(crate) type SnapshotMeta = openraft::type_config::alias::SnapshotMetaOf<Type
 pub(crate) type RaftSnapshot = openraft::type_config::alias::SnapshotOf<TypeConfig, SnapshotFile>;
 
 #[derive(Debug, Clone)]
-pub(crate) struct SnapshotFile(pub(crate) std::path::PathBuf);
+pub(crate) enum SnapshotFile {
+    Stored(std::path::PathBuf),
+    Received(std::sync::Arc<[u8]>),
+}
+
+#[orca_macros::object(no_schema, verbatim, eq)]
+pub(crate) struct SnapshotTable {
+    pub(crate) name: String,
+    pub(crate) rows: Vec<Vec<db::consistent::Cell>>,
+}
 
 pub(crate) fn io_error(error: impl fmt::Display) -> std::io::Error {
     std::io::Error::other(error.to_string())

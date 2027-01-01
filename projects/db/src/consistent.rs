@@ -175,6 +175,7 @@ struct TableSpec {
     written: &'static [&'static str],
     mutable: &'static [&'static str],
     on_apply: Option<fn(&Connection)>,
+    verify: Option<::replicate::VerifyFn>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -253,14 +254,47 @@ impl TableSpec {
             insert_sql(table, self.written),
             self.key
         );
-        for row in rows.iter().filter(|row| row.len() == self.written.len()) {
+        for row in rows
+            .iter()
+            .filter(|row| row.len() == self.written.len() && self.holds(conn, row))
+        {
             conn.prepare_cached(&sql)?
                 .execute(params_from_iter(values(row)))?;
         }
         Ok(WriteOutcome::Applied)
     }
 
+    fn holds(&self, conn: &Connection, row: &[Cell]) -> bool {
+        self.verify.is_none_or(|verify| verify(conn, &values(row)))
+    }
+
     fn apply(&self, conn: &Connection, table: &str, op: &RowOp) -> rusqlite::Result<WriteOutcome> {
+        let key = match op {
+            RowOp::Upsert { row } | RowOp::InsertUnique { row } => {
+                let at = self.written.iter().position(|c| *c == self.key);
+                at.and_then(|at| row.get(at)).cloned()
+            }
+            RowOp::Update { key, .. } => Some(key.clone()),
+            RowOp::CompareDelete { .. } | RowOp::Delete { .. } | RowOp::Import { .. } => None,
+        };
+        let outcome = self.apply_op(conn, table, op)?;
+        if outcome == WriteOutcome::Applied
+            && self.verify.is_some()
+            && let Some(key) = key
+            && let Some(row) = self.current(conn, table, &key)?
+            && !self.holds(conn, &row)
+        {
+            return Ok(WriteOutcome::Rejected);
+        }
+        Ok(outcome)
+    }
+
+    fn apply_op(
+        &self,
+        conn: &Connection,
+        table: &str,
+        op: &RowOp,
+    ) -> rusqlite::Result<WriteOutcome> {
         let arity = self.written.len();
         match op {
             RowOp::Upsert { row } if row.len() == arity => Self::run(
@@ -359,9 +393,17 @@ impl ConsistentTables {
                 written: table.columns,
                 mutable: table.mutable,
                 on_apply: table.on_apply,
+                verify: table.verify,
             },
         );
         self
+    }
+
+    #[must_use]
+    pub fn admits(&self, conn: &Connection, table: &str, row: &[Cell]) -> bool {
+        self.specs
+            .get(table)
+            .is_none_or(|spec| spec.holds(conn, row))
     }
 
     pub fn names(&self) -> impl Iterator<Item = &'static str> + '_ {
@@ -445,6 +487,50 @@ impl ConsistentTables {
         Ok(ops)
     }
 
+    pub fn rows(
+        &self,
+        conn: &Connection,
+        table: &str,
+        matching: &[(String, Cell)],
+    ) -> Result<Vec<Vec<Cell>>> {
+        let (table, spec) = self
+            .specs
+            .get_key_value(table)
+            .ok_or_else(|| anyhow::anyhow!("`{table}` is not a consistent table"))?;
+        anyhow::ensure!(
+            matching
+                .iter()
+                .all(|(column, _)| spec.written.contains(&column.as_str())),
+            "`{table}` has no such column"
+        );
+        let clause = matching
+            .iter()
+            .enumerate()
+            .map(|(i, (column, _))| format!("{column} = ?{}", i + 1))
+            .collect::<Vec<_>>();
+        let sql = if clause.is_empty() {
+            select_sql(table, spec.written)
+        } else {
+            format!(
+                "{} WHERE {}",
+                select_sql(table, spec.written),
+                clause.join(" AND ")
+            )
+        };
+        let rows = conn
+            .prepare(&sql)?
+            .query_map(
+                params_from_iter(matching.iter().map(|(_, cell)| Value::from(cell.clone()))),
+                |row| {
+                    (0..spec.written.len())
+                        .map(|i| row.get::<_, Value>(i).map(Cell::from))
+                        .collect::<rusqlite::Result<Vec<_>>>()
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
     pub fn get<R: TableRow>(conn: &Connection, key: &RowKey) -> Result<Option<R>> {
         anyhow::ensure!(
             key.table == R::TABLE,
@@ -519,9 +605,16 @@ impl From<Unavailable> for contract::OrcaError {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reading {
+    Local,
+    Rows(Vec<Vec<Cell>>),
+}
+
 pub trait Consensus: Send + Sync {
     fn write(&self, ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>, Unavailable>;
     fn sync(&self) -> Result<(), Unavailable>;
+    fn read(&self, table: &str, matching: &[(String, Cell)]) -> Result<Reading, Unavailable>;
 }
 
 static CONSENSUS: OnceLock<Arc<dyn Consensus>> = OnceLock::new();
@@ -551,22 +644,53 @@ fn write_one(op: TableOp) -> Result<WriteOutcome> {
 #[derive(Debug)]
 pub struct Consistent<R>(PhantomData<R>);
 
+pub fn row_of<R: TableRow>(conn: &Connection, row: &[Value]) -> rusqlite::Result<R> {
+    let columns = R::WRITTEN
+        .iter()
+        .enumerate()
+        .map(|(i, column)| format!("?{} AS {column}", i + 1))
+        .collect::<Vec<_>>()
+        .join(", ");
+    conn.prepare_cached(&format!("SELECT {columns}"))?
+        .query_row(params_from_iter(row), |r| R::read(r))
+}
+
+fn read<R: TableRow>(columns: &[(&str, Value)]) -> Result<Vec<R>> {
+    let matching: Vec<(String, Cell)> = columns
+        .iter()
+        .map(|(column, value)| ((*column).to_owned(), Cell::from(value.clone())))
+        .collect();
+    let reading = match CONSENSUS.get() {
+        Some(consensus) => consensus.read(R::TABLE, &matching)?,
+        None => Reading::Local,
+    };
+    match reading {
+        Reading::Local => Table::<R>::matching(columns),
+        Reading::Rows(rows) => {
+            let conn = Connection::open_in_memory()?;
+            rows.iter()
+                .map(|row| Ok(row_of::<R>(&conn, &values(row))?))
+                .collect()
+        }
+    }
+}
+
 impl<R: TableRow> Consistent<R> {
     pub fn get<K: ToSql>(key: &K) -> Result<Option<R>> {
-        Table::<R>::get(key)
+        Ok(read::<R>(&[(R::KEY, value(key)?)])?.into_iter().next())
     }
 
     pub fn get_linearizable<K: ToSql>(key: &K) -> Result<Option<R>> {
         consensus()?.sync()?;
-        Table::<R>::get(key)
+        Self::get(key)
     }
 
     pub fn all() -> Result<Vec<R>> {
-        Table::<R>::all()
+        read::<R>(&[])
     }
 
     pub fn matching(columns: &[(&str, Value)]) -> Result<Vec<R>> {
-        Table::<R>::matching(columns)
+        read::<R>(columns)
     }
 
     pub fn insert(row: &R) -> Result<WriteOutcome> {
@@ -635,7 +759,7 @@ pub fn transaction(build: impl FnOnce(&mut Batch) -> Result<()>) -> Result<Vec<W
 
 #[cfg(any(test, feature = "test-util"))]
 pub mod testing {
-    use super::{Consensus, ConsistentTables, TableOp, Unavailable, WriteOutcome};
+    use super::{Cell, Consensus, ConsistentTables, Reading, TableOp, Unavailable, WriteOutcome};
     use crate::pool::Db;
 
     #[derive(Debug)]
@@ -655,6 +779,10 @@ pub mod testing {
 
         fn sync(&self) -> Result<(), Unavailable> {
             Ok(())
+        }
+
+        fn read(&self, _: &str, _: &[(String, Cell)]) -> Result<Reading, Unavailable> {
+            Ok(Reading::Local)
         }
     }
 
@@ -681,6 +809,7 @@ mod tests {
         columns: &["id", "owner", "label"],
         mutable: &["label"],
         on_apply: None,
+        verify: None,
     };
 
     inventory::submit! { CREDENTIALS }

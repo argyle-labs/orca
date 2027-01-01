@@ -3,12 +3,13 @@ use crate::node::{NodeConfig, RaftNode};
 use crate::protocol::NodeStatus;
 use crate::transport::RaftTransport;
 use crate::types::{MeshNode, NodeId};
-use db::consistent::{Consensus, TableOp, Unavailable, WriteOutcome};
+use db::consistent::{Cell, Consensus, Reading, TableOp, Unavailable, WriteOutcome};
 use std::collections::BTreeMap;
 use std::fmt;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use utils::sync::LockExt;
 
 const ANSWER_WITHIN: Duration = Duration::from_secs(15);
 const RUNTIME_THREADS: usize = 2;
@@ -18,6 +19,13 @@ pub fn node_id(system: &str) -> NodeId {
     system.bytes().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
     })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Voter,
+    Learner,
+    Excluded,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -30,15 +38,19 @@ impl Members {
     #[must_use]
     pub fn from_roster(
         roster: impl IntoIterator<Item = MeshNode>,
-        is_voter: impl Fn(&MeshNode) -> bool,
+        role: impl Fn(&MeshNode) -> Role,
     ) -> Self {
         let mut members = Self::default();
         for node in roster {
             let id = node_id(&node.system);
-            if is_voter(&node) {
-                members.voters.insert(id, node);
-            } else {
-                members.learners.insert(id, node);
+            match role(&node) {
+                Role::Voter => {
+                    members.voters.insert(id, node);
+                }
+                Role::Learner => {
+                    members.learners.insert(id, node);
+                }
+                Role::Excluded => {}
             }
         }
         if members.voters.is_empty()
@@ -50,16 +62,10 @@ impl Members {
     }
 }
 
-pub struct ConsistentStore {
-    runtime: tokio::runtime::Runtime,
-    node: Arc<RaftNode>,
-    client: Arc<RaftClient>,
-}
-
-impl fmt::Debug for ConsistentStore {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ConsistentStore").finish_non_exhaustive()
-    }
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ReadPolicy {
+    pub linearizable: bool,
+    pub max_lag: Option<Duration>,
 }
 
 fn unavailable(error: &anyhow::Error) -> Unavailable {
@@ -69,35 +75,32 @@ fn unavailable(error: &anyhow::Error) -> Unavailable {
         .unwrap_or_else(|| Unavailable::new(format!("{error:#}")))
 }
 
-impl ConsistentStore {
-    pub async fn start(config: NodeConfig, transport: RaftTransport) -> anyhow::Result<Self> {
-        let runtime = tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(RUNTIME_THREADS)
-            .thread_name("raft")
-            .enable_all()
-            .build()?;
-        let node = Arc::new(runtime.spawn(RaftNode::start(config, transport)).await??);
-        let client = Arc::new(node.client());
-        Ok(Self {
-            runtime,
-            node,
-            client,
-        })
+struct Bridge(tokio::runtime::Runtime);
+
+impl Bridge {
+    fn new(threads: usize) -> anyhow::Result<Self> {
+        Ok(Self(
+            tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(threads)
+                .thread_name("raft")
+                .enable_all()
+                .build()?,
+        ))
     }
 
-    async fn on_runtime<T: Send + 'static>(
+    async fn run<T: Send + 'static>(
         &self,
         work: impl Future<Output = anyhow::Result<T>> + Send + 'static,
     ) -> anyhow::Result<T> {
-        self.runtime.spawn(work).await?
+        self.0.spawn(work).await?
     }
 
-    fn blocking<T: Send + 'static>(
+    fn block<T: Send + 'static>(
         &self,
         work: impl Future<Output = anyhow::Result<T>> + Send + 'static,
     ) -> Result<T, Unavailable> {
         let (answer, answered) = std::sync::mpsc::channel();
-        self.runtime.spawn(async move {
+        self.0.spawn(async move {
             drop(answer.send(work.await));
         });
         answered
@@ -105,41 +108,166 @@ impl ConsistentStore {
             .map_err(|_| Unavailable::new(format!("no answer within {ANSWER_WITHIN:?}")))?
             .map_err(|error| unavailable(&error))
     }
+}
+
+pub struct ConsistentStore {
+    bridge: Bridge,
+    node: Arc<RaftNode>,
+    client: Arc<RaftClient>,
+    reads: Mutex<ReadPolicy>,
+}
+
+impl fmt::Debug for ConsistentStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ConsistentStore").finish_non_exhaustive()
+    }
+}
+
+impl ConsistentStore {
+    pub async fn start(config: NodeConfig, transport: RaftTransport) -> anyhow::Result<Self> {
+        let bridge = Bridge::new(RUNTIME_THREADS)?;
+        let node = Arc::new(bridge.run(RaftNode::start(config, transport)).await?);
+        let client = Arc::new(node.client());
+        Ok(Self {
+            bridge,
+            node,
+            client,
+            reads: Mutex::new(ReadPolicy::default()),
+        })
+    }
 
     #[must_use]
     pub fn status(&self) -> NodeStatus {
         self.node.status()
     }
 
+    pub fn set_reads(&self, policy: ReadPolicy) {
+        *self.reads.locked() = policy;
+    }
+
     pub async fn reconcile(&self, members: Members) -> anyhow::Result<()> {
         let node = Arc::clone(&self.node);
         let client = Arc::clone(&self.client);
-        self.on_runtime(async move {
-            if node.reconcile(&client, &members).await? {
-                let import = node.import().await?;
-                if !import.is_empty() {
-                    client.transact(import).await?;
+        self.bridge
+            .run(async move {
+                if node.reconcile(&client, &members).await? {
+                    let import = node.import().await?;
+                    if !import.is_empty() {
+                        client.transact(import).await?;
+                    }
                 }
-            }
-            Ok(())
-        })
-        .await
+                Ok(())
+            })
+            .await
+    }
+
+    pub async fn shutdown(self) -> anyhow::Result<()> {
+        let node = Arc::clone(&self.node);
+        drop(self.client);
+        drop(self.node);
+        let node = Arc::into_inner(node)
+            .ok_or_else(|| anyhow::anyhow!("the raft node is still shared"))?;
+        let stopped = self.bridge.run(node.shutdown()).await;
+        self.bridge.0.shutdown_background();
+        stopped
+    }
+
+    fn lagging(&self, max_lag: Duration) -> bool {
+        let status = self.node.status();
+        status.leader != Some(status.id)
+            && self
+                .node
+                .since_contact()
+                .is_none_or(|since| since > max_lag)
     }
 }
 
 impl Consensus for ConsistentStore {
     fn write(&self, ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>, Unavailable> {
         let client = Arc::clone(&self.client);
-        self.blocking(async move { Ok(client.transact(ops).await?.outcomes().to_vec()) })
+        self.bridge
+            .block(async move { Ok(client.transact(ops).await?.outcomes().to_vec()) })
     }
 
     fn sync(&self) -> Result<(), Unavailable> {
         let client = Arc::clone(&self.client);
         let node = Arc::clone(&self.node);
-        self.blocking(async move {
+        self.bridge.block(async move {
             let index = client.barrier().await?;
             node.wait_for_applied(index, ANSWER_WITHIN).await
         })
+    }
+
+    fn read(&self, table: &str, _: &[(String, Cell)]) -> Result<Reading, Unavailable> {
+        let policy = *self.reads.locked();
+        if policy.linearizable {
+            self.sync()?;
+        } else if policy.max_lag.is_some_and(|max_lag| self.lagging(max_lag))
+            && let Err(e) = self.sync()
+        {
+            tracing::debug!("[raft] {table} read served locally past max_lag: {e}");
+        }
+        Ok(Reading::Local)
+    }
+}
+
+pub struct RemoteStore {
+    bridge: Bridge,
+    client: Arc<RaftClient>,
+    down: String,
+}
+
+impl fmt::Debug for RemoteStore {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RemoteStore").finish_non_exhaustive()
+    }
+}
+
+impl RemoteStore {
+    pub fn new(
+        transport: &RaftTransport,
+        addr: &str,
+        down: impl Into<String>,
+    ) -> anyhow::Result<Self> {
+        Ok(Self {
+            bridge: Bridge::new(1)?,
+            client: Arc::new(RaftClient::remote(transport, addr)),
+            down: down.into(),
+        })
+    }
+
+    fn block<T: Send + 'static>(
+        &self,
+        work: impl Future<Output = anyhow::Result<T>> + Send + 'static,
+    ) -> Result<T, Unavailable> {
+        self.bridge.block(work).map_err(|e| {
+            if e.reason.contains("unreachable")
+                || e.reason.contains("connect")
+                || e.reason.contains("refused")
+            {
+                Unavailable::new(self.down.clone())
+            } else {
+                e
+            }
+        })
+    }
+}
+
+impl Consensus for RemoteStore {
+    fn write(&self, ops: Vec<TableOp>) -> Result<Vec<WriteOutcome>, Unavailable> {
+        let client = Arc::clone(&self.client);
+        self.block(async move { Ok(client.transact(ops).await?.outcomes().to_vec()) })
+    }
+
+    fn sync(&self) -> Result<(), Unavailable> {
+        let client = Arc::clone(&self.client);
+        self.block(async move { client.barrier().await.map(drop) })
+    }
+
+    fn read(&self, table: &str, matching: &[(String, Cell)]) -> Result<Reading, Unavailable> {
+        let client = Arc::clone(&self.client);
+        let (table, matching) = (table.to_owned(), matching.to_vec());
+        self.block(async move { Ok(Reading::Rows(client.rows(&table, matching).await?)) })
     }
 }
 
@@ -154,7 +282,11 @@ mod tests {
     #[test]
     fn named_voters_vote_and_the_rest_learn() {
         let members = Members::from_roster(["thor", "frigg", "hemlock"].map(node), |n| {
-            n.system != "hemlock"
+            if n.system == "hemlock" {
+                Role::Learner
+            } else {
+                Role::Voter
+            }
         });
         assert_eq!(members.voters.len(), 2);
         assert_eq!(
@@ -164,8 +296,21 @@ mod tests {
     }
 
     #[test]
+    fn excluded_members_never_join() {
+        let members = Members::from_roster(["thor", "bragi"].map(node), |n| {
+            if n.system == "bragi" {
+                Role::Excluded
+            } else {
+                Role::Voter
+            }
+        });
+        assert_eq!(members.voters.len(), 1);
+        assert!(members.learners.is_empty());
+    }
+
+    #[test]
     fn without_named_voters_the_lowest_id_votes_alone() {
-        let members = Members::from_roster(["a", "b"].map(node), |_| false);
+        let members = Members::from_roster(["a", "b"].map(node), |_| Role::Learner);
         let lowest = node_id("a").min(node_id("b"));
         assert_eq!(members.voters.keys().copied().collect::<Vec<_>>(), [lowest]);
         assert_eq!(members.learners.len(), 1);

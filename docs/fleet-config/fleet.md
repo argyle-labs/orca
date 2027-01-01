@@ -40,10 +40,13 @@ A single plugin overrides its source with `[plugin] source` or with `repo` ([plu
 
 The consistent store ([`../raft-store.md`](../raft-store.md)) is openraft over SQLite. Each domain crate owns its tables and declares their tier. `[mesh.store]` declares:
 
-- `voters`: members that vote in the raft quorum. Every other roster member is a learner.
-- `learners`, `excluded`, `reads` and `max_lag` are linted but not applied: reads are local unless a caller asks for a linearizable read.
+- `voters`: members that vote in the raft quorum.
+- `learners`: members that replicate and serve local reads but never vote. A roster member named nowhere is a learner.
+- `excluded`: members that run no raft node; their writes and reads go to a voter over the mesh.
+- `reads`: `local` (the default) or `linearizable`. A caller can still ask for a linearizable read on a single call.
+- `max_lag`: a follower that has not heard from the leader for this long (`250ms`, `2s`, `1m`, `1h`) first catches up to the leader's read index; if the leader is unreachable it answers locally.
 
-orca applies a change to `voters` after adding every new member as a learner that has caught up. No `/v1` operation reports the store's leader, term or per-peer lag yet.
+orca applies a change to `voters` after adding every new member as a learner that has caught up. A member joins only when its mesh certificate names the system the roster lists; being in the mTLS roster is the only admission. No `/v1` operation reports the store's leader, term or per-peer lag yet.
 
 ## `[rollout]`
 

@@ -1,6 +1,6 @@
 use crate::types::{
-    Applied, LogId, Membership, RaftSnapshot, SnapshotFile, SnapshotMeta, StoreCommand, TypeConfig,
-    Written, io_error,
+    Applied, LogId, Membership, RaftSnapshot, SnapshotFile, SnapshotMeta, SnapshotTable,
+    StoreCommand, TypeConfig, Written, io_error,
 };
 use db::consistent::{Cell, ConsistentTables, RowKey, WriteOutcome};
 use db::table::TableRow;
@@ -171,10 +171,10 @@ impl StateMachine {
         tables: ConsistentTables,
     ) -> anyhow::Result<Self> {
         let conn = open()?;
+        let reader = open()?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(db::consistent::IMPORTED)?;
         let tables = Arc::new(tables);
-        let reader = open()?;
         let (last_applied, membership) = read_applied(&conn)?;
         let current = read_json(&dir.join(CURRENT_SNAPSHOT))?;
         Ok(Self {
@@ -194,6 +194,15 @@ impl StateMachine {
 
     pub(crate) async fn read(&self, key: &RowKey) -> anyhow::Result<Option<Vec<Cell>>> {
         self.tables.read(&*self.reader.lock().await, key)
+    }
+
+    pub(crate) async fn rows(
+        &self,
+        table: &str,
+        matching: &[(String, Cell)],
+    ) -> anyhow::Result<Vec<Vec<Cell>>> {
+        self.tables
+            .rows(&*self.reader.lock().await, table, matching)
     }
 
     pub(crate) async fn import(&self) -> anyhow::Result<Vec<db::consistent::TableOp>> {
@@ -265,7 +274,7 @@ impl Writer {
         }
         Ok(RaftSnapshot {
             meta: current.meta,
-            snapshot: SnapshotFile(current.file),
+            snapshot: SnapshotFile::Stored(current.file),
         })
     }
 
@@ -292,10 +301,8 @@ impl Writer {
         if file.exists() {
             std::fs::remove_file(file)?;
         }
-        self.conn.execute(
-            "ATTACH DATABASE ?1 AS snap KEY ''",
-            [file.to_string_lossy()],
-        )?;
+        self.conn
+            .execute("ATTACH DATABASE ?1 AS snap", [file.to_string_lossy()])?;
         let copied = self.tables().into_iter().try_for_each(|(table, columns)| {
             self.conn.execute_batch(&format!(
                 "CREATE TABLE snap.{table} AS SELECT {} FROM main.{table}",
@@ -306,36 +313,85 @@ impl Writer {
         Ok(copied?)
     }
 
-    fn restore(&mut self, file: &Path) -> anyhow::Result<()> {
+    fn restore(&mut self, incoming: &[SnapshotTable]) -> anyhow::Result<()> {
         let tables = self.tables();
-        self.conn.execute(
-            "ATTACH DATABASE ?1 AS snap KEY ''",
-            [file.to_string_lossy()],
-        )?;
-        let restored = (|| -> anyhow::Result<()> {
-            let tx = self.conn.transaction()?;
-            for (table, columns) in &tables {
-                let columns = columns.join(", ");
-                tx.execute_batch(&format!(
-                    "DELETE FROM main.{table};
-                     INSERT INTO main.{table} ({columns}) SELECT {columns} FROM snap.{table};"
-                ))?;
+        let tx = self.conn.transaction()?;
+        for (table, columns) in &tables {
+            let rows = incoming
+                .iter()
+                .find(|t| t.name == *table)
+                .map(|t| t.rows.as_slice())
+                .unwrap_or_default();
+            tx.execute_batch(&format!("DELETE FROM main.{table}"))?;
+            let insert = format!(
+                "INSERT INTO main.{table} ({}) VALUES ({})",
+                columns.join(", "),
+                (1..=columns.len())
+                    .map(|i| format!("?{i}"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            );
+            for row in rows
+                .iter()
+                .filter(|row| row.len() == columns.len() && self.tables.admits(&tx, table, row))
+            {
+                tx.prepare_cached(&insert)?
+                    .execute(rusqlite::params_from_iter(
+                        row.iter().cloned().map(rusqlite::types::Value::from),
+                    ))?;
             }
-            tx.commit()?;
-            Ok(())
-        })();
-        self.conn.execute_batch("DETACH DATABASE snap")?;
-        restored
+        }
+        tx.commit()?;
+        Ok(())
     }
 
-    fn install_snapshot(&mut self, meta: &SnapshotMeta, incoming: &Path) -> io::Result<()> {
-        self.restore(incoming).map_err(io_error)?;
+    fn install_snapshot(&mut self, meta: &SnapshotMeta, incoming: &SnapshotFile) -> io::Result<()> {
+        let SnapshotFile::Received(bytes) = incoming else {
+            return Err(io_error("a stored snapshot is never installed"));
+        };
+        let tables: Vec<SnapshotTable> = serde_json::from_slice(bytes).map_err(io_error)?;
+        self.restore(&tables).map_err(io_error)?;
         self.tables.applied(&self.conn, self.tables.names());
-        let path = snapshot_path(&self.dir, meta);
-        rename_durable(incoming, &path)?;
         self.last_applied = meta.last_log_id;
         self.membership.clone_from(&meta.last_membership);
+        let path = snapshot_path(&self.dir, meta);
+        let tmp = path.with_extension("tmp");
+        self.export(&tmp).map_err(io_error)?;
+        rename_durable(&tmp, &path)?;
         self.make_current(meta.clone(), path).map(drop)
+    }
+}
+
+impl StateMachine {
+    pub(crate) async fn wire(&self, snapshot: &SnapshotFile) -> anyhow::Result<Vec<u8>> {
+        let path = match snapshot {
+            SnapshotFile::Received(bytes) => return Ok(bytes.to_vec()),
+            SnapshotFile::Stored(path) => path,
+        };
+        let writer = self.writer.lock().await;
+        let conn = &writer.conn;
+        conn.execute("ATTACH DATABASE ?1 AS snap", [path.to_string_lossy()])?;
+        let read = writer
+            .tables()
+            .into_iter()
+            .map(|(table, columns)| {
+                let rows = conn
+                    .prepare(&format!("SELECT {} FROM snap.{table}", columns.join(", ")))?
+                    .query_map([], |row| {
+                        (0..columns.len())
+                            .map(|i| row.get::<_, rusqlite::types::Value>(i).map(Cell::from))
+                            .collect::<rusqlite::Result<Vec<_>>>()
+                    })?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                Ok(SnapshotTable {
+                    name: table.to_owned(),
+                    rows,
+                })
+            })
+            .collect::<anyhow::Result<Vec<_>>>();
+        conn.execute_batch("DETACH DATABASE snap")?;
+        drop(writer);
+        Ok(serde_json::to_vec(&read?)?)
     }
 }
 
@@ -380,7 +436,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
         meta: &SnapshotMeta,
         snapshot: SnapshotFile,
     ) -> io::Result<()> {
-        self.writer.lock().await.install_snapshot(meta, &snapshot.0)
+        self.writer.lock().await.install_snapshot(meta, &snapshot)
     }
 
     async fn get_current_snapshot(&mut self) -> io::Result<Option<RaftSnapshot>> {
@@ -392,7 +448,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
             .clone()
             .map(|current| RaftSnapshot {
                 meta: current.meta,
-                snapshot: SnapshotFile(current.file),
+                snapshot: SnapshotFile::Stored(current.file),
             }))
     }
 }
@@ -455,6 +511,41 @@ mod tests {
         );
         let key = RowKey::of::<ProbeEntry, _>(&"2")?;
         assert_eq!(tables.read(&tx, &key)?, None);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_snapshot_at_rest_is_sealed_with_the_host_key() -> anyhow::Result<()> {
+        let dir = tempfile::tempdir()?;
+        let db = dir.path().join("orca.db");
+        let open: crate::node::Opener =
+            Arc::new(move || db::testing::unmigrated_encrypted_conn(&db));
+        open()?.execute_batch(crate::probe::SCHEMA)?;
+        let tables = ConsistentTables::default().with(&crate::probe::PROBE);
+        let state = StateMachine::open(&open, dir.path(), 16, tables.clone())?;
+        let mut writer = state.writer.lock().await;
+        let tx = writer.conn.transaction()?;
+        apply_command(&tx, &tables, &command(1, 1)?, 1)?;
+        tx.commit()?;
+        drop(writer);
+        let snapshot = state.writer.lock().await.build_snapshot()?;
+        let SnapshotFile::Stored(file) = &snapshot.snapshot else {
+            anyhow::bail!("a built snapshot is stored");
+        };
+        let plain = Connection::open(file)?;
+        assert!(
+            plain
+                .query_row("SELECT count(*) FROM probe_entries", [], |r| r
+                    .get::<_, i64>(0))
+                .is_err()
+        );
+        let wire: Vec<SnapshotTable> =
+            serde_json::from_slice(&state.wire(&snapshot.snapshot).await?)?;
+        let probe = wire
+            .iter()
+            .find(|t| t.name == "probe_entries")
+            .context("probe table in snapshot")?;
+        assert_eq!(probe.rows.len(), 1);
         Ok(())
     }
 }

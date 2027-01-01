@@ -2382,6 +2382,7 @@ mod registry_tests {
         assert_eq!(
             names,
             [
+                "credential_generation_session_access",
                 "credential_generation_session_delete",
                 "credential_generation_session_revoke",
                 "credential_generation_session_shorten",

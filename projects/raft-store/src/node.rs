@@ -5,7 +5,7 @@ use crate::network::Network;
 use crate::protocol::NodeStatus;
 use crate::state_machine::StateMachine;
 use crate::transport::{RaftTransport, Serving};
-use crate::types::{NodeId, Raft};
+use crate::types::{MeshNode, NodeId, Raft};
 use db::consistent::{ConsistentTables, RowKey};
 use db::table::TableRow;
 use openraft::{Config, SnapshotPolicy};
@@ -24,6 +24,7 @@ fn plain(path: PathBuf) -> Opener {
 pub struct NodeConfig {
     pub id: NodeId,
     pub addr: String,
+    pub system: String,
     pub dir: PathBuf,
     pub db: Opener,
     pub schema: &'static str,
@@ -50,6 +51,7 @@ impl NodeConfig {
     pub fn new(id: NodeId, addr: String, dir: PathBuf) -> Self {
         Self {
             id,
+            system: addr.clone(),
             addr,
             db: plain(dir.join("state.db")),
             dir,
@@ -66,6 +68,12 @@ impl NodeConfig {
     #[must_use]
     pub fn with_tables(mut self, tables: ConsistentTables) -> Self {
         self.tables = tables;
+        self
+    }
+
+    #[must_use]
+    pub fn with_system(mut self, system: impl Into<String>) -> Self {
+        self.system = system.into();
         self
     }
 
@@ -137,7 +145,7 @@ impl RaftNode {
             config.max_sessions,
             config.tables.clone(),
         )?;
-        let network = Network::new(transport.clone(), config.id);
+        let network = Network::new(transport.clone(), config.id, state.clone());
         let raft = Raft::new(
             config.id,
             Arc::new(config.raft_config()?),
@@ -174,8 +182,30 @@ impl RaftNode {
         self.handler.state.get(key).await
     }
 
+    pub(crate) fn since_contact(&self) -> Option<Duration> {
+        let contact = self
+            .handler
+            .contact
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let since = utils::time::now_millis_since_epoch().checked_sub(contact)?;
+        (contact > 0).then(|| Duration::from_millis(u64::try_from(since).unwrap_or(0)))
+    }
+
     pub(crate) async fn import(&self) -> anyhow::Result<Vec<db::consistent::TableOp>> {
         self.handler.state.import().await
+    }
+
+    async fn verified(&self, nodes: &BTreeMap<NodeId, MeshNode>) -> BTreeMap<NodeId, MeshNode> {
+        let mut admitted = BTreeMap::new();
+        for (id, node) in nodes {
+            match self.handler.verify_member(*id, node).await {
+                Ok(()) => {
+                    admitted.insert(*id, node.clone());
+                }
+                Err(e) => tracing::warn!("[raft] member {} refused: {e:#}", node.system),
+            }
+        }
+        admitted
     }
 
     pub(crate) async fn reconcile(
@@ -186,7 +216,10 @@ impl RaftNode {
         let status = self.status();
         if status.voters.is_empty() && status.learners.is_empty() {
             if members.voters.first_key_value().map(|(id, _)| *id) == Some(self.handler.raft_id()) {
-                client.initialize(members.voters.clone()).await?;
+                let voters = self.verified(&members.voters).await;
+                if !voters.is_empty() {
+                    client.initialize(voters).await?;
+                }
             }
             return Ok(false);
         }
@@ -199,13 +232,25 @@ impl RaftNode {
             .chain(&status.learners)
             .copied()
             .collect();
-        for (id, node) in members.voters.iter().chain(&members.learners) {
-            if !known.contains(id) {
-                client.add_learner(*id, node.clone()).await?;
-            }
+        let joining: BTreeMap<NodeId, MeshNode> = members
+            .voters
+            .iter()
+            .chain(&members.learners)
+            .filter(|(id, _)| !known.contains(id))
+            .map(|(id, node)| (*id, node.clone()))
+            .collect();
+        let mut admitted = known.clone();
+        for (id, node) in self.verified(&joining).await {
+            client.add_learner(id, node).await?;
+            admitted.insert(id);
         }
-        let voters: std::collections::BTreeSet<NodeId> = members.voters.keys().copied().collect();
-        if voters != status.voters.iter().copied().collect() {
+        let voters: std::collections::BTreeSet<NodeId> = members
+            .voters
+            .keys()
+            .filter(|id| admitted.contains(id))
+            .copied()
+            .collect();
+        if !voters.is_empty() && voters != status.voters.iter().copied().collect() {
             client.change_membership(voters).await?;
         }
         let departed: std::collections::BTreeSet<NodeId> = status

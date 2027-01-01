@@ -13,7 +13,7 @@ const MAX_OPEN_CEREMONIES: usize = 1024;
     no_schema,
     eq,
     verbatim,
-    replicate(crate = ::orca, tier = "consistent", table = "user_passkeys", mutable = "name,sign_count,backup,suspect,last_used_at,updated_at,sealed_by,sealed_at,seal")
+    replicate(crate = ::orca, tier = "consistent", table = "user_passkeys", mutable = "name,sign_count,backup,suspect,last_used_at,updated_at,sealed_by,sealed_at,seal", verify = seal_holds)
 )]
 #[derive(orca::SqlRow)]
 #[sql(table = "user_passkeys", key = "id")]
@@ -80,9 +80,9 @@ pub fn sealed_in(pki: &Path, mut row: StoredPasskey, at: String) -> Result<Store
 
 impl StoredPasskey {
     fn seal_message(&self) -> Result<Vec<u8>> {
-        Ok(serde_json::to_vec(&(
+        orca::replicate_table::seal_message(
             PASSKEYS,
-            [
+            &[
                 ("id", serde_json::to_value(&self.id)?),
                 ("user_id", serde_json::to_value(&self.user_id)?),
                 ("user_handle", serde_json::to_value(&self.user_handle)?),
@@ -94,8 +94,14 @@ impl StoredPasskey {
             ],
             &self.sealed_by,
             &self.sealed_at,
-        ))?)
+        )
     }
+}
+
+fn seal_holds(conn: &rusqlite::Connection, row: &StoredPasskey) -> bool {
+    row.seal_message().is_ok_and(|message| {
+        orca::replicate_table::seal_holds(conn, &row.sealed_by, &message, &row.seal)
+    })
 }
 
 pub fn insert(row: StoredPasskey) -> Result<StoredPasskey> {

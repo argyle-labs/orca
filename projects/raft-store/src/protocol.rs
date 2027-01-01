@@ -36,7 +36,14 @@ pub(crate) enum LeaderOp {
     Write(StoreCommand),
     Read(RowKey),
     Barrier,
-    AddLearner { id: NodeId, node: MeshNode },
+    Rows {
+        table: String,
+        matching: Vec<(String, Cell)>,
+    },
+    AddLearner {
+        id: NodeId,
+        node: MeshNode,
+    },
     ChangeMembership(BTreeSet<NodeId>),
 }
 
@@ -48,6 +55,7 @@ pub(crate) enum RaftResponse {
     Written(Applied),
     Value(Option<Vec<Cell>>),
     Index(u64),
+    Rows(Vec<Vec<Cell>>),
     Status(NodeStatus),
     Done,
     Unavailable(Unavailable),
@@ -77,6 +85,7 @@ impl RaftResponse {
             | Self::Written(_)
             | Self::Value(_)
             | Self::Index(_)
+            | Self::Rows(_)
             | Self::Status(_)
             | Self::Done) => anyhow::anyhow!("unexpected response {other:?}"),
         })
@@ -128,6 +137,14 @@ pub(crate) fn value(response: RaftResponse) -> Picked<Option<Vec<Cell>>> {
 pub(crate) fn index(response: RaftResponse) -> Picked<u64> {
     if let RaftResponse::Index(index) = response {
         Ok(index)
+    } else {
+        Err(Box::new(response))
+    }
+}
+
+pub(crate) fn rows(response: RaftResponse) -> Picked<Vec<Vec<Cell>>> {
+    if let RaftResponse::Rows(rows) = response {
+        Ok(rows)
     } else {
         Err(Box::new(response))
     }

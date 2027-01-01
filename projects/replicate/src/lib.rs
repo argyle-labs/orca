@@ -52,6 +52,8 @@ pub fn run_apply_hooks(conn: &::rusqlite::Connection, table: &str) {
     }
 }
 
+pub type VerifyFn = fn(&::rusqlite::Connection, &[::rusqlite::types::Value]) -> bool;
+
 #[derive(Debug, Clone, Copy)]
 pub struct ConsistentTable {
     pub table: &'static str,
@@ -59,6 +61,7 @@ pub struct ConsistentTable {
     pub columns: &'static [&'static str],
     pub mutable: &'static [&'static str],
     pub on_apply: Option<ApplyFn>,
+    pub verify: Option<VerifyFn>,
 }
 
 ::inventory::collect!(ConsistentTable);

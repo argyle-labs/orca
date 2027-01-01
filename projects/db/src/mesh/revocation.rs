@@ -31,7 +31,8 @@ inventory::submit! {
     crate = ::orca,
     tier = "consistent",
     table = "mesh_revocations",
-    on_apply = revocations_merged
+    on_apply = revocations_merged,
+    verify = ca_signed
 ),
 )]
 #[derive(orca::SqlRow)]
@@ -154,6 +155,10 @@ pub fn apply_revocations(conn: &Connection, pki: &Path, now: i64) -> Result<()> 
     Ok(())
 }
 
+fn ca_signed(conn: &Connection, row: &RevocationEntry) -> bool {
+    row.ca_signature_holds(conn)
+}
+
 fn revocations_merged(conn: &Connection) {
     let applied = contract::config::paths::pki_dir()
         .and_then(|pki| apply_revocations(conn, &pki, utils::time::now().unix_seconds()));
@@ -192,18 +197,24 @@ mod tests {
     #[test]
     fn revocations_are_pruned_after_the_leaf_would_have_expired() {
         in_db(|conn| {
-            insert_revocation(&entry("old", 100)).unwrap();
-            insert_revocation(&entry("live", 300)).unwrap();
+            for e in [entry("old", 100), entry("live", 300)] {
+                conn.execute(
+                    "INSERT INTO mesh_revocations (id, serial, subject, identity_fp, issued_before, expires_at, signer_id, ca_fp, revoked_at, signature)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    rusqlite::params![e.id, e.serial, e.subject, e.identity_fp, e.issued_before, e.expires_at, e.signer_id, e.ca_fp, e.revoked_at, e.signature],
+                )
+                .unwrap();
+            }
             assert_eq!(prune_revocations(conn, 200).unwrap(), 1);
             assert_eq!(revocation_entries(conn).unwrap(), vec![entry("live", 300)]);
         });
     }
 
     #[test]
-    fn revocation_rows_are_immutable() {
-        in_db(|_| {
-            insert_revocation(&entry("r", 100)).unwrap();
-            assert!(insert_revocation(&entry("r", 900)).is_err());
+    fn a_revocation_without_a_ca_signature_is_refused_at_apply() {
+        in_db(|conn| {
+            assert!(insert_revocation(&entry("r", 100)).is_err());
+            assert!(revocation_entries(conn).unwrap().is_empty());
         });
     }
 }

@@ -55,6 +55,17 @@ pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(10);
 type PendingResponse<'a> = Pin<Box<dyn Future<Output = anyhow::Result<RaftResponse>> + Send + 'a>>;
 
 impl Conn {
+    pub(crate) async fn server_system(&self) -> anyhow::Result<String> {
+        match self {
+            Self::InProcess { router, addr } => Ok(router
+                .route(addr)
+                .ok_or_else(|| anyhow::anyhow!("{addr} unreachable"))?
+                .system
+                .clone()),
+            Self::Tls(conn) => conn.server_system().await,
+        }
+    }
+
     pub(crate) fn call(&mut self, request: RaftRequest) -> PendingResponse<'_> {
         Box::pin(async move {
             let exchange = async {

@@ -1,5 +1,6 @@
 pub mod auth_routes;
 mod consistent;
+pub use consistent::install_daemon_client;
 pub mod discovery_routes;
 pub mod middleware;
 pub mod openapi;

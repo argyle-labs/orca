@@ -1,6 +1,6 @@
 use crate::handler::{Caller, RaftHandler};
 use crate::protocol::{
-    LeaderOp, NodeStatus, RaftRequest, RaftResponse, done, index, status, value, written,
+    LeaderOp, NodeStatus, RaftRequest, RaftResponse, done, index, rows, status, value, written,
 };
 use crate::transport::{Conn, RaftTransport};
 use crate::types::{Applied, MeshNode, NodeId, RequestId, StoreCommand, Written};
@@ -171,6 +171,19 @@ impl RaftClient {
         self.call(RaftRequest::Lead(LeaderOp::Read(key.clone())))
             .await?
             .expect(value)
+    }
+
+    pub async fn rows(
+        &self,
+        table: &str,
+        matching: Vec<(String, Cell)>,
+    ) -> anyhow::Result<Vec<Vec<Cell>>> {
+        self.call(RaftRequest::Lead(LeaderOp::Rows {
+            table: table.to_owned(),
+            matching,
+        }))
+        .await?
+        .expect(rows)
     }
 
     pub async fn barrier(&self) -> anyhow::Result<u64> {

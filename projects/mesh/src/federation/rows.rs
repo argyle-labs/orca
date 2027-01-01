@@ -19,6 +19,7 @@ pub const GRANTS: &str = "federation_grants";
     table = "federation_links",
     mutable = "revoked_at,updated_at",
     on_apply = links_applied,
+    verify = link_sealed,
 ),
 )]
 #[derive(orca::SqlRow)]
@@ -45,6 +46,7 @@ pub struct LinkRow {
     table = "federation_grants",
     mutable = "revoked_at,updated_at",
     on_apply = grants_applied,
+    verify = grant_sealed,
 ),
 )]
 #[derive(orca::SqlRow)]
@@ -73,46 +75,63 @@ fn now() -> String {
     utils::time::now().to_rfc3339()
 }
 
-fn seal_message(
-    table: &str,
-    fields: &[(&str, utils::json::ReplicaJson)],
-    sealed_by: &str,
-    sealed_at: &str,
-) -> Result<Vec<u8>> {
-    Ok(serde_json::to_vec(&(table, fields, sealed_by, sealed_at))?)
+impl LinkRow {
+    fn seal_message(&self) -> Result<Vec<u8>> {
+        orca::replicate_table::seal_message(
+            LINKS,
+            &[
+                ("id", serde_json::to_value(&self.id)?),
+                ("local_mesh", serde_json::to_value(&self.local_mesh)?),
+                ("anchor", serde_json::to_value(&self.anchor)?),
+                ("created_at", serde_json::to_value(&self.created_at)?),
+            ],
+            &self.sealed_by,
+            &self.sealed_at,
+        )
+    }
 }
 
-fn sealed_link(pki: &Path, mut row: LinkRow) -> Result<LinkRow> {
+impl GrantRow {
+    fn seal_message(&self) -> Result<Vec<u8>> {
+        orca::replicate_table::seal_message(
+            GRANTS,
+            &[
+                ("id", serde_json::to_value(&self.id)?),
+                ("link_id", serde_json::to_value(&self.link_id)?),
+                ("inbound", serde_json::to_value(self.inbound)?),
+                ("signed_grant", serde_json::to_value(&self.signed_grant)?),
+            ],
+            &self.sealed_by,
+            &self.sealed_at,
+        )
+    }
+}
+
+fn seal_holds(conn: &Connection, message: Result<Vec<u8>>, sealed_by: &str, seal: &str) -> bool {
+    message.is_ok_and(|message| orca::replicate_table::seal_holds(conn, sealed_by, &message, seal))
+}
+
+fn link_sealed(conn: &Connection, row: &LinkRow) -> bool {
+    seal_holds(conn, row.seal_message(), &row.sealed_by, &row.seal)
+}
+
+fn grant_sealed(conn: &Connection, row: &GrantRow) -> bool {
+    seal_holds(conn, row.seal_message(), &row.sealed_by, &row.seal)
+        && serde_json::from_str::<SignedGrant>(&row.signed_grant).is_ok_and(|g| {
+            pki::verify_envelope::<super::link::GrantBody>(&g.envelope)
+                .is_ok_and(|(body, _)| body == g.body)
+        })
+}
+
+pub(crate) fn sealed_link(pki: &Path, mut row: LinkRow) -> Result<LinkRow> {
     row.sealed_by = db::mesh::row_seal::member_in(pki)?;
-    let message = seal_message(
-        LINKS,
-        &[
-            ("id", serde_json::to_value(&row.id)?),
-            ("local_mesh", serde_json::to_value(&row.local_mesh)?),
-            ("anchor", serde_json::to_value(&row.anchor)?),
-            ("created_at", serde_json::to_value(&row.created_at)?),
-        ],
-        &row.sealed_by,
-        &row.sealed_at,
-    )?;
-    row.seal = db::mesh::row_seal::seal_in(pki, &message)?;
+    row.seal = db::mesh::row_seal::seal_in(pki, &row.seal_message()?)?;
     Ok(row)
 }
 
-fn sealed_grant(pki: &Path, mut row: GrantRow) -> Result<GrantRow> {
+pub(crate) fn sealed_grant(pki: &Path, mut row: GrantRow) -> Result<GrantRow> {
     row.sealed_by = db::mesh::row_seal::member_in(pki)?;
-    let message = seal_message(
-        GRANTS,
-        &[
-            ("id", serde_json::to_value(&row.id)?),
-            ("link_id", serde_json::to_value(&row.link_id)?),
-            ("inbound", serde_json::to_value(row.inbound)?),
-            ("signed_grant", serde_json::to_value(&row.signed_grant)?),
-        ],
-        &row.sealed_by,
-        &row.sealed_at,
-    )?;
-    row.seal = db::mesh::row_seal::seal_in(pki, &message)?;
+    row.seal = db::mesh::row_seal::seal_in(pki, &row.seal_message()?)?;
     Ok(row)
 }
 

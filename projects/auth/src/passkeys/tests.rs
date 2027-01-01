@@ -1027,6 +1027,30 @@ async fn only_the_registering_member_may_flag_a_passkey() {
     .await;
 }
 
+#[tokio::test]
+async fn forged_or_unsigned_passkeys_are_refused_at_apply() {
+    in_db(|| async {
+        let user = new_user("alice");
+        let sealed = store::sealed_in(&member_pki(), passkey("forged", &user), at(0)).unwrap();
+        let mut forged = sealed.clone();
+        forged.public_key = "another key".into();
+        let mut unsigned = passkey("unsigned", &user);
+        unsigned.sealed_by = "member-a".into();
+        for row in [&forged, &unsigned] {
+            assert_eq!(
+                db::consistent::Consistent::<store::StoredPasskey>::insert(row).unwrap(),
+                db::consistent::WriteOutcome::Rejected
+            );
+            assert_eq!(store::get(&row.id).unwrap(), None);
+        }
+        assert_eq!(
+            db::consistent::Consistent::<store::StoredPasskey>::insert(&sealed).unwrap(),
+            db::consistent::WriteOutcome::Applied
+        );
+    })
+    .await;
+}
+
 #[test]
 fn passkey_finishes_route_to_the_member_that_began_them() {
     let args = serde_json::json!({ "ceremony": "member-a.c1" });

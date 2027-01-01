@@ -1,6 +1,13 @@
 use anyhow::Result;
 use db::consistent::{Consistent, WriteOutcome};
 
+#[orca::object(no_schema, copy, eq, default, rename_all = "snake_case")]
+pub enum SessionAccess {
+    #[default]
+    ReadOnly,
+    Mutate,
+}
+
 #[orca::object(
     no_schema,
     eq,
@@ -16,6 +23,7 @@ pub struct Session {
     pub last_used_at: String,
     pub expires_at: String,
     pub revoked_at: Option<String>,
+    pub access: SessionAccess,
     pub client: Option<String>,
     pub client_verified: bool,
     pub insecure: bool,
@@ -72,6 +80,7 @@ pub fn insert_for_client(s: &NewSession<'_>) -> Result<Session> {
         last_used_at: s.now.to_owned(),
         expires_at: s.expires_at.to_owned(),
         revoked_at: None,
+        access: SessionAccess::ReadOnly,
         client: s.client.map(str::to_owned),
         client_verified: s.client_verified,
         insecure: s.insecure,
@@ -84,17 +93,8 @@ pub fn find_active(id: &str) -> Result<Option<SessionWithUser>> {
     let Some(session) = active(id)? else {
         return Ok(None);
     };
-    let (user, can_mutate) = db::pool::Db::process().read(|conn| {
-        let can_mutate = conn.query_row(
-            "SELECT can_mutate FROM sessions WHERE id = ?1",
-            [&session.id],
-            |r| r.get(0),
-        )?;
-        Ok((
-            identities::users::find_by_id(conn, &session.user_id)?,
-            can_mutate,
-        ))
-    })?;
+    let user = db::pool::Db::process()
+        .read(|conn| identities::users::find_by_id(conn, &session.user_id))?;
     Ok(user
         .filter(|user| !user.disabled)
         .map(|user| SessionWithUser {
@@ -103,7 +103,7 @@ pub fn find_active(id: &str) -> Result<Option<SessionWithUser>> {
             username: user.username,
             role: user.role,
             expires_at: session.expires_at,
-            can_mutate,
+            can_mutate: session.access == SessionAccess::Mutate,
             client: session.client,
             flags: SessionFlags {
                 client_verified: session.client_verified,

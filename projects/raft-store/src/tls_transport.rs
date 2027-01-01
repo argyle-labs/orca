@@ -152,6 +152,17 @@ impl TlsConn {
         Ok(stream)
     }
 
+    pub(crate) async fn server_system(&self) -> anyhow::Result<String> {
+        let stream = self.dial().await?;
+        let leaf = stream
+            .get_ref()
+            .1
+            .peer_certificates()
+            .and_then(<[_]>::first)
+            .context("raft peer presented no mesh server certificate")?;
+        pki::mesh_server_identity(leaf)?.context("raft peer cert names no mesh system")
+    }
+
     async fn dial(&self) -> anyhow::Result<TlsStream<TcpStream>> {
         let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(&self.addr))
             .await

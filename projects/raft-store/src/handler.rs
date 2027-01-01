@@ -13,9 +13,7 @@ use openraft::raft::{AppendEntriesRequest, SnapshotResponse, VoteRequest};
 use openraft::vote::RaftLeaderId;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::path::PathBuf;
 use std::time::Duration;
-use tokio::io::AsyncWriteExt;
 use tokio::sync::Mutex;
 use tokio::time::Instant;
 
@@ -45,10 +43,12 @@ impl PeerAccess {
         match request {
             RaftRequest::Status => Self::Anyone,
             RaftRequest::Read(_)
-            | RaftRequest::Lead(LeaderOp::Write(_) | LeaderOp::Read(_) | LeaderOp::Barrier)
-            | RaftRequest::AtLeader(LeaderOp::Write(_) | LeaderOp::Read(_) | LeaderOp::Barrier) => {
-                Self::Participant
-            }
+            | RaftRequest::Lead(
+                LeaderOp::Write(_) | LeaderOp::Read(_) | LeaderOp::Barrier | LeaderOp::Rows { .. },
+            )
+            | RaftRequest::AtLeader(
+                LeaderOp::Write(_) | LeaderOp::Read(_) | LeaderOp::Barrier | LeaderOp::Rows { .. },
+            ) => Self::Participant,
             RaftRequest::Append(AppendEntriesRequest { vote, .. })
             | RaftRequest::Vote(VoteRequest { vote, .. })
             | RaftRequest::PreVote(VoteRequest { vote, .. }) => {
@@ -71,16 +71,17 @@ impl PeerAccess {
 struct SnapshotUpload {
     sender: Caller,
     transfer: u64,
-    file: tokio::fs::File,
+    bytes: Vec<u8>,
     written: u64,
     touched: Instant,
 }
 
 pub(crate) struct RaftHandler {
+    pub(crate) system: String,
+    pub(crate) contact: std::sync::atomic::AtomicI64,
     pub(crate) raft: Raft,
     pub(crate) state: StateMachine,
     transport: RaftTransport,
-    incoming_path: PathBuf,
     max_snapshot_bytes: u64,
     expected_members: BTreeMap<NodeId, String>,
     incoming: Mutex<Option<SnapshotUpload>>,
@@ -95,10 +96,11 @@ impl RaftHandler {
         config: &NodeConfig,
     ) -> Self {
         Self {
+            system: config.system.clone(),
+            contact: std::sync::atomic::AtomicI64::new(0),
             raft,
             state,
             transport,
-            incoming_path: config.dir.join("incoming.db"),
             max_snapshot_bytes: config.max_snapshot_bytes,
             expected_members: config.expected_members.clone(),
             incoming: Mutex::new(None),
@@ -169,6 +171,10 @@ impl RaftHandler {
     ) -> anyhow::Result<RaftResponse> {
         Ok(match request {
             RaftRequest::Append(rpc) => {
+                self.contact.store(
+                    utils::time::now_millis_since_epoch(),
+                    std::sync::atomic::Ordering::Relaxed,
+                );
                 RaftResponse::Appended(self.raft.append_entries(rpc).await?.into())
             }
             RaftRequest::Vote(rpc) => RaftResponse::Voted(self.raft.vote(rpc).await?),
@@ -260,6 +266,10 @@ impl RaftHandler {
                 self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
                 RaftResponse::Value(self.state.read(&key).await?)
             }
+            LeaderOp::Rows { table, matching } => {
+                self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await?;
+                RaftResponse::Rows(self.state.rows(&table, &matching).await?)
+            }
             LeaderOp::Barrier => RaftResponse::Index(
                 self.raft
                     .ensure_linearizable(ReadPolicy::ReadIndex)
@@ -300,7 +310,7 @@ impl RaftHandler {
             *slot = Some(SnapshotUpload {
                 sender: sender.clone(),
                 transfer,
-                file: tokio::fs::File::create(&self.incoming_path).await?,
+                bytes: Vec::new(),
                 written: 0,
                 touched: Instant::now(),
             });
@@ -318,7 +328,7 @@ impl RaftHandler {
             *slot = None;
             anyhow::bail!("snapshot exceeds {} bytes", self.max_snapshot_bytes);
         }
-        incoming.file.write_all(bytes).await?;
+        incoming.bytes.extend_from_slice(bytes);
         incoming.written = written;
         incoming.touched = Instant::now();
         drop(slot);
@@ -338,13 +348,27 @@ impl RaftHandler {
             .await
             .take_if(|incoming| incoming.sender == *sender && incoming.transfer == transfer)
             .context("unknown snapshot transfer")?;
-        incoming.file.sync_all().await?;
-        drop(incoming);
         let snapshot = RaftSnapshot {
             meta,
-            snapshot: SnapshotFile(self.incoming_path.clone()),
+            snapshot: SnapshotFile::Received(std::sync::Arc::from(incoming.bytes)),
         };
         Ok(self.raft.install_full_snapshot(vote, snapshot).await?)
+    }
+
+    pub(crate) async fn verify_member(&self, id: NodeId, node: &MeshNode) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            id == crate::store::node_id(&node.system),
+            "node {id} does not derive from system {}",
+            node.system
+        );
+        let presented = self.transport.connect(&node.addr).server_system().await?;
+        anyhow::ensure!(
+            presented == node.system,
+            "{} presents the mesh certificate of {presented}, not {}",
+            node.addr,
+            node.system
+        );
+        Ok(())
     }
 
     pub(crate) fn raft_id(&self) -> NodeId {
@@ -375,8 +399,6 @@ impl RaftHandler {
 
 impl fmt::Debug for RaftHandler {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RaftHandler")
-            .field("incoming_path", &self.incoming_path)
-            .finish_non_exhaustive()
+        f.debug_struct("RaftHandler").finish_non_exhaustive()
     }
 }

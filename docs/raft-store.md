@@ -8,7 +8,9 @@ Consistent tables: `sessions`, `user_passkeys`, `federation_links`, `federation_
 
 Every system runs one node on the mesh port + 1, on its own two-thread runtime, with its raft log in `<state dir>/raft`. The state machine applies commits to the consistent tables in the local orca database, so local reads, joins and triggers see them.
 
-Membership follows the roster every 30 seconds. Voters are the roster systems named in `[mesh.store].voters` of `fleet.toml` ([`fleet-config/fleet.md`](fleet-config/fleet.md)), read through `contract::set_raft_voters`; every other system is a learner. With no voter named, the lowest node id votes alone. The lowest-id voter initializes an empty cluster. The leader adds new systems as learners, then changes the voter set, then removes learners that left the roster. A node id is the FNV-1a hash of the system id.
+Membership follows the roster every 30 seconds, using `[mesh.store]` of `fleet.toml` ([`fleet-config/fleet.md`](fleet-config/fleet.md)); voters are also published through `contract::set_raft_voters`. Named voters vote, excluded systems run no node and reach a voter over the mesh, and every other system is a learner. With no voter named, the lowest node id votes alone. The lowest-id voter initializes an empty cluster. The leader adds new systems as learners, then changes the voter set, then removes learners that left the roster. A node id is the FNV-1a hash of the system id. Before a system joins, the leader dials it and requires its mesh server certificate to name that system and its node id to derive from it; a mismatched member is refused.
+
+A CLI process runs no node: it sends consistent writes and reads to the local daemon's node over mTLS. With no daemon, they fail with `Unavailable` telling the user to start orca.
 
 ## The `consistent` API
 
@@ -25,9 +27,13 @@ Writes go to the leader. Without a quorum, or in a process that runs no node, a 
 
 The first time a node leads, it proposes one `Import` op per consistent table not yet recorded in `raft_imported`. The op records the table and inserts the leader's local rows keyed by primary key, skipping keys that exist, so it applies once. After that, the table is read and written only through `consistent`.
 
+## Verification
+
+A table may declare `verify` on its `tier = "consistent"` attribute. After every op, the state machine checks the resulting row; a row that fails, such as a passkey, link or grant with a bad or missing seal, or a revocation without a mesh CA signature, rejects the op and rolls back its entry. Imported and snapshot rows that fail are skipped.
+
 ## Snapshots
 
-A snapshot is a plaintext SQLite file holding the consistent tables and the raft bookkeeping tables (`raft_applied`, `raft_sessions`, `raft_imported`). Installing one replaces those tables in one transaction and runs every table's `on_apply` hook.
+A stored snapshot is a SQLite file encrypted with this host's database key, holding the consistent tables and the raft bookkeeping tables (`raft_applied`, `raft_sessions`, `raft_imported`). To send one, the leader reads its rows and streams them over raft mTLS; the receiver holds them in memory (at most `NodeConfig::max_snapshot_bytes`), replaces those tables in its own database in one transaction, runs every table's `on_apply` hook, and stores its own encrypted snapshot.
 
 ## Client sessions and retried writes
 

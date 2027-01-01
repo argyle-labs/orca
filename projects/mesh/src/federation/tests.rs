@@ -379,12 +379,7 @@ fn member_pki() -> std::path::PathBuf {
 
 #[tokio::test]
 async fn links_and_grants_persist_and_revoke_together() {
-    db::consistent::testing::solo();
-    member_pki();
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("orca.db");
-    db::open_unencrypted(&path).unwrap();
-    db::with_db_path(path, async {
+    in_db(async {
         let link = linked();
         super::rows::insert_link(&link).unwrap();
         super::registry::record_grant(&link, true).unwrap();
@@ -395,6 +390,96 @@ async fn links_and_grants_persist_and_revoke_together() {
         super::rows::revoke(&link.id).unwrap();
         let stored = super::rows::links().unwrap();
         assert!(stored[0].revoked && stored[0].inbound.is_none());
+    })
+    .await;
+}
+
+fn link_row(id: &str) -> super::rows::LinkRow {
+    super::rows::sealed_link(
+        &member_pki(),
+        super::rows::LinkRow {
+            id: id.to_owned(),
+            local_mesh: "a".to_owned(),
+            anchor: serde_json::to_string(&anchor("b", 2)).unwrap(),
+            created_at: "2026-12-31T00:00:00Z".to_owned(),
+            revoked_at: None,
+            updated_at: "2026-12-31T00:00:00Z".to_owned(),
+            sealed_by: String::new(),
+            sealed_at: "2026-12-31T00:00:00Z".to_owned(),
+            seal: String::new(),
+        },
+    )
+    .unwrap()
+}
+
+fn grant_row(id: &str) -> super::rows::GrantRow {
+    super::rows::sealed_grant(
+        &member_pki(),
+        super::rows::GrantRow {
+            id: id.to_owned(),
+            link_id: "link-1".to_owned(),
+            inbound: true,
+            signed_grant: serde_json::to_string(&linked().inbound.unwrap()).unwrap(),
+            revoked_at: None,
+            updated_at: "2026-12-31T00:00:00Z".to_owned(),
+            sealed_by: String::new(),
+            sealed_at: "2026-12-31T00:00:00Z".to_owned(),
+            seal: String::new(),
+        },
+    )
+    .unwrap()
+}
+
+async fn in_db(test: impl Future<Output = ()>) {
+    db::consistent::testing::solo();
+    member_pki();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("orca.db");
+    db::open_unencrypted(&path).unwrap();
+    db::with_db_path(path, test).await;
+}
+
+fn refused<R: db::table::TableRow>(row: &R) {
+    assert_eq!(
+        db::consistent::Consistent::<R>::insert(row).unwrap(),
+        db::consistent::WriteOutcome::Rejected
+    );
+}
+
+#[tokio::test]
+async fn a_tampered_link_row_is_refused_at_apply() {
+    in_db(async {
+        let mut tampered = link_row("tampered");
+        tampered.anchor = serde_json::to_string(&anchor("evil", 9)).unwrap();
+        let mut unsealed = link_row("unsealed");
+        unsealed.seal = String::new();
+        refused(&tampered);
+        refused(&unsealed);
+        db::consistent::Consistent::<super::rows::LinkRow>::insert(&link_row("sealed")).unwrap();
+        let ids: Vec<String> = db::consistent::Consistent::<super::rows::LinkRow>::all()
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect();
+        assert_eq!(ids, ["sealed"]);
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn a_tampered_grant_row_is_refused_at_apply() {
+    in_db(async {
+        let mut tampered = grant_row("tampered");
+        tampered.link_id = "link-2".to_owned();
+        let mut flipped = grant_row("flipped");
+        flipped.inbound = false;
+        refused(&tampered);
+        refused(&flipped);
+        assert!(
+            db::consistent::Consistent::<super::rows::GrantRow>::all()
+                .unwrap()
+                .is_empty()
+        );
     })
     .await;
 }

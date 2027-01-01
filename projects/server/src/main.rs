@@ -566,6 +566,13 @@ async fn run() -> Result<()> {
 }
 
 async fn run_command(command: Option<Command>, config: std::sync::Arc<Config>) -> Result<()> {
+    if !matches!(
+        command,
+        Some(Command::Serve { .. } | Command::Daemon { .. } | Command::Dev { .. })
+    ) && let Ok(pki_dir) = contract::config::paths::pki_dir()
+    {
+        serve::install_daemon_client(&pki_dir);
+    }
     match command {
         Some(Command::McpServe) => {
             serve::install_panic_hook();
