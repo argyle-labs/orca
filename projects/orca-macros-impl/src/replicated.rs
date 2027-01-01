@@ -28,6 +28,7 @@ struct ReplicateAttr {
     fixed: Vec<String>,
     owner_sealed: Vec<String>,
     signed: bool,
+    ca_signed: bool,
     max: Vec<String>,
     crate_path: syn::Path,
 }
@@ -46,11 +47,14 @@ struct ReplicateAttrBuilder {
     fixed: Vec<String>,
     owner_sealed: Vec<String>,
     signed: bool,
+    ca_signed: bool,
     max: Vec<String>,
     crate_path: Option<syn::Path>,
 }
 
 const SEAL_FIELDS: [&str; 3] = ["sealed_by", "sealed_at", "seal"];
+
+const CA_SIGNATURE_FIELDS: [&str; 3] = ["signature", "signer_id", "ca_fp"];
 
 fn field_list(val: &str) -> Vec<String> {
     val.split(',')
@@ -96,6 +100,7 @@ impl ReplicateAttrBuilder {
             "unique" => self.unique = Some(val),
             "immutable" => self.immutable = val == "true",
             "signed" => self.signed = val == "true",
+            "ca_signed" => self.ca_signed = val == "true",
             "immutable_fields" => self.fixed = field_list(&val),
             "sealed_fields" => self.owner_sealed = field_list(&val),
             "max" => self.max = field_list(&val),
@@ -128,6 +133,7 @@ impl ReplicateAttrBuilder {
             fixed: self.fixed,
             owner_sealed: self.owner_sealed,
             signed: self.signed,
+            ca_signed: self.ca_signed,
             max: self.max,
             crate_path: self.crate_path.unwrap_or_else(crate::default_crate_path),
         })
@@ -208,6 +214,11 @@ fn validate_replicate_fields(
         }
         for f in SEAL_FIELDS {
             require_field(field_names, ty, "seal field", f)?;
+        }
+    }
+    if cfg.ca_signed {
+        for f in CA_SIGNATURE_FIELDS {
+            require_field(field_names, ty, "CA signature field", f)?;
         }
     }
     Ok(())
@@ -558,6 +569,22 @@ impl<'a> ReplicationAttr<'a> {
         }
     }
 
+    fn ca_signature_guard(&self) -> TokenStream2 {
+        let cfg = &self.cfg;
+        if !cfg.ca_signed {
+            return quote! {};
+        }
+        let crate_path = &cfg.crate_path;
+        let table = &cfg.table;
+        let pk_ident = &self.pk_ident;
+        quote! {
+            if !row.ca_signature_holds(conn) {
+                #crate_path::replicate_table::audit_reject(#table, &row.#pk_ident, "CA signature did not verify");
+                continue;
+            }
+        }
+    }
+
     fn fixed_guard(&self) -> syn::Result<TokenStream2> {
         let cfg = &self.cfg;
         if cfg.fixed.is_empty() {
@@ -748,6 +775,7 @@ impl<'a> ReplicationAttr<'a> {
         let poison_guard = self.poison_guard();
         let protected_guard = self.protected_guard()?;
         let seal_guard = self.seal_guard();
+        let ca_signature_guard = self.ca_signature_guard();
         let fixed_guard = self.fixed_guard()?;
         let superseded_delete = self.superseded_delete();
         let max_on_skip = self.max_on_skip();
@@ -768,6 +796,7 @@ impl<'a> ReplicationAttr<'a> {
                         continue;
                     }
                     #seal_guard
+                    #ca_signature_guard
                     #fixed_guard
                     let existing: ::std::option::Option<::std::string::String> = conn
                         .query_row(#lww_select_sql, #lww_lookup_params, |r| r.get(0))

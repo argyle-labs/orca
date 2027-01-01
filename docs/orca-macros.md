@@ -101,7 +101,7 @@ pub struct StoredPasskey { /* ... */ }
 
 Source: `StoredPasskey` in [`projects/auth/src/passkeys/store.rs`](../projects/auth/src/passkeys/store.rs).
 
-- This generates peer-to-peer row sync for the table. `lww` resolves conflicts: the last write wins. `signed` rejects rows without a valid signature. `immutable_fields` (or `immutable = "true"` for the whole row) rejects changes to those columns. `peer_writable` limits what a peer may change. `max` keeps the larger value. `verify` runs a custom check.
+- This generates peer-to-peer row sync for the table. `lww` resolves conflicts: the last write wins. `signed` seals rows: it requires `sealed_by`, `sealed_at` and `seal` fields plus `immutable_fields`, and rejects rows whose seal does not verify. `ca_signed` requires `signature`, `signer_id` and `ca_fp` fields and a `ca_signature_holds(&self, conn) -> bool` method; merge rejects rows whose mesh CA signature fails, and readers verify it again. `immutable_fields` (or `immutable = "true"` for the whole row) rejects changes to those columns. `peer_writable` limits what a peer may change. `max` keeps the larger value. `verify` runs a custom check.
 - Other keys: `pk`, `unique`, `peer_delete`.
 - It has no API surface. See [`replication.md`](replication.md).
 

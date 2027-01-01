@@ -2,7 +2,7 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use std::path::Path;
 
-use super::{is_registered_secure, known_cas, verified_rank};
+use super::{MeshCa, is_registered_secure, known_cas, verified_rank};
 
 const TABLE: &str = "mesh_revocations";
 
@@ -33,7 +33,7 @@ inventory::submit! {
     pk = "id",
     lww = "revoked_at",
     immutable = "true",
-    signed = "true",
+    ca_signed = "true",
     immutable_fields = "serial,subject,identity_fp,issued_before,expires_at,signer_id,ca_fp",
     on_apply = revocations_merged
 ),
@@ -64,6 +64,17 @@ impl RevocationEntry {
             self.expires_at.to_string(),
             self.signer_id.clone(),
         ]
+    }
+
+    #[must_use]
+    pub fn ca_signature_holds(&self, conn: &Connection) -> bool {
+        contract::config::paths::pki_dir()
+            .is_ok_and(|pki| self.verifies(conn, &known_cas(&pki), &pki))
+    }
+
+    fn verifies(&self, conn: &Connection, cas: &[MeshCa], pki: &Path) -> bool {
+        verified_rank(cas, &self.ca_fp, &self.signed_fields(), &self.signature).is_some()
+            && is_registered_secure(conn, pki, &self.signer_id)
     }
 
     #[must_use]
@@ -137,10 +148,7 @@ pub fn verified_revocations(
     let cas = known_cas(pki);
     Ok(revocation_entries(conn)?
         .into_iter()
-        .filter(|e| {
-            verified_rank(&cas, &e.ca_fp, &e.signed_fields(), &e.signature).is_some()
-                && is_registered_secure(conn, pki, &e.signer_id)
-        })
+        .filter(|e| e.verifies(conn, &cas, pki))
         .map(|e| e.revocation())
         .collect())
 }
