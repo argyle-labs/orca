@@ -2468,6 +2468,27 @@ mod registry_tests {
     }
 
     #[test]
+    fn an_action_items_table_from_before_principal_gains_its_columns() {
+        let conn = test_conn();
+        conn.execute_batch(
+            "DROP TABLE action_items;
+             CREATE TABLE action_items (
+                 id TEXT PRIMARY KEY, dedup_key TEXT NOT NULL, tool TEXT NOT NULL,
+                 code TEXT, detail TEXT NOT NULL, steps TEXT NOT NULL,
+                 state TEXT NOT NULL DEFAULT 'pending', outcome TEXT,
+                 created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL
+             );
+             DELETE FROM schema_migrations WHERE version IN (20261220000000, 20261220000001);",
+        )
+        .unwrap();
+        migrate(&conn, MigrateDirection::Up, usize::MAX).unwrap();
+        assert!(
+            conn.prepare("SELECT principal, role FROM action_items")
+                .is_ok()
+        );
+    }
+
+    #[test]
     fn invites_migration_adds_then_drops_the_tables() {
         let has_tables = |c: &Connection| {
             c.prepare("SELECT id, token_hash, uses, max_uses, revoked_at FROM invites")

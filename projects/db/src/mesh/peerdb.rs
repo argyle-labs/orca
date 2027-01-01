@@ -442,6 +442,52 @@ pub struct PeerRow {
     pub departed_at: Option<i64>,
 }
 
+pub fn peer_port(conn: &Connection, peer_id: &str) -> Result<Option<u16>> {
+    Ok(conn
+        .query_row(
+            "SELECT peer_port FROM mesh_peers WHERE peer_id = ?1",
+            params![peer_id],
+            |r| r.get::<_, i64>(0),
+        )
+        .optional()?
+        .and_then(|port| u16::try_from(port).ok()))
+}
+
+pub fn adopt_self_reported_port(conn: &Connection, peer_id: &str, port: u16) -> Result<bool> {
+    if port == 0 {
+        return Ok(false);
+    }
+    let changed = conn.execute(
+        "UPDATE mesh_peers SET peer_port = ?2 WHERE peer_id = ?1 AND peer_port <> ?2",
+        params![peer_id, i64::from(port)],
+    )? > 0;
+    if changed {
+        crate::mesh::roster_written();
+    }
+    Ok(changed)
+}
+
+pub fn adopt_discovered_peer_ports(conn: &Connection) -> Result<usize> {
+    let repaired = conn.execute(
+        "UPDATE mesh_peers SET peer_port = (
+             SELECT d.port FROM mesh_discovery d
+              WHERE d.peer_id = mesh_peers.peer_id AND d.port > 0
+              ORDER BY d.last_seen_at DESC LIMIT 1)
+         WHERE EXISTS (
+             SELECT 1 FROM mesh_discovery d
+              WHERE d.peer_id = mesh_peers.peer_id AND d.port > 0)
+           AND peer_port <> (
+             SELECT d.port FROM mesh_discovery d
+              WHERE d.peer_id = mesh_peers.peer_id AND d.port > 0
+              ORDER BY d.last_seen_at DESC LIMIT 1)",
+        [],
+    )?;
+    if repaired > 0 {
+        crate::mesh::roster_written();
+    }
+    Ok(repaired)
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_peer(
     conn: &Connection,
@@ -1129,6 +1175,31 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let conn = crate::open_unencrypted(&dir.path().join("orca.db")).expect("open_unencrypted");
         (dir, conn)
+    }
+
+    #[test]
+    fn a_peer_takes_the_port_it_advertises_even_a_high_one() {
+        let (_d, c) = test_conn();
+        upsert_peer(&c, NODE_1, "node-1", "192.0.2.1", 55156, None, "").unwrap();
+        upsert_peer(&c, NAS_1, "nas-1", "192.0.2.2", 40002, None, "").unwrap();
+        upsert_discovery(
+            &c,
+            "fp-node-1",
+            Some(NODE_1),
+            "node-1",
+            "192.0.2.1",
+            40001,
+            "paired",
+            false,
+        )
+        .unwrap();
+        assert_eq!(adopt_discovered_peer_ports(&c).unwrap(), 1);
+        assert_eq!(peer_port(&c, NODE_1).unwrap(), Some(40001));
+        assert_eq!(peer_port(&c, NAS_1).unwrap(), Some(40002));
+        assert_eq!(adopt_discovered_peer_ports(&c).unwrap(), 0);
+        assert!(adopt_self_reported_port(&c, NAS_1, 40003).unwrap());
+        assert!(!adopt_self_reported_port(&c, NAS_1, 0).unwrap());
+        assert_eq!(peer_port(&c, NAS_1).unwrap(), Some(40003));
     }
 
     // Canonical uuidv7 test identities (all ids MUST be uuidv7 — the legacy

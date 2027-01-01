@@ -292,19 +292,6 @@ pub fn set(
 }
 
 // ── Mesh replication ────────────────────────────────────────────────────────
-//
-// config_rows replicates across the mesh so EVERY node holds a copy of
-// every node's config — data resiliency: any peer can restore a machine's
-// config. Custom registration (not `#[derive(Replicated)]`) because config has
-// an ownership model the generic derive doesn't capture:
-//   - export ALL rows (owned + replicas) so the fleet gossips every node's
-//     config to every node, and a reinstalled host can pull its OWN rows back
-//     from any peer to restore itself.
-//   - merge recomputes `is_replica` on the RECEIVER from ownership (owned when
-//     host_owner == this host — the restore path — else a replica), preserves
-//     the ORIGIN `updated_at`, and applies last-write-wins.
-// Secrets never appear here — they live in the separate `secrets` table, which
-// is not registered for replication.
 
 #[allow(clippy::too_many_arguments)]
 pub fn upsert_mesh_row(
@@ -389,34 +376,47 @@ pub fn upsert_mesh_row(
     Ok(n > 0 || converged > 0)
 }
 
-/// Export ALL rows — owned AND replicas — so the fleet gossips every node's
-/// config to every node (transitive propagation), and a reinstalled host can
-/// pull its OWN rows back from any peer to restore itself. `is_replica` is not
-/// exported: the receiver recomputes it from ownership in `replicate_merge`.
 // The replication bundle boundary is genuinely free-form JSON (the registry is
 // heterogeneous), same as sibling `replicate.rs` — Value is the right tool.
 #[allow(clippy::disallowed_types)]
 fn replicate_export(conn: &Connection) -> Result<serde_json::Value> {
-    let mut stmt = conn.prepare(
+    Ok(serde_json::to_value(export_owned_by(
+        conn,
+        &local_system_id(conn),
+    )?)?)
+}
+
+#[derive(Serialize)]
+pub(crate) struct ExportedRow {
+    pub(crate) host_owner: String,
+    pub(crate) noun: String,
+    pub(crate) name: String,
+    pub(crate) json: String,
+    pub(crate) updated_at: String,
+    pub(crate) updated_by: String,
+    pub(crate) uuidv7: String,
+}
+
+pub(crate) fn export_owned_by(conn: &Connection, owner: &str) -> Result<Vec<ExportedRow>> {
+    let placeholders = vec!["?"; PEER_WRITABLE_NOUNS.len()].join(", ");
+    let mut stmt = conn.prepare(&format!(
         "SELECT host_owner, noun, name, json, updated_at, updated_by, uuidv7
-           FROM config_rows ORDER BY id",
-    )?;
-    let rows: Vec<serde_json::Value> = stmt
-        .query_map([], |r| {
-            Ok(serde_json::json!({
-                "host_owner": r.get::<_, String>(0)?,
-                "noun":       r.get::<_, String>(1)?,
-                "name":       r.get::<_, String>(2)?,
-                "json":       r.get::<_, String>(3)?,
-                "updated_at": r.get::<_, String>(4)?,
-                "updated_by": r.get::<_, String>(5)?,
-                // Passenger v7 id. Carried so peers converge on ONE value per
-                // logical row via MIN-selection in replicate_merge.
-                "uuidv7":     r.get::<_, Option<String>>(6)?.unwrap_or_default(),
-            }))
+           FROM config_rows WHERE host_owner = ? AND noun IN ({placeholders}) ORDER BY id"
+    ))?;
+    let bound = std::iter::once(owner).chain(PEER_WRITABLE_NOUNS.iter().copied());
+    Ok(stmt
+        .query_map(rusqlite::params_from_iter(bound), |r| {
+            Ok(ExportedRow {
+                host_owner: r.get(0)?,
+                noun: r.get(1)?,
+                name: r.get(2)?,
+                json: r.get(3)?,
+                updated_at: r.get(4)?,
+                updated_by: r.get(5)?,
+                uuidv7: r.get::<_, Option<String>>(6)?.unwrap_or_default(),
+            })
         })?
-        .collect::<std::result::Result<_, _>>()?;
-    Ok(serde_json::Value::Array(rows))
+        .collect::<std::result::Result<_, _>>()?)
 }
 
 #[allow(clippy::disallowed_types)]
@@ -1151,9 +1151,10 @@ mod tests {
     }
 
     #[test]
-    fn replicate_export_includes_owned_and_replicas() {
+    fn replicate_export_sends_only_rows_this_host_owns() {
         let conn = test_conn();
-        set_local(&conn, "display", "target", r#"{"mine":true}"#).unwrap(); // owned
+        crate::settings::set(&conn, LOCAL_SYSTEM_ID_SETTING, LOCAL).unwrap();
+        set_local(&conn, "display", "target", r#"{"mine":true}"#).unwrap();
         merge_remote(
             &conn,
             "host-b",
@@ -1161,14 +1162,39 @@ mod tests {
             "prefs",
             r#"{"theirs":true}"#,
             "2026-07-05T10:00:00Z",
-        ); // replica
-        let arr = replicate_export(&conn).unwrap();
-        // Full export so the fleet gossips everything + restore works.
-        assert_eq!(
-            arr.as_array().unwrap().len(),
-            2,
-            "export must include owned rows AND replicas"
         );
+        let arr = replicate_export(&conn).unwrap();
+        let owners: Vec<&str> = arr
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["host_owner"].as_str())
+            .collect();
+        assert_eq!(owners, [LOCAL]);
+    }
+
+    #[test]
+    fn replicate_export_never_sends_a_local_only_noun() {
+        let conn = test_conn();
+        crate::settings::set(&conn, LOCAL_SYSTEM_ID_SETTING, LOCAL).unwrap();
+        set_local(&conn, "backup", "destinations", "{}").unwrap();
+        merge_remote(
+            &conn,
+            "host-b",
+            "backup",
+            "destinations",
+            "{}",
+            "2026-07-05T10:00:00Z",
+        );
+        set_local(&conn, "display", "target", "{}").unwrap();
+        let arr = replicate_export(&conn).unwrap();
+        let nouns: Vec<&str> = arr
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|r| r["noun"].as_str())
+            .collect();
+        assert_eq!(nouns, ["display"]);
     }
 
     #[test]

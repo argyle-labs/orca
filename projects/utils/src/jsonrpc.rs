@@ -107,6 +107,11 @@ impl Response {
     }
 
     #[must_use]
+    pub fn ack(id: Value) -> Self {
+        Self::ok(id, serde_json::json!({ "acknowledged": true }))
+    }
+
+    #[must_use]
     pub fn err(id: Value, error: ErrorObject) -> Self {
         Self {
             jsonrpc: "2.0".into(),
@@ -135,6 +140,13 @@ pub enum Message {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_ack_survives_the_wire_as_a_result() {
+        let wire = serde_json::to_string(&Response::ack(Value::from(1))).unwrap();
+        let back: Response = serde_json::from_str(&wire).unwrap();
+        assert!(back.result.is_some_and(|r| !r.is_null()));
+    }
     use serde_json::json;
 
     #[test]

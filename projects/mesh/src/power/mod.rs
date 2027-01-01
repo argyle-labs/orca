@@ -416,6 +416,14 @@ pub(crate) mod fake {
 
     use super::provider::{ArmReport, InhibitMode, Inhibitor, NicWol, PowerProvider};
 
+    #[derive(Clone, Copy, Debug, Default)]
+    pub(crate) enum InhibitAnswer {
+        #[default]
+        Grant,
+        Refuse,
+        Deny,
+    }
+
     #[derive(Default)]
     pub(crate) struct FakePower {
         pub nics: Vec<NicWol>,
@@ -423,7 +431,7 @@ pub(crate) mod fake {
         pub idle_since: Option<SystemTime>,
         pub suspended: Mutex<u32>,
         pub inhibitors: std::sync::Arc<Mutex<Vec<String>>>,
-        pub refuse_inhibit: bool,
+        pub inhibit: InhibitAnswer,
         pub sleep_events: Vec<bool>,
         pub sleep_event_calls: Mutex<u32>,
         pub wol_calls: Mutex<u32>,
@@ -452,7 +460,16 @@ pub(crate) mod fake {
             Ok(())
         }
         async fn inhibit(&self, why: &str, _mode: InhibitMode) -> anyhow::Result<Inhibitor> {
-            anyhow::ensure!(!self.refuse_inhibit, "logind refused the inhibitor");
+            match self.inhibit {
+                InhibitAnswer::Grant => {}
+                InhibitAnswer::Refuse => anyhow::bail!("logind refused the inhibitor"),
+                InhibitAnswer::Deny => {
+                    return Err(super::provider::InhibitorDenied(
+                        "logind denied the inhibitor".into(),
+                    )
+                    .into());
+                }
+            }
             self.inhibitors.lock().unwrap().push(why.to_owned());
             Ok(Inhibitor::new(Release(
                 why.to_owned(),

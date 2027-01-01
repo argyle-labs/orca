@@ -33,6 +33,7 @@ use system::periodic;
 const TICK_INTERVAL: Duration = Duration::from_mins(1);
 
 pub fn spawn() -> tokio::task::JoinHandle<()> {
+    adopt_discovered_peer_ports();
     periodic::spawn(
         periodic::PeriodicSpec {
             name: "mesh.roster_sync.run",
@@ -42,6 +43,14 @@ pub fn spawn() -> tokio::task::JoinHandle<()> {
         },
         periodic::boxed(resync),
     )
+}
+
+fn adopt_discovered_peer_ports() {
+    match db::pool::with_pooled_or_open(pdb::adopt_discovered_peer_ports) {
+        Ok(0) => {}
+        Ok(n) => info!("[roster-sync] {n} peer(s) now dialled on the port they advertise"),
+        Err(e) => warn!("[roster-sync] could not adopt advertised peer ports: {e:#}"),
+    }
 }
 
 /// One roster-sync pass: for every usable source peer the reachability gate
@@ -110,7 +119,7 @@ pub async fn resync() -> Result<()> {
                 {
                     utils::reachability::notify_reachable(&src.peer_id);
                 }
-                match ingest_roster(&own_peer_id, &src.peer_hostname, out).await {
+                match ingest_roster(&own_peer_id, &src.peer_id, &src.peer_hostname, out) {
                     Ok(added) if added > 0 => {
                         info!(
                             "[roster-sync] learned {added} peer(s) from {}",
@@ -272,8 +281,9 @@ async fn fetch_roster(addr: &str) -> Result<Vec<MeshPeerDto>> {
         .collect())
 }
 
-async fn ingest_roster(
+fn ingest_roster(
     own_peer_id: &str,
+    source_peer_id: &str,
     source_label: &str,
     list: Vec<MeshPeerDto>,
 ) -> Result<usize> {
@@ -283,6 +293,10 @@ async fn ingest_roster(
     db::pool::with_pooled_or_open(|conn| {
         let mut added = 0;
         for entry in list {
+            if entry.local && entry.peer_id == source_peer_id {
+                pdb::adopt_self_reported_port(conn, source_peer_id, entry.port)?;
+                continue;
+            }
             // Full-uuid identity is a hard invariant: never learn a peer under a
             // short/legacy/prefixed id form. A pre-uuidv7 CN (`019e7105-991`,
             // `c56ccc7c2039`) or a `peer.<id>` prefix would otherwise land as a
@@ -326,7 +340,7 @@ async fn ingest_roster(
                 &entry.peer_id,
                 &entry.hostname,
                 &addr,
-                entry.port,
+                pdb::peer_port(conn, &entry.peer_id)?.unwrap_or(entry.port),
                 entry.pubkey_fp.as_deref(),
                 &ca_cert_pem,
             )?;
@@ -576,13 +590,41 @@ mod tests {
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
                 let list = vec![uuid_entry(UUID_A, "alpha"), uuid_entry(UUID_B, "bravo")];
-                let added = ingest_roster("me", "src-host", list).await.unwrap();
+                let added = ingest_roster("me", "src-peer", "src-host", list).unwrap();
                 assert_eq!(added, 2, "both fresh peers are newly learned");
 
                 let conn = db::open_default().unwrap();
                 let peers = pdb::list_peers(&conn).unwrap();
                 assert!(peers.iter().any(|p| p.peer_id == UUID_A));
                 assert!(peers.iter().any(|p| p.peer_id == UUID_B));
+            }));
+        });
+    }
+
+    #[test]
+    #[serial_test::serial(env)]
+    fn a_relayed_port_never_overrides_the_port_a_peer_advertises() {
+        let _env = system::test_env::snapshot();
+        let home = tempfile::tempdir().unwrap();
+        with_prepared_home(home.path(), |rt| {
+            let db_file = tempfile::NamedTempFile::new().unwrap();
+            rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
+                let mut first = uuid_entry(UUID_A, "alpha");
+                first.port = 40002;
+                ingest_roster("me", "src-peer", "src", vec![first]).unwrap();
+                let mut relayed = uuid_entry(UUID_A, "alpha");
+                relayed.port = 55156;
+                relayed.pubkey_fp = Some("fp-a".into());
+                ingest_roster("me", "src-peer", "src", vec![relayed]).unwrap();
+                let conn = db::open_default().unwrap();
+                assert_eq!(pdb::peer_port(&conn, UUID_A).unwrap(), Some(40002));
+                drop(conn);
+                let mut own = uuid_entry(UUID_A, "alpha");
+                own.local = true;
+                own.port = 40003;
+                ingest_roster("me", UUID_A, "alpha", vec![own]).unwrap();
+                let conn = db::open_default().unwrap();
+                assert_eq!(pdb::peer_port(&conn, UUID_A).unwrap(), Some(40003));
             }));
         });
     }
@@ -596,13 +638,13 @@ mod tests {
         with_prepared_home(home.path(), |rt| {
             let db_file = tempfile::NamedTempFile::new().unwrap();
             rt.block_on(db::with_db_path(db_file.path().to_path_buf(), async {
-                let first = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")])
-                    .await
-                    .unwrap();
+                let first =
+                    ingest_roster("me", "src-peer", "src", vec![uuid_entry(UUID_A, "alpha")])
+                        .unwrap();
                 assert_eq!(first, 1);
-                let second = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")])
-                    .await
-                    .unwrap();
+                let second =
+                    ingest_roster("me", "src-peer", "src", vec![uuid_entry(UUID_A, "alpha")])
+                        .unwrap();
                 assert_eq!(second, 0, "already-known peer is not re-counted");
             }));
         });
@@ -628,7 +670,7 @@ mod tests {
                     // Self — filtered by is_ingestable.
                     uuid_entry("me", "myself"),
                 ];
-                let added = ingest_roster("me", "src", list).await.unwrap();
+                let added = ingest_roster("me", "src-peer", "src", list).unwrap();
                 assert_eq!(added, 0, "no admissible peers in the batch");
 
                 let conn = db::open_default().unwrap();
@@ -655,9 +697,9 @@ mod tests {
                     let conn = db::open_default().unwrap();
                     pdb::forget_peer(&conn, UUID_A).unwrap();
                 }
-                let added = ingest_roster("me", "src", vec![uuid_entry(UUID_A, "alpha")])
-                    .await
-                    .unwrap();
+                let added =
+                    ingest_roster("me", "src-peer", "src", vec![uuid_entry(UUID_A, "alpha")])
+                        .unwrap();
                 assert_eq!(added, 0, "forgotten peer is not re-learned");
 
                 let conn = db::open_default().unwrap();
@@ -697,7 +739,7 @@ mod tests {
                 }
                 let mut e = uuid_entry(UUID_A, "alpha");
                 e.pubkey_fp = None;
-                let added = ingest_roster("me", "src", vec![e]).await.unwrap();
+                let added = ingest_roster("me", "src-peer", "src", vec![e]).unwrap();
                 assert_eq!(added, 0, "already-pinned peer is not re-counted");
 
                 let conn = db::open_default().unwrap();
@@ -732,7 +774,7 @@ mod tests {
                 }
                 let mut e = uuid_entry(UUID_A, "alpha");
                 e.pubkey_fp = Some("cc:dd".into());
-                let added = ingest_roster("me", "src", vec![e]).await.unwrap();
+                let added = ingest_roster("me", "src-peer", "src", vec![e]).unwrap();
                 assert_eq!(added, 0, "backfill is not a new learn");
 
                 let conn = db::open_default().unwrap();

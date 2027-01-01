@@ -92,21 +92,47 @@ fn op_target(
         return if key_col == crate::mesh::peerdb::PEER_TOMBSTONE_KEY_COL {
             Ok(None)
         } else {
-            Err("key column is not a declared key")
+            Err(UNDECLARED_KEY)
         };
     }
     let reg = crate::replicate::registrations()
         .into_iter()
         .find(|r| r.name == entity)
-        .ok_or("entity is not replicated")?;
+        .ok_or(NOT_REPLICATED)?;
     if reg.keys.contains(&key_col) {
         Ok(Some(reg))
     } else {
-        Err("key column is not a declared key")
+        Err(UNDECLARED_KEY)
     }
 }
 
 const ROW_DELETE_REFUSED: &str = "delete not permitted for this row";
+const NOT_REPLICATED: &str = "entity is not replicated";
+const UNDECLARED_KEY: &str = "key column is not a declared key";
+const NOT_PEER_DELETABLE: &str = "entity is not peer-deletable";
+
+fn refusal_is_final(reason: &str) -> bool {
+    [ROW_DELETE_REFUSED, NOT_PEER_DELETABLE].contains(&reason)
+}
+
+fn already_settled(
+    conn: &Connection,
+    entity: &str,
+    key_val: &str,
+    stamp_ms: i64,
+    op_id: &str,
+) -> Result<bool> {
+    Ok(conn
+        .query_row(
+            "SELECT 1 FROM replication_ops
+              WHERE entity = ?1 AND key_val = ?2
+                AND (stamp_ms > ?3 OR (stamp_ms = ?3 AND op_id >= ?4))",
+            params![entity, key_val, stamp_ms, op_id],
+            |_| Ok(()),
+        )
+        .optional()?
+        .is_some())
+}
 
 fn peer_delete_allowed(
     conn: &Connection,
@@ -120,7 +146,7 @@ fn peer_delete_allowed(
     match reg.peer_delete {
         Some(allowed) if allowed(conn, key_val) => Ok(()),
         Some(_) => Err(ROW_DELETE_REFUSED),
-        None => Err("entity is not peer-deletable"),
+        None => Err(NOT_PEER_DELETABLE),
     }
 }
 
@@ -144,7 +170,11 @@ fn peer_op_allowed(
         }
         return Ok(());
     }
-    peer_delete_allowed(conn, entity, key_col, key_val)
+    if op == "delete" {
+        peer_delete_allowed(conn, entity, key_col, key_val)
+    } else {
+        op_target(entity, key_col).map(drop)
+    }
 }
 
 fn origin(conn: &Connection) -> String {
@@ -350,7 +380,7 @@ fn replicate_merge(conn: &Connection, rows: Value) -> Result<usize> {
         if op_id.is_empty() || entity.is_empty() || key_val.is_empty() || op.is_empty() {
             continue;
         }
-        if op == "refused" {
+        if op == "refused" || already_settled(conn, &entity, &key_val, stamp_ms, &op_id)? {
             continue;
         }
         if let Err(reason) = ::replicate::replicate_table::check_incoming_millis(stamp_ms)
@@ -358,7 +388,7 @@ fn replicate_merge(conn: &Connection, rows: Value) -> Result<usize> {
             .and_then(|()| peer_op_allowed(conn, &entity, &key_col, &key_val, &op))
         {
             ::replicate::replicate_table::audit_reject(ENTITY, &(&entity, &key_col), reason);
-            if reason != ROW_DELETE_REFUSED || op != "delete" {
+            if !refusal_is_final(reason) {
                 continue;
             }
             "refused".clone_into(&mut op);
@@ -690,6 +720,77 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    #[test]
+    fn a_finally_refused_op_is_settled_and_not_judged_again() {
+        let dst = test_conn();
+        let now = utils::time::now_millis_since_epoch();
+        let op = peer_op("endpoints", "id", "e-settled", now);
+        let merge = || {
+            ::replicate::replicate_table::with_merge_peer("peer-settle", || {
+                replicate_merge(&dst, op.clone()).unwrap()
+            });
+            ::replicate::replicate_table::rejection_counts()
+                .get(&(
+                    "peer-settle".into(),
+                    ENTITY.into(),
+                    NOT_PEER_DELETABLE.into(),
+                ))
+                .copied()
+        };
+        assert_eq!(merge(), Some(1));
+        assert_eq!(merge(), Some(1), "a settled op is never re-judged");
+        let stored: String = dst
+            .query_row(
+                "SELECT op FROM replication_ops WHERE entity='endpoints' AND key_val='e-settled'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "refused");
+        assert_eq!(apply_pending_deletes(&dst).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_peer_upsert_is_not_judged_by_the_delete_rule() {
+        let dst = test_conn();
+        note_delete(&dst, "endpoints", "id", "e-upsert", 1).unwrap();
+        let now = utils::time::now_millis_since_epoch();
+        let upsert = serde_json::json!([{
+            "op_id": utils::id::new(), "entity": "endpoints", "key_col": "id",
+            "key_val": "e-upsert", "op": "upsert", "origin": "peer", "stamp_ms": now,
+        }]);
+        let n = ::replicate::replicate_table::with_merge_peer("peer-upsert", || {
+            replicate_merge(&dst, upsert).unwrap()
+        });
+        assert_eq!(n, 1);
+        let stored: String = dst
+            .query_row(
+                "SELECT op FROM replication_ops WHERE entity='endpoints' AND key_val='e-upsert'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored, "upsert");
+    }
+
+    #[test]
+    fn a_build_dependent_refusal_is_retried_after_an_upgrade() {
+        let dst = test_conn();
+        let now = utils::time::now_millis_since_epoch();
+        let op = peer_op("not_yet_replicated", "id", "k", now);
+        ::replicate::replicate_table::with_merge_peer("peer-upgrade", || {
+            replicate_merge(&dst, op).unwrap()
+        });
+        let held: i64 = dst
+            .query_row(
+                "SELECT COUNT(*) FROM replication_ops WHERE entity='not_yet_replicated'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(held, 0);
     }
 
     #[test]

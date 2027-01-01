@@ -54,6 +54,17 @@ impl Inhibitor {
     }
 }
 
+#[derive(Debug)]
+pub struct InhibitorDenied(pub String);
+
+impl std::fmt::Display for InhibitorDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for InhibitorDenied {}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InhibitMode {
     /// Sleep waits until this is released.

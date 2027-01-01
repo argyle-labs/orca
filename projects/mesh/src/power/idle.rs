@@ -3,16 +3,14 @@
 //! was started.
 
 use std::sync::Arc;
-#[cfg(not(test))]
-use std::sync::atomic::AtomicBool;
-use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use futures::StreamExt;
 
 use super::keep_awake;
-use super::provider::{InhibitMode, PowerProvider};
+use super::provider::{InhibitMode, Inhibitor, InhibitorDenied, PowerProvider};
 use crate::power_state::{PowerState, WakeTarget};
 use system::periodic::{self, PeriodicSpec};
 
@@ -217,7 +215,7 @@ async fn sleep_if_idle(
 /// event stream ends.
 async fn announce_around_sleep(provider: &dyn PowerProvider) -> Result<()> {
     let mut events = provider.sleep_events().await?;
-    let mut delay = Some(provider.inhibit(DELAY_REASON, InhibitMode::Delay).await?);
+    let mut delay = delay_inhibitor(provider).await?;
     set_announcer_alive(true);
     while let Some(going) = events.next().await {
         if going {
@@ -226,20 +224,34 @@ async fn announce_around_sleep(provider: &dyn PowerProvider) -> Result<()> {
         } else {
             AWAKE_SINCE_UNIX.store(utils::time::now().unix_seconds(), Ordering::Relaxed);
             super::announce(PowerState::Awake, WakeTarget::default()).await;
-            delay = provider
-                .inhibit(DELAY_REASON, InhibitMode::Delay)
+            delay = delay_inhibitor(provider)
                 .await
                 .inspect_err(|e| tracing::warn!("[power] no delay inhibitor after resume: {e:#}"))
-                .ok();
+                .ok()
+                .flatten();
         }
     }
     drop(delay);
     Ok(())
 }
 
-/// Keeps the announcer running. Whenever it stops, this member cannot be
-/// asleep any more as far as anyone should know: the fence comes down and the
-/// mesh hears `awake` before the announcer starts again.
+async fn delay_inhibitor(provider: &dyn PowerProvider) -> Result<Option<Inhibitor>> {
+    static DENIAL_REPORTED: AtomicBool = AtomicBool::new(false);
+    match provider.inhibit(DELAY_REASON, InhibitMode::Delay).await {
+        Ok(inhibitor) => Ok(Some(inhibitor)),
+        Err(e) if e.downcast_ref::<InhibitorDenied>().is_some() => {
+            if !DENIAL_REPORTED.swap(true, Ordering::Relaxed) {
+                tracing::warn!(
+                    "[power] announcing sleep without a delay inhibitor; announcements may not \
+                     leave before suspend: {e:#}"
+                );
+            }
+            Ok(None)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 async fn supervise_announcer(
     provider: Arc<dyn PowerProvider>,
     restart_after: Duration,
@@ -254,7 +266,9 @@ async fn supervise_announcer(
             Err(e) => tracing::warn!("[power] sleep announcer stopped: {e:#}"),
         }
         crate::power_state::lower_self_fence();
-        super::announce(PowerState::Awake, WakeTarget::default()).await;
+        if crate::power_state::awake_owed() {
+            super::announce(PowerState::Awake, WakeTarget::default()).await;
+        }
         run += 1;
         if runs.is_some_and(|max| run >= max) {
             return;
@@ -363,7 +377,7 @@ mod tests {
         assert!(matches!(decide(&i), Decision::Stay(_)));
     }
 
-    use super::super::fake::FakePower;
+    use super::super::fake::{FakePower, InhibitAnswer};
 
     fn with_db<T>(f: impl FnOnce(&tokio::runtime::Runtime) -> T) -> T {
         let dir = tempfile::tempdir().unwrap();
@@ -545,10 +559,24 @@ mod tests {
     }
 
     #[test]
+    fn a_denied_inhibitor_leaves_the_announcer_running_without_it() {
+        with_db(|rt| {
+            let power = FakePower {
+                inhibit: InhibitAnswer::Deny,
+                sleep_events: vec![true, false],
+                ..FakePower::default()
+            };
+            rt.block_on(announce_around_sleep(&power)).unwrap();
+            assert!(power.inhibitors.lock().unwrap().is_empty());
+            assert!(!crate::power_state::self_fenced());
+        });
+    }
+
+    #[test]
     fn a_refused_inhibitor_stops_the_announcer_without_leaving_the_fence_up() {
         with_db(|rt| {
             let power = Arc::new(FakePower {
-                refuse_inhibit: true,
+                inhibit: InhibitAnswer::Refuse,
                 ..FakePower::default()
             });
             rt.block_on(crate::power_state::announce(
@@ -559,6 +587,7 @@ mod tests {
             assert!(crate::power_state::self_fenced());
             rt.block_on(supervise_announcer(power, Duration::ZERO, Some(1)));
             assert!(!crate::power_state::self_fenced());
+            assert!(!crate::power_state::awake_owed());
         });
     }
 }

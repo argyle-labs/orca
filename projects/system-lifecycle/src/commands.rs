@@ -1836,13 +1836,6 @@ mod tests {
     }
 
     #[test]
-    fn the_mesh_update_probe_decodes_as_a_self_only_update() {
-        let decoded: SystemUpdateArgs =
-            serde_json::from_str(mesh::peer_info::SELF_UPDATE_PROBE_ARGS).unwrap();
-        assert!(decoded.self_only);
-    }
-
-    #[test]
     fn no_peer_message_names_the_remedy() {
         let msg = no_peer_message();
         assert!(msg.contains("no paired mesh member"));

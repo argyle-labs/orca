@@ -231,20 +231,30 @@ fn fetch_detail(
     }
 }
 
-pub const SELF_UPDATE_PROBE_ARGS: &str = r#"{ "self_only": true }"#;
-
 fn fetch_update(
     peer_id: &str,
-    exec: NodeExec,
 ) -> impl Fn() -> contract::BoxFuture<'static, Result<PeerUpdateFields>> + Send + Sync + 'static {
     let owned = peer_id.to_owned();
     move || {
         let owned = owned.clone();
         Box::pin(async move {
-            let res = exec(owned, "system.update", SELF_UPDATE_PROBE_ARGS).await?;
-            let out: system::fleet::SystemUpdateOutput =
-                serde_json::from_value(res.result).context("decode SystemUpdateOutput")?;
-            Ok(update_fields_from_output(out))
+            let detail = detail_as_node(&owned, false).await?.value;
+            let channel = detail.channel.as_deref().map_or_else(
+                || system::update_state::Channel::from_version(&detail.version),
+                system::update_state::Channel::parse,
+            );
+            let token = system::update::resolve_github_token();
+            let latest = system::update::list_versions(channel, &token)
+                .await?
+                .into_iter()
+                .next()
+                .map(|v| v.tag);
+            Ok(update_fields_for(
+                &detail.version,
+                detail.channel,
+                detail.pinned_to,
+                latest,
+            ))
         })
     }
 }
@@ -281,17 +291,19 @@ pub(crate) async fn update_as_node(
         &UPDATE_AS_NODE,
         peer_id,
         force,
-        fetch_update(peer_id, exec_as_node),
-        "system.update",
+        fetch_update(peer_id),
+        "update status",
     )
     .await
 }
 
 pub async fn revalidate_as_node(peer_id: &str) {
-    tokio::join!(
-        DETAIL_AS_NODE.revalidate(peer_id, fetch_detail(peer_id, exec_as_node)),
-        UPDATE_AS_NODE.revalidate(peer_id, fetch_update(peer_id, exec_as_node)),
-    );
+    DETAIL_AS_NODE
+        .revalidate(peer_id, fetch_detail(peer_id, exec_as_node))
+        .await;
+    UPDATE_AS_NODE
+        .revalidate(peer_id, fetch_update(peer_id))
+        .await;
 }
 
 async fn read_or_refresh<T, F, Fut>(
@@ -317,24 +329,21 @@ where
     ObservedAsNode::from_cached(&cached, what)
 }
 
-/// Distill `SystemUpdateOutput` into the cached slice. `current_version` is
-/// canonical (no `v` prefix); `latest` is kept verbatim from the release tag.
-/// Prefer the peer's own server-side `update_available` flag so list and detail
-/// views never disagree; fall back to recomputing for older peers.
-fn update_fields_from_output(out: system::fleet::SystemUpdateOutput) -> PeerUpdateFields {
-    let version = (!out.current_version.is_empty()).then_some(out.current_version.clone());
-    let channel = (!out.channel.is_empty()).then_some(out.channel.clone());
-    let latest = out.latest.clone();
-    let update_available = out
-        .update_available
-        .unwrap_or_else(|| match (&version, &latest) {
-            (Some(v), Some(l)) => system::update_state::is_update_available(v, l),
-            _ => false,
-        });
+fn update_fields_for(
+    version: &str,
+    channel: Option<String>,
+    pinned_to: Option<String>,
+    latest: Option<String>,
+) -> PeerUpdateFields {
+    let version = (!version.is_empty()).then(|| version.to_owned());
+    let update_available = match (&version, &latest) {
+        (Some(v), Some(l)) => system::update_state::is_update_available(v, l),
+        _ => false,
+    };
     PeerUpdateFields {
         version,
         channel,
-        pinned_to: out.pinned_to,
+        pinned_to,
         latest,
         update_available,
         checked_at: utils::time::now().unix_seconds(),
@@ -426,29 +435,14 @@ mod tests {
         assert!(!is_fresh(base, base + Duration::from_secs(31), ttl));
     }
 
-    static SENT: std::sync::Mutex<Vec<(String, &'static str, &'static str)>> =
-        std::sync::Mutex::new(Vec::new());
-
-    fn recording_exec(
-        peer_id: String,
-        tool: &'static str,
-        args: &'static str,
-    ) -> contract::BoxFuture<'static, Result<crate::MeshExecResult>> {
-        SENT.lock().unwrap().push((peer_id, tool, args));
-        Box::pin(async { anyhow::bail!("recorded") })
-    }
-
-    #[tokio::test]
-    async fn the_update_probe_asks_each_peer_only_about_itself() {
-        fetch_update("p-update", recording_exec)()
-            .await
-            .unwrap_err();
-        let sent = SENT.lock().unwrap().clone();
-        assert!(sent.contains(&(
-            "p-update".to_owned(),
-            "system.update",
-            SELF_UPDATE_PROBE_ARGS
-        )));
+    #[test]
+    fn a_peer_behind_its_channel_latest_has_an_update() {
+        let behind = update_fields_for("0.4.0", Some("stable".into()), None, Some("v0.4.1".into()));
+        assert!(behind.update_available);
+        assert_eq!(behind.version.as_deref(), Some("0.4.0"));
+        let current = update_fields_for("0.4.1", None, None, Some("v0.4.1".into()));
+        assert!(!current.update_available);
+        assert!(!update_fields_for("", None, None, Some("v0.4.1".into())).update_available);
     }
 
     fn observed(age_secs: u64, error: Option<&str>) -> ObservedAsNode<()> {

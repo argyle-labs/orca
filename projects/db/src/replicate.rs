@@ -213,12 +213,34 @@ pub fn invalidate_all_roots() {
 }
 
 fn compute_root(conn: &Connection, reg: &ReplicatedRegistration) -> Result<String> {
-    let rows = (reg.export)(conn)?;
-    let canonical = serde_json::to_vec(&rows)?;
+    digest(&(reg.export)(conn)?)
+}
+
+fn digest(rows: &Value) -> Result<String> {
+    let canonical = serde_json::to_vec(rows)?;
     let mut hasher = Sha256::new();
     hasher.update(&canonical);
     let digest = hasher.finalize();
     Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+type OwnerScopedExport = fn(&Connection, &str) -> Result<Value>;
+
+const OWNER_SCOPED_EXPORTS: &[(&str, OwnerScopedExport)] = &[("config_rows", |conn, owner| {
+    Ok(serde_json::to_value(crate::config_store::export_owned_by(
+        conn, owner,
+    )?)?)
+})];
+
+pub fn roots_for_peer(conn: &Connection, peer_id: &str) -> Result<BTreeMap<String, String>> {
+    let mut out = roots(conn)?;
+    for (entity, export_owned_by) in OWNER_SCOPED_EXPORTS {
+        out.insert(
+            (*entity).to_owned(),
+            digest(&export_owned_by(conn, peer_id)?)?,
+        );
+    }
+    Ok(out)
 }
 
 /// Per-entity content hash of this host's view. Keyed by entity name. Served

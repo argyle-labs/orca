@@ -245,10 +245,6 @@ pub async fn sync_now(peer_filter: Option<&str>) -> Result<Vec<PeerSyncReport>> 
     // An explicit `orca system mesh update --action sync --peer <peer>` is a force-refresh: bypass backoff so an
     // operator can always poke a stuck peer on demand.
     let forced = peer_filter.is_some();
-    // Roots are memoized (`replicate::roots`), so recomputing after a merge is
-    // cheap — only entities that actually changed rehash. We refresh this after
-    // any peer merge so the next peer compares against our post-merge state.
-    let mut local_roots = crate::pool::with_pooled_or_open(crate::replicate::roots)?;
     for p in peers {
         if let Some(f) = peer_filter
             && p.hostname != f
@@ -369,6 +365,9 @@ pub async fn sync_now(peer_filter: Option<&str>) -> Result<Vec<PeerSyncReport>> 
         if utils::reachability::record_probe(&p.peer_id, true, started).became_reachable {
             utils::reachability::notify_reachable(&p.peer_id);
         }
+        let local_roots = crate::pool::with_pooled_or_open(|conn| {
+            crate::replicate::roots_for_peer(conn, &p.peer_id)
+        })?;
         if local_roots == remote_roots {
             clear_backoff(&p.peer_id);
             reports.push(PeerSyncReport {
@@ -450,7 +449,9 @@ pub async fn sync_now(peer_filter: Option<&str>) -> Result<Vec<PeerSyncReport>> 
         // a row is failing to reconcile (poison merge, or LWW where our side is
         // simply newer and awaits their next pull) — back the peer off so we
         // don't re-fetch its whole bundle every tick. Convergence clears it.
-        local_roots = crate::pool::with_pooled_or_open(crate::replicate::roots)?;
+        let local_roots = crate::pool::with_pooled_or_open(|conn| {
+            crate::replicate::roots_for_peer(conn, &p.peer_id)
+        })?;
         if local_roots == remote_roots {
             clear_backoff(&p.peer_id);
         } else {
@@ -761,6 +762,74 @@ mod tests {
                 assert_eq!(i.fetch_roots_calls, 1);
                 assert_eq!(i.fetch_calls, 0, "matching roots must skip fetch");
             });
+        })
+        .await;
+    }
+
+    fn owned_display_row(conn: &rusqlite::Connection, owner: &str, json: &str) {
+        crate::settings::set(conn, crate::config_store::LOCAL_SYSTEM_ID_SETTING, owner).unwrap();
+        crate::config_store::set(conn, owner, owner, "display", "target", json, owner).unwrap();
+    }
+
+    fn mirror_rows_of(conn: &rusqlite::Connection, donor: &rusqlite::Connection, owner: &str) {
+        for r in crate::config_store::export_owned_by(donor, owner).unwrap() {
+            crate::config_store::upsert_mesh_row(
+                conn,
+                &r.host_owner,
+                &r.noun,
+                &r.name,
+                &r.json,
+                &r.updated_at,
+                &r.updated_by,
+                true,
+                &r.uuidv7,
+            )
+            .unwrap();
+        }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn a_peer_whose_owned_config_this_host_holds_is_in_sync() {
+        let donor = crate::testing::test_conn();
+        owned_display_row(&donor, "alpha", r#"{"v":1}"#);
+        let fake = FakeTransport::with(FakeInner {
+            peers: vec![peer("alpha", Some("fp"))],
+            ..Default::default()
+        });
+        with_engine(fake, |f| async move {
+            let conn = crate::open_default().unwrap();
+            mirror_rows_of(&conn, &donor, "alpha");
+            let mut remote_roots = crate::replicate::roots(&conn).unwrap();
+            remote_roots.extend(
+                crate::replicate::roots(&donor)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|(entity, _)| entity == "config_rows"),
+            );
+            drop(conn);
+            f.set(FakeInner {
+                peers: vec![peer("alpha", Some("fp"))],
+                remote_roots: remote_roots.clone(),
+                ..Default::default()
+            });
+            let r = sync_now(None).await.unwrap();
+            assert_eq!(r[0].status, "in_sync");
+            f.snapshot(|i| assert_eq!(i.fetch_calls, 0));
+
+            owned_display_row(&donor, "alpha", r#"{"v":2}"#);
+            remote_roots.extend(
+                crate::replicate::roots(&donor)
+                    .unwrap()
+                    .into_iter()
+                    .filter(|(entity, _)| entity == "config_rows"),
+            );
+            f.set(FakeInner {
+                peers: vec![peer("alpha", Some("fp"))],
+                remote_roots,
+                ..Default::default()
+            });
+            sync_now(None).await.unwrap();
+            f.snapshot(|i| assert_eq!(i.fetch_calls, 1));
         })
         .await;
     }

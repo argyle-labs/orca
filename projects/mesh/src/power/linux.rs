@@ -5,7 +5,9 @@ use anyhow::{Context, Result};
 use futures::StreamExt;
 use futures::stream::BoxStream;
 
-use super::provider::{ArmReport, Ethernet, InhibitMode, Inhibitor, NicWol, PowerProvider};
+use super::provider::{
+    ArmReport, Ethernet, InhibitMode, Inhibitor, InhibitorDenied, NicWol, PowerProvider,
+};
 use crate::power_inspect_tools::LogindState;
 use wol::ethtool;
 
@@ -44,6 +46,21 @@ trait Login1Manager {
 }
 
 pub struct LinuxPower;
+
+fn is_access_denied(e: &zbus::Error) -> bool {
+    match e {
+        zbus::Error::MethodError(name, ..) => {
+            *name == "org.freedesktop.DBus.Error.AccessDenied"
+                || *name == "org.freedesktop.DBus.Error.InteractiveAuthorizationRequired"
+        }
+        zbus::Error::FDO(e) => matches!(
+            **e,
+            zbus::fdo::Error::AccessDenied(_)
+                | zbus::fdo::Error::InteractiveAuthorizationRequired(_)
+        ),
+        _ => false,
+    }
+}
 
 async fn logind() -> Result<Login1ManagerProxy<'static>> {
     let bus = zbus::Connection::system()
@@ -210,11 +227,18 @@ impl PowerProvider for LinuxPower {
             InhibitMode::Block => "block",
             InhibitMode::Delay => "delay",
         };
-        let fd = logind()
-            .await?
-            .inhibit("sleep", "orca", why, mode)
-            .await
-            .with_context(|| format!("logind refused a {mode} sleep inhibitor"))?;
+        let fd = match logind().await?.inhibit("sleep", "orca", why, mode).await {
+            Ok(fd) => fd,
+            Err(e) if is_access_denied(&e) => {
+                return Err(InhibitorDenied(format!(
+                    "logind denied a {mode} sleep inhibitor: {e}"
+                ))
+                .into());
+            }
+            Err(e) => {
+                return Err(e).with_context(|| format!("logind refused a {mode} sleep inhibitor"));
+            }
+        };
         Ok(Inhibitor::new(std::os::fd::OwnedFd::from(fd)))
     }
 

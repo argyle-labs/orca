@@ -99,6 +99,36 @@ pub fn lower_self_fence() {
     with_self_fence(|f| *f = None);
 }
 
+#[cfg(not(test))]
+static AWAKE_OWED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(not(test))]
+#[must_use]
+pub fn awake_owed() -> bool {
+    AWAKE_OWED.load(std::sync::atomic::Ordering::SeqCst)
+}
+
+#[cfg(not(test))]
+fn set_awake_owed(owed: bool) {
+    AWAKE_OWED.store(owed, std::sync::atomic::Ordering::SeqCst);
+}
+
+#[cfg(test)]
+thread_local! {
+    static AWAKE_OWED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+#[cfg(test)]
+#[must_use]
+pub fn awake_owed() -> bool {
+    AWAKE_OWED.get()
+}
+
+#[cfg(test)]
+fn set_awake_owed(owed: bool) {
+    AWAKE_OWED.set(owed);
+}
+
 /// Whether this member is still fencing itself off; an expired or
 /// resumed-past fence is lowered here.
 #[must_use]
@@ -145,6 +175,12 @@ pub struct PowerStateParams {
     pub state: PowerState,
     #[serde(default)]
     pub wake: WakeTarget,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PowerStateAck {
+    pub state: PowerState,
 }
 
 #[derive(Debug)]
@@ -437,8 +473,13 @@ pub async fn announce(state: PowerState, wake: WakeTarget) -> Result<Vec<Announc
         lower_self_fence();
     }
     let results = send_announcement(state, wake).await;
-    if state == PowerState::Asleep {
-        raise_self_fence();
+    match state {
+        PowerState::Asleep => {
+            raise_self_fence();
+            set_awake_owed(true);
+        }
+        PowerState::Awake if results.is_ok() => set_awake_owed(false),
+        PowerState::Awake => {}
     }
     results
 }
@@ -487,6 +528,30 @@ mod tests {
     fn with_db<T>(f: impl FnOnce() -> T) -> T {
         let dir = tempfile::tempdir().unwrap();
         db::with_thread_db_path(&dir.path().join("power.db"), f)
+    }
+
+    #[test]
+    fn an_expired_fence_still_owes_the_mesh_an_awake() {
+        with_db(|| {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            assert!(!awake_owed());
+            rt.block_on(announce(PowerState::Asleep, WakeTarget::default()))
+                .unwrap();
+            with_self_fence(|f| {
+                *f = Some(SelfFence {
+                    set_at_unix: 0,
+                    suspend_drift_ms: 0,
+                });
+            });
+            assert!(!self_fenced());
+            assert!(awake_owed());
+            rt.block_on(announce(PowerState::Awake, WakeTarget::default()))
+                .unwrap();
+            assert!(!awake_owed());
+        });
     }
 
     const DIAL_PATH_LIMIT: Duration = Duration::from_secs(10);

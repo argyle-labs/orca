@@ -243,26 +243,26 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
             value_response(id, &HasCaKeyResult { has_key, proof })
         }
         MESH_PUSH_CA_KEY_METHOD => match handle_push_ca_key(peer_cn, request) {
-            Ok(()) => Response::ok(id, Value::Null),
+            Ok(()) => Response::ack(id),
             Err(e) => Response::err(id, peer_facing_error(&method, &e)),
         },
         crate::power_state::MESH_POWER_STATE_METHOD => match handle_power_state(peer_cn, request) {
-            Ok(()) => Response::ok(id, Value::Null),
+            Ok(ack) => value_response(id, &ack),
             Err(e) => Response::err(id, peer_facing_error(&method, &e)),
         },
         crate::power::keep_awake::MESH_KEEP_AWAKE_METHOD => {
             match handle_keep_awake(peer_cn, request) {
-                Ok(()) => Response::ok(id, Value::Null),
+                Ok(()) => Response::ack(id),
                 Err(e) => Response::err(id, peer_facing_error(&method, &e)),
             }
         }
         MESH_PEER_LEAVING_METHOD => match handle_peer_leaving(peer_cn) {
-            Ok(()) => Response::ok(id, Value::Null),
+            Ok(()) => Response::ack(id),
             Err(e) => Response::err(id, peer_facing_error(&method, &e)),
         },
         MESH_PEER_REMOVED_METHOD => {
             tracing::info!("[mesh] peer {peer_cn} removed us from their mesh");
-            Response::ok(id, Value::Null)
+            Response::ack(id)
         }
         MESH_PEER_FORGET_METHOD => match handle_peer_forget(peer_cn, request) {
             Ok(removed) => value_response(id, &serde_json::json!({ "rows_removed": removed })),
@@ -273,7 +273,7 @@ async fn dispatch(request: Request, peer_cn: &str) -> Response {
             Err(e) => Response::err(id, peer_facing_error(&method, &e)),
         },
         MESH_PUSH_CA_STATE_METHOD => match handle_push_ca_state(peer_cn, request) {
-            Ok(()) => Response::ok(id, Value::Null),
+            Ok(()) => Response::ack(id),
             Err(e) => Response::err(id, peer_facing_error(&method, &e)),
         },
         other => Response::err(
@@ -365,12 +365,18 @@ fn drop_ca_keys_if_demoted(pki: &std::path::Path, secure: bool, method: &str) ->
 }
 
 /// Handle `mesh/power-state`: the calling peer announcing its own sleep or wake.
-fn handle_power_state(peer_cn: &str, request: Request) -> Result<()> {
+fn handle_power_state(
+    peer_cn: &str,
+    request: Request,
+) -> Result<crate::power_state::PowerStateAck> {
     let params: crate::power_state::PowerStateParams = match request.params {
         Some(v) => serde_json::from_value(v).context("parse mesh/power-state params")?,
         None => refuse!("mesh/power-state requires params"),
     };
-    crate::power_state::apply_announcement(peer_cn, &params)
+    crate::power_state::apply_announcement(peer_cn, &params)?;
+    Ok(crate::power_state::PowerStateAck {
+        state: params.state,
+    })
 }
 
 fn handle_keep_awake(peer_cn: &str, request: Request) -> Result<()> {
@@ -666,7 +672,10 @@ fn authorize_role_gated(
     let env = caller_token.ok_or_else(|| {
         denial(
             tool,
-            &format!("requires role '{required_role}'; no signed caller token was presented"),
+            &format!(
+                "requires role '{required_role}'; no signed caller token was presented by peer \
+                 {peer_cn}"
+            ),
         )
     })?;
 
@@ -1514,6 +1523,27 @@ mod tests {
                 now: std::time::SystemTime::now(),
             });
             assert_eq!(decision, crate::power::idle::Decision::Sleep);
+        });
+    }
+
+    #[test]
+    fn a_power_state_announcement_is_answered_with_a_result() {
+        let dir = tempfile::tempdir().unwrap();
+        db::with_thread_db_path(&dir.path().join("power.db"), || {
+            let rt = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .unwrap();
+            let peer = uuid::Uuid::now_v7().to_string();
+            let resp = rt.block_on(dispatch(
+                req_with_params(
+                    crate::power_state::MESH_POWER_STATE_METHOD,
+                    serde_json::json!({ "state": "awake" }),
+                ),
+                &peer,
+            ));
+            assert!(resp.error.is_none());
+            assert_eq!(resp.result, Some(serde_json::json!({ "state": "awake" })));
         });
     }
 
@@ -2678,6 +2708,7 @@ mod tests {
             let resp = dispatch(req_no_params(MESH_PEER_REMOVED_METHOD), &cn).await;
             let text = serde_json::to_string(&resp).unwrap();
             assert!(!text.contains("\"error\""), "unexpected error: {text}");
+            assert!(resp.result.is_some_and(|r| !r.is_null()));
             // mesh/peer-removed must NOT mark the caller departed (that's the
             // 2026-05-28 regression this method guards against).
             let conn = db::open_default().unwrap();

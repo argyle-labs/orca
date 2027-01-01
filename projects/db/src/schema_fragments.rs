@@ -266,7 +266,7 @@ fn warn_legacy_secret_names(conn: &Connection) -> Result<()> {
         [],
         |r| r.get(0),
     )?;
-    for name in names {
+    for name in unreported_secret_names(names) {
         if name == "github_token" && has_new {
             tracing::warn!(
                 "secret `github_token` remains alongside `orca.github_token`; delete the legacy secret once unused"
@@ -278,6 +278,18 @@ fn warn_legacy_secret_names(conn: &Connection) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn unreported_secret_names(names: Vec<String>) -> Vec<String> {
+    static REPORTED: std::sync::Mutex<std::collections::BTreeSet<String>> =
+        std::sync::Mutex::new(std::collections::BTreeSet::new());
+    let mut reported = REPORTED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    names
+        .into_iter()
+        .filter(|name| reported.insert(name.clone()))
+        .collect()
 }
 
 /// Rekey a pre-existing `mounts` table from a `name` primary key to a minted
@@ -422,6 +434,13 @@ pub(crate) fn column_exists(conn: &Connection, table: &str, column: &str) -> Res
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_undotted_secret_name_is_reported_once_per_process() {
+        let names = || vec!["once_per_process_token".to_owned()];
+        assert_eq!(unreported_secret_names(names()), names());
+        assert!(unreported_secret_names(names()).is_empty());
+    }
 
     fn cols(conn: &Connection, table: &str) -> Vec<String> {
         let mut stmt = conn

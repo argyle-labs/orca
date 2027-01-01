@@ -73,20 +73,10 @@ struct RequestOfferBody {
 }
 
 /// The joiner's dialable mesh port.
-///
-/// Prefers what the joiner reported; falls back to this host's own mesh port
-/// (the fleet-wide default) when an older build sent nothing. Treats 0 and
-/// ephemeral-range ports as unreported: a value in the ephemeral range is the
-/// signature of the old bug (a TCP source port), and recording it again would
-/// re-break reachability. Falling back to the canonical port is self-healing —
-/// a homogeneous fleet listens on the same port, and a wrong-but-plausible
-/// guess still beats a port that is guaranteed closed.
 fn dialable_joiner_port(reported: Option<u16>) -> u16 {
-    const EPHEMERAL_FLOOR: u16 = 32768;
-    match reported {
-        Some(p) if p != 0 && p < EPHEMERAL_FLOOR => p,
-        _ => db::ports::mesh_port(),
-    }
+    reported
+        .filter(|port| *port != 0)
+        .unwrap_or_else(db::ports::mesh_port)
 }
 
 /// Response to `mesh/request-offer`. Returns the same `code_hint` shape as
@@ -2401,22 +2391,10 @@ mod dialable_port_tests {
         assert_eq!(dialable_joiner_port(Some(9100)), 9100);
     }
 
-    /// The regression this guards: every value below is what `peer.port()`
-    /// handed us — an ephemeral TCP source port. Recording one made all 7 fleet
-    /// hosts advertise a CLOSED port while :12002 was open on each, so peers
-    /// dialled the dead port and flapped. None may survive as a dial target.
     #[test]
-    fn rejects_ephemeral_source_ports_and_zero() {
-        let observed = [32934u16, 55156, 32902, 53804, 60370, 54648, 34352];
-        let fallback = dialable_joiner_port(None);
-        for p in observed {
-            assert_eq!(
-                dialable_joiner_port(Some(p)),
-                fallback,
-                "ephemeral source port {p} must fall back to the canonical mesh port"
-            );
-        }
-        assert_eq!(dialable_joiner_port(Some(0)), fallback);
+    fn a_joiner_listening_on_a_high_port_is_dialled_there() {
+        assert_eq!(dialable_joiner_port(Some(40002)), 40002);
+        assert_eq!(dialable_joiner_port(Some(0)), dialable_joiner_port(None));
     }
 
     /// An absent value (older peer build) falls back rather than failing, and the
