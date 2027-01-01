@@ -100,7 +100,7 @@ REST: `GET /v1/alerts` (`alerts_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_AlertSortKey or null` | no |  |
 
-### Output (`Page25`)
+### Output (`Page28`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

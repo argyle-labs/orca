@@ -8,9 +8,9 @@ Something waiting on a person: an action a blocked call raised, or a plan a dry 
 
 List activities: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/activities` | `activities_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/activities` | `activities_list` | — |
 
 #### Parameters
 
@@ -22,7 +22,7 @@ List activities: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which activities a list returns. |
 | `sort` | query | `Sort_for_ActivitySortKey or null` | no |  |
 
-#### Response 200 (`Page26`)
+#### Response 200 (`Page29`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -42,9 +42,9 @@ List activities: paged, searchable, filterable and sortable.
 
 Plan a PATCH of every activities a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/activities` | `activities_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/activities` | `activities_bulk_patch` | — |
 
 #### Parameters
 
@@ -80,9 +80,9 @@ Plan a PATCH of every activities a filter matches, then apply the plan by `planI
 
 Read activities.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/activities/{id}` | `activities_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/activities/{id}` | `activities_get` | — |
 
 #### Parameters
 
@@ -124,9 +124,9 @@ Read activities.
 
 Set fields of activities; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/activities/{id}` | `activities_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/activities/{id}` | `activities_patch` | — |
 
 #### Parameters
 

@@ -83,7 +83,7 @@ REST: `GET /v1/plugins/{id}/data` (`plugins_data_list`)
 | `id` | `string (uuid)` | yes |  |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-### Output (`Page22`)
+### Output (`Page23`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -156,7 +156,7 @@ REST: `GET /v1/plugins` (`plugins_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_PluginSortKey or null` | no |  |
 
-### Output (`Page21`)
+### Output (`Page24`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

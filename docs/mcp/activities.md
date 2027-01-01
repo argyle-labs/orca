@@ -74,7 +74,7 @@ REST: `GET /v1/activities` (`activities_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_ActivitySortKey or null` | no |  |
 
-### Output (`Page26`)
+### Output (`Page29`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

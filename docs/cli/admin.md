@@ -22,6 +22,10 @@ Privileged in-container exec for Proxmox LXC: reads a JSON `LxcExecOp` (`{vmid, 
 
 Privileged file push for Proxmox LXC: reads a JSON `LxcPushOp` (`{vmid, path, contents, mode?, owner?}`) from stdin and runs `pct push <vmid> <host-tmp> <path>` as root, staging the bytes in a root-chosen O_EXCL temp file (never a caller-supplied host path). Invoked by the daemon via `sudo -n` — the privileged surface for `guest write_file`. Never exposed over REST/MCP/peer.
 
+## `orca admin mesh-firewall-apply`
+
+Apply the mesh-port firewall as root: reads a JSON `MeshFirewallIntent` (mesh port, listen addresses, admitted peers) from stdin, capped in size, and replaces the `inet orca_mesh` nftables table so only admitted peers reach the mesh port. Invoked by the daemon via `sudo -n`; never exposed over REST/MCP/peer.
+
 ## `orca admin plugin-apply`
 
 Generic privileged seam for plugins: reads `{plugin, op, payload}` JSON from stdin, resolves `plugin` only in the installed-plugin dir, checks its binary (owned by the invoking user) against the sha256 in the root-owned trust store written by `admin plugin-trust`, and runs it as root as `<plugin> --privileged-op` with `{op, payload}` on stdin, a clean env, its own process group and a timeout. Relays the plugin's JSON reply and exit status. Invoked via `sudo -n`; never exposed over REST/MCP/peer.

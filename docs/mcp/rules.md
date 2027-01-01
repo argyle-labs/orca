@@ -110,7 +110,7 @@ REST: `GET /v1/rules` (`rules_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_RuleSortKey or null` | no |  |
 
-### Output (`Page16`)
+### Output (`Page18`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

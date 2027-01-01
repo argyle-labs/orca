@@ -8,9 +8,9 @@ A reference to a secret: the source that holds the value and its path there. The
 
 List secrets: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/secrets` | `secrets_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/secrets` | `secrets_list` | — |
 
 #### Parameters
 
@@ -42,9 +42,9 @@ List secrets: paged, searchable, filterable and sortable.
 
 Create secrets; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/secrets` | `secrets_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/secrets` | `secrets_create` | — |
 
 #### Parameters
 
@@ -82,9 +82,9 @@ Create secrets; `dryRun` returns the plan.
 
 Plan a PATCH of every secrets a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/secrets` | `secrets_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/secrets` | `secrets_bulk_patch` | — |
 
 #### Parameters
 
@@ -120,9 +120,9 @@ Plan a PATCH of every secrets a filter matches, then apply the plan by `planId`.
 
 Read secrets.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/secrets/{id}` | `secrets_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/secrets/{id}` | `secrets_get` | — |
 
 #### Parameters
 
@@ -154,9 +154,9 @@ Read secrets.
 
 Set fields of secrets; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/secrets/{id}` | `secrets_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/secrets/{id}` | `secrets_patch` | — |
 
 #### Parameters
 
@@ -194,9 +194,9 @@ Set fields of secrets; `dryRun` returns the plan.
 
 Delete secrets; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/secrets/{id}` | `secrets_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/secrets/{id}` | `secrets_delete` | — |
 
 #### Parameters
 
@@ -225,9 +225,9 @@ Delete secrets; `dryRun` returns the plan.
 
 Record one of the reveals of secrets by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/secrets/{id}/reveals` | `secrets_reveals_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/secrets/{id}/reveals` | `secrets_reveals_create` | — |
 
 #### Parameters
 

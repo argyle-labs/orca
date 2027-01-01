@@ -1,6 +1,6 @@
 # shares
 
-A share: what it serves, how it is reached, where it is mounted, whether it is exported to the fleet and the replication that gates its failover.
+A row tagged with the mesh it lives in.
 
 ## Operations
 
@@ -8,9 +8,9 @@ A share: what it serves, how it is reached, where it is mounted, whether it is e
 
 List shares: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/shares` | `shares_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/shares` | `shares_list` | — |
 
 #### Parameters
 
@@ -21,13 +21,15 @@ List shares: paged, searchable, filterable and sortable.
 | `q` | query | `string or null` | no | Server-side search text. |
 | `filter` | query | `object` | no | Which shares a list returns. |
 | `sort` | query | `Sort_for_ShareSortKey or null` | no |  |
+| `mesh` | query | `string or null` | no | Only rows whose home is this mesh. |
+| `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page12`)
+#### Response 200 (`Page14`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
-| `items` | `ShareItem[]` | yes | Rows for this page (already limited to the effective page size). |
+| `items` | `Tagged_for_ShareItem[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
@@ -42,9 +44,9 @@ List shares: paged, searchable, filterable and sortable.
 
 Create shares; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/shares` | `shares_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/shares` | `shares_create` | — |
 
 #### Parameters
 
@@ -52,7 +54,7 @@ Create shares; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `dryRun` | query | `boolean` | no |  |
 
-#### Request (`ShareDraft`)
+#### Request (`Homed_for_ShareDraft`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -60,6 +62,7 @@ Create shares; `dryRun` returns the plan.
 | `credential` | `string or null` | no | Write-only: it is never returned. |
 | `exported` | `boolean` | no |  |
 | `fstype` | `string` | yes |  |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `name` | `string` | yes |  |
 | `options` | `string` | no |  |
 | `replication` | `string or null` | no |  |
@@ -85,9 +88,9 @@ Create shares; `dryRun` returns the plan.
 
 Plan a PATCH of every shares a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/shares` | `shares_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/shares` | `shares_bulk_patch` | — |
 
 #### Parameters
 
@@ -123,9 +126,9 @@ Plan a PATCH of every shares a filter matches, then apply the plan by `planId`.
 
 Read shares.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/shares/{id}` | `shares_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/shares/{id}` | `shares_get` | — |
 
 #### Parameters
 
@@ -164,9 +167,9 @@ Read shares.
 
 Set fields of shares; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/shares/{id}` | `shares_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/shares/{id}` | `shares_patch` | — |
 
 #### Parameters
 
@@ -175,7 +178,7 @@ Set fields of shares; `dryRun` returns the plan.
 | `id` | path | `string` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
-#### Request (`PatchArgs_for_ShareKey_and_ShareChanges_changes`)
+#### Request (`Homed_for_PatchArgs_for_ShareKey_and_ShareChanges_changes`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -184,6 +187,7 @@ Set fields of shares; `dryRun` returns the plan.
 | `enabled` | `boolean or null` | no |  |
 | `exported` | `boolean or null` | no |  |
 | `fstype` | `string or null` | no |  |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `options` | `string or null` | no |  |
 | `repair` | `string or null` | no | Repair permission drift on each route path served here, using the mode and owner sibling shares carry. A token already run changes nothing. |
 | `replication` | `string or null` | no | The replication id; an empty value removes it. |
@@ -209,9 +213,9 @@ Set fields of shares; `dryRun` returns the plan.
 
 Delete shares; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/shares/{id}` | `shares_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/shares/{id}` | `shares_delete` | — |
 
 #### Parameters
 
@@ -219,6 +223,7 @@ Delete shares; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
 | `id` | query | `string (uuid)` | yes |  |
+| `mesh` | query | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_ShareItem`)
@@ -354,6 +359,28 @@ A placement of the share on a system.
 | `method` | `string` | yes |  |
 | `source` | `string` | yes |  |
 | `target` | `string` | yes |  |
+
+### `Tagged_for_ShareItem`
+
+A row tagged with the mesh it lives in.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `backend` | `string` | yes |  |
+| `credentialMasked` | `string or null` | no | The stored credential, masked; absent when none is stored. |
+| `enabled` | `boolean` | yes |  |
+| `exported` | `boolean` | yes | The share is exported to every system of the fleet. |
+| `fstype` | `string` | yes | The filesystem type a mount uses, e.g. `nfs4` or `cifs`. |
+| `health` | `Health` | yes | The health carried by every resource: its state and its findings. |
+| `id` | `string (uuid)` | yes |  |
+| `mesh` | `string` | yes | The row's home mesh; writes go there. |
+| `mounts` | `ShareMount[]` | yes | Every placement of this share. |
+| `name` | `string` | yes |  |
+| `options` | `string` | yes |  |
+| `repaired` | `string or null` | no | The token of the last permission repair that ran. |
+| `replication` | `string or null` | no | The replication whose observed health gates this share's failover. |
+| `routes` | `Routes` | yes | The routes a mount fails over between, in order. |
+| `syncTargets` | `SyncTargetSpec[]` | yes |  |
 
 ## Example
 

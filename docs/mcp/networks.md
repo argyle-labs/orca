@@ -108,7 +108,7 @@ REST: `GET /v1/networks` (`networks_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_NetworkSortKey or null` | no |  |
 
-### Output (`Page14`)
+### Output (`Page16`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

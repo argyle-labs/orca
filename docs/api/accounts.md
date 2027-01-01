@@ -8,9 +8,9 @@ A login on a unit, backed by an orca secret no other account uses. A credential 
 
 List accounts: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/accounts` | `accounts_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/accounts` | `accounts_list` | — |
 
 #### Parameters
 
@@ -42,9 +42,9 @@ List accounts: paged, searchable, filterable and sortable.
 
 Create accounts; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/accounts` | `accounts_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/accounts` | `accounts_create` | — |
 
 #### Parameters
 
@@ -85,9 +85,9 @@ Create accounts; `dryRun` returns the plan.
 
 Plan a PATCH of every accounts a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/accounts` | `accounts_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/accounts` | `accounts_bulk_patch` | — |
 
 #### Parameters
 
@@ -123,9 +123,9 @@ Plan a PATCH of every accounts a filter matches, then apply the plan by `planId`
 
 Read accounts.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/accounts/{id}` | `accounts_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/accounts/{id}` | `accounts_get` | — |
 
 #### Parameters
 
@@ -164,9 +164,9 @@ Read accounts.
 
 Set fields of accounts; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/accounts/{id}` | `accounts_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/accounts/{id}` | `accounts_patch` | — |
 
 #### Parameters
 
@@ -204,9 +204,9 @@ Set fields of accounts; `dryRun` returns the plan.
 
 Delete accounts; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/accounts/{id}` | `accounts_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/accounts/{id}` | `accounts_delete` | — |
 
 #### Parameters
 
@@ -235,9 +235,9 @@ Delete accounts; `dryRun` returns the plan.
 
 List the holders of one of accounts by `id`, paged.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/accounts/{id}/holders` | `accounts_holders_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/accounts/{id}/holders` | `accounts_holders_list` | — |
 
 #### Parameters
 
@@ -268,9 +268,9 @@ List the holders of one of accounts by `id`, paged.
 
 Record one of the holders of accounts by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/accounts/{id}/holders` | `accounts_holders_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/accounts/{id}/holders` | `accounts_holders_create` | — |
 
 #### Parameters
 
@@ -307,9 +307,9 @@ Record one of the holders of accounts by `id`.
 
 Record one of the recover of accounts by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/accounts/{id}/recover` | `accounts_recover_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/accounts/{id}/recover` | `accounts_recover_create` | — |
 
 #### Parameters
 
@@ -343,9 +343,9 @@ Record one of the recover of accounts by `id`.
 
 Record one of the rotate of accounts by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/accounts/{id}/rotate` | `accounts_rotate_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/accounts/{id}/rotate` | `accounts_rotate_create` | — |
 
 #### Parameters
 
@@ -379,9 +379,9 @@ Record one of the rotate of accounts by `id`.
 
 List the rotations of one of accounts by `id`, paged.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/accounts/{id}/rotations` | `accounts_rotations_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/accounts/{id}/rotations` | `accounts_rotations_list` | — |
 
 #### Parameters
 
@@ -412,9 +412,9 @@ List the rotations of one of accounts by `id`, paged.
 
 Record one of the unbind of accounts by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/accounts/{id}/unbind` | `accounts_unbind_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/accounts/{id}/unbind` | `accounts_unbind_create` | — |
 
 #### Parameters
 
@@ -450,9 +450,9 @@ Record one of the unbind of accounts by `id`.
 
 Record one of the verify of accounts by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/accounts/{id}/verify` | `accounts_verify_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/accounts/{id}/verify` | `accounts_verify_create` | — |
 
 #### Parameters
 

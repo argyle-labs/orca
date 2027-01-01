@@ -1,6 +1,6 @@
 # titles
 
-A title: one work across every media backend, with what each holds, serves and wants of it.
+A row tagged with the mesh it lives in.
 
 ## Operations
 
@@ -8,9 +8,9 @@ A title: one work across every media backend, with what each holds, serves and w
 
 List titles: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/titles` | `titles_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/titles` | `titles_list` | — |
 
 #### Parameters
 
@@ -21,13 +21,15 @@ List titles: paged, searchable, filterable and sortable.
 | `q` | query | `string or null` | no | Server-side search text. |
 | `filter` | query | `object` | no | Which titles a list returns. |
 | `sort` | query | `Sort_for_TitleSortKey or null` | no |  |
+| `mesh` | query | `string or null` | no | Only rows whose home is this mesh. |
+| `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page27`)
+#### Response 200 (`Page30`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
-| `items` | `TitleItem[]` | yes | Rows for this page (already limited to the effective page size). |
+| `items` | `Tagged_for_TitleItem[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
@@ -42,9 +44,9 @@ List titles: paged, searchable, filterable and sortable.
 
 Create titles; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/titles` | `titles_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/titles` | `titles_create` | — |
 
 #### Parameters
 
@@ -52,12 +54,13 @@ Create titles; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `dryRun` | query | `boolean` | no |  |
 
-#### Request (`TitleDraft`)
+#### Request (`Homed_for_TitleDraft`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `externalIds` | `ExternalId[]` | no | Repeatable: `--external-id <source>:<id>`, e.g. `tvdb:121361`. |
 | `mediaType` | `MediaType` | yes | The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`). One of: `movies`, `tv`, `music`, `podcasts`, `audiobooks`, `ebooks`, `comics`. |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `prefer` | `string[]` | no | Preferred quality or format, best first. |
 | `reject` | `string[]` | no | A quality or format never to grab. |
 | `searchNow` | `boolean` | no | Search now instead of only monitoring. |
@@ -82,9 +85,9 @@ Create titles; `dryRun` returns the plan.
 
 Plan a PATCH of every titles a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/titles` | `titles_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/titles` | `titles_bulk_patch` | — |
 
 #### Parameters
 
@@ -120,9 +123,9 @@ Plan a PATCH of every titles a filter matches, then apply the plan by `planId`.
 
 Read titles.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/titles/{id}` | `titles_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/titles/{id}` | `titles_get` | — |
 
 #### Parameters
 
@@ -160,9 +163,9 @@ Read titles.
 
 Set fields of titles; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/titles/{id}` | `titles_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/titles/{id}` | `titles_patch` | — |
 
 #### Parameters
 
@@ -171,13 +174,14 @@ Set fields of titles; `dryRun` returns the plan.
 | `id` | path | `string` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
-#### Request (`PatchArgs_for_TitleKey_and_TitleChanges_changes`)
+#### Request (`Homed_for_PatchArgs_for_TitleKey_and_TitleChanges_changes`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `blocklist` | `string or null` | no | The acquirer-local id of a bad release never to grab again; a search follows. |
 | `collections` | `array or null` | no | The collections that hold the title, by name; it joins the end of each new one and leaves the rest. A name no server holds is created. |
 | `import` | `string or null` | no | Import the title's completed downloads. A token already run changes nothing. |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `metadata` | `MetadataField[]` | no | Metadata to set, e.g. `--field series_index=2`; each server maps the keys onto its own fields. |
 | `prefer` | `string[]` | no | With `wanted: true`: preferred quality or format. |
 | `reject` | `string[]` | no | With `wanted: true`: a quality or format never to grab. |
@@ -204,9 +208,9 @@ Set fields of titles; `dryRun` returns the plan.
 
 Delete titles; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/titles/{id}` | `titles_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/titles/{id}` | `titles_delete` | — |
 
 #### Parameters
 
@@ -214,6 +218,7 @@ Delete titles; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
 | `id` | query | `string (uuid)` | yes |  |
+| `mesh` | query | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_TitleItem`)
@@ -329,6 +334,27 @@ One way a unit is served: by which server/share, over which method, at what URL.
 | `by` | `string` | yes | The server app name (`plex`) or storage backend name (`smb`) doing the source. |
 | `method` | `SourceKind` | yes | How a unit is served. One of: `app_stream`, `file_share`. |
 | `url` | `string or null` | no | Stream URL or share URL (`smb://host/share/path`, `nfs://host:/export/path`). |
+
+### `Tagged_for_TitleItem`
+
+A row tagged with the mesh it lives in.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `collections` | `string[]` | yes | The collections, series and reading lists that hold this title. |
+| `downloadedBy` | `string[]` | yes | Acquirers that got this title. |
+| `externalIds` | `ExternalId[]` | yes | Canonical external ids, the keys titles merge on. |
+| `health` | `Health` | yes | The health carried by every resource: its state and its findings. |
+| `id` | `string (uuid)` | yes |  |
+| `mediaType` | `MediaType` | yes | The media *type* axis — carried on `BackendDef::kind`. This is the primary axis the aggregation surface groups by (`media.detail --media-type audiobooks`). One of: `movies`, `tv`, `music`, `podcasts`, `audiobooks`, `ebooks`, `comics`. |
+| `mesh` | `string` | yes | The row's home mesh; writes go there. |
+| `series` | `SeriesRef or null` | no |  |
+| `servedBy` | `string[]` | yes | Servers that hold this title. |
+| `sources` | `Source[]` | yes |  |
+| `title` | `string` | yes |  |
+| `variants` | `Variant[]` | yes |  |
+| `wanted` | `RequestState or null` | no | Where the request stands across acquirers; absent when no acquirer wants it. |
+| `year` | `integer or null` | no |  |
 
 ### `TitleChanges`
 

@@ -10,18 +10,6 @@ Accept an inbound offer by pairing code (printed on the inviter's CLI)
 |---|---|---|---|---|
 | `<CODE>` | `CODE` | yes |  |  |
 
-## `orca mesh ca-rotate`
-
-Rotate the mesh CA. Both old (`previous`) and new (`current`) CAs are trusted during the overlap window; existing peer certs stay valid until they auto-rotate or the overlap expires.
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `--overlap-days` | `OVERLAP_DAYS` | no | `14` |  |
-
-## `orca mesh cert-status`
-
-Show days-remaining + rotation status for every cert on this host
-
 ## `orca mesh connect`
 
 Manual fallback when mDNS doesn't see the inviter — point at a specific addr `host[:port]`. Alias for `orca mesh join`.
@@ -60,22 +48,6 @@ Leave the mesh. Notifies peers, wipes mesh PKI + mesh tables. Use `--wipe-secret
 ## `orca mesh list`
 
 List known peers
-
-## `orca mesh offer`
-
-Manually push an offer to a known address (inviter side, when mDNS doesn't see the joiner)
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `<ADDR>` | `ADDR` | yes |  |  |
-
-## `orca mesh pair`
-
-One-shot inviter flow: push an offer to `addr`, print the pairing code, and block until the joiner accepts (or the offer expires). Wraps `orca mesh offer` + the wait the operator would otherwise do manually.
-
-| Arg | Type | Required | Default | Help |
-|---|---|---|---|---|
-| `<ADDR>` | `ADDR` | yes |  |  |
 
 ## `orca mesh pending`
 

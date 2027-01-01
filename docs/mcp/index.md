@@ -68,6 +68,14 @@ operation in its row; the MCP input is that operation's request body.
 | [`devices_get`](devices.md) | Read devices. | `GET /v1/devices/{id}` |
 | [`devices_list`](devices.md) | List devices: paged, searchable, filterable and sortable. | `GET /v1/devices` |
 | [`devices_patch`](devices.md) | Set fields of devices; `dryRun` returns the plan. | `PATCH /v1/devices/{id}` |
+| [`meshes_bulk_patch`](meshes.md) | Plan a PATCH of every meshes a filter matches, then apply the plan by `planId`. | `PATCH /v1/meshes` |
+| [`meshes_create`](meshes.md) | Create meshes; `dryRun` returns the plan. | `POST /v1/meshes` |
+| [`meshes_delete`](meshes.md) | Delete meshes; `dryRun` returns the plan. | `DELETE /v1/meshes/{id}` |
+| [`meshes_get`](meshes.md) | Read meshes. | `GET /v1/meshes/{id}` |
+| [`meshes_grants_list`](meshes.md) | List the grants of one of meshes by `id`, paged. | `GET /v1/meshes/{id}/grants` |
+| [`meshes_invite_create`](meshes.md) | Record one of the invite of meshes by `id`. | `POST /v1/meshes/{id}/invite` |
+| [`meshes_list`](meshes.md) | List meshes: paged, searchable, filterable and sortable. | `GET /v1/meshes` |
+| [`meshes_patch`](meshes.md) | Set fields of meshes; `dryRun` returns the plan. | `PATCH /v1/meshes/{id}` |
 | [`models_bulk_patch`](models.md) | Plan a PATCH of every models a filter matches, then apply the plan by `planId`. | `PATCH /v1/models` |
 | [`models_create`](models.md) | Create models; `dryRun` returns the plan. | `POST /v1/models` |
 | [`models_delete`](models.md) | Delete models; `dryRun` returns the plan. | `DELETE /v1/models/{id}` |
@@ -108,6 +116,12 @@ operation in its row; the MCP input is that operation's request body.
 | [`rules_get`](rules.md) | Read rules. | `GET /v1/rules/{id}` |
 | [`rules_list`](rules.md) | List rules: paged, searchable, filterable and sortable. | `GET /v1/rules` |
 | [`rules_patch`](rules.md) | Set fields of rules; `dryRun` returns the plan. | `PATCH /v1/rules/{id}` |
+| [`scenes_bulk_patch`](scenes.md) | Plan a PATCH of every scenes a filter matches, then apply the plan by `planId`. | `PATCH /v1/scenes` |
+| [`scenes_create`](scenes.md) | Create scenes; `dryRun` returns the plan. | `POST /v1/scenes` |
+| [`scenes_delete`](scenes.md) | Delete scenes; `dryRun` returns the plan. | `DELETE /v1/scenes/{id}` |
+| [`scenes_get`](scenes.md) | Read scenes. | `GET /v1/scenes/{id}` |
+| [`scenes_list`](scenes.md) | List scenes: paged, searchable, filterable and sortable. | `GET /v1/scenes` |
+| [`scenes_patch`](scenes.md) | Set fields of scenes; `dryRun` returns the plan. | `PATCH /v1/scenes/{id}` |
 | [`secrets_bulk_patch`](secrets.md) | Plan a PATCH of every secrets a filter matches, then apply the plan by `planId`. | `PATCH /v1/secrets` |
 | [`secrets_create`](secrets.md) | Create secrets; `dryRun` returns the plan. | `POST /v1/secrets` |
 | [`secrets_delete`](secrets.md) | Delete secrets; `dryRun` returns the plan. | `DELETE /v1/secrets/{id}` |
@@ -152,7 +166,6 @@ operation in its row; the MCP input is that operation's request body.
 | [`systems_grant_create`](systems.md) | Record one of the grant of systems by `id`. | `POST /v1/systems/{id}/grant` |
 | [`systems_join_token_create`](systems.md) | Record one of the join_token of systems by `id`. | `POST /v1/systems/{id}/join_token` |
 | [`systems_list`](systems.md) | List systems: paged, searchable, filterable and sortable. | `GET /v1/systems` |
-| [`systems_offer_create`](systems.md) | Record one of the offer of systems by `id`. | `POST /v1/systems/{id}/offer` |
 | [`systems_patch`](systems.md) | Set fields of systems; `dryRun` returns the plan. | `PATCH /v1/systems/{id}` |
 | [`systems_pin_create`](systems.md) | Record one of the pin of systems by `id`. | `POST /v1/systems/{id}/pin` |
 | [`systems_power_list`](systems.md) | List the power of one of systems by `id`, paged. | `GET /v1/systems/{id}/power` |
@@ -160,10 +173,14 @@ operation in its row; the MCP input is that operation's request body.
 | [`systems_rejoin_create`](systems.md) | Record one of the rejoin of systems by `id`. | `POST /v1/systems/{id}/rejoin` |
 | [`systems_release_create`](systems.md) | Record one of the release of systems by `id`. | `POST /v1/systems/{id}/release` |
 | [`systems_repair_create`](systems.md) | Record one of the repair of systems by `id`. | `POST /v1/systems/{id}/repair` |
+| [`systems_repin_create`](systems.md) | Record one of the repin of systems by `id`. | `POST /v1/systems/{id}/repin` |
 | [`systems_require_bound_create`](systems.md) | Record one of the require_bound of systems by `id`. | `POST /v1/systems/{id}/require_bound` |
 | [`systems_restart_create`](systems.md) | Record one of the restart of systems by `id`. | `POST /v1/systems/{id}/restart` |
+| [`systems_revoke_create`](systems.md) | Record one of the revoke of systems by `id`. | `POST /v1/systems/{id}/revoke` |
 | [`systems_roll_create`](systems.md) | Record one of the roll of systems by `id`. | `POST /v1/systems/{id}/roll` |
 | [`systems_roster_list`](systems.md) | List the roster of one of systems by `id`, paged. | `GET /v1/systems/{id}/roster` |
+| [`systems_rotate_ca_create`](systems.md) | Record one of the rotate_ca of systems by `id`. | `POST /v1/systems/{id}/rotate_ca` |
+| [`systems_rotate_identity_create`](systems.md) | Record one of the rotate_identity of systems by `id`. | `POST /v1/systems/{id}/rotate_identity` |
 | [`systems_run_schedule_create`](systems.md) | Record one of the run_schedule of systems by `id`. | `POST /v1/systems/{id}/run_schedule` |
 | [`systems_schedules_list`](systems.md) | List the schedules of one of systems by `id`, paged. | `GET /v1/systems/{id}/schedules` |
 | [`systems_sleep_create`](systems.md) | Record one of the sleep of systems by `id`. | `POST /v1/systems/{id}/sleep` |

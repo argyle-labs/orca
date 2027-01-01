@@ -39,6 +39,7 @@ REST: `POST /v1/shares` (`shares_create`)
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `exported` | `boolean` | no |  |
 | `fstype` | `string` | yes |  |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `name` | `string` | yes |  |
 | `options` | `string` | no |  |
 | `replication` | `string or null` | no |  |
@@ -65,6 +66,7 @@ REST: `DELETE /v1/shares/{id}` (`shares_delete`)
 |---|---|---|---|
 | `dryRun` | `boolean` | no | Describe the change without applying it: the verb reports what it would do and changes nothing. |
 | `id` | `string (uuid)` | yes |  |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 
 ### Output (`Mutation_for_ShareItem`)
 
@@ -118,15 +120,16 @@ REST: `GET /v1/shares` (`shares_list`)
 | `cursor` | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `filter` | `ShareFilter` | no | The resource's typed filter. |
 | `limit` | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
+| `mesh` | `string or null` | no | Only rows whose home is this mesh. |
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_ShareSortKey or null` | no |  |
 
-### Output (`Page12`)
+### Output (`Page14`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
-| `items` | `ShareItem[]` | yes | Rows for this page (already limited to the effective page size). |
+| `items` | `Tagged_for_ShareItem[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
@@ -147,6 +150,7 @@ REST: `PATCH /v1/shares/{id}` (`shares_patch`)
 | `exported` | `boolean or null` | no |  |
 | `fstype` | `string or null` | no |  |
 | `id` | `string (uuid)` | yes |  |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `options` | `string or null` | no |  |
 | `repair` | `string or null` | no | Repair permission drift on each route path served here, using the mode and owner sibling shares carry. A token already run changes nothing. |
 | `replication` | `string or null` | no | The replication id; an empty value removes it. |

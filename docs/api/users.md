@@ -8,9 +8,9 @@ A person who signs in to orca: their role, state, tokens and profiles. An invite
 
 List users: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/users` | `users_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/users` | `users_list` | — |
 
 #### Parameters
 
@@ -22,7 +22,7 @@ List users: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which users a list returns. |
 | `sort` | query | `Sort_for_UserSortKey or null` | no |  |
 
-#### Response 200 (`Page8`)
+#### Response 200 (`Page7`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -42,9 +42,9 @@ List users: paged, searchable, filterable and sortable.
 
 Create users; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/users` | `users_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/users` | `users_create` | — |
 
 #### Parameters
 
@@ -86,9 +86,9 @@ Create users; `dryRun` returns the plan.
 
 Plan a PATCH of every users a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/users` | `users_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/users` | `users_bulk_patch` | — |
 
 #### Parameters
 
@@ -124,9 +124,9 @@ Plan a PATCH of every users a filter matches, then apply the plan by `planId`.
 
 Read users.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/users/{id}` | `users_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/users/{id}` | `users_get` | — |
 
 #### Parameters
 
@@ -161,9 +161,9 @@ Read users.
 
 Set fields of users; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/users/{id}` | `users_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/users/{id}` | `users_patch` | — |
 
 #### Parameters
 
@@ -201,9 +201,9 @@ Set fields of users; `dryRun` returns the plan.
 
 Delete users; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/users/{id}` | `users_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/users/{id}` | `users_delete` | — |
 
 #### Parameters
 
@@ -232,9 +232,9 @@ Delete users; `dryRun` returns the plan.
 
 Record one of the credentials of users by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/users/{id}/credentials` | `users_credentials_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/users/{id}/credentials` | `users_credentials_create` | step-up and second factor |
 
 #### Parameters
 
@@ -270,9 +270,9 @@ Record one of the credentials of users by `id`.
 
 List the passkeys of one of users by `id`, paged.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/users/{id}/passkeys` | `users_passkeys_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/users/{id}/passkeys` | `users_passkeys_list` | — |
 
 #### Parameters
 
@@ -283,7 +283,7 @@ List the passkeys of one of users by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page7`)
+#### Response 200 (`Page8`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -303,9 +303,9 @@ List the passkeys of one of users by `id`, paged.
 
 Record one of the passkeys of users by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/users/{id}/passkeys` | `users_passkeys_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/users/{id}/passkeys` | `users_passkeys_create` | step-up |
 
 #### Parameters
 
@@ -318,12 +318,12 @@ Record one of the passkeys of users by `id`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one. One of: `register`, `delete`. |
+| `action` | `PasskeyAction` | yes | `register` adds a passkey in two phases; `delete` removes one; `confirm` clears a `suspect` passkey after a step-up. One of: `register`, `delete`, `confirm`. |
 | `ceremony` | `string or null` | no | The ceremony `begin` returned; `finish` only. |
 | `credential` | `PasskeyCredential or null` | no | The browser's reply; `finish` only. |
 | `id` | `string (uuid)` | yes |  |
 | `name` | `string or null` | no | At most 64 characters; `register` `begin` only. |
-| `passkeyId` | `string or null` | no | The passkey to delete. |
+| `passkeyId` | `string or null` | no | The passkey to delete or confirm. |
 | `phase` | `PasskeyPhase or null` | no | `register` only. One of: `begin`, `finish`. |
 
 #### Response 200 (`Mutation_for_PasskeyChange`)
@@ -345,9 +345,9 @@ Record one of the passkeys of users by `id`.
 
 Record one of the recovery_codes of users by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/users/{id}/recovery_codes` | `users_recovery_codes_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/users/{id}/recovery_codes` | `users_recovery_codes_create` | step-up |
 
 #### Parameters
 
@@ -381,9 +381,9 @@ Record one of the recovery_codes of users by `id`.
 
 Record one of the second_factor of users by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/users/{id}/second_factor` | `users_second_factor_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/users/{id}/second_factor` | `users_second_factor_create` | step-up |
 
 #### Parameters
 
@@ -419,9 +419,9 @@ Record one of the second_factor of users by `id`.
 
 Record one of the tokens of users by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/users/{id}/tokens` | `users_tokens_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/users/{id}/tokens` | `users_tokens_create` | — |
 
 #### Parameters
 
@@ -587,6 +587,7 @@ A passkey of the user's.
 | `id` | `string` | yes |  |
 | `lastUsedAt` | `string or null` | no |  |
 | `name` | `string` | yes |  |
+| `suspect` | `boolean` | yes | Its signature counter did not grow, so it may be cloned; refused until `confirm`. |
 
 ### `UserProfile`
 

@@ -8,9 +8,9 @@ A physical or network device, merged across every provider that reports it by it
 
 List devices: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/devices` | `devices_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/devices` | `devices_list` | — |
 
 #### Parameters
 
@@ -22,7 +22,7 @@ List devices: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which devices a list returns. |
 | `sort` | query | `Sort_for_DeviceSortKey or null` | no |  |
 
-#### Response 200 (`Page20`)
+#### Response 200 (`Page21`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -42,9 +42,9 @@ List devices: paged, searchable, filterable and sortable.
 
 Plan a PATCH of every devices a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/devices` | `devices_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/devices` | `devices_bulk_patch` | — |
 
 #### Parameters
 
@@ -80,9 +80,9 @@ Plan a PATCH of every devices a filter matches, then apply the plan by `planId`.
 
 Read devices.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/devices/{id}` | `devices_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/devices/{id}` | `devices_get` | — |
 
 #### Parameters
 
@@ -119,9 +119,9 @@ Read devices.
 
 Set fields of devices; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/devices/{id}` | `devices_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/devices/{id}` | `devices_patch` | — |
 
 #### Parameters
 

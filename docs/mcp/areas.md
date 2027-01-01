@@ -107,7 +107,7 @@ REST: `GET /v1/areas` (`areas_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_AreaSortKey or null` | no |  |
 
-### Output (`Page15`)
+### Output (`Page17`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

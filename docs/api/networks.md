@@ -8,9 +8,9 @@ A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through ev
 
 List networks: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/networks` | `networks_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/networks` | `networks_list` | — |
 
 #### Parameters
 
@@ -22,7 +22,7 @@ List networks: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which networks a list returns. |
 | `sort` | query | `Sort_for_NetworkSortKey or null` | no |  |
 
-#### Response 200 (`Page14`)
+#### Response 200 (`Page16`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -42,9 +42,9 @@ List networks: paged, searchable, filterable and sortable.
 
 Create networks; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/networks` | `networks_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/networks` | `networks_create` | — |
 
 #### Parameters
 
@@ -80,9 +80,9 @@ Create networks; `dryRun` returns the plan.
 
 Plan a PATCH of every networks a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/networks` | `networks_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/networks` | `networks_bulk_patch` | — |
 
 #### Parameters
 
@@ -118,9 +118,9 @@ Plan a PATCH of every networks a filter matches, then apply the plan by `planId`
 
 Read networks.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/networks/{id}` | `networks_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/networks/{id}` | `networks_get` | — |
 
 #### Parameters
 
@@ -151,9 +151,9 @@ Read networks.
 
 Set fields of networks; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/networks/{id}` | `networks_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/networks/{id}` | `networks_patch` | — |
 
 #### Parameters
 
@@ -190,9 +190,9 @@ Set fields of networks; `dryRun` returns the plan.
 
 Delete networks; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/networks/{id}` | `networks_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/networks/{id}` | `networks_delete` | — |
 
 #### Parameters
 

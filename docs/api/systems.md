@@ -1,6 +1,6 @@
 # systems
 
-An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes.
+A row tagged with the mesh it lives in.
 
 ## Operations
 
@@ -8,9 +8,9 @@ An orca system in this mesh, answered from the mesh cache: identity, version, up
 
 List systems: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/systems` | `systems_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/systems` | `systems_list` | — |
 
 #### Parameters
 
@@ -21,14 +21,15 @@ List systems: paged, searchable, filterable and sortable.
 | `q` | query | `string or null` | no | Server-side search text. |
 | `filter` | query | `object` | no | Which systems a list returns. |
 | `sort` | query | `Sort_for_SystemSortKey or null` | no |  |
+| `mesh` | query | `string or null` | no | Only rows whose home is this mesh. |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page10`)
+#### Response 200 (`Page13`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `findings` | `Finding[]` | no | Findings about the collection as a whole, such as a provider that could not be read; per-item findings stay on each item. |
-| `items` | `MeshInstance[]` | yes | Rows for this page (already limited to the effective page size). |
+| `items` | `Tagged_for_MeshInstance[]` | yes | Rows for this page (already limited to the effective page size). |
 | `nextCursor` | `string or null` | no | Opaque cursor for the next page, or `None` if this is the last page. |
 | `total` | `integer or null` | no | Total number of rows across all pages, when cheap to compute (in-memory lists). `None` when the source can't count without scanning. |
 
@@ -43,9 +44,9 @@ List systems: paged, searchable, filterable and sortable.
 
 Create systems; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems` | `systems_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems` | `systems_create` | — |
 
 #### Parameters
 
@@ -53,11 +54,12 @@ Create systems; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `dryRun` | query | `boolean` | no |  |
 
-#### Request (`SystemJoin`)
+#### Request (`Homed_for_SystemJoin`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
 | `addr` | `string` | yes | The inviter to dial: host or `host:port`. |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `port` | `integer or null` | no |  |
 | `token` | `string` | yes | A single-use token from the inviter's `systems/{id}/join_token`. |
 
@@ -80,9 +82,9 @@ Create systems; `dryRun` returns the plan.
 
 Plan a PATCH of every systems a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/systems` | `systems_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/systems` | `systems_bulk_patch` | — |
 
 #### Parameters
 
@@ -118,9 +120,9 @@ Plan a PATCH of every systems a filter matches, then apply the plan by `planId`.
 
 Read systems.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/systems/{id}` | `systems_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/systems/{id}` | `systems_get` | — |
 
 #### Parameters
 
@@ -136,7 +138,8 @@ Read systems.
 | `addresses` | `MeshInstanceAddress[]` | yes |  |
 | `alerts` | `integer or null` | no | Active user-audience notifications on this system. Absent when the caller cannot read notifications or the system has not reported. |
 | `asleep_since` | `integer or null` | no | Unix seconds this system announced sleep; `null` while awake. |
-| `available_versions` | `VersionEntry[]` | yes | Full version list from a `system.update {}` probe. Always empty on this endpoint — the page-level probe overlay populates it client-side. |
+| `available_versions` | `VersionEntry[]` | yes | Full version list from a `systems.update.create` dry-run probe. Always empty on this endpoint — the page-level probe overlay populates it client-side. |
+| `cert` | `LeafCertState or null` | no | This system's mesh certificate; set on the answering system's own row. |
 | `channel` | `string or null` | no |  |
 | `disk` | `DiskPressure or null` | no |  |
 | `error` | `string or null` | no |  |
@@ -160,6 +163,7 @@ Read systems.
 | `status` | `string or null` | no |  |
 | `system` | `TopologyFacts or null` | no |  |
 | `target` | `string or null` | no |  |
+| `transport` | `MeshPortStatus or null` | no | This system's mesh port; set on the answering system's own row. |
 | `update_available` | `boolean` | yes |  |
 | `update_checked_secs` | `integer or null` | no |  |
 | `update_latest` | `string or null` | no |  |
@@ -178,9 +182,9 @@ Read systems.
 
 Set fields of systems; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/systems/{id}` | `systems_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/systems/{id}` | `systems_patch` | — |
 
 #### Parameters
 
@@ -189,10 +193,15 @@ Set fields of systems; `dryRun` returns the plan.
 | `id` | path | `string` | yes |  |
 | `dryRun` | query | `boolean` | no |  |
 
-#### Request (`PatchArgs_for_SystemKey_and_SystemChanges_changes`)
+#### Request (`Homed_for_PatchArgs_for_SystemKey_and_SystemChanges_changes`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `leafLifetimeHours` | `integer or null` | no | Mesh-wide lifetime of node certificates in hours, 1 to 48 (default 12). Signed by a CA holder and replicated, so it runs on a secure member. |
+| `maxOfflineDays` | `integer or null` | no | Mesh-wide days a system may stay offline and still re-enrol on its own, 1 to 365 (default 90). Runs on a secure member. |
+| `mdns` | `boolean or null` | no | Whether this system advertises a mesh id and fingerprint over mDNS. Off unless set; applies on restart. |
+| `mesh` | `string or null` | no | The row's home mesh; this mesh when absent. |
+| `meshRoutes` | `array or null` | no | The ids of the routes the mesh port binds, from `transport.dialable_routes`, e.g. `tailscale_v4:100.64.0.9`. |
 | `power` | `PowerConfig or null` | no | This system's power policy: idle sleep and wake-on-LAN. It layers over the mesh-wide policy. |
 | `remediation` | `RemediationPolicy or null` | no | Whether this system's repairs ask first (`notify`, the default) or run on their own (`auto_fix`, `auto_fix_notify`). One of: `auto_fix`, `auto_fix_notify`, `notify`, `disabled`. |
 | `tier` | `SystemTier or null` | no | `secure` promotes the system with a mesh-CA-signed grant; `insecure` demotes it. Runs on a secure member. One of: `secure`, `insecure`. |
@@ -216,9 +225,9 @@ Set fields of systems; `dryRun` returns the plan.
 
 Delete systems; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/systems/{id}` | `systems_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/systems/{id}` | `systems_delete` | — |
 
 #### Parameters
 
@@ -226,6 +235,7 @@ Delete systems; `dryRun` returns the plan.
 |---|---|---|---|---|
 | `id` | path | `string` | yes |  |
 | `id` | query | `string (uuid)` | yes |  |
+| `mesh` | query | `string or null` | no | The row's home mesh; this mesh when absent. |
 | `dryRun` | query | `boolean` | no |  |
 
 #### Response 200 (`Mutation_for_MeshInstance`)
@@ -247,9 +257,9 @@ Delete systems; `dryRun` returns the plan.
 
 Record one of the accept of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/accept` | `systems_accept_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/accept` | `systems_accept_create` | — |
 
 #### Parameters
 
@@ -271,7 +281,7 @@ Record one of the accept of systems by `id`.
 |---|---|---|---|
 | `kind` | `"applied"` | no |  |
 | `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
-| `value` | `MeshCreateOutput` | no | Tagged result of `system.join`: `join`/`accept` return the membership accept payload; `offer` returns the minted pairing code. |
+| `value` | `MeshCreateOutput` | no | Result of `system.join`: the membership accept payload. |
 
 #### Errors
 
@@ -284,9 +294,9 @@ Record one of the accept of systems by `id`.
 
 Record one of the arm of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/arm` | `systems_arm_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/arm` | `systems_arm_create` | — |
 
 #### Parameters
 
@@ -321,9 +331,9 @@ Record one of the arm of systems by `id`.
 
 Record one of the cancel_offer of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/cancel_offer` | `systems_cancel_offer_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/cancel_offer` | `systems_cancel_offer_create` | — |
 
 #### Parameters
 
@@ -358,9 +368,9 @@ Record one of the cancel_offer of systems by `id`.
 
 Record one of the cron of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/cron` | `systems_cron_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/cron` | `systems_cron_create` | — |
 
 #### Parameters
 
@@ -401,9 +411,9 @@ Record one of the cron of systems by `id`.
 
 Record one of the crontab of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/crontab` | `systems_crontab_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/crontab` | `systems_crontab_create` | — |
 
 #### Parameters
 
@@ -438,9 +448,9 @@ Record one of the crontab of systems by `id`.
 
 Record one of the forget of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/forget` | `systems_forget_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/forget` | `systems_forget_create` | — |
 
 #### Parameters
 
@@ -474,9 +484,9 @@ Record one of the forget of systems by `id`.
 
 Record one of the forget_asleep of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/forget_asleep` | `systems_forget_asleep_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/forget_asleep` | `systems_forget_asleep_create` | — |
 
 #### Parameters
 
@@ -510,9 +520,9 @@ Record one of the forget_asleep of systems by `id`.
 
 Record one of the grant of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/grant` | `systems_grant_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/grant` | `systems_grant_create` | — |
 
 #### Parameters
 
@@ -547,9 +557,9 @@ Record one of the grant of systems by `id`.
 
 Record one of the join_token of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/join_token` | `systems_join_token_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/join_token` | `systems_join_token_create` | — |
 
 #### Parameters
 
@@ -579,50 +589,13 @@ Record one of the join_token of systems by `id`.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
-### `systems_offer_create`
-
-Record one of the offer of systems by `id`.
-
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/offer` | `systems_offer_create` |
-
-#### Parameters
-
-| Name | In | Type | Required | Description |
-|---|---|---|---|---|
-| `id` | path | `string` | yes |  |
-| `dryRun` | query | `boolean` | no |  |
-
-#### Request (`PostArgs_for_SystemKey_and_OfferBody`)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `id` | `string (uuid)` | yes |  |
-| `port` | `integer or null` | no |  |
-
-#### Response 200 (`Mutation_for_MeshCreateOutput`)
-
-| Field | Type | Required | Description |
-|---|---|---|---|
-| `kind` | `"applied"` | no |  |
-| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
-| `value` | `MeshCreateOutput` | no | Tagged result of `system.join`: `join`/`accept` return the membership accept payload; `offer` returns the minted pairing code. |
-
-#### Errors
-
-| Status | Description | Type |
-|---|---|---|
-| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
-| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
-
 ### `systems_pin_create`
 
 Record one of the pin of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/pin` | `systems_pin_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/pin` | `systems_pin_create` | — |
 
 #### Parameters
 
@@ -657,9 +630,9 @@ Record one of the pin of systems by `id`.
 
 List the power of one of systems by `id`, paged.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/systems/{id}/power` | `systems_power_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/systems/{id}/power` | `systems_power_list` | — |
 
 #### Parameters
 
@@ -670,7 +643,7 @@ List the power of one of systems by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page11`)
+#### Response 200 (`Page12`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -690,9 +663,9 @@ List the power of one of systems by `id`, paged.
 
 Record one of the recover of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/recover` | `systems_recover_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/recover` | `systems_recover_create` | — |
 
 #### Parameters
 
@@ -726,9 +699,9 @@ Record one of the recover of systems by `id`.
 
 Record one of the rejoin of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/rejoin` | `systems_rejoin_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/rejoin` | `systems_rejoin_create` | — |
 
 #### Parameters
 
@@ -764,9 +737,9 @@ Record one of the rejoin of systems by `id`.
 
 Record one of the release of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/release` | `systems_release_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/release` | `systems_release_create` | — |
 
 #### Parameters
 
@@ -803,9 +776,9 @@ Record one of the release of systems by `id`.
 
 Record one of the repair of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/repair` | `systems_repair_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/repair` | `systems_repair_create` | — |
 
 #### Parameters
 
@@ -841,13 +814,51 @@ Record one of the repair of systems by `id`.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `systems_repin_create`
+
+Record one of the repin of systems by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/repin` | `systems_repin_create` | — |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_SystemKey_and_RepinBody`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+| `identityFp` | `string` | yes |  |
+| `subject` | `string (uuid)` | yes |  |
+
+#### Response 200 (`Mutation_for_MeshInstance`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `MeshInstance` | no | An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
 ### `systems_require_bound_create`
 
 Record one of the require_bound of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/require_bound` | `systems_require_bound_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/require_bound` | `systems_require_bound_create` | — |
 
 #### Parameters
 
@@ -881,9 +892,9 @@ Record one of the require_bound of systems by `id`.
 
 Record one of the restart of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/restart` | `systems_restart_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/restart` | `systems_restart_create` | — |
 
 #### Parameters
 
@@ -914,13 +925,50 @@ Record one of the restart of systems by `id`.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `systems_revoke_create`
+
+Record one of the revoke of systems by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/revoke` | `systems_revoke_create` | — |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_SystemKey_and_RevokeBody`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+| `subject` | `string (uuid)` | yes |  |
+
+#### Response 200 (`Mutation_for_MeshInstance`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `MeshInstance` | no | An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
 ### `systems_roll_create`
 
 Record one of the roll of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/roll` | `systems_roll_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/roll` | `systems_roll_create` | — |
 
 #### Parameters
 
@@ -933,10 +981,10 @@ Record one of the roll of systems by `id`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `action` | `SystemUpdateAction or null` | no | Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry (was `system.capability_{enable,disable,recheck}`); `set_retention` writes retention knobs (was `system.retention_set`). One of: `enable_cap`, `disable_cap`, `recheck_cap`, `set_retention`. |
+| `action` | `SystemUpdateAction or null` | no | Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry; `set_retention` writes retention knobs. One of: `enable_cap`, `disable_cap`, `recheck_cap`, `set_retention`. |
 | `channel` | `string or null` | no | Switch update channel: stable \| beta. On change, applies latest on the new channel. (For local hot-reload dev builds use `orca dev enable` — that is a separate mechanism, not an update channel.) |
 | `component` | `UpdateComponent or null` | no | What to update; the orca binary and host when omitted. One of: `orca`, `web`. |
-| `daemon` | `string or null` | no | Daemon action: "stop" (SIGTERM), "park" (SIGUSR1, release port), or "reclaim" (SIGUSR2, take port back). Was the `system.daemon.{stop,park,reclaim}` family. |
+| `daemon` | `string or null` | no | Daemon action: "stop" (SIGTERM), "park" (SIGUSR1, release port), or "reclaim" (SIGUSR2, take port back). |
 | `days` | `number or null` | no | Age cap in days. Pass to set, omit to leave unchanged. |
 | `dev_source` | `string or null` | no | Set the dev-source URL (orca fetches binaries from there instead of GitHub). |
 | `dry_run_leg` | `boolean` | no | Set by a controller that previews its legs with `dryRun`. A direct call (`self_only` unset) applies unless `dryRun`; a `self_only` leg applies only when this (or `version`) is set and `dryRun` is not, so a bare `self_only` probe never applies. |
@@ -955,7 +1003,7 @@ Record one of the roll of systems by `id`.
 | `peer` | `string or null` | no | Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`. |
 | `plugin_signatures` | `string or null` | no | Set the fleet plugin signature policy: `enforce` refuses a plugin release published without a `.minisig`; `warn` (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both. |
 | `reason` | `string or null` | no | Operator-visible reason for `disable_cap`. |
-| `release_source` | `string or null` | no | Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `system.update` to roll. |
+| `release_source` | `string or null` | no | Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll. |
 | `schedulerRunsPerJob` | `integer or null` | no | Instance-global: rows kept per job in `scheduler_runs`. Only valid on the global view (omit `peer`); must be positive. Omit to leave unchanged. |
 | `scope` | `string or null` | no | Transitional: `--scope` is gone. It was a caller-chosen mode standing in for addressing — omit `--id` for every system, pass one for a single system (#647). Rejected rather than ignored, because these args carry no `deny_unknown_fields`: a stale client sending `{"scope":"host"}` would otherwise be silently promoted from "just me" to "the whole fleet". |
 | `self_only` | `boolean` | no | Act on THIS system only: never fan out, never forward. Internal — it is how the fan-out drives each of its legs, how the mesh liveness probe asks one system about itself, and the terminal spelling an id-addressed call is forwarded as. Because the hop carries it, a forwarded update cannot bounce onward, so no resolution loop is possible. |
@@ -989,9 +1037,9 @@ Record one of the roll of systems by `id`.
 
 List the roster of one of systems by `id`, paged.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/systems/{id}/roster` | `systems_roster_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/systems/{id}/roster` | `systems_roster_list` | — |
 
 #### Parameters
 
@@ -1002,7 +1050,7 @@ List the roster of one of systems by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page9`)
+#### Response 200 (`Page11`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1018,13 +1066,88 @@ List the roster of one of systems by `id`, paged.
 | `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 | `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
 
+### `systems_rotate_ca_create`
+
+Record one of the rotate_ca of systems by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/rotate_ca` | `systems_rotate_ca_create` | step-up and second factor |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_SystemKey_and_RotateCaBody`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+| `overlapDays` | `integer or null` | no | Days the old CA stays trusted, 1 to 90 (default 30). |
+| `reason` | `string` | yes | Why the CA is rotated; kept in the audit log. |
+
+#### Response 200 (`Mutation_for_MeshInstance`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `MeshInstance` | no | An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
+### `systems_rotate_identity_create`
+
+Record one of the rotate_identity of systems by `id`.
+
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/rotate_identity` | `systems_rotate_identity_create` | step-up and second factor |
+
+#### Parameters
+
+| Name | In | Type | Required | Description |
+|---|---|---|---|---|
+| `id` | path | `string` | yes |  |
+| `dryRun` | query | `boolean` | no |  |
+
+#### Request (`PostArgs_for_SystemKey_and_RotateIdentityBody`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `id` | `string (uuid)` | yes |  |
+| `reason` | `string` | yes | Why the identity key is rotated; kept in the audit log. |
+
+#### Response 200 (`Mutation_for_MeshInstance`)
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `kind` | `"applied"` | no |  |
+| `plan` | `ExecutionPlan` | no | What a gated verb WOULD do. Returned in place of the tool's own output when the caller asked for a dry run. `dryRun` is always `true` here — it exists so a caller that cannot tell the two response shapes apart structurally still has one unambiguous field to branch on. A response without it applied changes. |
+| `value` | `MeshInstance` | no | An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes. |
+
+#### Errors
+
+| Status | Description | Type |
+|---|---|---|
+| `4XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+| `5XX` | OrcaError: a stable code, a message, and the actions that resolve it. | `Error` |
+
 ### `systems_run_schedule_create`
 
 Record one of the run_schedule of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/run_schedule` | `systems_run_schedule_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/run_schedule` | `systems_run_schedule_create` | — |
 
 #### Parameters
 
@@ -1059,9 +1182,9 @@ Record one of the run_schedule of systems by `id`.
 
 List the schedules of one of systems by `id`, paged.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/systems/{id}/schedules` | `systems_schedules_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/systems/{id}/schedules` | `systems_schedules_list` | — |
 
 #### Parameters
 
@@ -1072,7 +1195,7 @@ List the schedules of one of systems by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page23`)
+#### Response 200 (`Page25`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1092,9 +1215,9 @@ List the schedules of one of systems by `id`, paged.
 
 Record one of the sleep of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/sleep` | `systems_sleep_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/sleep` | `systems_sleep_create` | — |
 
 #### Parameters
 
@@ -1129,9 +1252,9 @@ Record one of the sleep of systems by `id`.
 
 List the status of one of systems by `id`, paged.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/systems/{id}/status` | `systems_status_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/systems/{id}/status` | `systems_status_list` | — |
 
 #### Parameters
 
@@ -1142,7 +1265,7 @@ List the status of one of systems by `id`, paged.
 | `cursor` | query | `string or null` | no | Cursor from the previous page's `nextCursor`; omit for the first page. |
 | `limit` | query | `integer or null` | no | Rows per page, 1 to 200; 50 when omitted. |
 
-#### Response 200 (`Page24`)
+#### Response 200 (`Page26`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -1162,9 +1285,9 @@ List the status of one of systems by `id`, paged.
 
 Record one of the sync of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/sync` | `systems_sync_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/sync` | `systems_sync_create` | — |
 
 #### Parameters
 
@@ -1198,9 +1321,9 @@ Record one of the sync of systems by `id`.
 
 Record one of the unpin of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/unpin` | `systems_unpin_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/unpin` | `systems_unpin_create` | — |
 
 #### Parameters
 
@@ -1234,9 +1357,9 @@ Record one of the unpin of systems by `id`.
 
 Record one of the update of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/update` | `systems_update_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/update` | `systems_update_create` | — |
 
 #### Parameters
 
@@ -1249,10 +1372,10 @@ Record one of the update of systems by `id`.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `action` | `SystemUpdateAction or null` | no | Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry (was `system.capability_{enable,disable,recheck}`); `set_retention` writes retention knobs (was `system.retention_set`). One of: `enable_cap`, `disable_cap`, `recheck_cap`, `set_retention`. |
+| `action` | `SystemUpdateAction or null` | no | Discrete update action. Omit for the default binary/host update flow. `enable_cap` / `disable_cap` / `recheck_cap` drive the per-host capability registry; `set_retention` writes retention knobs. One of: `enable_cap`, `disable_cap`, `recheck_cap`, `set_retention`. |
 | `channel` | `string or null` | no | Switch update channel: stable \| beta. On change, applies latest on the new channel. (For local hot-reload dev builds use `orca dev enable` — that is a separate mechanism, not an update channel.) |
 | `component` | `UpdateComponent or null` | no | What to update; the orca binary and host when omitted. One of: `orca`, `web`. |
-| `daemon` | `string or null` | no | Daemon action: "stop" (SIGTERM), "park" (SIGUSR1, release port), or "reclaim" (SIGUSR2, take port back). Was the `system.daemon.{stop,park,reclaim}` family. |
+| `daemon` | `string or null` | no | Daemon action: "stop" (SIGTERM), "park" (SIGUSR1, release port), or "reclaim" (SIGUSR2, take port back). |
 | `days` | `number or null` | no | Age cap in days. Pass to set, omit to leave unchanged. |
 | `dev_source` | `string or null` | no | Set the dev-source URL (orca fetches binaries from there instead of GitHub). |
 | `dry_run_leg` | `boolean` | no | Set by a controller that previews its legs with `dryRun`. A direct call (`self_only` unset) applies unless `dryRun`; a `self_only` leg applies only when this (or `version`) is set and `dryRun` is not, so a bare `self_only` probe never applies. |
@@ -1271,7 +1394,7 @@ Record one of the update of systems by `id`.
 | `peer` | `string or null` | no | Peer id to scope this knob to. Omit to write the global default. The CLI long is `--retention-peer` to avoid colliding with the global `--peer` mesh-dispatch flag (#455); the serde/MCP field stays `peer`. |
 | `plugin_signatures` | `string or null` | no | Set the fleet plugin signature policy: `enforce` refuses a plugin release published without a `.minisig`; `warn` (the default) installs it with a warning, untrusted for privileged ops. A signature that does not verify is refused under both. |
 | `reason` | `string or null` | no | Operator-visible reason for `disable_cap`. |
-| `release_source` | `string or null` | no | Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `system.update` to roll. |
+| `release_source` | `string or null` | no | Set the release SOURCE the daemon lists + downloads updates from — for both the daemon self-update AND plugin installs (which derive their host from this same override). Pass a repo API base URL — GitHub `https://api.github.com/repos/<org>/<repo>` or a Gitea `http(s)://<host>/api/v1/repos/<org>/<repo>` — to pull from the canonical Gitea origin instead of the GitHub mirror (kills mirror-sync lag; every daemon can reach the Gitea origin, and its release reads are public). `http://` is allowed for an internal Gitea over the trusted LAN/mesh. The literal `github` (or `default`) clears the override back to the compiled-in GitHub default. Distinct from `dev_source` (hot-reload dev binaries) — this selects the RELEASE origin. Setting it only records the source: the call applies no update, so run a separate `systems.update.create` to roll. |
 | `schedulerRunsPerJob` | `integer or null` | no | Instance-global: rows kept per job in `scheduler_runs`. Only valid on the global view (omit `peer`); must be positive. Omit to leave unchanged. |
 | `scope` | `string or null` | no | Transitional: `--scope` is gone. It was a caller-chosen mode standing in for addressing — omit `--id` for every system, pass one for a single system (#647). Rejected rather than ignored, because these args carry no `deny_unknown_fields`: a stale client sending `{"scope":"host"}` would otherwise be silently promoted from "just me" to "the whole fleet". |
 | `self_only` | `boolean` | no | Act on THIS system only: never fan out, never forward. Internal — it is how the fan-out drives each of its legs, how the mesh liveness probe asks one system about itself, and the terminal spelling an id-addressed call is forwarded as. Because the hop carries it, a forwarded update cannot bounce onward, so no resolution loop is possible. |
@@ -1305,9 +1428,9 @@ Record one of the update of systems by `id`.
 
 Record one of the wake of systems by `id`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/systems/{id}/wake` | `systems_wake_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/systems/{id}/wake` | `systems_wake_create` | — |
 
 #### Parameters
 
@@ -1443,6 +1566,16 @@ Something about a resource that needs attention, with its cause and the actions 
 | `id` | `string` | yes |  |
 | `remediation` | `Remediation[]` | no |  |
 
+### `LeafCertState`
+
+This system's mesh leaf certificate: which one it is and when it renews.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `next_renewal_at` | `integer (int64)` | yes | Unix seconds this system next asks a CA holder to renew it. |
+| `not_after` | `integer (int64)` | yes | Unix seconds the certificate expires. |
+| `serial` | `string` | yes |  |
+
 ### `LogAction`
 
 One repair a plan pinned; executing re-checks it first.
@@ -1468,22 +1601,15 @@ One repair a plan pinned; executing re-checks it first.
 
 ### `MeshCreateOutput`
 
-Tagged result of `system.join`: `join`/`accept` return the membership accept payload; `offer` returns the minted pairing code.
+Result of `system.join`: the membership accept payload.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
-| `code` | `string` | no | Pairing code minted for this offer; show to the operator so they can run `system.join --action accept` on the joiner side. |
-| `expiresAt` | `integer (int64)` | no |  |
 | `inviterAddr` | `string` | no |  |
 | `inviterHostname` | `string` | no |  |
 | `inviterPeerId` | `string` | no |  |
 | `inviterPort` | `integer (uint16)` | no |  |
-| `joinerAddr` | `string` | no |  |
-| `joinerHostname` | `string` | no |  |
-| `joinerPort` | `integer (uint16)` | no |  |
-| `joinerPubkeyFp` | `string` | no |  |
 | `meshId` | `string` | no |  |
-| `offerId` | `string` | no |  |
 | `secure` | `boolean` | no |  |
 
 ### `MeshForgetOutput`
@@ -1501,6 +1627,21 @@ Tagged result of `system.join`: `join`/`accept` return the membership accept pay
 | `kind` | `string` | yes |  |
 | `kind_label` | `string` | yes |  |
 | `value` | `string` | yes |  |
+
+### `MeshPortStatus`
+
+This system's mesh port: where it listens, whom it admits and whether the firewall agrees.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `admittedPeers` | `integer (uint32)` | yes |  |
+| `boundRoutes` | `MeshRoute[]` | yes | The mesh-facing routes the mesh port is bound to. |
+| `dialableRoutes` | `MeshRoute[]` | yes | Every dialable route of this system, by the id `mesh_routes` takes. |
+| `firewall` | `FirewallSync` | yes | Whether the firewall admits only the admitted peers to the mesh port. One of: `pending`, `synced`, `failed`, `unsupported`. |
+| `joinOpen` | `boolean` | yes | Whether the join listener is open for an outstanding join token. |
+| `listener` | `ListenerState` | yes | Whether the mesh port is open, and why not. One of: `stopped`, `listening`, `no_mesh_ca`, `no_mesh_route`. |
+| `mdns` | `boolean` | yes | Whether this system advertises itself over mDNS. |
+| `meshRoutes` | `array or null` | no | The route ids marked mesh-facing; unset binds every dialable route. |
 
 ### `MeshUpdateOutput`
 
@@ -1641,8 +1782,8 @@ A joined member as the answering system holds it. The answering system's own row
 | `system` | `TopologyFacts or null` | no | Lean topology facts (hostname/type/cluster/virt/macs/claims/primary IPs) projected from the peer's `system.detail`. Drives parent-inference, cluster grouping, and host-card rendering. `None` when the probe failed. |
 | `target` | `string or null` | no | Peer-reported build target triple. |
 | `update_available` | `boolean or null` | no | True when an update is available for the peer (and not blocked by `pinned_to`). |
-| `update_checked_secs` | `integer or null` | no | Age in seconds of the last successful `system.update {}` probe against this peer. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row). |
-| `update_latest` | `string or null` | no | Latest release tag visible to the peer on its channel. Pulled from `system.update-check`; `None` when the probe failed or timed out. |
+| `update_checked_secs` | `integer or null` | no | Age in seconds of the last successful `systems.update.create` dry-run probe against this peer. `None` until the periodic probe has succeeded at least once (or for the synthetic local-host row). |
+| `update_latest` | `string or null` | no | Latest release tag visible to the peer on its channel. Pulled from the peer's `systems.update.create` dry run; `None` when the probe failed or timed out. |
 | `version` | `string or null` | no | Peer-reported `system.runtime-spec.version`. |
 
 ### `ScheduleRun`
@@ -1674,6 +1815,10 @@ The system fields to set; every omitted field is left as it is.
 
 | Field | Type | Required | Description |
 |---|---|---|---|
+| `leafLifetimeHours` | `integer or null` | no | Mesh-wide lifetime of node certificates in hours, 1 to 48 (default 12). Signed by a CA holder and replicated, so it runs on a secure member. |
+| `maxOfflineDays` | `integer or null` | no | Mesh-wide days a system may stay offline and still re-enrol on its own, 1 to 365 (default 90). Runs on a secure member. |
+| `mdns` | `boolean or null` | no | Whether this system advertises a mesh id and fingerprint over mDNS. Off unless set; applies on restart. |
+| `meshRoutes` | `array or null` | no | The ids of the routes the mesh port binds, from `transport.dialable_routes`, e.g. `tailscale_v4:100.64.0.9`. |
 | `power` | `PowerConfig or null` | no | This system's power policy: idle sleep and wake-on-LAN. It layers over the mesh-wide policy. |
 | `remediation` | `RemediationPolicy or null` | no | Whether this system's repairs ask first (`notify`, the default) or run on their own (`auto_fix`, `auto_fix_notify`). One of: `auto_fix`, `auto_fix_notify`, `notify`, `disabled`. |
 | `tier` | `SystemTier or null` | no | `secure` promotes the system with a mesh-CA-signed grant; `insecure` demotes it. Runs on a secure member. One of: `secure`, `insecure`. |
@@ -1700,7 +1845,7 @@ Untagged so the default `view=summary` serializes as a bare `SystemStatusReport`
 | `capabilities` | `CapabilityRow[]` | no |  |
 | `channel` | `string or null` | no | Release channel marker (`stable` \| `beta`). `None` when no channel marker has been written. (Legacy `rc`/`prerelease` markers read as `beta`; a legacy `dev` marker reads as `stable`.) |
 | `channels` | `HostChannel[]` | no | Every addressing channel for this host (LAN, Tailscale, manual overrides, etc.). Was `system.host.detail.channels`. |
-| `daemon` | `DaemonRuntimeStatus` | no | Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. Was `system.daemon.status`. The `mode` and `version` of the running daemon are sourced into the parent fields above. |
+| `daemon` | `DaemonRuntimeStatus` | no | Runtime snapshot of the orca daemon: running / pid / port / uptime_seconds. The `mode` and `version` of the running daemon are sourced into the parent fields above. |
 | `diagnostic` | `DoctorEntry[]` | no | Doctor entries (ok/warn/error) covering vault, agents, logs dir, memory root, and auth config. Was a standalone `system.diagnostic` tool; folded in here per the flat-namespace consolidation. |
 | `disk` | `DiskPressure or null` | no | Fullest local volume with its tone under this system's own `disk.guard` free-space thresholds. |
 | `display_name` | `string` | no | Operator-visible host name (from the `display_name` addressing channel, falling back to OS `hostname`). |
@@ -1771,6 +1916,49 @@ Untagged so the default (`action` omitted) `Update` variant serializes as a bare
 | `versions_page` | `integer (uint)` | no | Zero-based page index echoed back (defaults resolved server-side). |
 | `versions_per_page` | `integer (uint)` | no | Page size echoed back (defaults resolved server-side). |
 | `versions_total` | `integer (uint)` | no | Total number of releases visible on this channel (the full list length, not the returned page) — drives a pager alongside `available_versions`. |
+
+### `Tagged_for_MeshInstance`
+
+A row tagged with the mesh it lives in.
+
+| Field | Type | Required | Description |
+|---|---|---|---|
+| `addresses` | `MeshInstanceAddress[]` | yes |  |
+| `alerts` | `integer or null` | no | Active user-audience notifications on this system. Absent when the caller cannot read notifications or the system has not reported. |
+| `asleep_since` | `integer or null` | no | Unix seconds this system announced sleep; `null` while awake. |
+| `available_versions` | `VersionEntry[]` | yes | Full version list from a `systems.update.create` dry-run probe. Always empty on this endpoint — the page-level probe overlay populates it client-side. |
+| `cert` | `LeafCertState or null` | no | This system's mesh certificate; set on the answering system's own row. |
+| `channel` | `string or null` | no |  |
+| `disk` | `DiskPressure or null` | no |  |
+| `error` | `string or null` | no |  |
+| `health` | `string` | yes | `"up"` \| `"down"` \| `"unknown"`. |
+| `id` | `string` | yes |  |
+| `label` | `string` | yes |  |
+| `last_checked` | `integer or null` | no | Unix seconds when this row was assembled, the unit every other `system.list` timestamp uses. |
+| `last_roll` | `RollStatus or null` | no | The last fleet roll this system ran; set on the answering system's own row. |
+| `last_seen_at` | `integer or null` | no | Unix seconds this system was last seen. Set when `state` is `stale`. |
+| `mesh` | `string` | yes | The row's home mesh; writes go there. |
+| `mode` | `string or null` | no |  |
+| `origin` | `string` | yes | For the synthetic local row this is emitted as `""` — the frontend overwrites it with `window.location.origin` after fetch since the daemon doesn't know how the browser reached it. Remote rows carry the `addr:port` of the peer. |
+| `peer_id` | `string` | yes |  |
+| `pinned_to` | `string or null` | no |  |
+| `port` | `integer (uint16)` | yes |  |
+| `reachable_addrs` | `string[]` | yes | LAN addresses reachable by the browser. Computed server-side from `addresses` + `system` to replace the JS `reachableAddrs()` helper. |
+| `remediation` | `RemediationPolicy or null` | no | How this system's repairs run; set on the answering system's own row. One of: `auto_fix`, `auto_fix_notify`, `notify`, `disabled`. |
+| `role` | `string` | yes | `"local"` for the synthetic self row, `"system"` for every paired peer. |
+| `route` | `string` | no | Address orca dials this system on: the last route that answered, else the first reachable address, else `origin`. |
+| `running` | `boolean or null` | no | Whether the orca daemon is running, from the system's cached report. |
+| `state` | `SystemState` | no | Liveness of a roster row as orca sees it. `up`: answering. `asleep`: announced it is suspending, so nothing dials it. `busy`: a wake is in flight. `unreachable`: the last probe failed. `stale`: no fresh observation; `last_seen_at` says when it was last seen. One of: `up`, `asleep`, `busy`, `unreachable`, `stale`. |
+| `status` | `string or null` | no |  |
+| `system` | `TopologyFacts or null` | no |  |
+| `target` | `string or null` | no |  |
+| `transport` | `MeshPortStatus or null` | no | This system's mesh port; set on the answering system's own row. |
+| `update_available` | `boolean` | yes |  |
+| `update_checked_secs` | `integer or null` | no |  |
+| `update_latest` | `string or null` | no |  |
+| `uptime_secs` | `integer or null` | no |  |
+| `version` | `string or null` | no |  |
+| `wake_macs` | `string[]` | no | The MACs a magic packet wakes this system on. |
 
 ### `TopologyFacts`
 

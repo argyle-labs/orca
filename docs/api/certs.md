@@ -8,9 +8,9 @@ A certificate in this host's PKI directory. Keys are never returned, only their 
 
 List certs: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/certs` | `certs_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/certs` | `certs_list` | — |
 
 #### Parameters
 
@@ -42,9 +42,9 @@ List certs: paged, searchable, filterable and sortable.
 
 Create certs; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/certs` | `certs_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/certs` | `certs_create` | — |
 
 #### Parameters
 
@@ -79,9 +79,9 @@ Create certs; `dryRun` returns the plan.
 
 Read certs.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/certs/{id}` | `certs_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/certs/{id}` | `certs_get` | — |
 
 #### Parameters
 

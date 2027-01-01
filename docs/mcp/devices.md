@@ -69,7 +69,7 @@ REST: `GET /v1/devices` (`devices_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_DeviceSortKey or null` | no |  |
 
-### Output (`Page20`)
+### Output (`Page21`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

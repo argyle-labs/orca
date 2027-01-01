@@ -8,9 +8,9 @@ A profile you own or were given access to: its name and your access. The active 
 
 List profiles: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/profiles` | `profiles_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/profiles` | `profiles_list` | — |
 
 #### Parameters
 
@@ -42,9 +42,9 @@ List profiles: paged, searchable, filterable and sortable.
 
 Create profiles; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/profiles` | `profiles_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/profiles` | `profiles_create` | — |
 
 #### Parameters
 
@@ -78,9 +78,9 @@ Create profiles; `dryRun` returns the plan.
 
 Plan a PATCH of every profiles a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/profiles` | `profiles_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/profiles` | `profiles_bulk_patch` | — |
 
 #### Parameters
 
@@ -116,9 +116,9 @@ Plan a PATCH of every profiles a filter matches, then apply the plan by `planId`
 
 Read profiles.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/profiles/{id}` | `profiles_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/profiles/{id}` | `profiles_get` | — |
 
 #### Parameters
 
@@ -149,9 +149,9 @@ Read profiles.
 
 Set fields of profiles; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/profiles/{id}` | `profiles_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/profiles/{id}` | `profiles_patch` | — |
 
 #### Parameters
 
@@ -186,9 +186,9 @@ Set fields of profiles; `dryRun` returns the plan.
 
 Delete profiles; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/profiles/{id}` | `profiles_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/profiles/{id}` | `profiles_delete` | — |
 
 #### Parameters
 

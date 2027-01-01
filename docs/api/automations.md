@@ -8,9 +8,9 @@ An automation kept by an automation provider. Writing one applies it through eve
 
 List automations: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/automations` | `automations_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/automations` | `automations_list` | — |
 
 #### Parameters
 
@@ -22,7 +22,7 @@ List automations: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which automations a list returns. |
 | `sort` | query | `Sort_for_AutomationSortKey or null` | no |  |
 
-#### Response 200 (`Page13`)
+#### Response 200 (`Page15`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -42,9 +42,9 @@ List automations: paged, searchable, filterable and sortable.
 
 Create automations; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/automations` | `automations_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/automations` | `automations_create` | — |
 
 #### Parameters
 
@@ -81,9 +81,9 @@ Create automations; `dryRun` returns the plan.
 
 Plan a PATCH of every automations a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/automations` | `automations_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/automations` | `automations_bulk_patch` | — |
 
 #### Parameters
 
@@ -119,9 +119,9 @@ Plan a PATCH of every automations a filter matches, then apply the plan by `plan
 
 Read automations.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/automations/{id}` | `automations_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/automations/{id}` | `automations_get` | — |
 
 #### Parameters
 
@@ -153,9 +153,9 @@ Read automations.
 
 Set fields of automations; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/automations/{id}` | `automations_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/automations/{id}` | `automations_patch` | — |
 
 #### Parameters
 
@@ -193,9 +193,9 @@ Set fields of automations; `dryRun` returns the plan.
 
 Delete automations; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/automations/{id}` | `automations_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/automations/{id}` | `automations_delete` | — |
 
 #### Parameters
 

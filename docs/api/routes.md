@@ -6,9 +6,9 @@ The names a workload is published under and the LAN address they point at. Writi
 
 ### `spec`
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/openapi.json` | `spec` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/openapi.json` | `spec` | — |
 
 #### Errors
 
@@ -22,9 +22,9 @@ The names a workload is published under and the LAN address they point at. Writi
 
 List routes: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/routes` | `routes_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/routes` | `routes_list` | — |
 
 #### Parameters
 
@@ -37,7 +37,7 @@ List routes: paged, searchable, filterable and sortable.
 | `sort` | query | `Sort_for_RouteSortKey or null` | no |  |
 | `watch` | query | `boolean` | no |  |
 
-#### Response 200 (`Page17`)
+#### Response 200 (`Page19`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -57,9 +57,9 @@ List routes: paged, searchable, filterable and sortable.
 
 Create routes; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/routes` | `routes_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/routes` | `routes_create` | — |
 
 #### Parameters
 
@@ -97,9 +97,9 @@ Create routes; `dryRun` returns the plan.
 
 Plan a PATCH of every routes a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/routes` | `routes_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/routes` | `routes_bulk_patch` | — |
 
 #### Parameters
 
@@ -135,9 +135,9 @@ Plan a PATCH of every routes a filter matches, then apply the plan by `planId`.
 
 Read routes.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/routes/{id}` | `routes_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/routes/{id}` | `routes_get` | — |
 
 #### Parameters
 
@@ -170,9 +170,9 @@ Read routes.
 
 Set fields of routes; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/routes/{id}` | `routes_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/routes/{id}` | `routes_patch` | — |
 
 #### Parameters
 
@@ -210,9 +210,9 @@ Set fields of routes; `dryRun` returns the plan.
 
 Delete routes; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `DELETE` | `/v1/routes/{id}` | `routes_delete` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `DELETE` | `/v1/routes/{id}` | `routes_delete` | — |
 
 #### Parameters
 

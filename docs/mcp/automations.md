@@ -110,7 +110,7 @@ REST: `GET /v1/automations` (`automations_list`)
 | `q` | `string or null` | no | Server-side search text. |
 | `sort` | `Sort_for_AutomationSortKey or null` | no |  |
 
-### Output (`Page13`)
+### Output (`Page15`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|

@@ -67,18 +67,20 @@ ships as `/v2`.
 | [`automations`](automations.md) | An automation kept by an automation provider. Writing one applies it through every registered automation provider. |
 | [`certs`](certs.md) | A certificate in this host's PKI directory. Keys are never returned, only their path. |
 | [`devices`](devices.md) | A physical or network device, merged across every provider that reports it by its stable identities. |
+| [`meshes`](meshes.md) | This mesh or a mesh linked to it. Each keeps its own CA, roster, raft group and admins; a link only carries scoped, signed grants each way. |
 | [`models`](models.md) | A model orca can talk to: where it runs, the provider's model name, and whether it is the default. |
 | [`networks`](networks.md) | A network: its VLAN, its subnet and its Wi-Fi. Writing one applies it through every registered network provider, and each provider decides where it lands. |
 | [`plugins`](plugins.md) | A plugin: its catalog entry joined with what is installed and loaded on this system. |
 | [`profiles`](profiles.md) | A profile you own or were given access to: its name and your access. The active one is set with `PATCH /v1/sessions/current`. |
 | [`routes`](routes.md) | The names a workload is published under and the LAN address they point at. Writing one publishes its DNS records, proxy entries and port forwards through every registered realizer. |
 | [`rules`](rules.md) | A firewall or NAT rule between named peers. Core resolves each name to addresses and every registered rule provider applies it where it decides. |
+| [`scenes`](scenes.md) | A saved lighting scene for one area. |
 | [`secrets`](secrets.md) | A reference to a secret: the source that holds the value and its path there. The value is read only through a reveal. |
 | [`sessions`](sessions.md) | The result of a write: the change was applied and here is the new value, or it was a dry run and here is the plan. |
 | [`settings`](settings.md) | The global settings of this mesh, one document. A system or workload can override `timezone` or `channel` on its own record. |
-| [`shares`](shares.md) | A share: what it serves, how it is reached, where it is mounted, whether it is exported to the fleet and the replication that gates its failover. |
+| [`shares`](shares.md) | A row tagged with the mesh it lives in. |
 | [`signup`](signup.md) | Whether a sign-up is open to this caller, and why. |
-| [`systems`](systems.md) | An orca system in this mesh, answered from the mesh cache: identity, version, update state, health and routes. |
-| [`titles`](titles.md) | A title: one work across every media backend, with what each holds, serves and wants of it. |
+| [`systems`](systems.md) | A row tagged with the mesh it lives in. |
+| [`titles`](titles.md) | A row tagged with the mesh it lives in. |
 | [`users`](users.md) | A person who signs in to orca: their role, state, tokens and profiles. An invite is a user in the `invited` state. |
-| [`workloads`](workloads.md) | Anything orca runs or uses, in one tree linked by `parent`: machines, guests, containers, cloud and external services. |
+| [`workloads`](workloads.md) | A row tagged with the mesh it lives in. |

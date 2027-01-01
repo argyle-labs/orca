@@ -8,9 +8,9 @@ An alert: something orca or an external source raised, until it is dismissed or 
 
 List alerts: paged, searchable, filterable and sortable.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/alerts` | `alerts_list` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/alerts` | `alerts_list` | — |
 
 #### Parameters
 
@@ -22,7 +22,7 @@ List alerts: paged, searchable, filterable and sortable.
 | `filter` | query | `object` | no | Which alerts a list returns. |
 | `sort` | query | `Sort_for_AlertSortKey or null` | no |  |
 
-#### Response 200 (`Page25`)
+#### Response 200 (`Page28`)
 
 | Field | Type | Required | Description |
 |---|---|---|---|
@@ -42,9 +42,9 @@ List alerts: paged, searchable, filterable and sortable.
 
 Create alerts; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `POST` | `/v1/alerts` | `alerts_create` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `POST` | `/v1/alerts` | `alerts_create` | — |
 
 #### Parameters
 
@@ -85,9 +85,9 @@ Create alerts; `dryRun` returns the plan.
 
 Plan a PATCH of every alerts a filter matches, then apply the plan by `planId`.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/alerts` | `alerts_bulk_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/alerts` | `alerts_bulk_patch` | — |
 
 #### Parameters
 
@@ -123,9 +123,9 @@ Plan a PATCH of every alerts a filter matches, then apply the plan by `planId`.
 
 Read alerts.
 
-| Method | Path | Operation |
-|---|---|---|
-| `GET` | `/v1/alerts/{id}` | `alerts_get` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `GET` | `/v1/alerts/{id}` | `alerts_get` | — |
 
 #### Parameters
 
@@ -164,9 +164,9 @@ Read alerts.
 
 Set fields of alerts; `dryRun` returns the plan.
 
-| Method | Path | Operation |
-|---|---|---|
-| `PATCH` | `/v1/alerts/{id}` | `alerts_patch` |
+| Method | Path | Operation | Needs |
+|---|---|---|---|
+| `PATCH` | `/v1/alerts/{id}` | `alerts_patch` | — |
 
 #### Parameters
 
