@@ -136,6 +136,24 @@ mod tests {
     }
 
     #[test]
+    fn deleting_a_user_deletes_its_totp_step() {
+        let conn = test_conn().unwrap();
+        let uid = utils::id::new();
+        crate::testing::insert_user(&conn, &uid, "alice", "member", "2026-12-31T00:00:00.000Z");
+        assert!(claim_totp_step(&conn, &uid, 3_000_000).unwrap());
+        conn.execute("DELETE FROM users WHERE id = ?1", params![uid])
+            .unwrap();
+        let left: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM user_totp_steps WHERE user_id = ?1",
+                params![uid],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    #[test]
     fn a_step_claimed_on_another_member_is_refused_here() {
         let here = test_conn().unwrap();
         let there = test_conn().unwrap();
