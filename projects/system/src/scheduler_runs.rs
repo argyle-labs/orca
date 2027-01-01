@@ -113,14 +113,10 @@ pub fn recent(job_name: &str, limit: usize) -> Result<Vec<SchedulerRun>> {
 }
 
 pub fn last_per_job() -> Result<Vec<SchedulerRun>> {
-    let mut last: std::collections::BTreeMap<String, SchedulerRunRow> =
-        std::collections::BTreeMap::new();
-    for row in Runs::all()? {
-        if last.get(&row.job_name).is_none_or(|seen| seen.id < row.id) {
-            last.insert(row.job_name.clone(), row);
-        }
-    }
-    Ok(last.into_values().map(SchedulerRun::from).collect())
+    Ok(Runs::latest_per("job_name", "id")?
+        .into_iter()
+        .map(SchedulerRun::from)
+        .collect())
 }
 
 #[cfg(test)]

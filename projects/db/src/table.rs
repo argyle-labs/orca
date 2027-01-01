@@ -325,6 +325,10 @@ impl<R: TableRow> Table<R> {
         reading(|tx| tx.latest(columns, by, limit))
     }
 
+    pub fn latest_per(group_by: &str, order_by: &str) -> Result<Vec<R>> {
+        reading(|tx| tx.latest_per(group_by, order_by))
+    }
+
     pub fn count_above(column: &str, bound: Value) -> Result<usize> {
         let sql = format!(
             "SELECT COUNT(*) FROM {} WHERE {} > ?1",
@@ -385,6 +389,18 @@ impl Tx<'_> {
         );
         let mut stmt = self.0.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(values_of(columns)), |r| R::read(r))?;
+        Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+    }
+
+    pub fn latest_per<R: TableRow>(&self, group_by: &str, order_by: &str) -> Result<Vec<R>> {
+        let (group, order) = (checked::<R>(group_by)?, checked::<R>(order_by)?);
+        let sql = format!(
+            "{} AS outer_row WHERE {order} = (SELECT MAX({order}) FROM {table} WHERE {group} = outer_row.{group}) ORDER BY {group}",
+            select::<R>(),
+            table = R::TABLE
+        );
+        let mut stmt = self.0.prepare(&sql)?;
+        let rows = stmt.query_map([], |r| R::read(r))?;
         Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
     }
 
