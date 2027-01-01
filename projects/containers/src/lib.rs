@@ -10,6 +10,7 @@ pub mod ffi;
 pub use ffi::{InvokeThunk, link};
 
 pub mod breaker;
+pub mod hardening;
 #[cfg(test)]
 mod fake_runtime;
 pub mod reconciler;
